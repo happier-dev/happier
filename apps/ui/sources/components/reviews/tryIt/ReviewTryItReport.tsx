@@ -1,0 +1,407 @@
+import * as React from 'react';
+import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import type { ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
+import { ReviewFindingDecisionControl, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
+
+import { nudgeTryIt, ReviewTryItPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
+import { readAttempt, ReviewTryItOutline, tryItExpectationTitle } from './ReviewTryItOutline';
+import {
+  countTryIt, findTryItFinding, firstTryItSelection, projectTryItExpectations, readTryItAddress, readTryItDuration, readTryItMoment,
+  readTryItRecordingEnd, readTryItSelection, sameTryItStep,
+  selectTryItExpectation, TRY_IT_VERDICT_ORDER, tryItAddress, tryItDisagrees, tryItKeyStep,
+  type TryItExpectation, type TryItFinding, type TryItSelection, type TryItTester,
+} from './reviewTryItReport';
+import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
+import { createTryItPlayback } from './tryItPlayback';
+
+/** Under this the outline stands below the recording (lab `q-nar`). */
+const SIDE_BY_SIDE_MIN_WIDTH = 720;
+const OUTLINE_WIDTH = 352;
+/** The step panel keeps its height from step to step, so nothing under it moves (lab `q-step`). */
+const PANEL_HEIGHT = 74;
+const PANEL_HEIGHT_WITH_FAILURE = 159;
+
+export type ReviewTryItReportProps = Readonly<{
+  testers: readonly TryItTester[];
+  findings: readonly TryItFinding[];
+  /** The step a finding or a link names; it opens there. */
+  focus: ReviewTryItStepRefV1 | null;
+  isActive: boolean;
+  lifetime: ServerAccountScopeLifetime | null;
+  /** What the app was built from ("This session's changes", its commit). */
+  code: Readonly<{ label: string; commit: string | null }> | null;
+  onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
+  onOpenFinding: (findingId: string) => void;
+  onClose: () => void;
+}>;
+
+/**
+ * What the round's testers did in the running app (lab `report`): one sentence, the recording standing where it broke,
+ * what was tried beside it, and under it what happened at this moment. The step the person stands at is the only state;
+ * the recording, the tester, the target and the words all follow from it.
+ */
+export const ReviewTryItReport = React.memo(function ReviewTryItReport(props: ReviewTryItReportProps) {
+  const { findings, focus, testers } = props;
+  const expectations = React.useMemo(() => projectTryItExpectations(testers), [testers]);
+  const [selection, setSelection] = React.useState<TryItSelection | null>(() => focus && asSelection(focus));
+  const first = React.useMemo(() => readTryItSelection(testers, expectations, firstTryItSelection(expectations)), [expectations, testers]);
+  const current = React.useMemo(() => readTryItSelection(testers, expectations, selection) ?? first, [expectations, first, selection, testers]);
+  if (!current) return null;
+  return <OpenedTryItReport {...props} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
+});
+
+function keptRecording(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItRecordingV1 | null {
+  return report.recordings.find(item => item.targetId === step.targetId && item.mediaRef) ?? null;
+}
+
+function asSelection(step: ReviewTryItStepRefV1): TryItSelection {
+  const { reviewId: _review, roundOrdinal: _round, reviewerId, ...address } = step;
+  return { reviewerId, address };
+}
+
+function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
+  expectations: readonly TryItExpectation[];
+  current: NonNullable<ReturnType<typeof readTryItSelection>>;
+  onSelect: (selection: TryItSelection) => void;
+}>) {
+  const { current, expectations, findings, onSelect, testers } = props;
+  const { expectation, step, tester } = current;
+  const report = tester.report;
+  const reducedMotion = useReducedMotionPreference();
+  const [width, setWidth] = React.useState(0);
+  const measure = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+  const stacked = width > 0 && width < SIDE_BY_SIDE_MIN_WIDTH;
+  const player = React.useRef<View>(null);
+
+  const moment = React.useMemo(() => readTryItMoment(report, step), [report, step]);
+  // A step without a moment leaves the target's recording where it stands.
+  const recording = moment?.recording ?? keptRecording(report, step);
+  const [playback] = React.useState(() => {
+    const created = createTryItPlayback();
+    const standMs = moment?.atMs ?? readTryItRecordingEnd(report, step, recording);
+    if (standMs !== null) created.open(standMs, { play: false });
+    return created;
+  });
+  const media = useTryItRecordingMedia(recording, props.lifetime, props.isActive);
+  const targetExpectations = React.useMemo(() => expectations.filter(item => item.targetId === step.targetId), [expectations, step.targetId]);
+
+  /** Move to a step because the person asked for it: the recording goes there too. */
+  const go = useEventCallback((selection: TryItSelection, play: boolean) => {
+    onSelect(selection);
+    const next = readTryItSelection(testers, expectations, selection);
+    const nextMoment = next && readTryItMoment(next.tester.report, next.step);
+    if (nextMoment) playback.open(nextMoment.atMs, { play: play && !reducedMotion && nextMoment.recording.recordingId === recording?.recordingId });
+    else {
+      const endMs = next && readTryItRecordingEnd(next.tester.report, next.step, keptRecording(next.tester.report, next.step));
+      if (endMs === null) playback.pause(); else playback.open(endMs, { play: false });
+    }
+    if (stacked && play) (player.current as unknown as { scrollIntoView?: (options: object) => void } | null)?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+  });
+  const goToStep = useEventCallback((next: ReviewTryItStepResultV1) => go({ reviewerId: tester.rowId, address: tryItAddress(next) }, true));
+  const goToExpectation = useEventCallback((key: string) => {
+    const next = expectations.find(item => item.key === key);
+    if (next) go(selectTryItExpectation(next, tester.rowId), true);
+  });
+  const goToTester = useEventCallback((reviewerId: string) => {
+    const same = expectation.results.some(result => result.tester.rowId === reviewerId) ? expectation
+      : targetExpectations.find(item => item.results.some(result => result.tester.rowId === reviewerId))
+        ?? expectations.find(item => item.results.some(result => result.tester.rowId === reviewerId));
+    if (same) go(selectTryItExpectation(same, reviewerId), false);
+  });
+  const goToTarget = useEventCallback((targetId: string) => {
+    const there = expectations.filter(item => item.targetId === targetId);
+    const same = there.find(item => item.scenarioId === expectation.scenarioId && item.title === expectation.title && item.row === expectation.row);
+    const next = same ? selectTryItExpectation(same, tester.rowId) : firstTryItSelection(there);
+    if (next) go(next, false);
+  });
+  const goToAttempt = useEventCallback((attempt: number) => {
+    const steps = readAttempt(current.result, attempt);
+    if (steps.length > 0) go({ reviewerId: tester.rowId, address: tryItAddress(tryItKeyStep({ ...current.result, steps,
+      verdict: TRY_IT_VERDICT_ORDER.find(verdict => steps.some(item => item.verdict === verdict)) ?? 'passed' })) }, false);
+  });
+  /** The next step; past an expectation's last, the next expectation's first. */
+  const move = useEventCallback((direction: 1 | -1) => {
+    const steps = TRY_IT_VERDICT_ORDER.flatMap(verdict => targetExpectations.filter(item => item.verdict === verdict)).flatMap(item => {
+      const result = item.results.find(entry => entry.tester.rowId === tester.rowId);
+      return !result ? [] : item.key === expectation.key ? readAttempt(result, step.attempt) : result.steps;
+    });
+    const next = steps[steps.findIndex(item => sameTryItStep(item, step)) + direction];
+    if (next) goToStep(next);
+  });
+  const finding = React.useMemo(() => findTryItFinding(findings, { reviewerId: tester.rowId, address: tryItAddress(step) }), [findings, step, tester.rowId]);
+  const durationMs = recording ? readTryItDuration(recording) : 0;
+  const { onClose, onOpenFinding } = props;
+  useKeyboardShortcutHandlers(props.isActive ? {
+    'review.change.next': () => move(1),
+    'review.change.previous': () => move(-1),
+    'inbox.item.close': onClose,
+    ...(finding ? { 'inbox.item.open': () => onOpenFinding(finding.rowId) } : {}),
+    ...(recording ? {
+      'media.playPause': playback.toggle,
+      'media.previous': () => nudgeTryIt(playback, durationMs, -1),
+      'media.next': () => nudgeTryIt(playback, durationMs, 1),
+    } : {}),
+  } : NO_KEYS);
+
+  // Playing or scrubbing on, the step under the playhead is the current one.
+  const follow = useEventCallback((timeMs: number) => {
+    if (!playback.isFollowing() || !recording) return;
+    let under: ReviewTryItStepResultV1 | null = null;
+    let startedAt = -1;
+    for (const item of report.steps) {
+      const at = item.targetId === step.targetId ? readTryItMoment(report, item) : null;
+      if (at && at.recording.recordingId === recording.recordingId && at.startMs <= timeMs && at.startMs > startedAt) { under = item; startedAt = at.startMs; }
+    }
+    if (under && !sameTryItStep(under, step)) onSelect({ reviewerId: tester.rowId, address: tryItAddress(under) });
+  });
+  React.useEffect(() => playback.clock.subscribe(follow), [follow, playback]);
+  // A link to another step while this page is open.
+  const focused = React.useRef(props.focus);
+  React.useEffect(() => {
+    if (focused.current === props.focus) return;
+    focused.current = props.focus;
+    if (props.focus) go(asSelection(props.focus), false);
+  }, [go, props.focus]);
+
+  const recordingId = recording?.recordingId ?? null;
+  const parts = React.useMemo(() => joinTryItParts(targetExpectations.flatMap((item): TryItTrackPart[] => {
+    const result = item.results.find(entry => entry.tester.rowId === tester.rowId);
+    const moments = result?.steps.flatMap(entry => {
+      const at = readTryItMoment(report, entry);
+      return at && at.recording.recordingId === recordingId ? [{ ...at, step: entry }] : [];
+    }) ?? [];
+    if (!result || moments.length === 0) return [];
+    return [{ key: item.key, startMs: Math.min(...moments.map(at => at.startMs)), endMs: Math.max(...moments.map(at => at.atMs)), failed: result.verdict === 'failed',
+      breakMs: moments.find(at => at.step.verdict === 'failed')?.atMs ?? null }];
+  }), durationMs), [durationMs, recordingId, report, targetExpectations, tester.rowId]);
+
+  const target = report.targets.find(item => item.targetId === step.targetId);
+  const address = readTryItAddress(report, step.targetId);
+  const canDecide = React.useMemo(() => findings.some(item => item.decision !== null && item.steps.length > 0), [findings]);
+  const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
+    recordingId={recordingId} mediaUri={media.uri} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
+    reveals={!stacked && recording !== null} />;
+  return <View onLayout={measure} style={styles.report} testID="review-try-it">
+    <View style={styles.lead}><Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={styles.primary}>
+      {tryItLead(testers, expectations, findings)}</Text></View>
+    <SurfaceCard padding="none" tone={stacked ? 'flat' : 'surface'} style={stacked ? null : styles.frame}>
+      <View style={stacked ? null : styles.card}>
+        <View ref={player} style={[styles.main, stacked ? null : styles.mainBeside]}>
+          <TryItSwitches testers={testers} expectations={expectations} testerId={tester.rowId} targetId={step.targetId} onTester={goToTester} onTarget={goToTarget} />
+          {recording ? <ReviewTryItPlayer recording={recording} target={target} address={address} title={step.title} media={media}
+            playback={playback} parts={parts} isActive={props.isActive} />
+            : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" title={t('reviewWalkthrough.detail.tryIt.noRecording')} /></View>}
+          {recording?.coverage === 'partial' ? <View style={styles.note}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:partial-recording"
+            title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} /></View> : null}
+          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : PANEL_HEIGHT}
+            onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
+        </View>
+        <View style={stacked ? styles.outlineBelow : styles.outlineBeside}>
+          {stacked || !recording ? outline : <ScrollView style={StyleSheet.absoluteFill} showsVerticalScrollIndicator={false}>{outline}</ScrollView>}
+        </View>
+      </View>
+    </SurfaceCard>
+    <TryItFacts tester={tester} testers={testers} target={target} address={address} code={props.code} serverId={props.lifetime?.scope.serverId} narrow={stacked} />
+    <TryItNotCovered testers={testers} />
+  </View>;
+}
+
+/** What follows an expectation's last step still belongs to it, until the next one starts. */
+function joinTryItParts(parts: readonly TryItTrackPart[], durationMs: number): readonly TryItTrackPart[] {
+  const inOrder = [...parts].sort((a, b) => a.startMs - b.startMs);
+  return inOrder.map((part, index) => ({ ...part, endMs: inOrder[index + 1]?.startMs ?? Math.max(durationMs, part.endMs) }));
+}
+
+const NO_KEYS = Object.freeze({});
+
+/** The one sentence: what is wrong, in the finding's own words when one says it. */
+function tryItLead(testers: readonly TryItTester[], expectations: readonly TryItExpectation[], findings: readonly TryItFinding[]): string {
+  const counts = countTryIt(expectations);
+  const only = (verdict: TryItExpectation['verdict']) => expectations.find(item => item.verdict === verdict)!;
+  if (counts.failed > 1) return t('reviewWalkthrough.detail.tryIt.leadFailedCount', { failed: counts.failed, total: counts.total });
+  if (counts.failed === 1) {
+    const expectation = only('failed');
+    const title = tryItExpectationTitle(expectation);
+    const saw = expectation.results.filter(result => result.verdict === 'failed' || result.verdict === 'passed');
+    if (tryItDisagrees(expectation) && saw.length === 2 && saw[0]!.verdict !== saw[1]!.verdict) {
+      return t('reviewWalkthrough.detail.tryIt.leadDisagree', { first: saw[0]!.tester.name, second: saw[1]!.tester.name, title });
+    }
+    const failed = expectation.results.find(result => result.verdict === 'failed')!;
+    return findTryItFinding(findings, { reviewerId: failed.tester.rowId, address: tryItAddress(tryItKeyStep(failed)) })?.title
+      ?? t('reviewWalkthrough.detail.tryIt.leadFailed', { title });
+  }
+  if (counts.could_not_do > 1) return t('reviewWalkthrough.detail.tryIt.leadBlockedCount', { count: counts.could_not_do, total: counts.total });
+  if (counts.could_not_do === 1) return t('reviewWalkthrough.detail.tryIt.leadBlocked', { title: tryItExpectationTitle(only('could_not_do')) });
+  if (counts.not_run > 0) return t('reviewWalkthrough.detail.tryIt.leadNotRun', { count: counts.not_run, total: counts.total });
+  return t('reviewWalkthrough.detail.tryIt.leadPassed', { names: joinList(testers.map(tester => tester.name)) });
+}
+
+/** Whose recording, and on which target, when there is more than one of either. */
+const TryItSwitches = React.memo(function TryItSwitches(props: Readonly<{
+  testers: readonly TryItTester[]; expectations: readonly TryItExpectation[]; testerId: string; targetId: string;
+  onTester: (reviewerId: string) => void; onTarget: (targetId: string) => void;
+}>) {
+  const { expectations, testers } = props;
+  const targets = React.useMemo(() => [...new Map(testers.flatMap(tester => tester.report.targets.map(target => [target.targetId, target] as const))).values()]
+    .filter(target => expectations.some(item => item.targetId === target.targetId)), [expectations, testers]);
+  const verdictOf = (matches: (item: TryItExpectation) => readonly TryItExpectation['verdict'][]) => {
+    const verdicts = expectations.flatMap(matches);
+    return TRY_IT_VERDICT_ORDER.find(verdict => verdicts.includes(verdict)) ?? 'not_run';
+  };
+  if (testers.length < 2 && targets.length < 2) return null;
+  return <View style={styles.switches}>
+    {testers.length > 1 ? <SegmentedTabBar role="radiogroup" presentation="plain" segmentSizing="content" iconPlacement="leading" testIDPrefix="review-try-it:tester"
+      accessibilityLabel={t('reviewWalkthrough.detail.tryIt.triedBy')} activeTabId={props.testerId} onSelectTab={props.onTester}
+      tabs={testers.map(tester => ({ id: tester.rowId, label: tester.name, icon: <View style={styles.tabMark}>
+        <TryItVerdictGlyph verdict={verdictOf(item => item.results.filter(result => result.tester.rowId === tester.rowId).map(result => result.verdict))} />
+        {tester.agentId ? <AgentIcon agentId={tester.agentId} size={ICON_SIZE.sm} /> : null}
+      </View> }))} /> : null}
+    {targets.length > 1 ? <SegmentedTabBar role="radiogroup" presentation="plain" segmentSizing="content" iconPlacement="leading" testIDPrefix="review-try-it:target"
+      accessibilityLabel={t('reviewWalkthrough.detail.tryIt.triedOn')} activeTabId={props.targetId} onSelectTab={props.onTarget}
+      tabs={targets.map(target => ({ id: target.targetId, label: tryItTargetLabel(target), icon: <TryItVerdictGlyph
+        verdict={verdictOf(item => item.targetId === target.targetId ? [item.verdict] : [])} /> }))} /> : null}
+  </View>;
+});
+
+/** What happened at this moment, and what can be done about it. */
+const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
+  tester: TryItTester; expectation: TryItExpectation; step: ReviewTryItStepResultV1; finding: TryItFinding | null; stacked: boolean; minHeight: number;
+  onDecide: (findingId: string, decision: ReviewFindingDecision) => void; onOpenFinding: (findingId: string) => void;
+}>) {
+  const { expectation, finding, onDecide, step, tester } = props;
+  const findingId = finding?.rowId;
+  const decide = React.useCallback((decision: ReviewFindingDecision) => { if (findingId) onDecide(findingId, decision); }, [findingId, onDecide]);
+  const words = step.observed ?? step.reason ?? null;
+  // The other tester's answer to the same step stands beside this one's when they differ.
+  const others = tryItDisagrees(expectation) ? expectation.results.flatMap(result => {
+    const other = result.tester.rowId === tester.rowId ? undefined
+      : result.steps.find(item => item.stepId === step.stepId && item.title === step.title && item.occurrence === step.occurrence);
+    const seen = other && other.verdict !== step.verdict ? other.observed ?? other.reason : undefined;
+    return other && seen ? [{ key: result.tester.rowId, name: result.tester.name, verdict: other.verdict, words: seen }] : [];
+  }) : [];
+  const passed = step.verdict === 'passed' && others.length === 0;
+  const label = others.length > 0 ? t('reviewWalkthrough.detail.tryIt.personSaw', { name: tester.name })
+    : t(step.verdict === 'could_not_do' ? 'reviewWalkthrough.detail.tryIt.whyStopped' : step.verdict === 'not_run' ? 'reviewWalkthrough.detail.tryIt.whyNotRun'
+      : 'reviewWalkthrough.detail.tryIt.whatHappened');
+  const openFinding = finding ? <TextLinkButton testID="review-try-it:open-finding" size="row" tone="strong" trailingIcon="caret-right"
+    label={t('reviewWalkthrough.detail.tryIt.openFinding')} onPress={() => props.onOpenFinding(finding.rowId)} /> : null;
+  const decidable = finding && finding.decision !== null;
+  return <View style={[styles.panel, { minHeight: props.minHeight }]} testID="review-try-it:step-panel">
+    <View style={styles.panelHead}>
+      <View style={styles.panelGlyph}><TryItVerdictGlyph verdict={step.verdict} /></View>
+      <Text variant="label" emphasis="semiBold" style={[styles.primary, styles.fill]}>{step.title}</Text>
+      {decidable && !props.stacked ? null : openFinding}
+    </View>
+    <View style={styles.panelBody}>
+      {passed ? <Text variant="body" selectable style={styles.secondary}>{words ?? t('reviewWalkthrough.detail.tryIt.asExpected')}</Text> : <>
+        <View style={[styles.answers, props.stacked ? styles.answersStacked : null]}>
+          {step.expected ? <Answer label={t('reviewWalkthrough.detail.tryIt.expected')} words={step.expected} wide={others.length > 0} stacked={props.stacked} /> : null}
+          {words ? <Answer label={label} words={words} verdict={step.verdict} stacked={props.stacked} /> : null}
+          {others.map(other => <Answer key={other.key} label={t('reviewWalkthrough.detail.tryIt.personSaw', { name: other.name })} words={other.words}
+            verdict={other.verdict} stacked={props.stacked} />)}
+        </View>
+      </>}
+      {decidable ? <View style={styles.decision}>
+        <View style={styles.decisionControl}><ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} /></View>
+        {props.stacked ? null : openFinding}
+      </View> : null}
+    </View>
+  </View>;
+});
+
+function Answer(props: Readonly<{ label: string; words: string; verdict?: ReviewTryItStepResultV1['verdict']; wide?: boolean; stacked: boolean }>) {
+  const ink = props.verdict ? tryItVerdictInk(props.verdict) : null;
+  return <View style={props.stacked ? null : props.wide ? styles.answerWide : styles.answer}>
+    <Text variant="meta" style={[styles.secondary, ink]}>{props.label}</Text>
+    <Text variant="body" selectable emphasis={props.verdict === 'failed' ? 'medium' : undefined} style={styles.primary}>{props.words}</Text>
+  </View>;
+}
+
+/** What was tried, labelled. A fact nobody recorded isn't drawn. */
+const TryItFacts = React.memo(function TryItFacts(props: Readonly<{
+  tester: TryItTester; testers: readonly TryItTester[]; target: TryItTester['report']['targets'][number] | undefined; address: string | null;
+  code: ReviewTryItReportProps['code']; serverId: string | undefined; narrow: boolean;
+}>) {
+  const { address, code, target, tester, testers } = props;
+  const machineId = target?.machineId;
+  const machineIds = React.useMemo(() => [machineId], [machineId]);
+  const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.serverId });
+  const machineName = machineId ? machineNames[machineId] : undefined;
+  const facts = React.useMemo((): readonly FactStripFact[] => [
+    ...(address ? [{ key: 'app', label: t('reviewWalkthrough.detail.tryIt.app'), value: address, name: true }] : []),
+    ...(code ? [{ key: 'code', label: t('reviewWalkthrough.detail.tryIt.code'), value: code.label, name: true,
+      ...(code.commit ? { detail: t('reviewWalkthrough.detail.tryIt.commit', { sha: code.commit }) } : {}) }] : []),
+    ...(target ? [{ key: 'on', label: t('reviewWalkthrough.detail.tryIt.triedOn'), value: tryItTargetLabel(target), name: true, ...(machineName ? { detail: machineName } : {}) }] : []),
+    { key: 'by', label: t('reviewWalkthrough.detail.tryIt.triedBy'), value: joinList(testers.map(item => item.name)), name: true,
+      ...(tester.finishedAt === null ? {} : { detail: <TriedAt at={tester.finishedAt} /> }) },
+  ], [address, code, machineName, target, tester.finishedAt, testers]);
+  return <View style={[styles.lead, styles.facts]}><FactStrip facts={facts} layout="columns" narrow={props.narrow} testID="review-try-it:facts" /></View>;
+});
+
+function TriedAt(props: Readonly<{ at: number }>) {
+  return <>{useRelativeTime(props.at)}</>;
+}
+
+/** What the check couldn't see, in the testers' own words. */
+const TryItNotCovered = React.memo(function TryItNotCovered(props: Readonly<{ testers: readonly TryItTester[] }>) {
+  const lines = React.useMemo(() => [...new Set(props.testers.flatMap(tester => tester.report.notCovered))], [props.testers]);
+  return lines.length === 0 ? null : <ItemGroup testID="review-try-it:not-covered" surface="none" title={t('reviewWalkthrough.detail.tryIt.notCovered')}>
+    <BareSectionContent><View style={styles.lines}>{lines.map(line => <Text key={line} variant="body" selectable style={styles.secondary}>{line}</Text>)}</View></BareSectionContent>
+  </ItemGroup>;
+});
+
+const styles = StyleSheet.create(theme => ({
+  report: { gap: theme.space.s12 },
+  lead: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },
+  facts: { paddingTop: theme.space.s8 },
+  primary: { color: theme.colors.text.primary },
+  secondary: { color: theme.colors.text.secondary },
+  fill: { flex: 1, minWidth: 0 },
+  // The card stands on the page's section edge; a phone draws the same parts edge to edge.
+  frame: { width: 'auto', marginHorizontal: resolveItemGroupContentHorizontalInsetPx(), overflow: 'hidden' },
+  card: { flexDirection: 'row' },
+  main: { minWidth: 0 },
+  mainBeside: { flex: 1 },
+  outlineBeside: { width: OUTLINE_WIDTH, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.default },
+  outlineBelow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+  switches: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, padding: theme.space.s8,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
+  tabMark: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+  note: { paddingVertical: theme.space.s10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+  noteAlone: { borderTopWidth: 0 },
+  panel: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s14, borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.default },
+  panelHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
+  panelGlyph: { width: 18, height: 22, alignItems: 'center', justifyContent: 'center' },
+  panelBody: { paddingLeft: 28, gap: theme.space.s12 },
+  answers: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s20, rowGap: theme.space.s8 },
+  answersStacked: { flexDirection: 'column', flexWrap: 'nowrap' },
+  answer: { flexGrow: 1, flexShrink: 1, flexBasis: '40%', minWidth: 0 },
+  answerWide: { flexBasis: '100%', minWidth: 0 },
+  decision: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
+  decisionControl: { flexShrink: 1 },
+  lines: { gap: theme.space.s4 },
+}));

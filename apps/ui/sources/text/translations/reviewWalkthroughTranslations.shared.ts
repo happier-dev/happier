@@ -216,6 +216,46 @@ export type ReviewWalkthroughTranslations = {
         tabChanges: string;
         tabRuns: string;
         tabActivity: string;
+        tabQa: string;
+        tryIt: Readonly<{
+          leadFailed: (params: Readonly<{ title: string }>) => string;
+          leadFailedCount: (params: Readonly<{ failed: number; total: number }>) => string;
+          leadDisagree: (params: Readonly<{ first: string; second: string; title: string }>) => string;
+          leadBlocked: (params: Readonly<{ title: string }>) => string;
+          leadBlockedCount: (params: Readonly<{ count: number; total: number }>) => string;
+          leadNotRun: (params: Readonly<{ count: number; total: number }>) => string;
+          leadPassed: (params: Readonly<{ names: string }>) => string;
+          groupFailed: (params: Readonly<{ count: number }>) => string;
+          groupBlocked: (params: Readonly<{ count: number }>) => string;
+          groupNotRun: (params: Readonly<{ count: number }>) => string;
+          groupPassed: (params: Readonly<{ count: number }>) => string;
+          sawFail: (params: Readonly<{ name: string }>) => string;
+          sawPass: (params: Readonly<{ name: string }>) => string;
+          sawBlocked: (params: Readonly<{ name: string }>) => string;
+          sawNotRun: (params: Readonly<{ name: string }>) => string;
+          expected: string;
+          whatHappened: string;
+          whyStopped: string;
+          whyNotRun: string;
+          personSaw: (params: Readonly<{ name: string }>) => string;
+          asExpected: string;
+          openFinding: string;
+          showInQa: string;
+          noRecording: string;
+          partialRecording: (params: Readonly<{ time: string }>) => string;
+          recordingFailed: string;
+          browser: string;
+          simulator: string;
+          computer: string;
+          width: (params: Readonly<{ width: number }>) => string;
+          attempt: (params: Readonly<{ number: number }>) => string;
+          app: string;
+          code: string;
+          triedOn: string;
+          triedBy: string;
+          commit: (params: Readonly<{ sha: string }>) => string;
+          notCovered: string;
+        }>;
         historyEarlierRuns: (params: Count) => string;
         seenBefore: string;
         /** Where an opened finding sits in the Review ("3 of 6"), on its pushed phone page. */
@@ -639,6 +679,46 @@ export const en: ReviewWalkthroughTranslations = {
         tabChanges: 'Changes',
         tabRuns: 'Runs',
         tabActivity: 'Activity',
+        tabQa: 'QA',
+        tryIt: {
+          leadFailed: ({ title }) => `“${title}” didn’t work.`,
+          leadFailedCount: ({ failed, total }) => `${failed} of ${total} expectations failed.`,
+          leadDisagree: ({ first, second, title }) => `${first} and ${second} disagree about “${title}”.`,
+          leadBlocked: ({ title }) => `“${title}” couldn’t be checked.`,
+          leadBlockedCount: ({ count, total }) => `${count} of ${total} expectations couldn’t be checked.`,
+          leadNotRun: ({ count, total }) => `${count} of ${total} expectations weren’t tried.`,
+          leadPassed: ({ names }) => `Everything ${names} tried works.`,
+          groupFailed: ({ count }) => `${count} failed`,
+          groupBlocked: ({ count }) => `${count} blocked`,
+          groupNotRun: ({ count }) => `${count} not run`,
+          groupPassed: ({ count }) => `${count} passed`,
+          sawFail: ({ name }) => `${name} saw it fail`,
+          sawPass: ({ name }) => `${name} saw it pass`,
+          sawBlocked: ({ name }) => `${name} couldn’t check it`,
+          sawNotRun: ({ name }) => `${name} didn’t try it`,
+          expected: 'Expected',
+          whatHappened: 'What happened',
+          whyStopped: 'Why it stopped',
+          whyNotRun: 'Why it wasn’t tried',
+          personSaw: ({ name }) => `${name} saw`,
+          asExpected: 'As expected',
+          openFinding: 'Open finding',
+          showInQa: 'See it in QA',
+          noRecording: 'There is no recording. The results still count.',
+          partialRecording: ({ time }) => `The recording stops at ${time}. Later steps have results only.`,
+          recordingFailed: 'The recording couldn’t be opened',
+          browser: 'Browser',
+          simulator: 'Simulator',
+          computer: 'Computer',
+          width: ({ width }) => `${width} px`,
+          attempt: ({ number }) => `Try ${number}`,
+          app: 'App',
+          code: 'Code',
+          triedOn: 'Tried on',
+          triedBy: 'Tried by',
+          commit: ({ sha }) => `commit ${sha}`,
+          notCovered: 'What this check couldn’t see',
+        },
         historyEarlierRuns: ({ count }) => count === 1 ? 'Also in 1 earlier run' : `Also in ${count} earlier runs`,
         seenBefore: 'Seen before',
         findingPosition: ({ index, total }) => `${index} of ${total}`,

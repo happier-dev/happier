@@ -590,7 +590,7 @@ function StageDocumentItem(props: Readonly<{
         testID="media-stage-video"
         load={loadStageMediaPlayer}
         props={{ kind: 'video', title: props.item.title, source: props.item.source, isActive: props.isActive,
-          onPreviewChange: props.onPreviewChange, onVideoControls: props.onVideoControls,
+          onPreviewChange: props.onPreviewChange, onVideoControls: props.onVideoControls, initialTimeSeconds: props.item.startSeconds,
           onDownload: props.onDownload, onOpenInDefaultApp: props.onOpenInDefaultApp }}
       />
     );

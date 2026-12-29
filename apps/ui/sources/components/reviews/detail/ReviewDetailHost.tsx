@@ -133,6 +133,9 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { ReviewTryItFindingLink } from '../tryIt/ReviewTryItFindingLink';
+import { readTryItStepRouteParam } from '../tryIt/tryItStepRoute';
+import { useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 
@@ -155,6 +158,7 @@ export function isReviewArtifact(
 }
 
 const ReviewChangesHost = React.lazy(() => import('../ReviewChangesHost').then(module => ({ default: module.ReviewChangesHost })));
+const ReviewTryItReport = React.lazy(() => import('../tryIt/ReviewTryItReport').then(module => ({ default: module.ReviewTryItReport })));
 const ReviewSubmitPanel = React.lazy(() => import('./ReviewSubmitPanel').then(module => ({ default: module.ReviewSubmitPanel })));
 const ReviewPeopleEditor = React.lazy(() => import('./ReviewPeopleEditor').then(module => ({ default: module.ReviewPeopleEditor })));
 const ReviewActivityFeed = React.lazy(() => import('./ReviewActivityFeed').then(module => ({ default: module.ReviewActivityFeed })));
@@ -386,6 +390,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     decisionHistory={expanded && props.comment ? <>
       <FindingSuggestionReasons findingId={row.rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decisionEditable !== false && row.decidable}
         titleForComment={props.titleForComment} onOpenFinding={props.onOpenFinding} />
+      <ReviewTryItFindingLink comment={props.comment} serverId={props.serverId} />
       <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
         viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} />
     </> : null}
@@ -501,6 +506,8 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   onRetry?: () => void;
   pluginPageSelection?: PluginReviewPageSelection | null;
   focusThreadId?: string;
+  /** The step a tester tried to open the QA tab at, as the address carries it. */
+  step?: string;
   onDeleted?: () => void;
   /**
    * `embedded`: the Review is a section of another page (a pull request, FINALISE B3). It draws the round's quality
@@ -544,7 +551,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
       return null;
     }
   }, [needsRecord, revalidatingRecord, detail.data?.record, artifact?.body, artifact?.header, artifact?.id, artifact?.rawHeader]);
-  const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
+  const [tab, setTab] = React.useState<ReviewDetailTabId>(props.step ? 'qa' : 'findings');
   const presented = useLayoutPresentationActive();
   const commentServerId = detail.scope?.serverId;
   const commentAccountId = detail.scope?.accountId;
@@ -557,7 +564,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     reviewId: record?.reviewId ?? (openingRecord ? reviewId : null),
     openedContent: props.openedContent ?? pendingContent,
     enabled: presented && tab !== 'runs',
-    loadAll: tab === 'findings' && props.presentation !== 'embedded' && !props.focusThreadId,
+    loadAll: (tab === 'findings' || tab === 'qa') && props.presentation !== 'embedded' && !props.focusThreadId,
     addressedCommentId: props.focusThreadId,
   });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
@@ -595,8 +602,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   bodyState: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry: () => void;
 }>): React.ReactElement {
-  const { artifact, record, detail, tab, setTab, presented, comments } = props;
+  const { artifact, record, detail, tab, setTab: showTab, presented, comments, step } = props;
   const router = useRouter();
+  const setTab = React.useCallback((next: ReviewDetailTabId) => {
+    showTab(next);
+    // The address names a step only while it is shown, so a reload stays here and the same step can be opened again.
+    if (next !== 'qa' && step) router.setParams({ step: undefined });
+  }, [router, showTab, step]);
   const scope = detail.scope;
   const noticeServerIds = React.useMemo(() => {
     const id = artifact.sourceServerId ?? scope?.serverId;
@@ -644,7 +656,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const { names } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
   const humanActions = useReviewHumanActions(scope, human);
   const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
-  const activeTab = tab;
+  const hasTester = storedRound?.reviewerOutcomes?.some(outcome => (outcome.tryIt?.steps.length ?? 0) > 0) ?? false;
+  // A round nobody tried the app for has no QA tab, whatever the address or the round before it said.
+  const activeTab = tab === 'qa' && !hasTester ? 'findings' : tab;
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
   const runningWorkflowRunId = storedRound?.state === 'running'
@@ -678,13 +692,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ...reviewer, displayName: identity.named ? identity.name : reviewer.displayName ?? identity.name };
   }) : roundQuality.reviewers, [roster, round, roundQuality.reviewers]);
   const capture = round?.comparisonCapture ?? null;
-  const tabs = React.useMemo((): readonly ReviewDetailTab[] => [
-    { id: 'findings' },
-    { id: 'changes' },
-    // A tab with nothing under it carries no count ("Runs", never "Runs 0").
-    { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
-    { id: 'activity' },
-  ], [round]);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
@@ -820,6 +827,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null;
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
   const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
+  const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
+  const tabs = React.useMemo((): readonly ReviewDetailTab[] => [
+    { id: 'findings' },
+    ...(hasTester ? [{ id: 'qa' as const, count: tryIt.needsPerson || null }] : []),
+    { id: 'changes' },
+    // A tab with nothing under it carries no count ("Runs", never "Runs 0").
+    { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
+    { id: 'activity' },
+  ], [hasTester, round, tryIt.needsPerson]);
   const checkerVerdicts = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, reviewFindingCheckerVerdict(comment)])), [comments.comments]);
   const titleForComment = React.useCallback((id: string) => {
     const target = commentById.get(id);
@@ -868,7 +884,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     : filterReviewChangesComments(allRoundComments, { ...changesRound, reviewerId: selectedChangesReviewer }),
   [allRoundComments, selectedChangesReviewer, changesRound]);
   const viewCommands = useCurrentUiContextLocalCommands(embedded ? [] : [
-    { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | changes | runs | activity}.', invoke: input => {
+    { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | qa | changes | runs | activity}. qa is there when a reviewer tried the app.', invoke: input => {
       if (!isJsonObject(input)) return false;
       const next = tabs.find(item => item.id === input.tab);
       if (!next) return false;
@@ -976,6 +992,19 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
   }, [artifact.id, router, scope?.serverId, selectedRound]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
+  const focusedStep = React.useMemo(() => readTryItStepRouteParam(step, artifact.id), [artifact.id, step]);
+  const openedStep = React.useRef(focusedStep);
+  React.useEffect(() => {
+    if (openedStep.current === focusedStep) return;
+    openedStep.current = focusedStep;
+    if (!focusedStep) return;
+    setSelected(null);
+    setTab('qa');
+  }, [focusedStep, setTab]);
+  const openTryItFinding = React.useCallback((commentId: string) => { (phone ? openDuplicateFinding : openComment)(commentId); }, [openComment, openDuplicateFinding, phone]);
+  const closeTryIt = React.useCallback(() => setTab('findings'), [setTab]);
+  const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? review.title,
+    commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [capture, review, round]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
     if (!submitDraft || !canSendDraft || !submitVerdict) return { ok: false as const, message: t('common.unavailable') };
@@ -1166,6 +1195,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               decisionHistory={comment ? <>
                 <FindingSuggestionReasons findingId={row.rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decisionEditable !== false && row.decidable}
                   titleForComment={titleForComment} onOpenFinding={openDuplicateFinding} />
+                <ReviewTryItFindingLink comment={comment} serverId={serverIdForRow} />
                 <ReviewFindingDecisionHistory key={comment.id} comment={comment}
                   viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} />
               </> : null}
@@ -1451,6 +1481,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
       {activeTab === 'findings' ? findingsBody : null}
+      {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
+        <ReviewTryItReport key={round.ordinal} testers={tryIt.testers} findings={tryIt.findings}
+          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode}
+          onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt} />
+      </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
         workflowRunId={detail.data?.review.workflowRunId ?? null}

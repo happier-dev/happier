@@ -45,7 +45,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 
-export type ReviewDetailTabId = 'findings' | 'changes' | 'runs' | 'activity';
+export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'runs' | 'activity';
 
 /** Someone or something that reviewed a round: an agent, an engine, a session or a person. */
 export type ReviewDetailParticipant = Readonly<{
@@ -152,6 +152,7 @@ const LOADING_STATE: ItemLoadState = Object.freeze({ kind: 'loading' });
 
 const TAB_LABEL_KEYS = {
   findings: 'reviewWalkthrough.detail.tabFindings',
+  qa: 'reviewWalkthrough.detail.tabQa',
   changes: 'reviewWalkthrough.detail.tabChanges',
   runs: 'reviewWalkthrough.detail.tabRuns',
   activity: 'reviewWalkthrough.detail.tabActivity',

@@ -15,13 +15,14 @@ export function readArtifactThreadRouteParam(value: unknown): string | undefined
 
 type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string }>;
 
-type ReviewViewAnchor = ArtifactViewAnchor & Readonly<{ roundOrdinal?: number }>;
+type ReviewViewAnchor = ArtifactViewAnchor & Readonly<{ roundOrdinal?: number; step?: string }>;
 
 function withAnchor<P extends string>(path: P, anchor: ReviewViewAnchor | undefined): P {
     const params = [
         anchor?.thread === undefined ? null : `thread=${encodeURIComponent(anchor.thread)}`,
         anchor?.serverId === undefined ? null : `serverId=${encodeURIComponent(anchor.serverId)}`,
         anchor?.roundOrdinal === undefined ? null : `roundOrdinal=${anchor.roundOrdinal}`,
+        anchor?.step === undefined ? null : `step=${encodeURIComponent(anchor.step)}`,
     ].filter(Boolean);
     return (params.length ? `${path}?${params.join('&')}` : path) as P;
 }
@@ -32,7 +33,8 @@ export function artifactViewRoute(artifactId: string, anchor?: ArtifactViewAncho
 }
 
 /**
- * A Review's view, under the Reviews destination. `thread` opens it at that finding.
+ * A Review's view, under the Reviews destination. `thread` opens it at that finding, `step` at a step a tester tried
+ * (`writeTryItStepRouteParam`).
  */
 export function reviewViewRoute(reviewId: string, anchor?: ReviewViewAnchor): `/reviews/${string}` {
     return withAnchor(`${REVIEW_VIEW_PREFIX}${encodeURIComponent(reviewId)}` as const, anchor);
