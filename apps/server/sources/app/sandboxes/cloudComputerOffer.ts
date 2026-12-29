@@ -9,7 +9,7 @@ import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { resolveHomeComputerPlans } from './homeComputeSettings';
 import { isComputeProviderPaused, readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
-import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier } from './sandboxLedger';
+import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier, sandboxAwakeSecondsForCredits } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
     allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean) {
@@ -42,14 +42,17 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
     if (!lease.teamId) return offer;
     if (!holder.entry || (holder.kind === 'team' && isComputeProviderPaused(holder.entry))) return { existingTeamFunding: 'gone' };
     const suppliedByTeam = holder.kind === 'team';
+    const resourceTier = resolveSandboxResourceTier(lease.resourceTier);
     if (!suppliedByTeam && input.homeSources) {
-        const source = input.homeSources.find(({ team }) => team?.id === lease.teamId);
-        if (source?.availableMillicredits === 0) offer.existingTeamFunding = 'usedUp';
+        const available = input.homeSources.find(({ team }) => team?.id === lease.teamId)?.availableMillicredits;
+        if (typeof available === 'number' && sandboxAwakeSecondsForCredits(available, resourceTier) === 0) {
+            offer.existingTeamFunding = 'usedUp';
+        }
         return offer;
     }
     // A draining Home provider can wake its computers without advertising new sizes.
     const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId: lease.teamId, now, env, seatedTeams: seated,
-        resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam, alreadyReserved: !suppliedByTeam,
+        resourceTier, suppliedByTeam, alreadyReserved: !suppliedByTeam,
         teamProviderMemberHours: input.memberHours.get(lease.teamId) });
     if (plan.kind !== 'ready') offer.existingTeamFunding = 'usedUp';
     else if (suppliedByTeam) offer.existingTeamFunding = 'provider';

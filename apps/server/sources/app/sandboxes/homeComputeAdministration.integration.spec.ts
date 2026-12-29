@@ -6,7 +6,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
-import { CloudComputerOfferV1Schema, CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { CloudComputerOfferV1Schema, CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -96,11 +96,11 @@ async function openHome() {
     return { web, owner, signIn, read, connect };
 }
 
-async function pressComputer({ owner }: Pick<Awaited<ReturnType<typeof openHome>>, 'owner'>, teamId?: string) {
+async function pressComputer({ owner }: Pick<Awaited<ReturnType<typeof openHome>>, 'owner'>, teamId?: string, size: HomeComputeSizeV1 = 'small') {
     const presetId = randomUUID();
     const saved = await owner.post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: owner.id },
         contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
-        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small', ...(teamId ? { teamId } : {}) } } }, recipients: [] });
+        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size, ...(teamId ? { teamId } : {}) } } }, recipients: [] });
     expect(saved.status, saved.text).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
     const requestId = randomUUID();
@@ -110,17 +110,17 @@ async function pressComputer({ owner }: Pick<Awaited<ReturnType<typeof openHome>
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
 }
 
-async function requestComputer(home: Parameters<typeof pressComputer>[0], teamId?: string): Promise<string> {
-    const pressed = await pressComputer(home, teamId);
+async function requestComputer(home: Parameters<typeof pressComputer>[0], teamId?: string, size?: HomeComputeSizeV1): Promise<string> {
+    const pressed = await pressComputer(home, teamId, size);
     expect(pressed.status, pressed.text).toBe(200);
     return pressed.body.machine.id;
 }
 
-async function orderComputer(home: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = home.web.request, teamId?: string) {
+async function orderComputer(home: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = home.web.request, teamId?: string, size?: HomeComputeSizeV1) {
     const onError = vi.fn();
     const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch, onError });
     workers.push(worker);
-    const managedId = await requestComputer(home, teamId);
+    const managedId = await requestComputer(home, teamId, size);
     const isAt = async (status: string) => { await vi.waitFor(async () => {
         expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).status,
             onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n')).toBe(status);
@@ -1439,10 +1439,10 @@ it('offers a new Team provider computer while the stopped Home computer still ne
     const first = await requestComputer({ owner: admin }, teamId);
     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: first } })).toMatchObject({ provider: entry.id });
 
-    const { managedId, isAt } = await orderComputer({ ...home, owner: member }, home.web.request, teamId);
+    const { managedId, isAt } = await orderComputer({ ...home, owner: member }, home.web.request, teamId, 'xlarge');
     await isAt('running');
     const readLease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
-    expect(await readLease()).toMatchObject({ teamId, provider: homeProvider!.entry.id });
+    expect(await readLease()).toMatchObject({ teamId, provider: homeProvider!.entry.id, resourceTier: resolveSandboxResourceTier('xlarge') });
     const power = async (intent: 'start' | 'stop') => member.post('/v1/machines/managed/controller/admit-control', {
         action: 'machines.managed.power.set', requestId: randomUUID(),
         input: { homeId, managedId, intent, when: 'now', expectedRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision },
@@ -1470,7 +1470,19 @@ it('offers a new Team provider computer while the stopped Home computer still ne
     await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now: new Date() })))
         .rejects.toMatchObject({ code: 'insufficient_credits' });
 
-    await adjust(remaining!);
+    await adjust(1);
+    const belowOneSecond = await readOffer();
+    expect(source(belowOneSecond)?.availableMillicredits).toBe(1);
+    expect.soft(belowOneSecond.existingTeamFunding).toBe('usedUp');
+    await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now: new Date() })))
+        .rejects.toMatchObject({ code: 'insufficient_credits' });
+
+    await adjust(1);
+    const oneSecond = await readOffer();
+    expect(source(oneSecond)?.availableMillicredits).toBe(2);
+    expect(oneSecond.existingTeamFunding).toBeUndefined();
+
+    await adjust(remaining! - 2);
     expect((await readOffer()).existingTeamFunding).toBeUndefined();
     expect(await power('start')).toMatchObject({ status: 200 });
     await isAt('running');

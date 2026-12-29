@@ -2691,6 +2691,48 @@ describe('managed Machine detail', () => {
             }
         } finally { await phone.unmount(); }
     });
+    it('keeps the previous hours visible while a new offer trigger is still being answered', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-offer-reread.test', scope: 'tab' });
+        const homeId = 'srv_managed_offer_reread';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        const nextOffer = createDeferred<Response>();
+        let reads = 0;
+        const connection = await restoreServerAccountForTest({ serverUrl: target.serverUrl, serverIdentityId: homeId,
+            accountId: 'owner', credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) },
+            request: async input => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path !== '/v1/machines/managed/cloud-computers') return null;
+                reads += 1;
+                return reads === 1 ? Response.json({ sizes: ['small'], sources: [{ includedMillicredits: 30_000, availableMillicredits: 24_500 }] })
+                    : nextOffer.promise;
+            },
+        });
+        const { useCloudComputerOffer } = await import('./useCloudComputerOffer');
+        const trigger = { power: 'running' };
+        const hook = await renderHook((readAgainOn: typeof trigger) => {
+            const { binding } = useServerCredentialAccountScopeBinding(target.id);
+            return useCloudComputerOffer(binding, { existingManagedId: 'cloud', readAgainOn });
+        }, { initialProps: trigger });
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ readPending: false,
+                offer: { sources: [{ availableMillicredits: 24_500 }] } }));
+            await hook.rerender(trigger);
+            expect(reads).toBe(1);
+            await hook.rerender({ power: 'stopped' });
+            await waitForHomeGovernance(() => expect(reads).toBe(2));
+            expect(hook.getCurrent()).toMatchObject({ readPending: true, loading: false,
+                offer: { sources: [{ availableMillicredits: 24_500 }] } });
+            await hook.rerender(trigger);
+            await waitForHomeGovernance(() => expect(reads).toBe(3));
+            expect(hook.getCurrent()).toMatchObject({ readPending: true, loading: false,
+                offer: { sources: [{ availableMillicredits: 24_500 }] } });
+            nextOffer.resolve(Response.json({ sizes: ['small'], sources: [], existingStartRefusal: 'acquisition_disabled' }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ readPending: false,
+                offer: { existingStartRefusal: 'acquisition_disabled' } }));
+        } finally { await hook.unmount(); await connection.dispose(); }
+    });
+
     it.each([null, 2222] as const)('shows a machine reached through a saved SSH host with its command to copy (port %s)', async port => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ssh-host.test', scope: 'tab' });
         const homeId = 'srv_managed_ssh_host';

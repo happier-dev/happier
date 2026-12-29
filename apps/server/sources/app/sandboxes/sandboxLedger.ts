@@ -189,7 +189,7 @@ export function sandboxCreditsForAwakeSeconds(seconds: number, tier: string): nu
     return Math.ceil(seconds * (SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * resourceSizes[tier as SandboxResourceTier].multiplier) / 3600);
 }
 
-function sandboxAwakeSecondsForCredits(credits: number, tier: SandboxResourceTier): number {
+export function sandboxAwakeSecondsForCredits(credits: number, tier: SandboxResourceTier): number {
     return Math.floor(credits * 3600 / (SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * resourceSizes[tier].multiplier));
 }
 
