@@ -489,6 +489,10 @@ export const STORE_COPY_UPDATE_ARTIFACT_KINDS_V1: readonly string[] = Object.fre
   .filter(({ registryKind }) => registryKind && registryKind !== 'crew' && registryKind !== 'botTemplate' && isWave2CommunityArtifactKindV1(registryKind))
   .map(policy => policy.kind));
 
+export function storePublishArtifactKindsForRegistryKindV1(kind: unknown): readonly string[] {
+  return kindPolicies.filter(policy => policy.storePublishAllowed && policy.registryKind === kind).map(policy => policy.kind);
+}
+
 export function isStorePublishAllowedRegistryKindV1(kind: unknown): boolean {
   return kindPolicies.some(policy => policy.storePublishAllowed && policy.registryKind === kind);
 }

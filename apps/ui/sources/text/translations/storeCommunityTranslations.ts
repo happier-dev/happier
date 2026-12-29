@@ -136,6 +136,7 @@ export type StoreCommunityTranslation = Readonly<{
     kindLocked: string;
     versionsTitle: string;
     versionsHint: string;
+    publishFromRepository: string;
     current: string;
     withdraw: string;
     withdrawTitle: (params: Name) => string;
@@ -337,6 +338,7 @@ const en: StoreCommunityTranslation = {
     kindLocked:
       'Set when you first published. To publish another kind, publish a new listing.',
     versionsTitle: 'Content and versions',
+    publishFromRepository: "Open the Design in its repository and publish it from Share.",
     versionsHint:
       'Publishing changed content from the original adds a version. Each version is frozen; followers see what changed and choose whether to apply it.',
     current: 'Current',
@@ -531,6 +533,7 @@ const ca: StoreCommunityTranslation = {
     kindLocked:
       'Es fixa quan publiques per primer cop. Per publicar un altre tipus, publica un anunci nou.',
     versionsTitle: 'Versions',
+    publishFromRepository: "Obre el disseny al seu repositori i publica’l des de Comparteix.",
     versionsHint:
       'Si publiques contingut diferent de l’original, aquí s’hi afegeix una versió.',
     current: 'Actual',
@@ -725,6 +728,7 @@ const de: StoreCommunityTranslation = {
     kindLocked:
       'Wird bei der ersten Veröffentlichung festgelegt. Für eine andere Art veröffentliche einen neuen Eintrag.',
     versionsTitle: 'Versionen',
+    publishFromRepository: "Öffne das Design in seinem Repository und veröffentliche es über Teilen.",
     versionsHint:
       'Wenn du geänderten Inhalt veröffentlichst, kommt hier eine Version hinzu.',
     current: 'Aktuell',
@@ -919,6 +923,7 @@ const es: StoreCommunityTranslation = {
     kindLocked:
       'Se fija cuando publicas por primera vez. Para publicar otro tipo, crea una publicación nueva.',
     versionsTitle: 'Versiones',
+    publishFromRepository: "Abre el diseño en su repositorio y publícalo desde Compartir.",
     versionsHint:
       'Si publicas contenido distinto del original, aquí se añade una versión.',
     current: 'Actual',
@@ -1113,6 +1118,7 @@ const fr: StoreCommunityTranslation = {
     kindLocked:
       'Défini à la première publication. Pour publier un autre type, créez une nouvelle fiche.',
     versionsTitle: 'Versions',
+    publishFromRepository: "Ouvre le design dans son dépôt et publie-le depuis Partager.",
     versionsHint:
       'Publier un contenu modifié par rapport à l’original ajoute une version ici.',
     current: 'Actuelle',
@@ -1307,6 +1313,7 @@ const it: StoreCommunityTranslation = {
     kindLocked:
       'Fissato alla prima pubblicazione. Per pubblicare un altro tipo, crea una nuova scheda.',
     versionsTitle: 'Versioni',
+    publishFromRepository: "Apri il design nel suo repository e pubblicalo da Condividi.",
     versionsHint:
       'Pubblicare contenuto diverso dall’originale aggiunge qui una versione.',
     current: 'Attuale',
@@ -1501,6 +1508,7 @@ const ja: StoreCommunityTranslation = {
     kindLocked:
       '最初に公開したときに決まります。別の種類を公開するには、新しい掲載を作成してください。',
     versionsTitle: 'バージョン',
+    publishFromRepository: "リポジトリでデザインを開き、「共有」から公開してください。",
     versionsHint:
       '元の内容から変更して公開すると、ここにバージョンが追加されます。',
     current: '現在',
@@ -1702,6 +1710,7 @@ const pl: StoreCommunityTranslation = {
     kindLocked:
       'Ustalany przy pierwszej publikacji. Aby opublikować inny rodzaj, dodaj nowy wpis.',
     versionsTitle: 'Wersje',
+    publishFromRepository: "Otwórz projekt w jego repozytorium i opublikuj go z menu Udostępnij.",
     versionsHint:
       'Opublikowanie zmienionej treści względem oryginału dodaje tutaj wersję.',
     current: 'Bieżąca',
@@ -1917,6 +1926,7 @@ const pt: StoreCommunityTranslation = {
     kindLocked:
       'Definido na primeira publicação. Para publicar outro tipo, crie uma nova listagem.',
     versionsTitle: 'Versões',
+    publishFromRepository: "Abra o design no repositório e publique-o em Compartilhar.",
     versionsHint:
       'Publicar um conteúdo diferente do original adiciona uma versão aqui.',
     current: 'Atual',
@@ -2117,6 +2127,7 @@ const ru: StoreCommunityTranslation = {
     kindLocked:
       'Задаётся при первой публикации. Чтобы опубликовать другой тип, создайте новую публикацию.',
     versionsTitle: 'Версии',
+    publishFromRepository: "Открой дизайн в его репозитории и опубликуй его через меню «Поделиться».",
     versionsHint:
       'Если опубликовать содержимое, отличающееся от оригинала, здесь появится версия.',
     current: 'Текущая',
@@ -2321,6 +2332,7 @@ const zhHans: StoreCommunityTranslation = {
     kindLabel: '类型',
     kindLocked: '首次发布时确定。如需发布其他类型，请新建一个条目。',
     versionsTitle: '版本',
+    publishFromRepository: "在设计所在的仓库中打开它，然后通过“分享”发布。",
     versionsHint: '发布与原始内容不同的内容时，会在这里新增一个版本。',
     current: '当前',
     withdraw: '撤下条目…',
@@ -2505,6 +2517,7 @@ const zhHant: StoreCommunityTranslation = {
     kindLabel: '類型',
     kindLocked: '首次發佈時確定。如需發佈其他類型，請新增一個項目。',
     versionsTitle: '版本',
+    publishFromRepository: "在設計所在的儲存庫中開啟它，再透過「分享」發佈。",
     versionsHint: '發佈與原始內容不同的內容時，會在這裡新增一個版本。',
     current: '目前',
     withdraw: '下架項目…',

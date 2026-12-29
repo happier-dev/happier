@@ -4,6 +4,8 @@ import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDi
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import {
   CommunityIndexSlugV1Schema,
+  StorePublishedAsV1Schema,
+  type StorePublishedAsV1,
   projectRegistryAssetPackListingV1,
   type CommunityIndexPublishInputV1,
   type HappierCatalogV1,
@@ -38,6 +40,15 @@ export type StorePublication = Readonly<{
     omissions: readonly PortableStartOmissionV1[];
   }>;
 }>;
+
+export function readArtifactPublishedAs(header: Readonly<Record<string, unknown>>): StorePublishedAsV1 | undefined {
+  const metadata = header.metadata;
+  const candidate = metadata && typeof metadata === 'object' && 'publishedAs' in metadata
+    ? (metadata as Record<string, unknown>).publishedAs
+    : header.publishedAs;
+  const parsed = StorePublishedAsV1Schema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export const STORE_PUBLISH_LICENCES = ['ccBy', 'cc0', 'mit', 'custom'] as const;
 export type StorePublishLicence = (typeof STORE_PUBLISH_LICENCES)[number];

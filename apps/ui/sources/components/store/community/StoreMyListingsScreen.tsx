@@ -4,6 +4,15 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { List } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { storePublishArtifactKindsForRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { useShallow } from 'zustand/react/shallow';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type {
   CommunityIndexMetadataPatchV1,
@@ -37,6 +46,7 @@ import { Modal } from '@/modal';
 import {
   readMyCommunityListings,
   storeListingGalleryImageUrl,
+  storePublishDestinationForListing,
   updateCommunityListingMetadata,
   withdrawCommunityListing,
   type CommunityIndexPublisherFailure,
@@ -59,9 +69,11 @@ import {
   storePublishLicenceName,
   type StorePublishDraft,
   type StorePublishLicence,
+  readArtifactPublishedAs,
 } from '../publish/storePublication';
 import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
 import { EMPTY_STORE_LISTING_GALLERY, storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
+import { heldCopyScope } from './useHeldStoreCopy';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
 import { StorePublishedListingActions, usePublishedListingTarget } from './StorePublishedListingActions';
@@ -260,6 +272,7 @@ export function StoreMyListingsScreen(
           destination={entry.destination}
           listing={entry.listing}
           onChange={(change) => mine.patch(entry, change)}
+          reload={mine.reload}
         />
       </ListingBack>
     ) : (
@@ -555,10 +568,79 @@ function ListingBack(props: Readonly<{ children: React.ReactNode }>) {
   );
 }
 
+function ListingVersionSource({ destination, listing, reload }: Readonly<{
+  destination: StorePublishDestination;
+  listing: MyListing;
+  reload: () => void;
+}>) {
+  const { scope } = destination;
+  const kinds = React.useMemo(() => {
+    const publishKinds = storePublishArtifactKindsForRegistryKindV1(listing.kind);
+    // Design Share records the listing on the live Work, which the Design Action freezes for publication.
+    return listing.kind === 'designTemplate' ? [...publishKinds, DESIGN_WORK_ARTIFACT_KIND_V1] : publishKinds;
+  }, [listing.kind]);
+  const { artifactId, sourceKind, loaded, allRead } = useStorage(useShallow(state => {
+    if (!areServerAccountScopesEqual(state.settingsScope, scope)) return { artifactId: null, sourceKind: null, loaded: false, allRead: false };
+    const source = Object.values(state.artifacts).find(artifact => {
+      const header = artifact.rawHeader;
+      if (artifact.access !== 'owner' || !header || typeof header.kind !== 'string' || !kinds.includes(header.kind)) return false;
+      const publication = readArtifactPublishedAs(header);
+      return publication?.listingId === listing.slug && !!storePublishDestinationForListing([destination], publication);
+    });
+    return { artifactId: source?.id ?? null, sourceKind: source?.rawHeader?.kind ?? null, loaded: isArtifactInventoryReady(state, kinds), allRead: isArtifactInventoryLoaded(state, kinds) };
+  }), heldCopyScope);
+  const { failed } = useArtifactInventoryRead(artifactId === null && !loaded, kinds);
+  const freeze = React.useRef<AbortController | null>(null);
+  const [opening, setOpening] = React.useState(false);
+  React.useEffect(() => () => freeze.current?.abort(), []);
+  if (!artifactId) {
+    // A locked Work may be the source, so the hint needs every matching item to be readable.
+    return allRead && !failed && listing.kind === 'designTemplate' ? (
+      <Item mode="info" showChevron={false} testID="store.mine.publishFromRepository"
+        title={t('capabilities.store.community.mine.publishFromRepository')} />
+    ) : null;
+  }
+  const openVersion = async () => {
+    if (freeze.current) return;
+    const controller = new AbortController();
+    freeze.current = controller;
+    setOpening(true);
+    const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
+    try {
+      const [{ showStorePublishSheet }, prepare] = await Promise.all([
+        import('../publish/showStorePublishSheet'),
+        sourceKind === DESIGN_WORK_ARTIFACT_KIND_V1
+          ? import('@/components/sharing/documents/designPreviewShareSubject').then(module => module.prepareDesignStorePreview)
+          : import('../publish/freezeArtifactForStore').then(module => module.freezeArtifactForStore),
+      ]);
+      const frozen = await prepare(scope, artifactId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!frozen?.publishedAs || frozen.publishedAs.listingId !== listing.slug
+        || !storePublishDestinationForListing([destination], frozen.publishedAs)) {
+        Modal.alert(t('common.error'), fallback);
+        return;
+      }
+      showStorePublishSheet({
+        scope, name: frozen.name, publication: frozen.publication, publishedAs: frozen.publishedAs,
+        destinations: [destination], onPublished: reload,
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) Modal.alert(t('common.error'),
+        resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
+    } finally {
+      freeze.current = null;
+      if (!controller.signal.aborted) setOpening(false);
+    }
+  };
+  return <Item title={t('capabilities.store.community.publish.newVersion')} testID="store.mine.publishVersion"
+    disabled={opening} onPress={() => void openVersion()} />;
+}
+
 function ListingDetail(
   props: Readonly<{
     destination: StorePublishDestination;
     listing: MyListing;
+    reload: () => void;
     onChange: (change: (listing: MyListing) => MyListing) => void;
   }>,
 ) {
@@ -871,6 +953,7 @@ function ListingDetail(
             title={t('capabilities.store.community.mine.versionsTitle')}
             description={t('capabilities.store.community.mine.versionsHint')}
           >
+            {listing.status !== 'withdrawn' ? <ListingVersionSource destination={destination} listing={listing} reload={props.reload} /> : null}
             {versions.map((version) => (
               <Item
                 key={version.version}

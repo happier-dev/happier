@@ -114,7 +114,7 @@ async function open(
   host: (page: React.ReactElement) => React.ReactElement = (page) => page,
   listings = LISTINGS,
   index?: (request: ServedHomeRequest) => Promise<Response>,
-  accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null>,
+  accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null> | null,
 ) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
@@ -130,8 +130,12 @@ async function open(
       ...(remote ? [{ key: 'community', serverUrl: endpoint, serverIdentityId, accountId: 'publisher-at-service', currentAccount: true }] : []),
     ],
     route: async (request) => {
-      if (request.home === 'home' && accountCatalog && request.method === 'GET') {
-        const response = await accountCatalog(request.path);
+      const artifactRequest = request.path.startsWith('/v1/artifacts') || request.path.startsWith('/v2/artifacts');
+      if (request.home === 'home' && accountCatalog && (request.method === 'GET' || artifactRequest)) {
+        const response = await accountCatalog(artifactRequest ? request.path + request.url.search : request.path, {
+          method: request.method, headers: request.headers, signal: request.signal,
+          body: request.body == null ? undefined : JSON.stringify(request.body),
+        });
         if (response) return response;
       }
       if (request.path === '/v1/features') return Response.json(features);
@@ -155,7 +159,7 @@ async function open(
         reads += 1;
         return Response.json({ listings });
       }
-      writes.push(request);
+      if (request.method !== 'GET') writes.push(request);
       if (listings !== LISTINGS && request.method === 'PATCH' && request.path === '/v1/community-index/listings/warm-paper') {
         const index = listings.findIndex(row => row.slug === 'warm-paper');
         if (index >= 0 && request.body && typeof request.body === 'object') {
@@ -190,6 +194,101 @@ async function open(
 }
 
 describe('Store → My listings', () => {
+  it.each(['designTemplate', 'designSystem'] as const)('shows repository guidance only when a %s can come from a checkout', async kind => {
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { storePublishArtifactKindsForRegistryKindV1 } = await import('@happier-dev/protocol/artifacts/artifactSharingV1');
+    const { isArtifactInventoryLoaded } = await import('@/sync/domains/artifacts/artifactInventory');
+    const { DESIGN_WORK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const { screen } = await open('warm-paper', false, undefined, [listing({ kind })], undefined, boundary.handle);
+    try {
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store.mine.detail.header')).not.toBeNull();
+        expect(isArtifactInventoryLoaded(getStorage().getState(), storePublishArtifactKindsForRegistryKindV1(kind))).toBe(true);
+      });
+      await act(async () => getStorage().setState({ artifactsLoaded: true }));
+      expect(Boolean(screen.findByTestId('store.mine.publishFromRepository'))).toBe(kind === 'designTemplate');
+      expect(screen.findByTestId('store.mine.publishVersion')).toBeNull();
+      // A locked Work may be the published source, so nothing is claimed about a repository.
+      await act(async () => getStorage().setState({ artifactsLoaded: false, artifactBrowserLoaded: false, artifactInventoryKindsLoaded: [],
+        artifactInventoryKindsPartial: [...storePublishArtifactKindsForRegistryKindV1(kind), DESIGN_WORK_ARTIFACT_KIND_V1] }));
+      expect(screen.findByTestId('store.mine.publishFromRepository')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+  it.each(['designTemplate', 'designSystem'] as const)('opens the existing publish sheet from the owned %s source in My listings', async listingKind => {
+    const { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } =
+      await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } =
+      await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const kind = listingKind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1;
+    const publishedListing = listing({ kind: listingKind });
+    const { screen, writes } = await open('warm-paper', false, undefined, [publishedListing], async request => {
+      if (request.path.endsWith('/mine')) return Response.json({ listings: [publishedListing] });
+      if (request.path.endsWith('/publisher-preview') && request.url.searchParams.get('slug') === 'warm-paper') {
+        const { title, summary, license, publisherByline, status } = publishedListing;
+        return Response.json({ listing: { title, summary, license, publisherByline, status, expectedWorkflowVersion: '6' } });
+      }
+      return Response.json({}, { status: 404 });
+    }, async (path, init) => path === '/v1/account/plugin-storage/happier.design'
+      ? Response.json({ status: 'absent' }) : boundary.handle(path, init));
+    let disposeDesign: (() => Promise<void>) | undefined;
+    const { recordAccountStoredContentServerRequirements } = await import('@/sync/http/accountStoredContentCompatibility');
+    try {
+      if (listingKind === 'designTemplate') {
+        const { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } =
+          await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+        const protocolVersion = PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion;
+        recordAccountStoredContentServerRequirements({ serverUrl: PUBLISHER_HOME, requirements: {
+          v: 1, minimumProtocolVersion: protocolVersion, currentProtocolVersion: protocolVersion,
+          declarationTransport: 'http-header-and-socket-auth-v1',
+        } });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Work Home Account');
+        const { manifest, activateAccount } = await import('@happier-dev/plugins-design/manifest');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const design = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount, accountLifetime, publishProjection: true });
+        disposeDesign = design.dispose;
+      }
+      const rawHeader = { kind, title: 'Warm Paper', publishedAs: { listingId: 'warm-paper', indexUrl: served!.homes.home!.id } };
+      const source = {
+        id: '60d8d2b5-75a7-45ea-9fd8-421ddcbeb2ca', title: 'Warm Paper', isDecrypted: true as const,
+        access: 'owner' as const, ownerAccountId: accountId, rawHeader,
+        body: JSON.stringify(kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? {
+          v: 1, kind, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Warm Paper', children: [] } },
+          frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: {},
+            layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text: 'Autumn palette' } } } } },
+          viewports: [], themeModes: [], assets: [],
+        } : { v: 1, kind, designMarkdown: 'Use warm neutrals.', tokenModes: [], provenance: [], specimens: [], assets: [] }),
+        headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 2,
+      };
+      boundary.replaceStoredRow(createPlainArtifactHttpFixture(source, accountId));
+      await act(async () => {
+        getStorage().setState({ artifactsLoaded: true });
+        seedAdmittedArtifactRows([source], getStorage());
+      });
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store.mine.detail.header'), 'listing detail').not.toBeNull();
+        expect(screen.findByTestId('store.mine.publishVersion'), 'published source in the Account').not.toBeNull();
+      }, { timeout: 5000 });
+      const alert = vi.mocked(Modal.alert);
+      alert.mockClear();
+      await screen.pressByTestIdAsync('store.mine.publishVersion');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary') ?? alert.mock.lastCall).toBeTruthy(), { timeout: 5000 });
+      expect(alert.mock.lastCall?.[1]).toBeUndefined();
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false), { timeout: 5000 });
+      expect(screen.getTextContent()).toContain('Warm Paper');
+      expect(writes).toEqual([]);
+    } finally {
+      await screen.unmount();
+      await disposeDesign?.();
+      if (listingKind === 'designTemplate') recordAccountStoredContentServerRequirements({ serverUrl: PUBLISHER_HOME, requirements: undefined });
+    }
+  });
+
   it('opens the exact live version through the Registry source saved for this custom Home', async () => {
     const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
     const { communityIndexCatalogUrlV1 } = await import('@happier-dev/protocol/registries');
