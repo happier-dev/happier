@@ -26,6 +26,7 @@ import {
   serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
 // Only Home HTTP/credentials and navigation leave the real path.
 const routerPush = vi.hoisted(() => vi.fn());
@@ -81,6 +82,7 @@ function runDetailBody(
 function answerDispositions(
   triggerDispositions: readonly AutomationTriggerDispositionEntryV1[],
   runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[] = [],
+  access: 'owner' | 'view' = 'owner',
 ) {
   home.answer(serverId, route, { select: async input => {
     const direct = input as Record<string, unknown>;
@@ -88,8 +90,12 @@ function answerDispositions(
     if (request.operation === 'get') {
       const run = runs.find(run => run.id === request.runId);
       if (run) {
-        const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition: createWorkflowDefinitionFixture() });
-        return { body: runDetailBody(run, stored) };
+        const definition = createWorkflowDefinitionFixture({ blocks: [{
+          kind: 'wait', id: 'confirm', document: { text: 'Confirm the result', references: [], attachments: [] },
+        }] });
+        const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition });
+        const detail = runDetailBody(run, stored);
+        return { body: { ...detail, keyCensus: { ...detail.keyCensus, access } } };
       }
     }
     if (request.operation === 'invocations.list') {
@@ -135,6 +141,7 @@ beforeEach(async () => {
   storage.setState({
     profileScope: { serverId, accountId: 'account-a' },
     workflowRunsById: {},
+    workflowRunDetailsById: {},
     workflowRunListWindows: {},
     workflowRunInvocationsByRunId: {},
   });
@@ -1068,6 +1075,26 @@ it('offers Edit step and Retry for the exact failed occurrence in History', asyn
     expect.objectContaining({ operation: 'invocations.list', runId: run.id })]);
 });
 
+it('keeps Open Run and hides Retry from a History reader without Run edit access', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'team-failed-run', ownerAccountId: 'account-b',
+    state: 'failed', sourceArtifactId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    origin: { kind: 'automation', automationId: 'hourly' } });
+  answerDispositions([{
+    v: 1, id: 'team-failed', triggerId, automationId: 'hourly', disposition: 'failed',
+    observedAt: 10_000, runId: run.id, contentLocked: true,
+  }], [run], 'view');
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  const row = 'session-work-trigger-history:hourly-disposition:team-failed';
+  await waitForHomeGovernance(() => {
+    const key = workflowRunStoreKey(run.id, { serverId, accountId: 'account-a' });
+    expect(storage.getState().workflowRunDetailsById[key]?.callerAccess.canEdit).toBe(false);
+    expect(screen.findByTestId(`${row}-open-run`)).not.toBeNull();
+    expect(screen.findByTestId(`${row}-retry`)).toBeNull();
+    expect(screen.findByTestId(`${row}-edit-step`)).toBeNull();
+  });
+});
+
 it('opens the exact managed Run for repeat review from trigger history without starting', async () => {
   const run = createWorkflowRunSummaryFixture({ id: 'failed-run', ownerAccountId: 'account-a', state: 'failed',
     origin: { kind: 'automation', automationId: 'hourly' } });
@@ -1097,6 +1124,67 @@ it('keeps the dated offline-files explanation in trigger History after an ordina
   answerDispositions([entry]);
   await act(async () => { publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }); });
   await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
+});
+
+it('distinguishes locked, absent and readable generic Event content in expanded History', async () => {
+  const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+  const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+  const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } =
+    await import('@happier-dev/protocol/automations/automationEventSetupResultV1');
+  const samples = ['locked', 'absent', 'readable', 'denied'] as const;
+  const detailRoute = (kind: typeof samples[number]) => `/v3/automations/hourly/runs/event-${kind}`;
+  const runs = samples.map((kind, index) => {
+    const runId = `event-${kind}`;
+    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+      eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
+      sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurredAt: 1_000 + index,
+      occurrenceId: runId, payload: { repository: { nameWithOwner: 'team/private-repo' }, ref: 'refs/heads/main' },
+    });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId,
+      occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+    if (kind === 'denied') {
+      home.answer(serverId, detailRoute(kind), { status: 404, body: { error: 'run_not_found' } });
+    } else home.answer(serverId, detailRoute(kind), { body: AutomationV3RunDetailSchema.parse({
+      ...createAutomationRunFixture({ id: runId, automationId: 'hourly', cause, triggerId, state: 'succeeded' }),
+      triggerEvidenceEnvelope: kind === 'absent' ? null : JSON.stringify(kind === 'locked'
+        ? { t: 'encrypted', c: 'sealed-elsewhere' } : { t: 'plain', v: evidence }),
+      executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+      executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [],
+    }) });
+    return createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-a', state: 'succeeded',
+      origin: { kind: 'automation', automationId: 'hourly', cause } });
+  });
+  answerDispositions(samples.map((kind, index) => ({ v: 1, id: kind, triggerId, automationId: 'hourly',
+    disposition: 'admitted_ran', observedAt: 10_000 - index, runId: `event-${kind}`, contentLocked: true })), runs);
+  const target = getActiveServerSnapshot();
+  const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId });
+  if (!credentials) throw new Error('Expected credentials for the Event Home');
+  const connection = await restoreServerAccountForTest({ serverUrl: target.serverUrl, accountId: 'account-a', credentials, request: home.request });
+  onTestFinished(() => connection.dispose());
+
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = (kind: typeof samples[number]) => `session-work-trigger-history:hourly-disposition:${kind}`;
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row('locked')}-toggle`)).not.toBeNull());
+  expect(samples.flatMap(kind => home.requestsFor(detailRoute(kind)))).toEqual([]);
+  for (const kind of samples) await screen.pressByTestIdAsync(`${row(kind)}-toggle`);
+  await waitForHomeGovernance(() => {
+    for (const kind of samples) expect(home.requestsFor(detailRoute(kind))).toHaveLength(1);
+    const locksIn = (kind: typeof samples[number]) => screen.findByTestId(row(kind))?.findAll(
+      node => typeof node.type === 'string' && node.props.children === t('workflows.events.contentLocked'));
+    expect(locksIn('locked')?.length).toBeGreaterThan(0);
+    expect(locksIn('absent')).toHaveLength(0);
+    expect(locksIn('readable')).toHaveLength(0);
+    expect(locksIn('denied')).toHaveLength(0);
+    const privateFacts = (kind: typeof samples[number]) => screen.findByTestId(row(kind))?.findAll(
+      node => typeof node.type === 'string' && Array.isArray(node.props.children) && node.props.children.includes('team/private-repo'));
+    expect(privateFacts('readable')?.length).toBeGreaterThan(0);
+    expect(privateFacts('locked')).toHaveLength(0);
+    expect(privateFacts('absent')).toHaveLength(0);
+    expect(privateFacts('denied')).toHaveLength(0);
+  });
 });
 
 it('says which file each arrival brought and opens it once across refreshes', async () => {

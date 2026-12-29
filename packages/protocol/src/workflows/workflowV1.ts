@@ -393,6 +393,10 @@ function canonicalFailureFields(): { onFailure: z.ZodMiniOptional<z.ZodMiniType<
 
 const RAW_TEMPLATE_INTERPOLATION_PATTERN = /\{\{/;
 
+export function isWorkflowDecisionPromptStatic(text: string): boolean {
+  return !RAW_TEMPLATE_INTERPOLATION_PATTERN.test(text);
+}
+
 // Only these typed draft number fields use NaN for an empty edit buffer. Native JSON writes it as null.
 const WorkflowEmptyDraftNumberSchema = lazyZodSchema(() => z.union([
   z.nan(), z.pipe(z.null(), z.transform(() => Number.NaN)),
@@ -498,7 +502,7 @@ export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
 }), z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none', {
   path: ['imageInputs'], message: 'Image inputs require a step with a prompt',
-}), z.refine((step) => step.decisionMode === undefined || !RAW_TEMPLATE_INTERPOLATION_PATTERN.test(step.document.text), {
+}), z.refine((step) => step.decisionMode === undefined || isWorkflowDecisionPromptStatic(step.document.text), {
   path: ['document', 'text'],
   message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
 }), z.overwrite(omitEmptyWorkflowBlockName)));

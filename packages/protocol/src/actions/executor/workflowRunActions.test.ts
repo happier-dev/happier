@@ -2083,17 +2083,39 @@ definition:
     expect(retained.has(requestedRunId)).toBe(state === 'running');
   });
 
-  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'approve-interrupted', 'stop-before-approval', 'code-runtime-probe'] as const)(
+  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'action-decision-replacement', 'approve-interrupted', 'stop-before-approval', 'code-runtime-probe'] as const)(
     'retries without changing stored original input through %s', async entry => {
       const probeRefused = entry === 'code-runtime-probe';
       const stopped = entry === 'stop-before-approval';
       const usesApproval = stopped || entry === 'approve-interrupted';
+      const decision = entry === 'action-decision-replacement';
       const expectedRevision = usesApproval ? 6 : 2;
       const base = runSnapshot();
       base.run = { ...base.run, state: stopped ? 'running' : 'interrupted', revision: stopped ? 5 : expectedRevision };
       const { encryption, census: accountCensus } = await currentRunAccountFixture(entry === 'action-e2ee-retired-field' ? 'e2ee' : 'plain');
       const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
       const crypto = { ...prepared.runCrypto, randomBytes };
+      if (decision) {
+        const acceptedDecision = await materializeWorkflowAcceptedSnapshotV1({
+          definition: { ...definition, blocks: definition.blocks.map(block => block.kind === 'step'
+            ? { ...block, id: 'work', decisionMode: { kind: 'yesno' } } : block) },
+          context: {
+            source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct', originSessionId: 'origin-1' }, authorization: { principal: { kind: 'host' } },
+          },
+          admission: { kind: 'user' },
+          effects: { resolveTargetAvailability: async () => true },
+        });
+        if (!acceptedDecision.ok) throw new Error(JSON.stringify(acceptedDecision.error));
+        expect(acceptedDecision.snapshot.definition.blocks[0]).toMatchObject({
+          kind: 'step', id: 'work', decisionMode: { kind: 'yesno' },
+        });
+        base.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          ...crypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+          acceptedSnapshot: acceptedDecision.snapshot,
+        }));
+      }
       if (prepared.runCrypto.mode === 'e2ee') {
         if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
         base.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...base.keyCensus,
@@ -2246,7 +2268,16 @@ definition:
             .resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: accepted } } });
           expect(approvalStateReads).toBe(1);
         } else {
-          await expect(createActionExecutor({ workflowAction }).execute('workflow.run.invocations.retry', input, context))
+          const actions = createActionExecutor({ workflowAction });
+          if (decision) {
+            const raw = { ...original, document: { ...original.document, text: 'Is {{inputs.status}} ready?' } };
+            await expect(actions.execute('workflow.run.invocations.retry', { ...input, input: { kind: 'replacement', value: raw } }, context))
+              .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+            expect(rows.get(recordId)?.index.lifecycle).toBe('failed');
+            expect(snapshot.run.revision).toBe(expectedRevision);
+          }
+          await expect(actions.execute('workflow.run.invocations.retry', decision
+            ? { ...input, input: { kind: 'replacement', value: original } } : input, context))
             .resolves.toMatchObject({ ok: true, result: accepted });
         }
       }

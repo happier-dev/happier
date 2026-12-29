@@ -595,7 +595,47 @@ describe('the Session Info page Automations section', () => {
     await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
   });
 
-  it('keeps Coming up available without showing a total from an incomplete attachment page', async () => {
+  it.each(['first', 'later'] as const)('opens a read-only Automation from the %s Coming up page', async page => {
+    const workflowId = 'builtin:review-and-converge';
+    const attachment = {
+      automationId: 'shared-set', triggerId: 'shared-trigger', workflowDefinitionId: workflowId,
+      relation: 'context', enabled: true, revision: 1,
+      summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+      setUpBy: { accountId: 'other-account', displayName: 'Shared by a teammate' },
+    };
+    const shared = WorkflowAttachedTriggerV1Schema.parse(attachment);
+    contextAttachmentsBySession.set('session-1', page === 'first' ? [shared] : [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, automationId: 'disabled-set', triggerId: 'disabled-trigger', enabled: false }),
+    ]);
+    if (page === 'later') attachmentContinuation = { cursor: 'next-page', rows: [shared] };
+    const { router } = await import('expo-router');
+    const push = vi.mocked(router.push);
+    push.mockClear();
+
+    const work = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+      <AppPaneProvider><ItemList>
+        <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} />
+      </ItemList></AppPaneProvider>
+    </InjectedAuthProvider>);
+    const comingUpRow = 'session-work-coming-up:shared-set';
+    await vi.waitFor(() => expect(work.findByTestId(comingUpRow)).not.toBeNull());
+    expect(work.findByTestId('session-work-coming-up:disabled-set')).toBeNull();
+    await work.pressByTestIdAsync(comingUpRow);
+    const href = push.mock.lastCall?.[0];
+    if (typeof href !== 'string') throw new Error('Expected the Session Automations route from Coming up');
+    const query = new URL(href, 'https://app.test').searchParams;
+    expect(query.get('trigger')).toBe(shared.automationId);
+    expect(query.get('triggerId')).toBe(shared.triggerId);
+    routeParams.current = Object.fromEntries(query);
+    await work.unmount();
+
+    await renderScreen(<SessionAutomationsTestPane />);
+    await vi.waitFor(() => expect(push).toHaveBeenLastCalledWith({
+      pathname: '/workflows/[id]', params: { id: workflowId, serverId: home.serverId },
+    }));
+  });
+
+  it('withholds the Info and Automations totals from an incomplete attachment page', async () => {
     const attachment = {
       automationId: 'shared-set', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,
       summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
@@ -611,18 +651,14 @@ describe('the Session Info page Automations section', () => {
     attachmentContinuation = { cursor: 'next-page', rows: [
       WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'second-page' }),
     ] };
-    const openEditor = vi.fn();
     const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
       <AppPaneProvider><ItemList>
-        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
-        <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} onOpenAutomations={openEditor} />
+        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={() => {}} />
       </ItemList></AppPaneProvider>
     </InjectedAuthProvider>);
-    await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:shared-set')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('session-info-automations-summary')).not.toBeNull());
     expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
       .find(node => typeof node.props.detail === 'string')?.props.detail).toBeUndefined();
-    await screen.pressByTestIdAsync('session-work-coming-up:all');
-    expect(openEditor).toHaveBeenCalledOnce();
     await screen.unmount();
 
     // The pane's header gives the same total: none until "Show more" has read the last page.

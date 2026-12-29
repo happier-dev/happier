@@ -53,11 +53,15 @@ function SessionWorkComingUpContent(
     () => ({ kind: 'session' as const, serverId: props.homeId, sessionId }),
     [props.homeId, sessionId],
   );
-  const { selectedRows } = useResourceAutomationPreview(subject);
+  const { selectedRows, isComplete, loadMore } = useResourceAutomationPreview(subject);
   const preview = React.useMemo(
     () => projectComingUp(selectedRows),
     [selectedRows],
   );
+  const healthyCount = preview.listed.length - preview.failedCount;
+  React.useEffect(() => {
+    if (healthyCount < COMING_UP_HEALTHY_ROWS) loadMore?.();
+  }, [healthyCount, loadMore]);
   const openEditor = React.useCallback(
     (row?: AccountTriggerRow) => {
       router.push(buildSessionAutomationsRouteHref({
@@ -105,7 +109,7 @@ function SessionWorkComingUpContent(
           <Icon name="tree-structure" color={theme.colors.text.secondary} />
         }
         title={
-          preview.hidden > 0
+          isComplete && preview.hidden > 0
             ? t('sessionWork.comingUp.more', { count: preview.hidden })
             : t('sessionWork.comingUp.openAll')
         }

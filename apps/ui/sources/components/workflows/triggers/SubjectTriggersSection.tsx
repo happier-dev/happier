@@ -386,11 +386,21 @@ export const SubjectTriggersSectionContent = React.memo(
     React.useEffect(() => {
       if (!presented || status !== 'ready' || subjectKind !== 'session' || revealTriggerId === undefined
         || consumedReveal.current === revealAddress) return;
-      if (selectedRows.some(row => row.automationId === revealAutomationId && row.triggerId === revealTriggerId)) return;
+      const selectedRow = selectedRows.find(row => row.automationId === revealAutomationId && row.triggerId === revealTriggerId);
+      if (selectedRow) {
+        if (!selectedRow.readOnly) return;
+        if (revealTriggerIntent === 'history') {
+          revealTrigger(selectedRow, addAnchor);
+        } else {
+          consumedReveal.current = revealAddress;
+          openReadOnly(selectedRow, addAnchor);
+        }
+        return;
+      }
       // The exact trigger may be outside the visible page.
       const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: revealAutomationId, triggerId: revealTriggerId });
       if (reference.success) revealTrigger(reference.data, addAnchor);
-    }, [presented, status, subjectKind, selectedRows, revealAddress, revealTrigger, revealAutomationId, revealTriggerId]);
+    }, [presented, status, subjectKind, selectedRows, revealAddress, revealTrigger, revealAutomationId, revealTriggerId, revealTriggerIntent, openReadOnly]);
     const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
     const sectionRows = refusal ? <SurfaceStateCard testID="subject-triggers-read" size="line" kind="unavailable"
       title={t('workflows.triggers.section.automationsLoadFailed')} diagnosticCode={DEMO_UNAVAILABLE} />

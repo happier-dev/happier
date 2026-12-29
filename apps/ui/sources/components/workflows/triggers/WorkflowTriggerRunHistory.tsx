@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { AutomationEventAdmitUnresolvedStatusV1 } from '@happier-dev/protocol/automations/automationEventAdmitStatusV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -42,8 +43,8 @@ import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentati
 import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowInvocationDetailV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
-import { useWorkflowInlineRunControls, useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
-import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
+import { useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
+import { canStartWorkflowRunAgain, describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
 import { useOpenedWorkflowRunDetail } from '../run/useOpenedWorkflowRunDetail';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
@@ -51,7 +52,7 @@ import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
-import { useWorkflowFolderArrival } from '../events/useWorkflowFolderArrival';
+import { useWorkflowRetainedEvent } from '../events/useWorkflowFolderArrival';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
 
@@ -201,7 +202,7 @@ function splitDispositionExcerpt(entry: AutomationTriggerDispositionEntryV1): Re
     subject: string | null;
     detail: string | null;
 }> {
-    // Locked means the Home can't read the event, not that this device can't: the Run it started shows it.
+    // The retained Event opener decides whether this device can read encrypted content.
     const raw = entry.contentLocked ? undefined : entry.payloadExcerpt?.trim();
     if (!raw) {
         return { subject: null, detail: null };
@@ -448,26 +449,30 @@ function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionE
     );
 }
 
-/** The file an arrival brought, opened when its row comes near the viewport and shared with the Events list. */
-function DispositionArrivedFile(props: Readonly<{
+/** Retained evidence is opened near the viewport and shared with the Events list. */
+function DispositionEventContent(props: Readonly<{
     automationId: string;
     runId: string;
     accountLifetime: ServerAccountScopeLifetime | null;
+    folderArrival: boolean;
 }>) {
     const { theme } = useUnistyles();
     const tracker = useOptionalPluginUiScrollActivityTracker();
     const node = React.useRef<View>(null);
     const { near, measure } = useMeasuredNearViewport(tracker, node, true, props.runId);
-    const arrival = useWorkflowFolderArrival(props, props.accountLifetime, near);
+    const event = useWorkflowRetainedEvent(props, props.accountLifetime, near);
+    const facts = event?.kind === 'opened' ? event.facts : [];
     return <View ref={node} collapsable={false} onLayout={measure}>
-        {arrival?.kind === 'opened' ? (
-            <Text style={dispositionStyles.subjectText} numberOfLines={2}>{arrival.file}</Text>
-        ) : arrival?.kind === 'locked' ? (
+        {event?.kind === 'locked' ? (
             <View style={dispositionStyles.lockedSubject}>
                 <Icon name="lock" size={13} color={theme.colors.text.secondary} />
                 <Text style={dispositionStyles.detailText}>{t('workflows.events.contentLocked')}</Text>
             </View>
-        ) : null}
+        ) : props.folderArrival ? (
+            facts.filter(({ key }) => key === 'file').map(({ key, value }) =>
+                <Text key={key} style={dispositionStyles.subjectText} numberOfLines={2}>{value}</Text>)
+        ) : facts.map(({ key, label, value }) =>
+            <Text key={key} style={dispositionStyles.detailText} numberOfLines={2}>{label}: {value}</Text>)}
     </View>;
 }
 
@@ -477,34 +482,38 @@ function DispositionArrivedFile(props: Readonly<{
  */
 function DispositionFailedRecovery(props: Readonly<{
     automationId: string;
-    run: WorkflowRunSummaryV1;
+    detail: WorkflowRunGetResultV1;
     accountLifetime: ServerAccountScopeLifetime;
     serverId: string | null;
     testID: string;
 }>) {
     const router = useRouter();
-    const controls = useWorkflowInlineRunControls({
-        run: props.run, definition: null, acceptedContext: null, supportsAnotherRound: false,
-        accountLifetime: props.accountLifetime, canEdit: true, onStarted: noRunStarted,
+    const { run, callerAccess, acceptedContext, testStep } = props.detail;
+    const reachability = useMachinePresenceSummary(props.accountLifetime.scope.serverId, run.machineId, props.accountLifetime,
+        (left, right) => left.reachability === right.reachability).reachability;
+    const canEdit = props.accountLifetime.isCurrent() && callerAccess.canEdit;
+    const canRunAgain = canStartWorkflowRunAgain({
+        run, canEdit, hasAcceptedContext: acceptedContext != null, ...(testStep ? { testStep } : {}),
+        ...(reachability === 'unknown' ? {} : { machineReachable: reachability === 'reachable' }),
     });
-    const editHref = !props.run.sourceArtifactId || props.serverId === null ? null : createWorkflowFailedStepEditRoute({
-        kind: 'occurrence', automationId: props.automationId, runId: props.run.id,
+    const editHref = !canEdit || !run.sourceArtifactId || props.serverId === null ? null : createWorkflowFailedStepEditRoute({
+        kind: 'occurrence', automationId: props.automationId, runId: run.id,
     }, props.serverId);
     const editStep = useEventCallback(() => {
         if (editHref !== null) router.push(editHref as never);
     });
     const reviewAgain = useEventCallback(() => {
         if (props.accountLifetime.isCurrent()) {
-            router.push(createWorkflowRunAgainRoute(props.run.id, props.accountLifetime.scope.serverId) as never);
+            router.push(createWorkflowRunAgainRoute(run.id, props.accountLifetime.scope.serverId) as never);
         }
     });
-    return editHref !== null || controls.canRunAgain ? (
+    return editHref !== null || canRunAgain ? (
         <View style={dispositionStyles.recovery}>
             {editHref !== null ? (
                 <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
                     onPress={editStep} />
             ) : null}
-            {controls.canRunAgain ? (
+            {canRunAgain ? (
                 <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
                     onPress={reviewAgain} />
             ) : null}
@@ -512,7 +521,6 @@ function DispositionFailedRecovery(props: Readonly<{
     ) : null;
 }
 
-function noRunStarted(): void {}
 
 function DispositionInvocationOutcome({ invocation, definition }: Readonly<{
     invocation: WorkflowInvocationDetailV1;
@@ -541,10 +549,14 @@ function DispositionInvocationOutcome({ invocation, definition }: Readonly<{
     </View>;
 }
 
-function DispositionRunInvocations({ runId, accountLifetime, testID }: Readonly<{
+function DispositionRunDetails({ runId, automationId, failed, accountLifetime, testID, serverId, openRun }: Readonly<{
     runId: string;
+    automationId: string;
+    failed: boolean;
     accountLifetime: ServerAccountScopeLifetime;
     testID: string;
+    serverId: string | null;
+    openRun: React.ReactNode;
 }>) {
     const tracker = useOptionalPluginUiScrollActivityTracker();
     const node = React.useRef<View>(null);
@@ -567,15 +579,22 @@ function DispositionRunInvocations({ runId, accountLifetime, testID }: Readonly<
         setDetailError(null);
         setAttempt(value => value + 1);
     };
-    return <View ref={node} collapsable={false} onLayout={measure} style={dispositionStyles.invocationOutcomes}>
-        {error ? <SurfaceFreshnessLine testID={testID} tone="warning" reason={error.message}
-            action={{ label: t('workflows.retry'), onPress: retry }} /> : null}
-        {definition && invocations?.filter(item => item.progress.blockKind !== 'root').map(invocation =>
-            <DispositionInvocationOutcome key={invocation.index.id} invocation={invocation} definition={definition} />)}
-        {definition && invocations?.filter(item => item.progress.blockKind === 'root'
-            && (item.progress.result !== undefined || item.progress.reason !== undefined)).map(invocation =>
-            <DispositionInvocationOutcome key={invocation.index.id} invocation={invocation} definition={definition} />)}
-    </View>;
+    return <>
+        <View ref={node} collapsable={false} onLayout={measure} style={dispositionStyles.invocationOutcomes}>
+            {error ? <SurfaceFreshnessLine testID={`${testID}-outcomes`} tone="warning" reason={error.message}
+                action={{ label: t('workflows.retry'), onPress: retry }} /> : null}
+            {definition && invocations?.filter(item => item.progress.blockKind !== 'root').map(invocation =>
+                <DispositionInvocationOutcome key={invocation.index.id} invocation={invocation} definition={definition} />)}
+            {definition && invocations?.filter(item => item.progress.blockKind === 'root'
+                && (item.progress.result !== undefined || item.progress.reason !== undefined)).map(invocation =>
+                <DispositionInvocationOutcome key={invocation.index.id} invocation={invocation} definition={definition} />)}
+        </View>
+        {openRun}
+        {failed && detail ? (
+            <DispositionFailedRecovery automationId={automationId} detail={detail} accountLifetime={accountLifetime}
+                serverId={serverId} testID={testID} />
+        ) : null}
+    </>;
 }
 
 const EMPTY_OPEN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
@@ -825,9 +844,11 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                         const rowTestId = `session-work-trigger-history:${props.automationId}-disposition:${entry.id}`;
                         const linkedRunId = entry.runId;
                         const open = openOverrides.get(entry.id) ?? entry.disposition === 'failed';
-                        const failedRun = open && entry.disposition === 'failed' && linkedRunId
-                            ? runSummariesById.get(linkedRunId) ?? null
-                            : null;
+                        const folderArrival = Boolean(eventRef && isFolderFileArrivedEventRefV1(eventRef));
+                        const openRun = linkedRunId && serverId !== null ? <ToolbarButton
+                            testID={`${rowTestId}-open-run`} label={t('workflows.events.openRun')}
+                            onPress={() => router.push(createWorkflowRunRoute({ kind: 'occurrence',
+                                automationId: entry.automationId, runId: linkedRunId }, serverId) as never)} /> : null;
 
                         return (
                             <View
@@ -870,9 +891,9 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                                 {excerpt.subject}
                                             </Text>
                                         ) : null}
-                                        {entry.runId && eventRef && isFolderFileArrivedEventRefV1(eventRef) ? (
-                                            <DispositionArrivedFile automationId={entry.automationId} runId={entry.runId}
-                                                accountLifetime={read.accountLifetime} />
+                                        {linkedRunId && folderArrival ? (
+                                            <DispositionEventContent automationId={entry.automationId} runId={linkedRunId}
+                                                accountLifetime={read.accountLifetime} folderArrival />
                                         ) : null}
                                         {excerpt.detail && !quietOutcome ? (
                                             <Text style={dispositionStyles.detailText} numberOfLines={2}>
@@ -895,21 +916,14 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 {open ? (
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
                                         <DispositionChain entry={entry} quietOutcome={quietOutcome} testID={`${rowTestId}-chain`} />
-                                        {linkedRunId && read.accountLifetime ? <DispositionRunInvocations
-                                            key={linkedRunId} runId={linkedRunId} accountLifetime={read.accountLifetime} testID={`${rowTestId}-outcomes`} /> : null}
-                                        {linkedRunId && serverId !== null ? <ToolbarButton
-                                            testID={`${rowTestId}-open-run`} label={t('workflows.events.openRun')}
-                                            onPress={() => router.push(createWorkflowRunRoute({ kind: 'occurrence',
-                                                automationId: entry.automationId, runId: linkedRunId }, serverId) as never)} /> : null}
-                                        {failedRun !== null && read.accountLifetime !== null ? (
-                                            <DispositionFailedRecovery
-                                                automationId={entry.automationId}
-                                                run={failedRun}
-                                                accountLifetime={read.accountLifetime}
-                                                serverId={serverId}
-                                                testID={rowTestId}
-                                            />
+                                        {linkedRunId && eventRef && entry.contentLocked && !folderArrival ? (
+                                            <DispositionEventContent automationId={entry.automationId} runId={linkedRunId}
+                                                accountLifetime={read.accountLifetime} folderArrival={false} />
                                         ) : null}
+                                        {linkedRunId && read.accountLifetime ? <DispositionRunDetails
+                                            key={linkedRunId} runId={linkedRunId} automationId={entry.automationId} failed={entry.disposition === 'failed'}
+                                            accountLifetime={read.accountLifetime}
+                                            testID={rowTestId} serverId={serverId} openRun={openRun} /> : openRun}
                                     </View>
                                 ) : null}
                             </View>

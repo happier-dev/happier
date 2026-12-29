@@ -38,7 +38,7 @@ import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type Wo
 import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
-import { workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
+import { isWorkflowDecisionPromptStatic, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
@@ -3509,6 +3509,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     nextSequence: (lastNewSequence + 1n).toString(),
   });
 
+  const assertDecisionRecoveryInput = (
+    accepted: WorkflowRunAcceptedContentV1,
+    path: WorkflowProgressEnvelopeV1['invocationPath'],
+    authoredInput: WorkflowAuthoredInputV1,
+  ): void => {
+    const { block } = authoredStepContext(accepted, path);
+    if (block?.kind === 'step' && block.decisionMode !== undefined
+      && !isWorkflowDecisionPromptStatic(authoredInput.document.text)) {
+      throw workflowError('invalid_input');
+    }
+  };
+
   const retryInvocation = async (
     args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>,
     openedAccepted: Awaited<ReturnType<typeof openAccepted>>,
@@ -3555,6 +3567,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         });
       }
       throw workflowError('currentness_conflict');
+    }
+    if (args.input.input.kind === 'replacement') {
+      assertDecisionRecoveryInput(openedAccepted.accepted, prior.progress.invocationPath, args.input.input.value);
     }
     const observeCache = new Map<string, Promise<WorkflowInvocationRecoveryEvidence>>();
     const selectedAvailability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, graph, undefined, observeCache);
@@ -3778,6 +3793,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           continue;
         }
         if (choice.kind === 'continue') {
+          assertDecisionRecoveryInput(openedAccepted.accepted, prior.progress.invocationPath, choice.input);
           const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, undefined, observeCache);
           const offered = choice.conversation === 'same_conversation' ? availability.continueSameConversation : availability.continueFreshAgent;
           if (offered.kind !== 'available') throw workflowError('ineligible_state');
@@ -3797,6 +3813,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           throw workflowError('invalid_input');
         }
         if (choice.kind === 'restore_workspace') {
+          if (choice.input.kind === 'replacement') {
+            assertDecisionRecoveryInput(openedAccepted.accepted, prior.progress.invocationPath, choice.input.value);
+          }
           // Only the request that still owns the expected Run revision may
           // touch SCM. The +1 case is the deterministic response-loss rejoin
           // below and must observe, never repeat, that filesystem effect.
