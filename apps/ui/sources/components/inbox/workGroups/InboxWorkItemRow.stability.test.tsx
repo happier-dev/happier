@@ -91,6 +91,24 @@ describe('Inbox Work row stability', () => {
             inAttentionWindow: false,
         } }));
     });
+    it('names the failed scheduled Run and shows its Agent failure once in Updates', async () => {
+        const summary = createWorkflowRunSummaryFixture({ id: 'digest', state: 'failed', failureUnseen: true,
+            errorCode: 'claude_sdk_stream_error' });
+        const row = { ...workflowRunRowFromSummary(summary, null),
+            metadata: { kind: 'available', value: { title: 'Review recent usage' } } as const };
+        const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const item = groups.flatMap(group => group.items)[0]!;
+        const projected = buildInboxItems({ workGroups: groups, sessionPresentation: { sessionsNeedingAttention: [], readySessions: [],
+            markAllReadTargets: [], pendingRequestHydrationTargets: [] }, workflowServerId: 'home', accountServerId: 'home', notices: [] });
+        expect(projected).toMatchObject([{ title: 'Review recent usage', view: 'updates', context: 'errors.agentStoppedWithError' }]);
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        expect(screen.getTextContent()).toContain('Review recent usage');
+        expect(screen.getTextContent().split('errors.agentStoppedWithError')).toHaveLength(2);
+        await screen.unmount();
+    });
+
     it('reads a failed Run with unavailable history in the same Updates anatomy as a named Run', async () => {
         const summary = createWorkflowRunSummaryFixture({ id: 'failed-unreadable', state: 'failed', failureUnseen: true });
         const row = { ...workflowRunRowFromSummary(summary, null),

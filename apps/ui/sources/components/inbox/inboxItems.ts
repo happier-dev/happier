@@ -11,7 +11,7 @@ import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
 import { teamUsageBudgetNoticeText } from './teamUsageBudgetNoticeText';
-import { readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
+import { readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
@@ -317,7 +317,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const title = readInboxWorkflowRunTitle(item.row);
             const workflowFailureSeen = readWorkflowRunFailureSeenInput(summary, input.viewerAccountId);
             rows.push({ key: item.key, producer: 'live', type, view,
-                title, context: item.heldStepLabel,
+                title, context: item.heldStepLabel ?? readInboxWorkflowFailureReason(summary),
                 createdAt: item.row.updatedAt, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
                 ...(workStatus ? { workStatus } : {}),
                 source: { kind: 'workflow_run', id: item.runId, serverId: input.workflowServerId,

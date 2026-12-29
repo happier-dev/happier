@@ -745,6 +745,9 @@ const REPLAY_REFUSAL_COPY: Readonly<Partial<Record<string, TranslationKeyNoParam
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
 ): WorkflowProblemPresentation | null {
+    if (code === 'claude_sdk_stream_error') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'errors.agentStoppedWithError',
+    });
     const resultContractFailure = describeWorkflowResultContractFailure(code);
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
     if (code === 'self_target') return present(null, {

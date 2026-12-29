@@ -112,6 +112,41 @@ type TypedStepSchema = Extract<WorkflowResultContract, { kind: 'json' }>['schema
 
 describe('workflow coordinator', () => {
   it.each([
+    { cause: 'schedule', executionKind: 'detached_run', state: 'failed' },
+    { cause: 'sessionLifecycle', executionKind: 'detached_run', state: 'failed' },
+    { cause: 'conversation', executionKind: 'detached_run', state: 'failed' },
+    { cause: 'manual', executionKind: 'detached_run', state: 'interrupted' },
+    { cause: 'schedule', executionKind: 'session', state: 'failed' },
+  ] as const)('keeps the terminal $executionKind error with the parent Run ($cause)', async ({ cause, executionKind, state }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const execution = executionKind === 'session'
+      ? { kind: 'session' as const, sessionId: 'scout-session', localInputId: 'scout-input' }
+      : detachedRun('scout-native-run', 'scout-input');
+    const executeStep = vi.fn<WorkflowStepExecutor>(async params => {
+      await params.beforeInputAdmission();
+      await params.onInputAccepted(execution);
+      return { kind: 'failed', code: 'claude_sdk_stream_error' };
+    });
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep });
+    const occurrence = { triggerId: cause, occurredAt: 1, occurrenceKey: 'A'.repeat(43) };
+    const automationCause = AutomationRunCauseSchema.parse(cause === 'manual' ? { kind: 'manual', invokedAt: 1 }
+      : cause === 'conversation' ? { kind: 'conversation', ...occurrence }
+      : { kind: 'trigger', triggerKind: cause, triggerRevision: 1, ...occurrence, evidence: cause === 'schedule'
+          ? { scheduledFor: 1 }
+          : { event: 'parentTurnCompleted', sourceSessionId: 'origin', sourceTurnId: 'turn', policy: { kind: 'currentTurn' } } });
+    const run = { runId: 'digest', definition: definition([step('scout')]), inputs: {}, authorization,
+      automationCause, executionTarget: { kind: executionKind } };
+    const failure = { state, reason: 'claude_sdk_stream_error' };
+    await expect(coordinator.run(run)).resolves.toMatchObject(failure);
+    expect(store.list().find(row => row.blockId === 'scout')).toMatchObject({
+      lifecycle: 'failed', reason: failure.reason,
+      execution,
+    });
+    await expect(coordinator.run(run)).resolves.toMatchObject(failure);
+    expect(executeStep).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     { responses: [503, 200], state: 'succeeded', lifecycles: ['superseded', 'completed'] },
     { responses: [503, 503], state: 'interrupted', lifecycles: ['superseded', 'failed'] },
     { responses: [403], state: 'interrupted', lifecycles: ['failed'] },

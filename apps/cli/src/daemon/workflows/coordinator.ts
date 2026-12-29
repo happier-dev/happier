@@ -1050,7 +1050,12 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         // The Run's admitted Machine reach and token grant are frozen for this Run.
         return new WorkflowLeafFailure('failed', code, true);
       }
+      const execution = record.execution;
+      const agentExecution = execution?.kind === 'detached_run' || execution?.kind === 'session'
+        || (execution?.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1);
       if (automationCause !== undefined && automationCause.kind !== 'manual' && (code === 'approval_rejected'
+        // The Agent has ended and nobody is there to retry it. A Home read refusal settles only this attempt.
+        || (agentExecution && code !== 'project_requester_home_unavailable')
         || (code === 'approval_unavailable' && record.blockKind === 'step' && record.execution?.kind === 'action'
           && record.execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1))) {
         // A person said no, or the message is no longer the one they allowed. A Run kept open for it would hold back the

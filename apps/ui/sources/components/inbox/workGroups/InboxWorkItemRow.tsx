@@ -47,7 +47,7 @@ import type { InboxItem } from '../inboxItems';
 import type { InboxItemFocus } from '../inboxItemFocus';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
 import { buildInboxSessionContextLine, readInboxSessionNeed } from './inboxSessionContextLine';
-import { buildInboxWorkflowReasonFacts, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
+import { buildInboxWorkflowReasonFacts, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
 import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
 import { useOpenResource } from '@/utils/url/openResource';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
@@ -351,7 +351,8 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                 const focus: InboxItemFocus | null = serverId ? { kind: 'workflow_run', serverId, id: item.runId } : null;
                 const draw = (sourceTitle?: string | null) => <InboxRunUpdateRow testID={`inbox.run.${item.runId}`} selected={props.focused === true} showDivider={props.showDivider}
                     title={readInboxWorkflowRunTitle(item.row, sourceTitle)}
-                    facts={[resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }).word]}
+                    facts={[readInboxWorkflowFailureReason(summary)
+                        ?? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }).word]}
                     timestamp={item.row.updatedAt}
                     onPress={() => openItem(focus, createWorkflowRunRoute({ kind: 'managed', runId: item.runId }, serverId))} />;
                 return isWorkflowRunNamedBySource(item.row) ? <WorkflowRunSourceName run={item.row}>{draw}</WorkflowRunSourceName> : draw();
