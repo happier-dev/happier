@@ -619,7 +619,6 @@
     "src/agent/runtime/turns/runtimeTurnOperations.test.ts",
     "src/agent/runtime/waitForNextPermissionModeMessage.test.ts",
     "src/agent/skills/resolveAgentSkillsCapability.nativeRoots.test.ts",
-    "src/agent/terminalRuntime/providers/requireTerminalRuntime.test.ts",
     "src/agent/tools/diff/buildTurnChangeSetDiffInput.test.ts",
     "src/agent/tools/diff/normalizedToolTurnChangeTracker.test.ts",
     "src/agent/tools/diff/turnChangeSetCollector.test.ts",

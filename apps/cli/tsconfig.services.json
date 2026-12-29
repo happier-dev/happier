@@ -52,7 +52,6 @@
     "src/agent/runtime/events/createNormalizedRuntimeEventPublicationHub.ts",
     "src/agent/runtime/facets/runtimeFacetsPublication.ts",
     "src/agent/runtime/providerAccountSlashCommands.ts",
-    "src/agent/runtime/registry/engineRegistry/nativeAgentSessionGoals.ts",
     "src/agent/runtime/registry/pluginConnectionStateSource.ts",
     "src/agent/runtime/registry/pluginMetadataDurability.ts",
     "src/agent/runtime/session/activity/createHostRuntimeActivityProjection.ts",
