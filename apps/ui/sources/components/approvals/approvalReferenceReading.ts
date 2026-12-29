@@ -109,7 +109,7 @@ import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { resolveReviewCommentBodyPromptDefault } from '@/components/reviews/content';
 import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/reviewRunComments';
-import { readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
+import { openAccountApiTokenLabel, readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
@@ -588,6 +588,7 @@ async function readApprovalPrivateLabel(reference: PrivateLabelReference, accoun
         if (!(error instanceof core.$ZodError)) throw error;
         return null;
     }
+    if (owner === 'accountApiToken') return openAccountApiTokenLabel(id, label, account, signal);
     if (owner === 'teamGroup') {
         const client = createPrivateLabelClientForActionAccountContext(account);
         try {

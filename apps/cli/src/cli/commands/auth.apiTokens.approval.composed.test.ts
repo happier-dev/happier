@@ -21,6 +21,7 @@ import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/a
 import type { AuthTokenProvenanceAny } from '@happier-dev/protocol/auth/authToken';
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -248,7 +249,11 @@ describe('original CLI API-token approval', () => {
           grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
         } };
       });
-      app.post(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, async () => ({ tokens: [] }));
+      let tokenLookups = 0;
+      app.post(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, async () => {
+        tokenLookups++;
+        return { tokens: [] };
+      });
       app.post(ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, async () => ({ revokedCount: 0 }));
       app.post(ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, async (request, reply) => {
         const executor = profile === 'waived' ? requester : approver;
@@ -310,6 +315,44 @@ describe('original CLI API-token approval', () => {
         });
         const storage = getStorage().getState();
         storage.applySettingsForScope({ serverId: restoredApp.serverId, accountId: ACCOUNT_ID }, storage.settings, 0);
+        if (asksForCreate && encrypted) {
+          const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
+          const { ApprovalReviewFacts } = await import('../../../../ui/sources/components/approvals/ApprovalReviewFacts');
+          const { renderScreen } = await import('../../../../ui/sources/dev/testkit');
+          const { preloadTranslations, setPreferredLanguageFromSettings } = await import('../../../../ui/sources/text');
+          const { createElement } = await import('react');
+          const account = await captureLazyActionAccountContext(restoredApp.serverId);
+          try {
+            const artifact = await account.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
+            const approval = typeof artifact?.body === 'string'
+              ? approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body) : null;
+            if (approval?.family !== 'built_in') throw new Error('The App could not open the CLI approval');
+            const { request } = approval;
+            const { resolveApprovalPresentationInput } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+            const previewInput = resolveApprovalPresentationInput(request);
+            expect(!!previewInput && typeof previewInput === 'object' && !('encryption' in previewInput)).toBe(true);
+            for (const language of ['en', 'de'] as const) {
+              await preloadTranslations(language);
+              setPreferredLanguageFromSettings(language);
+              const screen = await renderScreen(createElement(ApprovalReviewFacts, {
+                actionId: request.actionId, actionArgs: request.actionArgs, preview: request.preview,
+                status: request.status, serverId: restoredApp.serverId, testID: 'encrypted-api-token-review',
+              }));
+              try {
+                await vi.waitFor(() => expect(screen.getTextContent().includes('fixture-build'), language).toBe(true));
+                const reviewText = screen.getTextContent();
+                expect(reviewText.includes('hap_v1_')).toBe(false);
+                expect(reviewText.includes(encodeBase64(publicKey))).toBe(false);
+              } finally {
+                await screen.unmount();
+              }
+            }
+            expect(tokenLookups).toBe(0);
+          } finally {
+            setPreferredLanguageFromSettings('en');
+            account.dispose();
+          }
+        }
         const decision = createDefaultActionExecutor({ resolveServerIdForSessionId: () => null });
         const answer = profile === 'reject' ? 'reject' : profile === 'cancel' ? 'cancel' : 'approve';
         const result = await decision.execute('approval.request.decide', { artifactId, decision: answer },

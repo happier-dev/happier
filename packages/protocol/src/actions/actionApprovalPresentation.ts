@@ -309,6 +309,7 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'homeLayoutItem'; id: string }>
   | Readonly<{ kind: 'homeSetupStep'; id: string }>
   /** Pending label content stays bound to the row and is opened only on the viewing Account's device. */
+  | Readonly<{ kind: 'privateLabel'; id: string; field: 'label'; stored: PrivateLabelStoredV1; owner: 'accountApiToken' }>
   | Readonly<{ kind: 'privateLabel'; id: string; field: 'name' | 'description'; stored: PrivateLabelStoredV1;
       owner: 'teamGroup' | 'teamPool' | 'privatePool' | Readonly<{ kind: 'retainedPool'; expectedRevision: number }> }>
   | Readonly<{ kind: 'team'; id: string }>
