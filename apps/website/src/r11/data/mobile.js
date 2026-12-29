@@ -3,6 +3,7 @@
 // Every claim is checked against the shipped app (apps/ui): notification categories and their iOS unlock requirement, the phone and tablet
 // shells, terminal dock locations and the Home pairing lifecycle (a short-lived code, renewed, cancelled, or the other way round).
 import { deviceAr, deviceHTML } from '../engines/phone.js';
+import * as desk from '../scenes/mobile/desk.js';
 import * as glance from '../scenes/mobile/glance.js';
 import * as lake from '../scenes/mobile/lake.js';
 import * as lock from '../scenes/mobile/lock.js';
@@ -11,9 +12,11 @@ import * as pair from '../scenes/mobile/pair.js';
 import * as pocket from '../scenes/mobile/pocket.js';
 import * as reach from '../scenes/mobile/reach.js';
 import * as tablet from '../scenes/mobile/tablet.js';
+import * as thumb from '../scenes/mobile/thumb.js';
 import * as train from '../scenes/mobile/train.js';
 import * as walk from '../scenes/mobile/walk.js';
 import * as widgets from '../scenes/mobile/widgets.js';
+import { facts } from '../scenes/markup.js';
 
 const PHONE = { ar: 1179 / 2556 };
 const go = (href, label) => `<a class="ed-quiet" href="${href}">${label} <span aria-hidden="true">→</span></a>`;
@@ -68,6 +71,20 @@ export default {
       lede: 'Not a remote: the phone app is the same Happier. The same sessions, Workflows, Browser, Computer, deployments and teammates, folded into one hand.',
       html: reach.html,
       mount: reach.mount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'mobile-thumb',
+      title: 'Your thumb is enough.',
+      lede: 'Go from session to session without letting go of the phone, or of anybody else. Try it: the bar really moves.',
+      html: `${thumb.html}${facts([
+        ['The tabs from your desk', 'What you have open on your computer is open on your phone, too. Turn on Sync open tabs across devices, or keep each to itself.'],
+        ['You see it before you go', 'Each session says what it is doing, who waits for you and where you left a draft, before you let go.'],
+        ['Your list, or your last ones', 'Choose what a swipe and a drag go through: the order of your list, or what you opened last.'],
+        ['Every gesture has a switch', 'Hold the bar to keep the choice open and tap instead, and turn off what your thumb does by accident. <a href="/features/little-things">More little things</a>'],
+      ])}`,
+      mount: thumb.mount,
       bleed: true,
     },
     {
@@ -146,6 +163,18 @@ export default {
     },
     {
       type: 'custom',
+      id: 'mobile-desk',
+      title: 'At your desk?<br>Your phone keeps quiet.',
+      lede: 'Your computer has just told you. As long as Happier is in front of you there, the phone doesn’t have to say it again.',
+      html: `${desk.html}${facts([
+        ['Any of your computers', 'It is enough that Happier is the window in front on one of them. When it isn’t on any, new alerts come to your phone again.'],
+        ['One switch', 'Mute phone while a computer is focused, under Settings → Notifications. Leave it off if you like to hear it twice.'],
+        ['Fewer alerts to begin with', 'Say in a sentence what is worth an alert at all. <a href="/features/tell-me-when">Tell me when</a>'],
+      ])}`,
+      mount: desk.mount,
+    },
+    {
+      type: 'custom',
       id: 'mobile-add',
       title: 'Point your camera.<br>That’s the setup.',
       lede: 'On your signed-in computer, open Settings → Add your phone. Scan its code with Happier on your phone, or paste its pairing link, and your phone joins that Home. You can also <a class="ed-inline-link" href="/features/self-hosting#linked-homes">find a Home you already linked</a>.',
@@ -182,10 +211,12 @@ export default {
         { icon: 'sessions', href: '#mobile-everywhere', title: 'Every session, live', text: 'The same live session on your computer and on your phone. Start, steer, stop and resume it from either.' },
         { icon: 'workflow', href: '#mobile-everywhere', title: 'Workflows, Browser and Computer', text: 'Follow a run, open the live preview, or take control of a desktop.' },
         { icon: 'rocket', href: '#mobile-everywhere', title: 'Deployments that ask first', text: 'See every environment, and approve production from wherever you are.' },
+        { icon: 'pointer', href: '#mobile-thumb', title: 'Sessions under your thumb', text: 'Swipe, drag or flick the bar, or pull the title down for every open tab, also those from your computer.' },
         { icon: 'devices', href: '#mobile-tablet', title: 'A wide layout for tablets', text: 'Sessions, chat, details, diffs and a docked terminal, side by side.' },
         { icon: 'review', href: '#mobile-review', title: 'Reviews with line comments', text: 'Read each hunk, leave drafts on lines, and send them to the agent together.' },
         { icon: 'voice', href: '#mobile-voice', title: 'Voice and dictation', text: 'Talk to any session, or speak a message and send it as text.' },
         { icon: 'moon', href: '#mobile-quiet', title: 'Quiet hours and sounds', text: 'Several windows a week in your own time zone, and one tone for what is urgent.' },
+        { icon: 'machines', href: '#mobile-desk', title: 'Quiet while you’re at your desk', text: 'No second alert on your phone while Happier is in front of you on a computer.' },
         { icon: 'link', href: '#mobile-add', title: 'One scan to add a device', text: 'A code that works once, with nothing to type. Restore with a scan or your recovery key.' },
       ],
     },
@@ -304,6 +335,14 @@ export default {
         [
           'Will Happier wake me up at night?',
           'Not during your quiet hours. Notifications stay silent while your Live Activity, widgets and badge keep updating, and anything that needs you waits in your Inbox. You can set several windows per week in your own time zone, and they can cross midnight.',
+        ],
+        [
+          'How do I switch between sessions on my phone?',
+          'Swipe the bar at the bottom of a session sideways for the next or previous one, or drag it up and slide to one of your open tabs and recent sessions. A quick flick opens the one before. Pull the session’s title down for all tabs, or hold the bar and let go to pick with a tap. Each gesture has its own switch under Settings → Session.',
+        ],
+        [
+          'Why does my phone buzz when I am at my computer anyway?',
+          'It doesn’t have to. Turn on Mute phone while a computer is focused under Settings → Notifications, and alerts stay off your phone while a Happier window is in front on any of your computers. New ones come back as soon as none is.',
         ],
         [
           'Is the phone app a remote control or the full app?',

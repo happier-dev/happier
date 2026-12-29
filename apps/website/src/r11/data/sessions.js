@@ -8,10 +8,12 @@ import { paintMarks } from '../engines/marks-r11.js';
 import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as cheese from '../scenes/sessions/cheese.js';
 import * as crowd from '../scenes/sessions/crowd.js';
 import * as dominoes from '../scenes/sessions/dominoes.js';
 import * as fork from '../scenes/sessions/fork.js';
 import * as kitchen from '../scenes/sessions/kitchen.js';
+import * as monday from '../scenes/sessions/monday.js';
 import * as pack from '../scenes/sessions/pack.js';
 import * as planes from '../scenes/sessions/planes.js';
 import * as places from '../scenes/sessions/places.js';
@@ -1092,6 +1094,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'what-came-back',
+      title: 'You were away.<br>Here’s what came back.',
+      lede: 'Monday morning, on your phone: open the project. What needs you comes first, then what didn’t work, what came back and what is still going on.',
+      html: `${monday.html}${facts([
+        ['The exact page, not “done”', 'Open the page, file or sheet an agent handed over, in the version it handed over. The agent may have finished long ago, and its computer may be off.'],
+        ['Bad news isn’t buried', 'A fresh failure stands above an older all-clear, and a group with nothing in it isn’t there at all.'],
+        ['Earlier versions stay', 'All results keeps what each agent returned. Open an older version, compare it, or send somebody exactly that one.'],
+        ['Every project has it', 'The overview belongs to the project, whichever sessions worked on it. <a href="/features/projects#one-place">See what else a project keeps</a>'],
+      ])}`,
+      mount: monday.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'pick-up',
       title: 'Pass it on.<br>It never starts over.',
       lede: 'A session is not tied to the laptop, the agent or the window it started in. Whoever takes it carries on from the same turn.',
@@ -1112,6 +1129,21 @@ export default {
         ['Nothing runs on its own', 'It prepares the new-session screen, and you still review and send.'],
       ])}`,
       mount: studio.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'resources',
+      title: 'Which session makes<br>your laptop hot?',
+      lede: 'Sort your sessions by memory or processor, look inside the first one, and stop the one thing nobody needs. The session stays open.',
+      html: `${cheese.html}${facts([
+        ['Down to the single program', 'Every session shows its processor and memory, live, and each program behind them: the agent, its helpers, servers and test runs.'],
+        ['Ports, too', 'A dev server stands there with its port. Open the page, or stop the server that has been holding port 3000 since Tuesday.'],
+        ['All sessions side by side', 'Add Memory and CPU to the Sessions page as columns, and sort by them across all your computers.'],
+        ['The whole computer', 'For one machine at a time, see <a href="/features/machines#vitals">its vitals</a>, and what makes room by itself when it gets full.'],
+      ])}`,
+      mount: cheese.mount,
       bleed: true,
     },
 
@@ -1185,7 +1217,11 @@ export default {
       id: 'your-list',
       title: 'Make the list yours.',
       lede: 'Pin a session, give it a color, press a tag or open a space.',
-      html: listHTML(),
+      html: `${listHTML()}${facts([
+        ['Remind me tomorrow', 'You’ve read it, but not today. Send a session away for an hour, until tomorrow morning or to a date. It comes back under Needs attention by itself.'],
+        ['Your own times', 'Do you always say “after lunch”? Save it as a preset. A small clock on the session shows that it is coming back.'],
+        ['Not a time, but a moment', 'Rather hear when something happens? <a href="/features/tell-me-when">Say what to watch for</a>'],
+      ])}`,
       mount(sec) {
         paintMarks(sec, theme());
         mountOrganize(sec);
@@ -1242,7 +1278,7 @@ export default {
         { icon: 'lock', href: '/features/agents#session-tools', title: 'Permission modes', text: 'Read-only, Default, Auto or YOLO per session, plus Plan mode and an AI approval reviewer.' },
         { icon: 'inbox', href: '/features/decisions', title: 'Decisions inbox', text: 'Every question and approval in one place. Answer several in one go, from your desk, notch or phone.' },
         { icon: 'clock', href: '/features/agents#undo', title: 'Rewind and rollback', text: 'Rewind to any earlier turn from the app or MCP, roll code back, or discard one hunk.' },
-        { icon: 'machines', href: '/features/machines#vitals', title: 'Session Resources', text: 'CPU, memory, processes and ports of a running session. Stop a process while the session stays open, and sort sessions by CPU or memory.' },
+        { icon: 'machines', href: '#resources', title: 'Session Resources', text: 'CPU, memory, processes and ports of a running session. Stop a process while the session stays open, and sort sessions by CPU or memory.' },
         { icon: 'chat', href: '/features/agents#session-tools', title: 'Compose to many sessions', text: 'Send one message or settings change to many sessions and retry the ones that failed.' },
         { icon: 'bookmark', href: '/features/agents#launch-profiles', title: 'Reuse a Session preset', text: 'Choose a saved Session preset from Start as and review the session choices before sending.' },
         { icon: 'apps', href: '/features/boards', title: 'Session Board and Companion', text: 'Charts, notes and live widgets the agent posts, pinned beside the chat.' },
@@ -1274,6 +1310,22 @@ export default {
         [
           'Can I answer an earlier message with a reaction?',
           'When your Home enables Session reactions, add a reaction to an earlier message. If you can send to the session, the agent receives your emoji and a quote from the message after its current turn. With view-only access, the reaction stays on the transcript.',
+        ],
+        [
+          'What do I see when I come back after a few days?',
+          'Open the project’s Overview, on your phone or computer. Questions for you come first, then what didn’t work, what came back, what is still going on and what was done without asking. Groups with nothing in them are left out. If one computer can’t be reached, the Overview says so and shows the rest.',
+        ],
+        [
+          'Can I open a result when the computer that made it is off?',
+          'Yes. When an agent hands something over, a page, a file or a screenshot, that version is kept with the result, so it opens after the agent has finished and its computer is off. A result also says what was checked, and when that can’t be confirmed it says so. Files still being worked on stay on their computer.',
+        ],
+        [
+          'Does stopping a process end the session?',
+          'No. You can stop one process, or everything it started, and the session stays open. Happier asks before it stops anything. The reading covers sessions on your own computers; one that runs in a vendor’s cloud shows that it doesn’t apply.',
+        ],
+        [
+          'Can I put a session away and get it back later?',
+          'Yes. Choose Remind me on the session, then an hour, three hours, tomorrow morning, next week or your own date and time. It leaves Needs attention until then and returns by itself, even if nothing new has arrived. You can keep your own times as presets.',
         ],
         [
           'Can I change queued messages before they run?',
