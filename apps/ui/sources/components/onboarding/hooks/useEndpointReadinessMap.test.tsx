@@ -2,7 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { Text } from '@/components/ui/text/Text';
 
@@ -55,6 +55,24 @@ describe('useEndpointReadinessMap', () => {
         await flushHookEffects({ cycles: 2, turns: 2 });
 
         expect(screen.findByTestId('probe-status')?.props.children).toBe('ready');
+    });
+
+    it('restarts an unfinished check when the endpoint step is re-entered', async () => {
+        runtimeFetchMock.mockImplementationOnce((_url, init: RequestInit) => new Promise<Response>((_, reject) => {
+            init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        })).mockResolvedValue(new Response(null, { status: 404 }));
+
+        const { useEndpointReadinessMap } = await import('./useEndpointReadinessMap');
+        const endpoint = 'https://cloud.example.test';
+        const probe = await renderHook(({ enabled }: { enabled: boolean }) =>
+            useEndpointReadinessMap({ endpoints: [endpoint], enabled }), { initialProps: { enabled: true } });
+        await flushHookEffects();
+        expect(probe.getCurrent().readinessByEndpoint.get(endpoint)?.status).toBe('checking');
+
+        await probe.rerender({ enabled: false });
+        await probe.rerender({ enabled: true });
+        await flushHookEffects();
+        expect(probe.getCurrent().readinessByEndpoint.get(endpoint)?.status).toBe('unavailable');
     });
 
     it('does not mark endpoints unavailable when readiness probes return retry_later', async () => {
