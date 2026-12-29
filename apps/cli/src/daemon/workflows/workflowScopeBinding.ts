@@ -1,6 +1,6 @@
 import { selectWorkflowLexicalScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowBlock, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import { resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
 export type WorkflowScopeFrame = WorkflowScopeFrameV1;
@@ -94,8 +94,10 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
   inputs?: WorkflowResolvedInputsV1;
   readItemMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
   resolveIndex?: (reference: WorkflowValueReference) => Promise<unknown>;
-}>): WorkflowProducerBinding<T> {
-  return { resolve: async (producer) => {
+}>): WorkflowProducerBinding<T> & Readonly<{
+  resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | undefined }>;
+}> {
+  const resolve = async <R>(producer: WorkflowAuthoredProducerRef, project: (row: T | undefined, blocks?: readonly WorkflowBlock[]) => R): Promise<R> => {
     const levels: WorkflowScopeFrame[] = [];
     for (let frame: WorkflowScopeFrame | undefined = params.frame; frame; frame = frame.parent) levels.unshift(frame);
     const selection = selectWorkflowLexicalScope(levels, producer.scope);
@@ -114,24 +116,30 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
             inputs: params.inputs ?? {}, item: params.frame.item, resolveResult: missing, resolveWorkspace: missing,
           });
       } catch (error) {
-        if (error instanceof WorkflowInputResolutionError) return undefined;
+        if (error instanceof WorkflowInputResolutionError) return project(undefined);
         throw error;
       }
-      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return undefined;
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return project(undefined);
       // A Test Step can supply this exact result without any historical loop rows.
       const mock = params.readItemMock?.({
         blockId: producer.blockId,
         scope: [...selectedFrame.scope, { kind: 'iteration', blockId: selection.loop.id, index }],
       });
-      if (mock !== undefined) return mock;
+      if (mock !== undefined) return project(mock, selection.loop.body);
       const owner = await resolveWorkflowProducerInFrame({ ...params, frame: selectedFrame, blockId: selection.loop.id });
-      if (owner?.lifecycle !== 'completed') return undefined;
+      if (owner?.lifecycle !== 'completed') return project(undefined);
       frame = await readWorkflowLoopBodyFrame({ ...params, index, completed: true, frame: {
         parent: selectedFrame, blocks: selection.loop.body, scope: selectedFrame.scope,
         loop: { kind: 'items', blockId: selection.loop.id, ownerKey: owner.key, index },
       } });
     }
     const row = frame ? await resolveWorkflowProducerInFrame({ ...params, frame, blockId: producer.blockId }) : undefined;
-    return selection.kind !== 'item' || row?.lifecycle === 'completed' ? row : undefined;
-  } };
+    return project(selection.kind !== 'item' || row?.lifecycle === 'completed' ? row : undefined, frame?.blocks);
+  };
+  return {
+    resolve: producer => resolve(producer, row => row),
+    resolveWithBlock: producer => resolve(producer, (row, blocks) => ({
+      row, block: blocks?.find(block => block.id === producer.blockId),
+    })),
+  };
 }

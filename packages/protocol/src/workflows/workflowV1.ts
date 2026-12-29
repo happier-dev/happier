@@ -614,7 +614,7 @@ export const WorkflowLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
 export type WorkflowLeafV1 = z.infer<typeof WorkflowLeafV1Schema>;
 function refineWorkflowEvaluatorRunWhen(value: Readonly<{ runWhen?: WorkflowRunWhenV1 }>, context: z.core.$RefinementCtx) {
   if (value.runWhen !== undefined && value.runWhen !== 'success') {
-    context.addIssue({ code: 'custom', path: ['runWhen'], message: 'An evaluator must produce a decision every round' });
+    context.addIssue({ code: 'custom', path: ['runWhen'], message: 'An evaluator runs after a successful round body and can be skipped with Only run when' });
   }
 }
 export const WorkflowEvaluatorLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [WorkflowAgentLeafV1Schema, WorkflowActionLeafV1Schema]).check(z.superRefine(refineWorkflowEvaluatorRunWhen)));

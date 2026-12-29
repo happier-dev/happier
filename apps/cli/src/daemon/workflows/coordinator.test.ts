@@ -1,3 +1,4 @@
+import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
@@ -1876,6 +1877,43 @@ describe('workflow coordinator', () => {
     expect(ran).toEqual(['judge', expected, ...(expected === 'halt' ? [] : ['not-stopped']), 'reader']);
     // A later step still reads the whole answer, with its reason.
     expect(inputs).toEqual([answer]);
+  });
+
+  it('compares and counts ordinary JSON answers by their full value', async () => {
+    const first = { decision: 'stop', reason: 'first' };
+    const second = { decision: 'stop', reason: 'second' };
+    const literal = (value: string | typeof first) => ({ kind: 'literal' as const, value });
+    const answer = { kind: 'result' as const, producer: { blockId: 'answer', scope: { kind: 'current' as const } }, path: [] };
+    const result = buildWorkflowResultFieldsContract([
+      { name: 'decision', type: 'text', required: true },
+      { name: 'reason', type: 'text', required: true },
+    ]);
+    const visited: string[] = [];
+    const counts: unknown[] = [];
+    const workflow = definition([
+      { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [
+        { ...freshStep('answer'), result },
+        { ...freshStep('equal-answer'), onlyWhen: { kind: 'compare', operator: 'eq', left: answer, right: literal(first) } },
+        { ...freshStep('bare-word'), onlyWhen: { kind: 'compare', operator: 'eq', left: answer, right: literal('stop') } },
+        { ...freshStep('equal-literals'), onlyWhen: { kind: 'compare', operator: 'eq', left: literal(first), right: literal(second) } },
+        { ...freshStep('matching-reason'), onlyWhen: { kind: 'compare', operator: 'eq',
+          left: { ...answer, path: ['reason'] }, right: literal('second') } },
+        { ...freshStep('reader'), input: [
+          { kind: 'loop_trailing_count', producer: answer.producer, path: [], equals: first },
+        ] },
+      ] },
+    ]);
+    await expect(createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ step: current, iteration, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        if (current.id === 'answer') return { kind: 'completed', resultEncoding: 'typed', result: iteration?.index === 0 ? first : second };
+        if (current.id === 'reader') counts.push(...input.values);
+        else visited.push(`${current.id}:${iteration?.index}`);
+        return { kind: 'completed', result: 'done' };
+      },
+    }).run({ runId: 'json-comparison', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect({ visited, counts }).toEqual({ visited: ['equal-answer:0', 'matching-reason:1'], counts: [1, 0] });
   });
 
   it('counts the same decision in a row whatever reason comes with it', async () => {

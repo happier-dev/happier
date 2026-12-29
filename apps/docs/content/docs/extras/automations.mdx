@@ -1934,6 +1934,10 @@ An evaluator declares `continue` and at least one finishing decision, such as
 `decision` and an optional `reason`; the reason is retained. Other decision
 steps can declare their own values without being loop evaluators.
 
+If the evaluator’s **Only run when** condition is false, the Run shows the
+evaluator as skipped for that round. The loop continues to the next round if
+its round limit allows it.
+
 An origin-context input includes the goal and recent turns. Its usage comes
 from Happier's session accounting, not the Agent's native goal counter. Without
 reported usage, a budget stop is unavailable; the authored round limit still

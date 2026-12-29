@@ -1,3 +1,8 @@
+import { setWorkflowBlockOnlyWhen } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import {
+  parseWorkflowDocumentJsonV1, parseWorkflowDocumentYamlIngressV1,
+  serializeWorkflowDocumentJsonV1, serializeWorkflowDocumentYamlV1,
+} from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
@@ -253,6 +258,78 @@ describe('workflow loop outcomes', () => {
     await expect(createWorkflowCoordinator(deps(createInMemoryWorkflowCoordinatorStore(), async () => { throw new Error('admitted invalid child'); }))
       .run(invalid)).resolves.toMatchObject({ state: 'failed', reason: 'invalid_input' });
   });
+  it.each([false, true])('skips a guarded evaluator and keeps repeating (later match: %s)', async (laterMatch) => {
+    const authored = setWorkflowBlockOnlyWhen(workflow([{ kind: 'loop', id: 'rounds', body: [step('work')], repetition: {
+      kind: 'evaluate', maxIterations: 2, history: 'all',
+      evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+    } }]), 'judge', {
+      kind: 'compare', operator: 'eq',
+      left: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
+      right: { kind: 'literal', value: 'ready' },
+    });
+    const json = serializeWorkflowDocumentJsonV1({ kind: 'happier.workflow', version: 1, definition: authored });
+    const imported = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(parseWorkflowDocumentJsonV1(json)));
+    if (!imported.ok) throw new Error(JSON.stringify(imported));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const visited: string[] = [];
+    const execute: WorkflowStepExecutor = async ({ step: current, iteration, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      visited.push(`${current.id}:${iteration?.index}`);
+      return { kind: 'completed', resultEncoding: 'typed', result: current.id === 'judge' ? 'stop'
+        : laterMatch && iteration?.index === 1 ? 'ready' : 'different' };
+    };
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(imported.document.definition)))
+      .resolves.toEqual({ state: 'succeeded' });
+    expect(visited).toEqual(['work:0', 'work:1', ...(laterMatch ? ['judge:1'] : [])]);
+    expect([...store.records.values()].filter(row => row.blockId === 'judge').map(row => [row.lifecycle, row.reason]))
+      .toEqual([['skipped', 'condition_false'], laterMatch ? ['completed', undefined] : ['skipped', 'condition_false']]);
+    expect(closingOutcome(store)?.outcome).toEqual(laterMatch
+      ? { kind: 'decision', value: 'stop' } : { kind: 'exhausted', rounds: 2 });
+  });
+
+  it('uses the evaluator answer with zero or one optional image across resume', async () => {
+    const picture = { serverId: 'server', artifactId: 'picture', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const definition = workflow([{ kind: 'loop', id: 'rounds', body: [
+      { ...step('work'), result: { kind: 'json', schema: { type: 'object', properties: {
+        picture: { type: 'object', properties: {
+          serverId: { type: 'string' }, artifactId: { type: 'string' }, revision: { type: 'object' },
+        }, required: ['serverId', 'artifactId', 'revision'], additionalProperties: false },
+      }, additionalProperties: false } } },
+    ], repetition: {
+      kind: 'evaluate', maxIterations: 4, history: 'all',
+      evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
+        imageInputs: [{ kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: ['picture'], optional: true }] },
+    } }]);
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    const request = { ...run(definition), executionTarget: { kind: 'detached_run' as const } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const execute = (interrupt: boolean): WorkflowStepExecutor => async (params) => {
+      const index = params.iteration!.index;
+      if (params.step.id === 'work' && interrupt && index === 2) throw new Error('restart after two decisions');
+      await params.beforeInputAdmission();
+      if (params.step.id === 'work') return { kind: 'completed', resultEncoding: 'typed', result: index === 1 ? { picture } : {} };
+      const count = index === 1 ? 1 : 0;
+      expect(params.input.imageInputs ?? []).toEqual(count ? [picture] : []);
+      if (index === 2) expect(params.input.values).toContainEqual({ kind: 'evaluation_history', evaluations: [
+        { decision: 'continue', reason: 'first round' }, 'continue',
+      ] });
+      return { kind: 'completed', resultEncoding: 'typed', consumedImageCount: params.input.imageInputs?.length ?? 0,
+        result: index === 0 ? { decision: 'continue', reason: 'first round' }
+          : index === 1 ? 'continue' : { decision: 'stop', reason: 'ready' } };
+    };
+    await expect(createWorkflowCoordinator(deps(store, execute(true))).run(request))
+      .rejects.toThrow('restart after two decisions');
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of store.records) restarted.records.set(key, row);
+    await expect(createWorkflowCoordinator(deps(restarted, execute(false))).run(request)).resolves.toEqual({ state: 'succeeded' });
+    expect(closingOutcome(restarted)?.outcome).toEqual({ kind: 'decision', value: 'stop', reason: 'ready' });
+    expect([...restarted.records.values()].filter(row => row.blockId === 'judge').map(row => row.result)).toEqual([
+      { value: { decision: 'continue', reason: 'first round' }, consumedImageCount: 0 },
+      { value: 'continue', consumedImageCount: 1 },
+      { value: { decision: 'stop', reason: 'ready' }, consumedImageCount: 0 },
+    ]);
+  });
+
   it.each(['done', 'stuck', 'stop', 'legacy_stop'] as const)('records %s, then consumes the outcome after restart', async (terminal) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const legacy = terminal === 'legacy_stop';
