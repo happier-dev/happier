@@ -96,6 +96,31 @@ describe('Home approval composed push', () => {
         }
     });
 
+    it('retains the reachable Home’s approvals and only retries the failed Home', async () => {
+        pending.set(h.homeB.serverUrl, [request('kept-approval')]);
+        let failedHomeReady = false;
+        h.setResponder(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname !== HOME_LOGIN_APPROVALS_HTTP_PATH_V1) return null;
+            if (url.origin === h.homeC.serverUrl) {
+                return failedHomeReady ? Response.json([request('recovered-approval')]) : Response.json({}, { status: 503 });
+            }
+            return Response.json(pending.get(url.origin) ?? []);
+        });
+        await start();
+        await vi.waitFor(() => expect(card('kept-approval')).not.toBeNull());
+        const retryId = 'settings.server.homeApprovals.error-retry';
+        await vi.waitFor(() => expect(screen?.findByTestId(retryId)).not.toBeNull());
+
+        const readsBeforeRetry = approvalReads().length;
+        failedHomeReady = true;
+        await screen?.pressByTestIdAsync(retryId);
+        await vi.waitFor(() => expect(card('recovered-approval')).not.toBeNull());
+        expect(card('kept-approval')).not.toBeNull();
+        expect(screen?.findByTestId(retryId)).toBeNull();
+        expect(approvalReads().slice(readsBeforeRetry).map(({ url }) => url.origin)).toEqual([h.homeC.serverUrl]);
+    });
+
     it('keeps the observed approvals and carriers across device → Home → device rail navigation', async () => {
         pending.set(h.homeC.serverUrl, [request('kept-across-rails')]);
         await h.start();
