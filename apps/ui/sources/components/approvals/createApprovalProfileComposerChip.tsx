@@ -38,7 +38,11 @@ function buildRootStep(params: ChipParams): SelectionListStep {
         title: t('workflows.triggers.guided.profile.title'),
         sections: [{ kind: 'static', id: CHIP_KEY, options: choices.map(choice => ({
             id: choice.id, label: choice.title, ...(choice.subtitle ? { subtitle: choice.subtitle } : {}),
-            onSelect: () => params.ready ? params.onChange(approvalProfileChoiceValue(choice.id)) : false,
+            onSelect: () => {
+                const value = approvalProfileChoiceValue(choice.id);
+                if (!params.ready && typeof value === 'string') return false;
+                params.onChange(value);
+            },
         })) }],
     };
 }

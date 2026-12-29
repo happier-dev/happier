@@ -39,6 +39,21 @@ it('puts the default profile in the + menu and keeps its detail cold until opene
   expect(readProfile).toHaveBeenCalledOnce();
 });
 
+it('applies Account settings and inheritance while the catalog is cold', () => {
+  const onChange = vi.fn();
+  const chip = createApprovalProfileComposerChip({ value: 'custom:careful', explicitlySelected: true, profiles,
+    machineDefault: null, ready: false, onChange });
+  const popover = chip.collapsedOptionsPopover;
+  const section = popover?.presentation === 'list' ? popover.buildRootStep?.().sections[0] : undefined;
+  if (section?.kind !== 'static') throw new Error('Expected the profile choices');
+  for (const id of ['account_settings', 'inherit', 'custom:careful']) {
+    const option = section.options.find(choice => choice.id === id);
+    if (!option?.onSelect) throw new Error('Expected the profile option');
+    option.onSelect();
+  }
+  expect(onChange.mock.calls).toEqual([[null], [undefined]]);
+});
+
 it('shows the chosen profile on the chip', async () => {
   const chip = createApprovalProfileComposerChip({ value: 'custom:careful', explicitlySelected: true, profiles, machineDefault: null, ready: true, onChange: () => {} });
   const controls = buildAgentInputPlacementDescriptors({ coreControls: [], chips: [chip] });
