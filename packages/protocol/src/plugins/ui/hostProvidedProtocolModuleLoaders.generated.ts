@@ -3526,6 +3526,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/teams/invitationToken': () => require('@happier-dev/protocol/teams/invitationToken'),
     '@happier-dev/protocol/teams/itemSharePressV1': () => require('@happier-dev/protocol/teams/itemSharePressV1'),
     '@happier-dev/protocol/teams/itemShareRecordV1': () => require('@happier-dev/protocol/teams/itemShareRecordV1'),
+    '@happier-dev/protocol/teams/leveledSettingsV1': () => require('@happier-dev/protocol/teams/leveledSettingsV1'),
     '@happier-dev/protocol/teams/logo': () => require('@happier-dev/protocol/teams/logo'),
     '@happier-dev/protocol/teams/managedDefaults': () => require('@happier-dev/protocol/teams/managedDefaults'),
     '@happier-dev/protocol/teams/managedSessionDefaultsV1': () => require('@happier-dev/protocol/teams/managedSessionDefaultsV1'),
