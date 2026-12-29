@@ -4,6 +4,10 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { withCliApiToken } from '@/auth/cliApiToken';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
@@ -12,6 +16,61 @@ import { createExternalMcpServer } from './createExternalMcpServer';
 
 describe('createExternalMcpServer with an API token', () => {
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+
+  it.each([
+    { targets: { sessions: ['c123456789012345678901234'], machines: [] }, code: 'e2ee_machine_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL },
+    { targets: null, code: 'machine_offline' },
+  ] as const)('reports why an encrypted token without a computer cannot list Sessions ($code)', async (scenario) => {
+    const { targets, code } = scenario;
+    const credentialId = '11111111-1111-4111-8111-111111111111';
+    const accountId = 'account-1';
+    const bearer = `hap_v1_${credentialId}_${'A'.repeat(43)}`;
+    const token = formatAccountApiTokenCredentialV1({
+      bearer, accountId, serverIdentityId: 'srv_sdk', wrappingSecret: 'A'.repeat(43),
+      contentPublicKey: `${'A'.repeat(43)}=`, permissionPublicKey: 'A'.repeat(43),
+    });
+    const app = Fastify();
+    const paths: string[] = [];
+    app.addHook('onRequest', async request => {
+      paths.push(request.url);
+      expect(request.headers.authorization).toBe(`Bearer ${bearer}`);
+    });
+    // The requester can see zero Machines even when its Account has active Machines.
+    app.get('/v1/machines', async () => []);
+    app.get(ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, async () => ({
+      accountId, accountEncryptionMode: 'e2ee', credentialId, parentTokenId: null, expiresAt: null, embedConfig: null,
+      grant: { ...API_TOKEN_FULL_GRANT_V1, targets },
+    }));
+    const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      await withCliApiToken(token, async () => {
+        const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+          credentials: { token: bearer, encryption: null, credentialProvenance: 'api_token' },
+        }));
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'pat-session-list-test', version: '1' });
+        try {
+          await mcp.connect(serverTransport);
+          await client.connect(clientTransport);
+          const result = CallToolResultSchema.parse(await client.callTool({ name: 'session_list', arguments: {} }));
+          expect(result.isError).toBe(true);
+          const text = result.content.find(content => content.type === 'text');
+          const failure = text?.type === 'text' ? JSON.parse(text.text) : null;
+          expect(failure).toMatchObject({
+            errorCode: code,
+            ...('error' in scenario ? { error: scenario.error } : {}),
+          });
+          expect(JSON.stringify(result)).not.toContain('c123456789012345678901234');
+          expect(paths.filter(path => path.startsWith('/v1/actions/'))).toEqual([]);
+        } finally {
+          await client.close();
+          await mcp.close();
+        }
+      });
+    } finally {
+      await app.close();
+    }
+  });
 
   it.each([false, true])('executes a discoverable Session Action through the real PAT transport (direct override: %s)', async (direct) => {
     const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);

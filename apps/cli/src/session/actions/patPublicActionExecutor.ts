@@ -1,6 +1,7 @@
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import {
   ACTION_INVOKE_ACTION_ID_V1,
+  isSessionListActionId,
   isWorkflowRunContentReadActionIdV1,
   isWorkflowRunSummaryActionIdV1,
   isWorkspaceSyncRelationshipWriteActionId,
@@ -31,7 +32,7 @@ import {
   LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS,
   readLocalServiceControlActionRequest,
 } from '@happier-dev/protocol/actions/specs/localServices';
-import { parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isSessionBoardActionIdV1 } from '@happier-dev/protocol/sessions/board/actionIds';
@@ -768,7 +769,16 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     serverApiUrl: params.serverApiUrl,
     allowConfiguredMachineTarget: params.allowConfiguredMachineTarget,
   });
-  if (!target.ok) return { kind: 'settled', result: actionResolutionFailure(target) };
+  if (!target.ok) {
+    // A token for chosen Sessions is shown no computer, running or not. On an encrypted Account it can't open the list.
+    if (isSessionListActionId(publicActionId.data) && requestedMachineId === undefined
+      && target.code === 'machine_offline' && Array.isArray(target.details?.machineIds) && target.details.machineIds.length === 0
+      && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey
+      && await usesSessionOnlyPatTargets({ ...params, ...(signal ? { signal } : {}) })) {
+      return { kind: 'settled', result: { ok: false, errorCode: 'e2ee_machine_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } };
+    }
+    return { kind: 'settled', result: actionResolutionFailure(target) };
+  }
   if (projectTarget && projectTarget.machineId !== target.machineId) {
     return { kind: 'settled', result: actionFailure('target_unavailable') };
   }
