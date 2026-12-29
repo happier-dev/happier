@@ -18,8 +18,12 @@ await initializeRealAppRuntimeForTests();
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const {
+    configureConnectedServerSocketBoundary,
+    restoreServerAccountForTest,
+} = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+const { storage: syncStorage } = await import('@/sync/domains/state/storage');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const {
@@ -30,7 +34,7 @@ const {
 } = await import('./accountEncryptionFirstKeyExternalAuth');
 
 const serverIdentityId = 'srv_certificate_step_up';
-const ordinaryUrl = 'http://127.0.0.1:39112';
+const ordinaryUrl = 'https://certificate-home.example.test';
 const gateway = 'https://gateway.example.test:8443/home';
 const gatewayOrigin = new URL(gateway).origin;
 const evidencePath = '/v1/auth/mtls';
@@ -105,29 +109,36 @@ async function prepareStepUp(gatewayHomeId: string, gatewayFeaturesRedirect?: tr
     homes.answer(id, migratePath, { body: { success: true, mode: 'e2ee', accountVersion: 9, settingsVersion: 4 } });
     // Ordinary carrier can serve Account traffic, but lacks acceptable certificate evidence.
     homes.answer(id, evidencePath, { status: 401, body: { error: 'certificate_required' } });
-    const gatewayRequests: Array<{ path: string; token: string | null; init?: RequestInit }> = [];
+    const gatewayRequests: Array<{ path: string; token: string | null; reachable: boolean; init?: RequestInit }> = [];
     connection = await restoreServerAccountForTest({
         serverUrl: ordinaryUrl, serverIdentityId, accountId: fixture.accountId, credentials: fixture.currentCredentials,
         async prepareHome() {
-            await adoptHomeProfile({ source: 'url', descriptorAuthority: 'current_connection_observation', descriptor: {
-                v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: ordinaryUrl, revision: 1,
-                endpoints: [
-                    { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
-                    { kind: 'https', url: gateway },
-                ],
-            } });
+            await adoptHomeProfile({
+                source: 'url',
+                descriptorAuthority: 'current_connection_observation',
+                // Retain the advertised HTTPS fallback while the descriptor prefers Iroh.
+                reachedApplicationOrigin: gateway,
+                descriptor: {
+                    v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: ordinaryUrl, revision: 1,
+                    endpoints: [
+                        { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+                        { kind: 'https', url: gateway },
+                    ],
+                },
+            });
         },
         additionalRequestOrigins: [gateway],
+        configureSocket: configureConnectedServerSocketBoundary,
         request: async (url, init) => {
             const address = String(url);
             if (new URL(address).origin !== gatewayOrigin) return await homes.request(url, init);
-            if (!gatewayAvailable) throw new TypeError('HTTPS gateway temporarily unavailable');
             const path = new URL(address).pathname;
             const token = new Headers(init?.headers).get('authorization');
-            gatewayRequests.push({ path, token, ...(init ? { init } : {}) });
+            gatewayRequests.push({ path, token, reachable: gatewayAvailable, ...(init ? { init } : {}) });
+            if (!gatewayAvailable) throw new TypeError('HTTPS gateway temporarily unavailable');
             if (path === '/home/v1/features') {
                 if (gatewayFeaturesRedirect) {
-                    return new Response(null, { status: 302, headers: { Location: '/home/relocated-features' } });
+                    return Response.redirect(gateway + '/relocated-features', 302);
                 }
                 return Response.json(createRootLayoutFeaturesResponse({
                     capabilities: { serverIdentity: { serverIdentityId: gatewayHomeId } },
@@ -139,6 +150,10 @@ async function prepareStepUp(gatewayHomeId: string, gatewayFeaturesRedirect?: tr
             }
             return await homes.request(address.replace(gateway, ordinaryUrl), init);
         },
+    });
+    // The Settings action runs once the restored Home is reachable.
+    await vi.waitFor(() => {
+        expect(syncStorage.getState().endpointStatus, syncStorage.getState().endpointReason ?? undefined).toBe('online');
     });
     const target = { serverId: connection.serverId, serverUrl: ordinaryUrl };
     const relayStart = relay.writtenRequests().length;
@@ -165,7 +180,7 @@ function expectGatewayEvidence(
 ) {
     const bearer = `Bearer ${fixture.currentCredentials.token}`;
     // Other reads of the signed-in App may use the approved gateway as well; each verifies the Home first.
-    expect(gatewayRequests[0]).toMatchObject({ path: '/home/v1/features', token: null });
+    expect(gatewayRequests.find(request => request.reachable)).toMatchObject({ path: '/home/v1/features', token: null });
     for (const request of gatewayRequests) {
         expect(request).toMatchObject({ token: request.path === '/home/v1/features' ? null : bearer });
     }
@@ -177,10 +192,13 @@ function expectGatewayEvidence(
     expect(homes.requestsFor(evidencePath)).toEqual([]);
 }
 
-/** Any reader may ask which Home answers; nothing else leaves for a gateway that is not this Home. */
-function expectOnlyPublicVerification({ gatewayRequests }: Awaited<ReturnType<typeof prepareStepUp>>) {
-    expect(gatewayRequests.length).toBeGreaterThan(0);
-    for (const request of gatewayRequests) expect(request).toMatchObject({ path: '/home/v1/features', token: null });
+function expectOnlyPublicVerification({ gatewayRequests, relayRequests }: Awaited<ReturnType<typeof prepareStepUp>>) {
+    expect(relayRequests()).toContainEqual(expect.stringContaining('POST /v1/auth/entry HTTP/1.1'));
+    expect(gatewayRequests.some(request => request.reachable)).toBe(true);
+    for (const request of gatewayRequests) {
+        expect(request).toMatchObject({ path: '/home/v1/features', token: null });
+        expect(request.init?.body ?? null).toBeNull();
+    }
 }
 
 describe('Account certificate step-up carrier', () => {
@@ -248,6 +266,8 @@ describe('Account certificate step-up carrier', () => {
         const fixture = await prepareStepUp(serverIdentityId, true);
         await expect(startFirstKey(fixture)).rejects.toThrow();
         expectOnlyPublicVerification(fixture);
+        const verification = fixture.gatewayRequests.find(request => request.reachable);
+        expect(verification?.init?.redirect).toBe('manual');
         expect(homes.requestsFor(evidencePath)).toEqual([]);
     });
 });
