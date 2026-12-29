@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -12,6 +13,7 @@ import {
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   prepareWorkflowRunDataKeyV1,
   resolveValidatedAutomationAccountEncryptionV1,
+  SessionInputAdmissionReceiptV1Schema,
   SessionInputCausalPermissionAuthorityV1Schema,
   type WorkflowRunRecipientCensusResponseV1,
   type WorkflowRunSummaryV1,
@@ -20,6 +22,11 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
+import { createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+import { resolveReopenedTurnRequester } from '@/testkit/backends/resolveReopenedTurnRequester';
+import { createTurnRequester } from '../turn/turnRequester';
 import { createWorkflowOriginContextInputPort, createWorkflowOriginDeliveryReader } from './workflowOriginInput';
 import { createSessionFollowWakeSignal, publishSessionFollowWakeInvalidation } from '../follow/sessionFollowWakeSignal';
 
@@ -121,15 +128,32 @@ describe('origin workflow current-state pull', () => {
     expect(await report!.recheckAdmission(signal)).toBe(false);
   });
 
-  it('names the person whose turn started the Workflow in its wake', async () => {
-    const attribution = { requestRef: 'turn', requester: { serverId: 'home', accountId: 'contributor' },
-      persona: { serverId: 'home', sessionId: 'origin' }, origin: null };
+  it.each([
+    { starter: 'scheduled owner', account: accountId, preceding: 'contributor' },
+    { starter: 'scheduled contributor', account: 'contributor', preceding: accountId },
+    { starter: 'explicit contributor', account: 'contributor', preceding: accountId },
+    { starter: 'unknown', account: null, preceding: 'contributor' },
+  ])('wakes on behalf of the $starter after $preceding writes', async ({ starter, account, preceding }) => {
+    const persona = { serverId: 'home', sessionId: 'origin' };
+    const requester = account ? { serverId: persona.serverId, accountId: account } : null;
+    const originAttribution = !requester ? {} : starter === 'explicit contributor'
+      ? { actionRequestAttributionV1: { requestRef: 'turn', requester, persona, origin: null } }
+      : { authenticatedStarterV1: { requestRef: runId, requester } };
+    const turnRequester = createTurnRequester({ sessionId: persona.sessionId, ownAccountId: accountId,
+      getServerIdentityId: () => persona.serverId, createdHere: true,
+      readLastTypedSender: async () => null, didOthersWrite: async () => true });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount',
+      actorAccountId: preceding, sessionRelationship: preceding === accountId ? 'owner' : 'sharedEditor' });
+    turnRequester.observe({ role: 'user', localId: 'typed', content: { type: 'text', text: 'Previous input' },
+      inputAdmissionReceipt, actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+        persona, requestRef: 'typed', messageRole: 'user', inputAdmissionReceipt, origin: null,
+      }) });
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
     if (opened.kind !== 'available') throw new Error('Expected the plain snapshot');
     const contributed = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
-      acceptedSnapshot: { ...opened.content, origin: { ...opened.content.origin!, actionRequestAttributionV1: attribution } } }));
+      acceptedSnapshot: { ...opened.content, origin: { ...opened.content.origin!, ...originAttribution } } }));
     const failed = { ...run, state: 'failed' as const };
     const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -139,9 +163,114 @@ describe('origin workflow current-state pull', () => {
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
         throw new Error('unexpected source mutation');
       } }, onError: error => { throw error; } });
-    expect(await port.take(new AbortController().signal)).toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution,
+    const wake = await port.take(new AbortController().signal);
+    expect(wake).toMatchObject({ kind: 'worker_update',
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: opened.content.authorization.admittedPermissionCeiling } });
+    if (wake?.kind !== 'worker_update') throw new Error('Expected the Workflow wake');
+    const requestedBy = await turnRequester.resolve({ text: '', localId: wake.localId,
+      actionRequestAttributionV1: wake.actionRequestAttributionV1,
+      hostContextOnly: { ...wake, commitHostEvent: async () => undefined } });
+    expect(requestedBy).toMatchObject(requester ? { requester } : { requester: null, fromAnotherPerson: true });
   });
+
+  it.each([
+    { starter: null, later: accountId, state: 'succeeded', requester: accountId },
+    { starter: null, later: accountId, state: 'failed', requester: accountId },
+    { starter: accountId, later: 'contributor', state: 'succeeded', requester: accountId },
+    { starter: 'contributor', later: accountId, state: 'failed', requester: 'contributor' },
+    { starter: null, later: 'contributor', state: 'failed', requester: null },
+  ] as const)('wakes for the Agent’s Workflow ($starter then $later, $state)', async ({ starter, later, state, requester }) => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const persona = { serverId: 'home', sessionId: 'origin' };
+    const project = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } };
+    const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
+    const boundary = { sessionId: 'origin', ownAccountId: accountId, getServerIdentityId: () => 'home',
+      readLastTypedSender: async () => null, didOthersWrite: async () => later !== accountId || starter === 'contributor' };
+    const turn = createTurnRequester({ ...boundary, createdHere: true });
+    const typedRows: ReturnType<typeof createTurnInputFixture>[] = [];
+    const typeInput = async (actorAccountId: string, localId: string) => {
+      const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount',
+        actorAccountId, sessionRelationship: actorAccountId === accountId ? 'owner' : 'sharedEditor' });
+      typedRows.push(createTurnInputFixture({ seq: typedRows.length + 1, localId, inputAdmissionReceipt }));
+      const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+        persona, requestRef: localId, messageRole: 'user', inputAdmissionReceipt, origin: null,
+      });
+      turn.observe({ role: 'user', localId, content: { type: 'text', text: 'Start work' },
+        inputAdmissionReceipt, actionRequestAttributionV1 });
+      return turn.resolve({ text: 'Start work', localId, actionRequestAttributionV1 });
+    };
+    const attribution = starter ? await typeInput(starter, 'start') : undefined;
+    let accepted: string | undefined;
+    const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const resolveEncryption = async () => ({ kind: 'available' as const, witness });
+    const completed = { ...run, id, state };
+    const storage: Parameters<typeof createWorkflowRunActionOwner>[0]['storage'] = {
+      execute: async operation => {
+        if (operation.operation === 'get' && !accepted) {
+          throw Object.assign(new Error('not found'), { response: { status: 404 } });
+        }
+        if (operation.operation === 'admit' && typeof operation.acceptedEnvelope === 'string') {
+          accepted = operation.acceptedEnvelope;
+          return { kind: 'created', run: { ...completed, state: 'queued' } };
+        }
+        if (operation.operation === 'run-key.census') return { ...plainCensus, runId: id };
+        if (operation.operation === 'delivery.pull' && accepted) return { runs: [{ run: completed, acceptedEnvelope: accepted }] };
+        if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
+        throw new Error(`Unexpected Home operation ${operation.operation}`);
+      },
+    };
+    const owner = createWorkflowRunActionOwner({
+      storage, resolveEncryption, resolveAccountId: async () => accountId,
+      definitions: { get: async () => { throw new Error('Expected an inline Workflow'); } },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project } }),
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      resolveAgentStartContext: async () => ({
+        caller, baseline: { ...project, configuration: { agentTarget, permissionMode: 'default' } },
+        workDepthLimit: 8, callerPermissionCeiling: 'default', roles: {}, ledSubtreeSessionIds: [],
+      }),
+    });
+    const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const,
+      admittedPermissionCeiling: starter === 'contributor' ? 'read-only' as const : 'default' as const };
+    await owner.execute({
+      actionId: 'workflow.run.start',
+      input: { runId: id, source: { kind: 'inline', definition: {
+        ...definition, defaults: { agentTarget, permissionMode: 'read-only' },
+      } }, executionTarget: { kind: 'detached_run' }, onComplete: { kind: 'originating_session' } },
+      context: { surface: 'agent', actionCaller: caller, defaultSessionId: 'origin', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: 'machine', project },
+        actionRequestAttributionV1: attribution, causalPermissionAuthority },
+    });
+    await typeInput(later, 'later');
+    const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin',
+      machineId: 'machine', resolveEncryption, storage, onError: error => { throw error; } });
+    const wake = await port.take(new AbortController().signal);
+    if (wake?.kind !== 'worker_update') throw new Error('Expected the Agent’s Workflow to wake its origin');
+    const prompt = { text: '', localId: wake.localId, actionRequestAttributionV1: wake.actionRequestAttributionV1,
+      hostContextOnly: { ...wake, commitHostEvent: async () => undefined } };
+    expect(wake.causalPermissionAuthority).toMatchObject({ kind: 'admittedSessionInputV1',
+      ...(starter === 'contributor' ? { admittedPermissionCeiling: 'read-only' } : {}) });
+    const person = requester ? { requester: { serverId: 'home', accountId: requester } } : { requester: null, fromAnotherPerson: true };
+    expect(await turn.resolve(prompt)).toMatchObject(person);
+    if (starter === null && later === accountId) {
+      const home = fastify();
+      home.get('/v1/sessions/origin/messages', async () => ({
+        messages: [...typedRows].reverse(), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      }));
+      try {
+        const serverUrl = await home.listen({ host: '127.0.0.1', port: 0 });
+        const reopened = await resolveReopenedTurnRequester({
+          wake: prompt, serverUrl, persona, ownAccountId: accountId, token: 'test-token',
+        });
+        expect(reopened).toMatchObject(person);
+      } finally {
+        await home.close();
+      }
+    } else {
+      expect(await createTurnRequester({ ...boundary, createdHere: false }).resolve(prompt)).toMatchObject(person);
+    }
+  }, 30_000);
 
   it('pulls only after its own Session wakes, never per input pass or for a sibling Session', async () => {
     let pulls = 0;

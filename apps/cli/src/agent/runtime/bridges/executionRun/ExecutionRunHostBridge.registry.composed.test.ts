@@ -19,7 +19,7 @@ import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
   ReviewCommentCreateRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
 import { createActionExecutor, freezeActionCompletionContractV1, getActionSpec, prepareActionCompletionV1,
   readActionCompletionRunObservationV1, resumeActionCompletionV1 } from '@happier-dev/protocol/actions';
-import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -32,6 +32,9 @@ import {
   createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
 } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
@@ -1239,8 +1242,32 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const sibling = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementationOnce(completed.open).mockImplementationOnce(sibling.open);
       const sessionId = fixture.session.sessionId;
-      const first = await fixture.start({ retentionPolicy: 'resumable',
-        launchOrigin: { kind: 'session', sessionId } });
+      const { accountId, serverId } = fixture.requesterWorkAttributionV1;
+      const turnRequester = createTurnRequester(fixture.session);
+      const actions = createExecutionRunRpcActionExecutor({ manager: fixture.bridge!,
+        context: { cwd: fixture.directory, sessionId, ...fixture.requesterWorkAttributionV1, runtimeAccountId: accountId,
+          readHomeServerIdentityId: () => serverId, serverUrl: fixture.serverHttpBaseUrl,
+          readPromptCredentials: () => fixture.credentials,
+          readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1 },
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const result = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+        sessionId, backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, intent: 'delegate',
+        instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        modelSelection: null, connectedServices: null,
+        launchOrigin: { kind: 'session', sessionId, draftCorrelationId: 'owner-draft' },
+      }, { surface: 'rpc', authority: 'present_user', runtimeAccountId: accountId,
+        rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error(result.errorCode);
+      const first = ExecutionRunStartResponseSchema.parse(result.result);
+      const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount',
+        actorAccountId: 'contributor', sessionRelationship: 'sharedEditor' });
+      turnRequester.observe({ role: 'user', localId: 'contributor-input', content: { type: 'text', text: 'Previous input' },
+        inputAdmissionReceipt, actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+          persona: { serverId, sessionId }, requestRef: 'contributor-input', messageRole: 'user', inputAdmissionReceipt, origin: null,
+        }) });
       await completed.waitForInputs(1);
       const second = await fixture.start();
       await sibling.waitForInputs(1);
@@ -1251,11 +1278,6 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       fixture.session.setExecutionRunWorkerUpdateSource(bridge);
       publication.bind(fixture.session);
       const wake = fixture.session.waitForExecutionRunWorkerUpdateChange(controller.signal);
-      const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
-        context: { cwd: fixture.directory, sessionId },
-        isExecutionRunsEnabled: () => true,
-        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
-      });
       const terminal = actions.execute(EXECUTION_RUN_WAIT_ACTION_ID_V1, { sessionId, runId: first.runId },
         { surface: 'rpc', authority: 'present_user', signal: controller.signal });
       try {
@@ -1280,7 +1302,13 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const signal = new AbortController().signal;
       const notice = await fixture.session.takeExecutionRunWorkerUpdate(signal);
       expect(notice?.update.workerId).toBe(first.runId);
-      await vi.waitFor(() => expect(notices).toEqual([{ sessionId, localId: notice!.localId }]));
+      if (!notice) throw new Error('Expected the finished Run wake');
+      expect(await turnRequester.resolve({ text: '', localId: notice.localId,
+        actionRequestAttributionV1: notice.actionRequestAttributionV1,
+        hostContextOnly: { ...notice, commitHostEvent: async () => undefined } })).toMatchObject({
+        requester: { serverId, accountId },
+      });
+      await vi.waitFor(() => expect(notices).toEqual([{ sessionId, localId: notice.localId }]));
       const update = notice?.update;
       expect(update).toMatchObject({
         ownerState: status,

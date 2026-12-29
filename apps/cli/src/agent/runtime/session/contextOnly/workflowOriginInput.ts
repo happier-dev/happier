@@ -11,6 +11,7 @@ import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Sch
   WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunSummaryV1, WorkflowRunInvocationIndexV1, WorkflowProgressEnvelopeV1, WorkflowRunEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
 import type { WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
+import { readWorkflowOriginRequester } from '@/daemon/workflows/workflowOriginRequester';
 import { processWideWorkflowOriginWake, type SessionFollowWakeSignal } from '../follow/sessionFollowWakeSignal';
 import type { HostContextOnlyInputPort, HostContextOnlySourceInput, PreparedWorkerContextItem } from './hostContextOnlyInput';
 
@@ -169,7 +170,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         const source = record(raw);
         const encryption = await requireEncryption(WorkflowRunSummaryV1Schema.parse(source.run).id, signal);
         const { run, accepted } = openSnapshot(source, encryption);
-        const attribution = accepted.origin?.actionRequestAttributionV1;
+        const attribution = readWorkflowOriginRequester(accepted.origin);
         const { admittedPermissionCeiling, sourceAuthority } = accepted.authorization;
         const startedBy = { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
           causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1Schema.parse({

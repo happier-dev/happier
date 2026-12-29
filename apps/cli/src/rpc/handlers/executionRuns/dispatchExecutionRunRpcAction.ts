@@ -931,11 +931,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       // The admitted Session owner remains the requester when the Run wakes their Agent.
       // Keep that attribution alongside the start's existing launch authority.
       const personStarter = caller?.[personRunStarterAccountId];
-      const homeIdentity = personStarter && hasProtectedObservationScope(params.context)
-        ? params.context.readHomeServerIdentityId?.() : undefined;
-      const actionRequestAttributionV1 = sessionId && personStarter && homeIdentity ? {
+      const starterAccount = requestedBy === 'account_owner' ? params.context.runtimeAccountId
+        : hasProtectedObservationScope(params.context) ? personStarter : undefined;
+      const homeIdentity = starterAccount ? params.context.readHomeServerIdentityId?.() : undefined;
+      const actionRequestAttributionV1 = sessionId && starterAccount && homeIdentity ? {
         requestRef: caller?.actionRequestId ?? randomUUID(),
-        requester: { serverId: homeIdentity, accountId: personStarter },
+        requester: { serverId: homeIdentity, accountId: starterAccount },
         persona: { serverId: homeIdentity, sessionId }, origin: null,
       } : undefined;
       const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;

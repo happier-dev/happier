@@ -1,7 +1,7 @@
 import type { ActionExecutorContext, ActionExecutorDeps, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -73,7 +73,6 @@ export function buildWorkflowActionContext(execution: Readonly<{
   }
   const starter = execution.origin?.authenticatedStarterV1;
   const starterSurface = execution.origin?.actionPolicy?.surface;
-  const originSessionId = execution.origin?.originSessionId;
   const automationId = execution.automationId ?? (execution.source?.kind === 'automation' ? execution.source.automationId : undefined);
   const approvalProfileId = execution.approvalProfileId !== undefined
     ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
@@ -110,9 +109,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && !((approvalProfileSource === 'step' || approvalProfileSource === 'workflow') && savedByOwner('person'))
     && !restrictedAccountChoice && !shownAtStart && (selectedProfile !== accountProfile || teamOrGroupProfile);
-  const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
-    ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
-    : undefined);
+  const attribution = readWorkflowOriginRequester(execution.origin);
   const causeSourceProjectId = execution.automationCause?.kind === 'trigger'
     && execution.automationCause.triggerKind === 'sessionLifecycle'
     && execution.automationCause.evidence.event === 'userActionRequired'
@@ -164,7 +161,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
       ...(execution.workDepth === undefined ? {} : { workDepth: execution.workDepth }),
     } } : {}),
     ...(attribution ? {
-      actionRequestAttributionV1: materializeActionRequestAttributionV1(attribution),
+      actionRequestAttributionV1: attribution,
     } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(execution.workspace ? { executionRunTargetMachineId: execution.workspace.machineId } : {}),

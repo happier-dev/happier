@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readAccountChangeRefusalV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { UserMessage } from '@/api/types';
@@ -14,11 +14,11 @@ const askedBy = (accountId: string, requestRef: string): ActionRequestAttributio
 
 /** The real intake and queue of a Session of `owner`; only its connection to the Home is replaced. */
 function openSession(readLastTypedSender: () => Promise<StoredSender | null> = async () => null, createdHere = false,
-  didOthersWrite: () => Promise<boolean> = async () => false) {
+  didOthersWrite: () => Promise<boolean> = async () => false, getServerIdentityId: () => string | undefined = () => 'home') {
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
   const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({}),
-    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId: () => 'home' } });
+    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId } });
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
@@ -57,6 +57,27 @@ it('does not use stored history as the admitted input for a goal after reopening
   expect(session.goesOnFor(undefined, 'guest')).toBeNull();
   session.typed('guest', 'after-restart');
   expect(session.goesOnFor(undefined, 'guest')).toMatchObject({ person: { requester: { accountId: 'guest' } } });
+});
+
+it.each([
+  { createdHere: true, othersWrote: false, home: 'home', localId: 'wake' },
+  { createdHere: false, othersWrote: false, home: 'home', localId: 'wake' },
+  { createdHere: false, othersWrote: false, home: undefined, localId: 'wake' },
+  { createdHere: false, othersWrote: false, home: 'home', localId: null },
+  { createdHere: false, othersWrote: true, home: 'home', localId: 'wake' },
+])('scopes an unnamed wake to the Session’s history ($createdHere, $othersWrote, $home, $localId)', async row => {
+  const session = openSession(async () => { throw new Error('Last sender is irrelevant'); },
+    row.createdHere, async () => row.othersWrote, () => row.home);
+  const wake = await session.resolve({
+    text: '', localId: row.localId, nobodyTyped: true,
+    inputProvenance: { v: 2, kind: 'workflow_invocation', runId: 'workflow', invocationRecordId: 'step' },
+  });
+  const refusal = readAccountChangeRefusalV1({ actionRequestAttributionV1: wake, runtimeAccountId: 'owner' });
+  if (row.othersWrote) expect(refusal?.errorCode).toBe('permission_denied');
+  else {
+    expect(refusal).toBeNull();
+    if (row.home && row.localId) expect(wake?.requester).toEqual({ serverId: row.home, accountId: 'owner' });
+  }
 });
 
 const fromHost = { v: 1, kind: 'host', producer: 'sessionAction' };

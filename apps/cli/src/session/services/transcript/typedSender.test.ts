@@ -72,6 +72,7 @@ it('says for whom another Session\u2019s Agent sent the last message, when nobod
   expect(await readStored([owner(5), relayed(4, 'guest')])).toEqual({ person: null });
   expect(await readStored([relayed(5, 'owner'), relayed(4, 'guest')])).toEqual({ relayed: cause('guest') });
   expect(await readStored([relayed(5, 'owner')])).toBeNull();
+  expect(await readWhetherOthersWrote(storeMessages([owner(5), relayed(4, 'guest')]))).toBe(true);
 });
 
 it('takes the sender from Home\u2019s receipt, never from what the message says about itself', async () => {
@@ -96,6 +97,9 @@ it.each([
   const owners = [3, 2].map(seq => asked(seq, null, { inputAdmissionReceipt: from('owner') }));
   expect(await readWhetherOthersWrote(storeMessages([...owners, theirs], 1))).toBe(true);
   expect(await readWhetherOthersWrote(storeMessages(owners, 1))).toBe(false);
+  const unavailableHome = { ...storeMessages([...owners, theirs], 1),
+    readServerIdentityId: () => { throw new Error('Home cannot qualify the requester'); } };
+  expect(await readWhetherOthersWrote(unavailableHome)).toBe(true);
 });
 
 it('keeps an update for whoever set the follow, and never as something they typed', async () => {

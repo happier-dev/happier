@@ -8,7 +8,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
-import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations, type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -20,6 +20,8 @@ import { connectSessionMcpClient, readSessionMcpContextFromEnvironment } from '@
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+import { resolveReopenedTurnRequester } from '@/testkit/backends/resolveReopenedTurnRequester';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -43,6 +45,8 @@ import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/di
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
+import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { registerOwnPresets } from './testkit/presetHome';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -105,9 +109,27 @@ const accountTools: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['to
   executeAccountAction: operation => executeWitnessedAction(operation.actionId, operation.input, operation.witness),
 };
 
+function typedReceipt(accountId: string) {
+  return { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+    sessionRelationship: accountId === 'alice' ? 'owner' : 'sharedEditor' } as const;
+}
+
+/** The test Home supplies only an authenticated text row. The Session resolves who its turn is for. */
+async function admitTypedTurn(requester: ReturnType<typeof createTurnRequester>, persona: Readonly<{ serverId: string; sessionId: string }>,
+  accountId: string, localId: string) {
+  const inputAdmissionReceipt = typedReceipt(accountId);
+  const text = 'Start a Run for this.';
+  const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+    requestRef: localId, persona, messageRole: 'user', origin: null, inputAdmissionReceipt,
+  });
+  const nobodyTyped = !requester.observe({ role: 'user', localId, content: { type: 'text', text },
+    inputAdmissionReceipt, actionRequestAttributionV1 });
+  return await requester.resolve({ text, localId, nobodyTyped, actionRequestAttributionV1 });
+}
+
 /** The tools of the Session's own Agent, in a turn the named Account asked for. */
-const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string, turnId = 'turn-1',
-  permissionMode: 'default' | 'yolo' = 'yolo') => {
+const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string | null, turnId = 'turn-1',
+  permissionMode: 'default' | 'yolo' = 'yolo', turnRequester = createTurnRequester(session)) => {
   const persona = { serverId: session.getServerBinding().serverId, sessionId: session.sessionId };
   // The Session's own turn: the Home's receipt names who sent the message, and the native host admits it.
   const turn = createNativeAgentSessionOperations({
@@ -117,12 +139,11 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
     capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
     cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
   });
+  const attribution = accountId === null ? undefined : await admitTypedTurn(turnRequester, persona, accountId, `message-${turnId}`);
   await turn.sendTurnPrompt('Start a Run for this.', { localId: `message-${turnId}`, turnId, userMessageSeq: 1, userMessageSeqs: [1],
     agentStartCaller: { kind: 'session', sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 },
     causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
-    actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: `message-${turnId}`, persona, messageRole: 'user', origin: null,
-      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
-        sessionRelationship: accountId === 'alice' ? 'owner' : 'sharedEditor' } }) });
+    actionRequestAttributionV1: attribution });
   // The Session runs on its Agent's default, so a child that takes the Session's model instead of its Run's shows.
   const readAppliedChildSelection = async () => ({ status: 'applied' as const, backendTarget: { kind: 'agent' as const, identity: agentIdentity },
     modelId: null, connectedServices: null });
@@ -177,6 +198,73 @@ const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSes
   });
   return failures;
 };
+
+it.each([
+  { starter: 'alice', nextWriter: null, status: 'succeeded' },
+  { starter: 'alice', nextWriter: null, status: 'failed' },
+  { starter: 'alice', nextWriter: 'guest', status: 'succeeded' },
+  { starter: 'guest', nextWriter: 'alice', status: 'succeeded' },
+  { starter: null, nextWriter: null, status: 'succeeded' },
+  { starter: null, nextWriter: null, status: 'failed' },
+  { starter: null, nextWriter: 'guest', status: 'succeeded' },
+])('wakes on behalf of the Session Agent’s requester ($starter, later $nextWriter, $status)', async ({ starter, nextWriter, status }) => {
+  const typedRows: ReturnType<typeof createTurnInputFixture>[] = [];
+  if (starter) typedRows.push(createTurnInputFixture({ localId: 'message-start-helper', inputAdmissionReceipt: typedReceipt(starter) }));
+  await withAdmittedSessionRun({ resume: true, parentPermissionMode: 'read-only',
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes(home) {
+      registerHomeRoutes(home);
+      home.get('/v1/sessions/admitted-session/messages', async () => ({
+        messages: [...typedRows].reverse(), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      }));
+    }, async run(fixture) {
+    const { session, agentIdentity } = fixture;
+    const turnRequester = createTurnRequester(session);
+    const child = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementationOnce(child.open);
+    const parent = await openSessionAgent(fixture, starter, 'start-helper', 'default', turnRequester);
+    try {
+      const result = await call(parent.client, 'execution.run.start', {
+        intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Inspect the workspace.',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        childSelection: 'agentDefault', notifyParentOnCompletion: true,
+      });
+      expect(result, result.text).toMatchObject({ isError: false });
+      const { runId } = ExecutionRunStartResponseSchema.parse(JSON.parse(result.text));
+      await child.waitForInputs(1);
+      const persona = { sessionId: session.sessionId, serverId: session.getServerBinding().serverId };
+      const writerAfterStart = nextWriter ?? (starter === null ? 'alice' : null);
+      if (writerAfterStart) {
+        typedRows.push(createTurnInputFixture({ seq: typedRows.length + 1, localId: 'next-writer', inputAdmissionReceipt: typedReceipt(writerAfterStart) }));
+        await admitTypedTurn(turnRequester, persona, writerAfterStart, 'next-writer');
+      }
+      if (status === 'failed') child.end({ cause: 'processExited', retryable: false, diagnostic: {
+        code: 'usage_limit', message: 'Test quota exhausted.', severity: 'error',
+      } });
+      else child.complete();
+      const signal = new AbortController().signal;
+      await vi.waitFor(async () => {
+        expect((await session.prepareExecutionRunWorkerUpdates({ signal })).map(item => item.update.workerId)).toContain(runId);
+      });
+      const notice = await session.takeExecutionRunWorkerUpdate(signal);
+      expect(notice?.update).toMatchObject({ workerId: runId, ownerState: status });
+      if (!notice) throw new Error('Expected the retained Run result');
+      const wake = { text: '', localId: notice.localId, actionRequestAttributionV1: notice.actionRequestAttributionV1,
+        hostContextOnly: { ...notice, commitHostEvent: async () => undefined } };
+      const attribution = await turnRequester.resolve(wake);
+      if (starter) expect(attribution?.requester?.accountId).toBe(starter);
+      const refused = starter === 'guest' || starter === null && nextWriter !== null;
+      expect(readAccountChangeRefusalV1({ actionRequestAttributionV1: attribution, runtimeAccountId: 'alice' })?.errorCode)
+        .toBe(refused ? 'permission_denied' : undefined);
+      if (starter === null && !nextWriter) {
+        const reopened = await resolveReopenedTurnRequester({
+          wake, serverUrl: fixture.serverHttpBaseUrl, persona, ownAccountId: 'alice', token: fixture.credentials.token,
+        });
+        expect(reopened?.requester?.accountId).toBe('alice');
+        expect(readAccountChangeRefusalV1({ actionRequestAttributionV1: reopened, runtimeAccountId: 'alice' })).toBeNull();
+      }
+    } finally { await parent.close(); }
+  } });
+}, 60_000);
 
 it('limits the Agent of a colleague’s Run just like the Agent answering their message', async () => {
   await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools,

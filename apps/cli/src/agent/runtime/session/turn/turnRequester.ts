@@ -14,9 +14,9 @@ type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'c
 
 /**
  * Whose turn it is: the Session's own Account's, or another person's. A turn belongs to the person who sent its message or
- * started its work (a finished Run, a Workflow step, a schedule), whoever typed something else since. Only an input that
- * names nobody, such as the end of something the Session follows, belongs to whoever typed last; or to the last other
- * person whose Agent sent a message since, such as the first one of a Session that Agent started.
+ * started its work (a finished Run, a Workflow step, a schedule), whoever typed something else since. Work delivered
+ * without a known starter has the owner's rights only where nobody else ever wrote. An ordinary continuation, such as the end of
+ * something the Session follows, can use whoever typed or sent an Agent message last.
  */
 export type TurnRequester = Readonly<{
   bindSession: (session: RequesterSession) => void;
@@ -76,6 +76,16 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   let openingGoal = session.createdHere ? null : readActiveGoal(session);
   let ownGoalSetHere = false;
   let ownerGoalAccess: Promise<boolean | undefined> | undefined;
+  const readOthersWrote = async (signal?: AbortSignal): Promise<boolean | undefined> => {
+    if (othersWrote !== undefined) return othersWrote;
+    const asked = session.sessionId;
+    const stored = await session.didOthersWrite(signal).catch(() => undefined);
+    signal?.throwIfAborted();
+    if (asked !== session.sessionId) return undefined;
+    // Keep an observation that arrived while reading the transcript.
+    othersWrote ??= stored;
+    return othersWrote;
+  };
   const mayClaim = () => othersWrote === false && !ownGoalSetHere;
   const isOpeningGoal = (goal: NonNullable<ReturnType<typeof readActiveGoal>>) =>
     openingGoal?.id === goal.id && openingGoal.title === goal.title;
@@ -128,7 +138,22 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     resolve: async (prompt, signal) => {
       if (prompt.hostContextOnly) hasLocallyAdmittedInput = false;
       const startedBy = prompt.actionRequestAttributionV1;
-      if (!prompt.hostContextOnly && !prompt.nobodyTyped || namesPerson(startedBy)) return startedBy;
+      if (namesPerson(startedBy)) return startedBy;
+      const hostInputKind = prompt.hostContextOnly?.kind;
+      if (hostInputKind === 'worker_update' || hostInputKind === 'workflow_step' || prompt.inputProvenance?.kind === 'workflow_invocation') {
+        // An unnamed Agent's helper belongs to the owner in an owner-only Session.
+        // On a shared history, the latest writer cannot speak for work they didn't start.
+        const writtenByOthers = await readOthersWrote(signal);
+        if (writtenByOthers === false) return prompt.localId ? ownAccount(prompt.localId).person : undefined;
+        const serverId = session.getServerIdentityId?.();
+        if (writtenByOthers === undefined || !serverId || !prompt.localId) {
+          throw Object.assign(new Error('The work’s requester could not be scoped to this Session'),
+            { code: 'turn_requester_unavailable', status: 'preparation_pending' });
+        }
+        return { requestRef: prompt.localId, requester: null, fromAnotherPerson: true,
+          persona: { serverId, sessionId: session.sessionId }, origin: null };
+      }
+      if (!prompt.hostContextOnly && !prompt.nobodyTyped) return startedBy;
       const limited = () => limit(relayed ?? startedBy);
       // A continuation says for whom it goes on, not what an Agent sent before it.
       const known = relayed === undefined && !lastTyped?.person ? null : limited();
@@ -154,14 +179,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       return ownAccount(turnId);
     },
     withoutCause: async (turnId) => {
-      if (othersWrote === undefined) {
-        const asked = session.sessionId;
-        const stored = await session.didOthersWrite().catch(() => undefined);
-        // Another person may have written meanwhile.
-        if (asked !== session.sessionId) return null;
-        othersWrote ??= stored;
-      }
-      if (!mayClaim()) return null;
+      if (await readOthersWrote() !== false || !mayClaim()) return null;
       const goal = readActiveGoal(session);
       if (goal) {
         if (!isOpeningGoal(goal)) return null;

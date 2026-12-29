@@ -99,7 +99,7 @@ import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReview
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
@@ -1406,11 +1406,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }
     assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
-    const starter = params.origin?.authenticatedStarterV1;
-    const attribution = params.origin?.actionRequestAttributionV1 ?? (starter
-      ? materializeActionRequestAttributionV1({ ...starter,
-        persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null })
-      : undefined);
+    const attribution = readWorkflowOriginRequester(params.origin, conversation.sessionId);
     const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
