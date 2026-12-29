@@ -19,7 +19,6 @@ type Params = Readonly<{
 }>;
 
 type Result = Readonly<{
-    sharedProfilesListProps: ReturnType<typeof buildNewSessionProfilesListProps>;
     profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'];
 }>;
 
@@ -73,11 +72,12 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
         phonePresentation: 'sheet',
         maxHeightCap: 560,
         maxWidthCap: 780,
-        renderContent: ({ maxHeight, presentation, requestClose }) => (
+        renderContent: ({ maxHeight, presentation, requestClose, inline }) => (
             <NewSessionStartAsContent
                 maxHeight={maxHeight}
                 presentation={presentation}
                 requestClose={requestClose}
+                inline={inline}
                 profilesListProps={sharedProfilesListProps}
                 crewSelection={crewSelection}
                 roleSelection={roleSelection}
@@ -89,8 +89,5 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
         ),
     };
 
-    return {
-        sharedProfilesListProps,
-        profilePopover,
-    };
+    return { profilePopover };
 }

@@ -9209,7 +9209,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     selectAiProfileTitle: "Choisir un préréglage",
     selectAiProfileDescription:
-      "Un préréglage applique des variables d’environnement et des valeurs par défaut à cette session.",
+      'Choisis un préréglage, une équipe ou un rôle. Il définit comment cette session travaille.',
     changeProfile: "Changer de préréglage",
     aiBackendSelectedByProfile:
       "Ton préréglage définit l’agent. Pour en changer, choisis un autre préréglage.",

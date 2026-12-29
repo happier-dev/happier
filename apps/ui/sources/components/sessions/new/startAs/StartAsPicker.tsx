@@ -65,6 +65,8 @@ export type StartAsPickerProps = Readonly<{
   maxHeight: number;
   /** `sheet`: a phone sheet; rows open their details as a pushed step instead of a pane. */
   presentation?: 'popover' | 'sheet';
+  /** A section of a page (the setup wizard) doesn't take the keyboard when the page opens. */
+  inline?: boolean;
   onRequestClose: () => void;
 }>;
 
@@ -354,7 +356,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
             testID="start-as-list"
             maxHeight={props.maxHeight}
             heightBehavior="fixedToMaxHeight"
-            autoFocusInputOnWeb
+            autoFocusInputOnWeb={!props.inline}
             listAccessibilityLabel={t('newSession.wizardSection.startAs')}
             selectedOptionId={selectedKey}
             pagination={props.pagination}

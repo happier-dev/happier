@@ -24,7 +24,6 @@ import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMe
 import { PathSelectionList } from '@/components/sessions/new/components/PathSelectionList';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { NewSessionModelSelectionContent } from '@/components/sessions/new/components/NewSessionModelSelectionContent';
-import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { AdaptiveSelectionSection } from '@/components/ui/selection/AdaptiveSelectionSection';
 import { layout } from '@/components/ui/layout/layout';
 import { Modal } from '@/modal';
@@ -55,7 +54,6 @@ import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
 import type { NewSessionAutomationSubmit } from '../hooks/screenModel/useNewSessionAutomationCreation';
 import { NewSessionAutomationStatusLine, type NewSessionAutomationStatusLineProps } from './NewSessionAutomationStatusLine';
 import { buildNewSessionProfileSelectionPopover } from '@/components/sessions/new/components/buildNewSessionProfileSelectionPopover';
-import { NewSessionProfilesBrowserContent } from '@/components/sessions/new/components/NewSessionProfilesBrowserContent';
 import type {
     AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import type {
@@ -606,7 +604,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     } = props.footer;
 
     const machineDisplayName = getMachineDisplayName(selectedMachine) ?? (props.profiles.selectedMachineId || undefined);
-    const { sharedProfilesListProps, profilePopover } = React.useMemo(() => {
+    const { profilePopover } = React.useMemo(() => {
         return buildNewSessionProfileSelectionPopover({
             profilesProps: props.profiles,
             serverId,
@@ -620,8 +618,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.profiles,
         profiles.length > 8 ? 'compact' : 'expanded',
     );
-    const profileSection = {
-        title: t('newSession.wizardSection.profile'),
+    const startAsSection = {
+        title: t('newSession.wizardSection.startAs'),
         description: t('newSession.selectAiProfileDescription'),
     };
     const canonicalBackendPickerOptions = React.useMemo(
@@ -948,26 +946,23 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                     <AdaptiveSelectionSection
                                         presentation={profilePresentation}
                                         expandedContent={(
-                                            <NewSessionProfilesBrowserContent
-                                                profilesListProps={sharedProfilesListProps}
-                                                machineId={selectedMachineId}
-                                                serverId={serverId}
-                                                machineName={machineDisplayName}
-                                                inlinePreviewSpacingTop={16}
-                                                renderListContent={(profilesListProps) => (
-                                                    <ProfilesList {...profilesListProps} presentation="embedded" section={profileSection} />
-                                                )}
-                                            />
+                                            <ItemGroup title={startAsSection.title} description={startAsSection.description} clipContent>
+                                                {typeof profilePopover?.renderContent === 'function' ? profilePopover.renderContent({
+                                                    maxHeight: profilePopover.maxHeightCap ?? 560,
+                                                    requestClose: () => {},
+                                                    inline: true,
+                                                }) : profilePopover?.renderContent}
+                                            </ItemGroup>
                                         )}
                                         compactContent={(
-                                            <ItemGroup title={profileSection.title} description={profileSection.description}>
+                                            <ItemGroup title={startAsSection.title} description={startAsSection.description}>
                                                 <NewSessionWizardPopoverItem
                                                     testID="new-session-profile-dropdown-trigger"
-                                                    title={
+                                                    title={props.profiles.startAsLabel ?? (
                                                         selectedProfileId
                                                             ? (resolvedProfileMap.get(selectedProfileId)?.name ?? getBuiltInProfile(selectedProfileId)?.name ?? selectedProfileId)
                                                             : t('profiles.noProfile')
-                                                    }
+                                                    )}
                                                     popover={profilePopover}
                                                     boundaryRef={props.popoverBoundaryRef}
                                                 />

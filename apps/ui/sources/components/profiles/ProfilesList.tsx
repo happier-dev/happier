@@ -82,13 +82,9 @@ export interface ProfilesListProps {
     /**
      * `page` renders the list as a configuration page (Settings › Profiles): sections carry
      * descriptions and adding a profile is the last row of your own profiles, which always shows.
-     * Pickers keep the default grouped look. `embedded` is a picker that is itself one section of a page
-     * (the New Session wizard's Profile section): one sheet of flat rows under `section`'s heading, with
-     * no list chrome and no sub-headings, on the page's own edge.
+     * Pickers keep the default grouped look.
      */
-    presentation?: 'page' | 'grouped' | 'embedded';
-    /** Embedded presentation: the page section this list is (its heading and purpose line). */
-    section?: { title: string; description?: string };
+    presentation?: 'page' | 'grouped';
     /** Page presentation: what each section holds, above its rows. */
     groupDescriptions?: {
         favorites?: string;
@@ -137,12 +133,6 @@ type ProfileRowProps = {
     getSecretOverrideReady?: (profile: AIBackendProfile) => boolean;
     getSecretMachineEnvOverride?: (profile: AIBackendProfile) => { isReady: boolean; isLoading: boolean } | null;
 };
-
-/**
- * An embedded list marks its chosen profile with the check, as the page's other choices do (permissions,
- * machines, folders): the sheet shows no row fill, which a section of more than one selectable row would draw.
- */
-const EMBEDDED_SELECTABLE_COUNT = 1;
 
 /** The size every leading mark in this list takes: a profile's compatibility mark (its default size). */
 const PROFILE_ROW_MARK_PX = 32;
@@ -271,7 +261,6 @@ export function ProfilesList(props: ProfilesListProps) {
     const isDefaultEnvironmentFavorite = groups.favoriteIds.has('');
     // A picker selects one choice; a page lists them, so it draws no selection.
     const isPage = props.presentation === 'page';
-    const embedded = props.presentation === 'embedded';
     const showsSelection = !isPage;
     const defaultEnvironmentSelected = showsSelection && !props.selectedProfileId;
     // On a page, adding happens in the collection it adds to: the last row of your own profiles.
@@ -445,7 +434,7 @@ export function ProfilesList(props: ProfilesListProps) {
                 isSelected={isSelected}
                 isFavorite={isFavorite}
                 isDisabled={isDisabled}
-                showDivider={embedded || !isLast}
+                showDivider={!isLast}
                 isMobile={isMobile}
                 machineId={props.machineId}
                 serverId={props.serverId}
@@ -462,11 +451,8 @@ export function ProfilesList(props: ProfilesListProps) {
         );
     };
 
-    // Embedded in a page section, the groups' rows run flat in one sheet: no sub-headings, one
-    // edge, and the hairlines fall between every pair of rows (the sheet drops the last).
-    const group = (key: string, groupProps: Omit<React.ComponentProps<typeof ItemGroup>, 'children'>, rows: React.ReactNode) => (embedded
-        ? <React.Fragment key={key}>{rows}</React.Fragment>
-        : <ItemGroup key={key} {...groupProps}>{rows}</ItemGroup>);
+    const group = (key: string, groupProps: Omit<React.ComponentProps<typeof ItemGroup>, 'children'>, rows: React.ReactNode) => (
+        <ItemGroup key={key} {...groupProps}>{rows}</ItemGroup>);
 
     const content = (
         <>
@@ -497,7 +483,7 @@ export function ProfilesList(props: ProfilesListProps) {
                                 props.onPressDefaultEnvironment?.();
                             }}
                             rightElement={renderDefaultEnvironmentRightElement(defaultEnvironmentSelected)}
-                            showDivider={embedded || groups.favoriteProfiles.length > 0}
+                            showDivider={groups.favoriteProfiles.length > 0}
                         />
                     )}
                     {groups.favoriteProfiles.map((profile, index) => {
@@ -525,7 +511,7 @@ export function ProfilesList(props: ProfilesListProps) {
                                 isSelected={isSelected}
                                 isFavorite={true}
                                 isDisabled={isDisabled}
-                                showDivider={embedded || !isLast}
+                                showDivider={!isLast}
                                 isMobile={isMobile}
                                 machineId={props.machineId}
                                 serverId={props.serverId}
@@ -563,7 +549,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             title={t('profiles.addProfile')}
                             leftElement={<ProfileRowGlyph name="plus" size={20} color={theme.colors.text.secondary} />}
                             onPress={props.onAddProfilePress}
-                            showDivider={embedded}
+                            showDivider={false}
                         />
                     ) : null}
                 </>
@@ -600,7 +586,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             props.onPressDefaultEnvironment?.();
                         }}
                         rightElement={renderDefaultEnvironmentRightElement(defaultEnvironmentSelected)}
-                        showDivider={embedded || groups.builtInProfiles.length > 0}
+                        showDivider={groups.builtInProfiles.length > 0}
                     />
                 )}
                 {groups.builtInProfiles.map((profile, index) => {
@@ -629,7 +615,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             isSelected={isSelected}
                             isFavorite={isFavorite}
                             isDisabled={isDisabled}
-                            showDivider={embedded || !isLast}
+                            showDivider={!isLast}
                             isMobile={isMobile}
                             machineId={props.machineId}
                             serverId={props.serverId}
@@ -666,13 +652,6 @@ export function ProfilesList(props: ProfilesListProps) {
         </>
     );
 
-    if (embedded) {
-        return (
-            <ItemGroup title={props.section?.title} description={props.section?.description} selectableItemCountOverride={EMBEDDED_SELECTABLE_COUNT}>
-                {content}
-            </ItemGroup>
-        );
-    }
     return (
         <ItemList style={{ paddingTop: 0 }} presentation={props.presentation === 'page' ? 'page' : 'grouped'}>
             {content}

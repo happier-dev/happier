@@ -9617,7 +9617,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     selectAiProfileTitle: "Scegli una preimpostazione",
     selectAiProfileDescription:
-      "Una preimpostazione applica variabili d’ambiente e valori predefiniti a questa sessione.",
+      'Scegli una preimpostazione, una squadra o un ruolo. Definisce come lavora questa sessione.',
     changeProfile: "Cambia preimpostazione",
     aiBackendSelectedByProfile:
       "La tua preimpostazione definisce l’agente. Per cambiarlo, scegli un’altra preimpostazione.",

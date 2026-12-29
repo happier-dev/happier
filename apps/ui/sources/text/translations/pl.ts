@@ -9236,7 +9236,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     selectAiProfileTitle: "Wybierz ustawienie wstępne",
     selectAiProfileDescription:
-      "Ustawienie wstępne stosuje zmienne środowiskowe i ustawienia domyślne do tej sesji.",
+      'Wybierz ustawienie wstępne, zespół lub rolę. Określa to, jak działa ta sesja.',
     changeProfile: "Zmień ustawienie wstępne",
     aiBackendSelectedByProfile:
       "Twoje ustawienie wstępne określa agenta. Aby go zmienić, wybierz inne ustawienie wstępne.",

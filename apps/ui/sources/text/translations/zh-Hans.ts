@@ -9104,7 +9104,7 @@ export const zhHans: TranslationStructure = {
     },
     selectAiProfileTitle: "选择预设",
     selectAiProfileDescription:
-      "预设会将环境变量和默认值应用到此会话。",
+      '选择预设、团队或角色。它决定此会话的工作方式。',
     changeProfile: "更改预设",
     aiBackendSelectedByProfile:
       "智能体由你的预设决定。要更改，请选择其他预设。",

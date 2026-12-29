@@ -9386,7 +9386,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
     selectAiProfileTitle: "Elegir un preajuste",
     selectAiProfileDescription:
-      "Un preajuste aplica variables de entorno y valores predeterminados a esta sesión.",
+      'Elige un preajuste, un equipo o un rol. Define cómo trabaja esta sesión.',
     changeProfile: "Cambiar preajuste",
     aiBackendSelectedByProfile:
       "Tu preajuste define el agente. Para cambiarlo, elige otro preajuste.",

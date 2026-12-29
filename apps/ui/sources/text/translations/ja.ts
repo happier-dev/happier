@@ -9699,7 +9699,7 @@ localTailscale: {
     },
     selectAiProfileTitle: "プリセットを選択",
     selectAiProfileDescription:
-      "プリセットは、環境変数とデフォルト設定をこのセッションに適用します。",
+      'プリセット、クルー、ロールのいずれかを選びます。このセッションの動き方が決まります。',
     changeProfile: "プリセットを変更",
     aiBackendSelectedByProfile:
       "エージェントはプリセットで決まります。変更するには別のプリセットを選択してください。",

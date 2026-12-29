@@ -9773,7 +9773,7 @@ const enNewSession = {
   },
   selectAiProfileTitle: 'Choose a preset',
   selectAiProfileDescription:
-    'A preset applies environment variables and defaults to this session.',
+    'Choose a preset, a crew or a role. It sets how this session works.',
   changeProfile: 'Change Preset',
   aiBackendSelectedByProfile:
     'Your preset sets the agent. To change it, choose a different preset.',

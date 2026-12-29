@@ -9486,7 +9486,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     selectAiProfileTitle: "Escolher uma predefinição",
     selectAiProfileDescription:
-      "Uma predefinição aplica variáveis de ambiente e padrões a esta sessão.",
+      'Escolhe uma predefinição, uma equipa ou uma função. Define como esta sessão trabalha.',
     changeProfile: "Trocar predefinição",
     aiBackendSelectedByProfile:
       "A sua predefinição define o agente. Para alterar, escolha outra predefinição.",

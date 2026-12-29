@@ -25,6 +25,8 @@ type Props = Readonly<{
   maxHeight: number;
   presentation?: 'popover' | 'sheet';
   requestClose: () => void;
+  /** Part of a page, not opened over it. */
+  inline?: boolean;
   /** The composer's Preset choice and its callbacks, the same ones every Preset list uses. */
   profilesListProps: ProfilesListProps;
   serverId?: string | null;
@@ -152,6 +154,7 @@ export function NewSessionStartAsContent(props: Props) {
       ) : undefined}
       maxHeight={props.maxHeight}
       presentation={props.presentation}
+      inline={props.inline}
       onRequestClose={requestClose}
     />
   );

@@ -7860,6 +7860,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       stopInProvider: ({ agent }: { agent: string }) => `Happier 無法停止這一輪對話，但你可以在 ${agent} 中停止。`,
       manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} 的版本太舊，無法使用雲端環境。請在${machine ?? '此控制端'}上用原先的安裝方式更新，然後重新檢查。`,
     },
+    selectAiProfileDescription: "選擇預設、小隊或角色。它決定此工作階段的運作方式。",
     crewStart: {
       search: "搜尋預設、角色和小隊",
       keepRunningAsBot: "以機器人身分繼續執行",
