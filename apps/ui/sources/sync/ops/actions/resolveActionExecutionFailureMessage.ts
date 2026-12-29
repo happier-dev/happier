@@ -336,14 +336,19 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
         const spawnFailure = resolveSessionSpawnErrorDetailFailureMessage(detail);
         if (spawnFailure) return spawnFailure;
     }
-    if (options?.closedCodesOnly) return readFailureFallbackMessage({
-        errorCode: code,
-        // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
-        error: record.error,
-        details: options.detailsAudience === 'recipient' ? undefined : record.details,
-        failureCause: record.failureCause,
-        status: record.status,
-    }, options);
+    if (options?.closedCodesOnly) {
+        // This closed reason describes the recipient's own Account and is safe to use in their copy.
+        const recipientDetails = code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'plain_account'
+            ? { reason: 'plain_account' } : undefined;
+        return readFailureFallbackMessage({
+            errorCode: code,
+            // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
+            error: record.error,
+            details: options.detailsAudience === 'recipient' ? recipientDetails : record.details,
+            failureCause: record.failureCause,
+            status: record.status,
+        }, options);
+    }
     if (record.type === 'error') {
         const spawn = readSessionSpawnNewFailure(record);
         return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn, undefined, options?.spawnCodePlacement) : null;

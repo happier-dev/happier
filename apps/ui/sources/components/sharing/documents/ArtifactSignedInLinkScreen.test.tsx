@@ -250,7 +250,8 @@ describe('authenticated template link opening', () => {
         await signedIn.unmount();
     });
 
-    it.each([false, true])('shows the encrypted-Account reason to a Plain opener without offering a copy (effect replay: %s)', async replay => {
+    it.each([[false, false], [true, false], [false, true]] as const)(
+        'shows the encrypted-Account reason to a Plain opener (effect replay: %s, ordinary Document: %s)', async (replay, document) => {
         const joinBodies: unknown[] = [];
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
             content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
@@ -261,7 +262,9 @@ describe('authenticated template link opening', () => {
         const secret = 'c'.repeat(43);
         const dataKey = new Uint8Array(32).fill(9);
         const encryption = new ArtifactEncryption(dataKey);
-        const header = await encryption.encryptHeader(projectBotTemplateArtifactHeaderV1(artifact));
+        const header = await encryption.encryptHeader(document
+            ? { v: 1, title: 'Garden notes', kind: 'markdown' }
+            : projectBotTemplateArtifactHeaderV1(artifact));
         const body = await encryption.encryptBody({ body: JSON.stringify(artifact) });
         const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
         const destination = await upsertServerProfileOnly({ serverUrl: 'https://signed-template-recipient.test' });
@@ -285,7 +288,7 @@ describe('authenticated template link opening', () => {
         expect(joins()).toEqual([]);
         await vi.waitFor(() => expect(screen.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('artifact-signed-in-link-open');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('botTemplates.encryptedAccountRequired')));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.plainBody')));
         expect(joins().map(request => request.method)).toEqual(['GET']);
         expect(JSON.stringify(home.requests)).not.toContain(secret);
         expect(joinBodies).toEqual([undefined]);
