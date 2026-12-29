@@ -1939,6 +1939,16 @@ it('uses retained body, title, and CrUX evidence in Machine and scheduled Cloud 
     expect(publicDiff.changes.filter(change => change.code !== 'ttfb_changed').map(({ url, code }) => ({ url, code })))
         .toEqual([{ url: fixtureOrigin + '/title-edit', code: 'title_changed' }]);
 
+    await action('crawls/run', { siteId: site.id, deploymentId: 'unchanged-html', deploymentObservedAt: now - 18 * day });
+    const retainedEvidence = expect.objectContaining({
+        deploymentId: 'unchanged-html', pages: [], chromeUsers: expect.objectContaining({
+            status: 'read', period: expect.objectContaining({ lcp: 2400 }),
+        }),
+    });
+    await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({
+        changedPages: 2, deploys: expect.arrayContaining([retainedEvidence]),
+    });
+
     await expect(mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud })).resolves.toMatchObject({ placement: cloud });
     expect(rows.some(row => row.kind === 'seoHistory')).toBe(true);
     const report = await readCloudDeployLearningDocument({ siteId: site.id, history: placementService, invokedAtMs: now,
@@ -1947,6 +1957,7 @@ it('uses retained body, title, and CrUX evidence in Machine and scheduled Cloud 
     expect(report!.markdown).toContain(fixtureOrigin + '/title-edit');
     expect(report!.markdown).not.toContain(fixtureOrigin + '/unchanged');
     expect(report!.markdown).toContain(retainedPeriod);
+    expect(report!.deploys).toEqual(expect.arrayContaining([retainedEvidence]));
     expect(vendorRequest).not.toHaveBeenCalled();
 });
 

@@ -42,7 +42,7 @@ function pageLink(url: string) {
     return `[${markdown(pathname + search)}](<${url}>)`;
 }
 
-type Deploy = { id: string; deploymentId: string; observedAt: number };
+type Deploy = { id: string; deploymentId: string; observedAt: number; servingUrl: string };
 type Lab = { id: string; url: string; source: string; strategy: string; deployId: string; observedAt: number;
     metrics: { lcp: number | null; tbt: number | null; cls: number | null } };
 function compareLab(runs: readonly Lab[], beforeId: string, afterId: string) {
@@ -172,7 +172,9 @@ export async function learnDeployImpact(
     const now = context.invokedAtMs;
     const since = now - DEPLOY_REVIEW_MAX_AGE_MS;
     const deploys = await collectPages<Deploy>(last => readJsonPage(db, `
-        SELECT deployment_observed_at,id,json_object('id',id,'deploymentId',deployment_id,'observedAt',deployment_observed_at) AS value
+        SELECT deployment_observed_at,id,json_object(
+            'id',id,'deploymentId',deployment_id,'observedAt',deployment_observed_at,'servingUrl',serving_url
+        ) AS value
         FROM crawls WHERE site_id=? AND state='succeeded' AND deployment_id IS NOT NULL
             AND deployment_observed_at BETWEEN ? AND ? AND (deployment_observed_at,id)>(?,?)
     `, [siteId, since, now - reviewWindowMs, last?.observedAt ?? 0, last?.id ?? ''], 'deployment_observed_at,id', signal));
@@ -256,10 +258,8 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
         }
     };
     const cruxByOrigin = new Map<string, ReturnType<typeof readCruxSnapshot>>();
-    const evidence = await Promise.all(deployEvidence.map(async ({ deploy, changed }) => {
-        const firstUrl = changed.urls[0];
-        if (!changed.previousId || !firstUrl) return null;
-        const origin = new URL(firstUrl).origin;
+    const evidence = await Promise.all(deployEvidence.map(async ({ deploy }) => {
+        const origin = new URL(deploy.servingUrl).origin;
         let crux = cruxByOrigin.get(origin);
         if (!crux) {
             crux = readCruxSnapshot(origin);
@@ -285,12 +285,7 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
     const deploys = deployEvidence.map(({ deploy, changed, previous }, index): JsonValue => {
         lines.push('', `## ${markdown(deploy.deploymentId)} · ${formatSeoDate(deploy.observedAt)}`, '');
         const exact = { deploymentId: deploy.deploymentId, observedAt: deploy.observedAt };
-        const report = evidence[index];
-        if (!report) {
-            lines.push('No page changed that an earlier crawl can be compared with.');
-            return { ...exact, pages: [] };
-        }
-        const { bing, webVitals: field, chromeUsers, conversions } = report;
+        const { bing, webVitals: field, chromeUsers, conversions } = evidence[index]!;
         lines.push('### Whole site', '');
         if (bing?.status === 'comparable') {
             const change = (metric: 'clicks' | 'impressions') =>
@@ -331,7 +326,8 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
 
         const search = searchResults[index];
         lines.push('', '### Changed pages', '');
-        if (search?.status === 'comparable') {
+        if (!changed.urls.length) lines.push('No page changed that an earlier crawl can be compared with.');
+        else if (search?.status === 'comparable') {
             lines.push(`Google Search, ${documentPeriods(search.before, search.after)}.`
                 + (search.incomplete ? ' It listed only its top pages for at least one of these periods.' : ''));
         } else if (search?.status === 'awaiting_final_data') lines.push('Google Search has no final numbers yet for the days after this deploy.');
@@ -378,8 +374,8 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
         };
     });
 
-    const anySiteComparison = evidence.some(result => result?.bing?.status === 'comparable'
-        || (result?.conversions?.status === 'measured' && result.conversions.before + result.conversions.after > 0));
+    const anySiteComparison = evidence.some(result => result.bing?.status === 'comparable'
+        || (result.conversions?.status === 'measured' && result.conversions.before + result.conversions.after > 0));
     const insufficientSample = searchComparisons === 0 && labComparisons === 0 && fieldComparisons === 0 && !anySiteComparison;
     // What changed, by the numbers above. Without a page to name there is no such section.
     if (takeaways.length) lines.push('', '## Takeaways', '', ...takeaways);
@@ -410,7 +406,8 @@ export async function readCloudDeployLearningDocument(input: Readonly<{
     const deployEvidence: DeployEvidence[] = await Promise.all(eligible.map(async ({ row }) => {
         const changed = await readCloudDeployChanges(siteId, row.id, history, signal, crawls, rowCountByCrawlId);
         const previous = changed.previousId ? crawlById.get(changed.previousId)?.row : undefined;
-        return { deploy: { id: row.id, deploymentId: row.deployment_id!, observedAt: row.deployment_observed_at! },
+        return { deploy: { id: row.id, deploymentId: row.deployment_id!, observedAt: row.deployment_observed_at!,
+            servingUrl: row.serving_url },
             changed, previous };
     }));
     const changedUrls = new Set<string>();
