@@ -58,8 +58,9 @@ closes and Happier tears down its preview. To publish an older Domain again,
 add it again from Domains. Pressed Deploys, Team Domains and plain Accounts
 use their existing admission paths.
 
-Root-holding writers use SELF for new personal content and new hosted plugin
-UI archives. Turning encryption on also uses SELF for the owner’s existing
+Writers holding the content root can use SELF when saving personal Workflows,
+Prompts, Skills and Memory documents, when publishing Reviews, and when
+publishing new hosted plugin UI archives. Turning encryption on also uses SELF for the owner’s existing
 personal Workflows, Machine Presets and Deployment Environments. A paired
 device without the content root continues to use its existing seal. Plain
 Accounts and starts initiated by a person retain their
@@ -73,9 +74,11 @@ migration and admission. Foreign and Team items retain their shared admission
 path.
 
 A SELF copy proves the author only when it opened with the key purpose of the
-kind in the item's decrypted header (`resolveArtifactDataKeyPurposeV1`): Reviews
-use `review`, plugin archives `plugin-archive`, Account Notices `account-notice`
-and every other Artifact `artifact`. Older Reviews and archives sealed for
+kind in the item's decrypted header (`isArtifactAuthoredByOwnKeyCopyV1`).
+Reviews use `review`, plugin archives use `plugin-archive`, and Account Notices
+use `account-notice`. Prompts, Skills and Memory documents use `library-item`
+bound to the item's ID. The default Artifact purpose is `artifact`.
+Older Reviews and archives sealed for
 `artifact` still open but carry no authorship, so such a Review's key isn't lent
 to another person's computer and such an archive has to be published again.
 
@@ -117,8 +120,6 @@ details; this list is the overview.
   decision times are stored in clear metadata. Only the Session owner can
   retrieve that history through Usage. Commands, arguments, questions and
   answers follow the Session's encryption mode.
-- **Memory documents and saved secrets that computers use on their own
-  come with keys the Home vouches for.**
 - **The Home decides when a saved Workflow starts.**
   The Home also says which trigger started it, just as it supplies the time.
 - **Which of your accounts in a Pool is in use is the Home's answer.**
@@ -1158,9 +1159,8 @@ domain readers, the stored-content caller declaration, and the Session layout-1
 path. Clients do not preflight stored-content server versions before Account-mode
 reads, authentication, Machine operations, hosted Sessions, Todos or Voice History.
 Account currentness, signed identity, storage policy and encryption material still
-decide whether the operation can proceed. Source presence alone is not proof that
-the complete token-only onboarding flow has passed its persistence, composed and
-platform checks. Components update together; readers retain 0.2-created data.
+decide whether the operation can proceed. Components update together and
+readers retain 0.2-created data.
 
 The server's current advertised stored-content implementation is protocol `4`,
 while protocol `2` remains the minimum compatibility floor for incumbent
@@ -1185,48 +1185,6 @@ the opaque body for Profile fields: released 0.2 writers normalize whole Profile
 through an older closed schema and can erase V2 fields even during an otherwise
 unrelated Settings write. Reads and unrelated operations remain available, and no
 parallel Profile representation or dual writer is maintained.
-
-The settled source boundary is green for genuine token-only OAuth/mTLS, the E2EE-only
-Account cipher, corrupt local-key handling, the single UI Settings normalizer, Memory
-Settings typed errors, Machine/Todo/Artifact fences and current producers, the global
-declaration, Session layout 1 across Protocol/server/CLI/UI/runtime, the
-Provider/MCP/Memory/resume/attach/prompt-Artifact consumers, and the final Connected
-Services handoff, which reports 226 tests green. Current Protocol, Server, CLI, and UI
-TypeScript 7 are green. These results do not by themselves close
-mixed-version, live, database, two-client, daemon, or platform proof.
-Account-transition amendment
-`PLAINTEXT-ACCOUNTS-2026-07-30.7` is source-green at its Protocol, server, CLI, and
-UI first-key owner/Settings/callback/storage boundaries. The UI retains one bounded,
-server-scoped OAuth or mTLS continuation, expires it explicitly, stores the callback
-pending handle before migration, and performs one exact retry from authoritative E2EE
-Settings hydration without starting a new challenge. Credentials persist before
-custody clears. The root-independent pre-provenance rerun is green at 40/40, and
-direct UI TypeScript 7 is green. The final implementation now persists the strict
-literal `migrationSubmissionAttempted?: true` marker with the pending handle before
-the first migration POST; a failed custody write produces zero POSTs. Only a
-definitive first-submission 4xx except 408/429 may clear custody. Ambiguous transport,
-5xx, 408/429, commit-observed/post-persist failures, and every later failure retain
-custody. The root-independent final rerun is green at 45/45, direct UI TypeScript 7 is
-green, and the scoped diff check is green pre-gap evidence. The two source corrections
-have since landed: first-key resume owns one exact POST per resume with hidden API
-backoff disabled only for this path, and marked active-server mismatch retains custody
-before rejection with zero POST/persist/clear while unmarked mismatch keeps prior
-cleanup. Module-local mutation serialization and bounded primary→legacy→global lookup
-close the stale-state race and legacy-reader omission; root-independent evidence is
-67/67 including exact concurrency, direct UI TypeScript 7, and scoped diff green.
-Cross-tab/worker serialization remains a platform residual. Approved amendment
-`PLAINTEXT-ACCOUNTS-2026-07-31.8` closes the logout/account-replacement decision:
-ordinary logout and different-token replacement must fail before credential or app
-state mutation and route to **Finish encryption setup** while marked custody exists.
-Successful same-token recovery keeps the user signed in for recovery-key backup/copy.
-Only a separately confirmed destructive abandonment may exact-clear that marked
-record before credentials are removed or replaced; its warning must state that E2EE
-may already have committed and discarding the pending key may permanently lose
-Account access. Token invalidation is not safe abandonment. Amendment `.9` is the
-current approved contract and extends these `.8` outcomes. The
-[canonical plaintext-accounts plan](../.project/plans/happier-plaintext-accounts-keyless-external-auth-and-account-data-envelopes-2026-02-23.md)
-owns mutable execution status, exact source evidence, and open database/live/platform
-gates. Source evidence described here does not by itself activate the feature.
 
 ### Key ownership
 

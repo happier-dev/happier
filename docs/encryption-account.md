@@ -2629,9 +2629,7 @@ acknowledgement, withdrawal of a Machine or sign-in (one device, the legacy
 sign-in group, or every sign-in at once), or reversible replacement of an
 eligible reader. Undo keeps the Account policy committed. The replacement
 transaction takes the Account admission fence before changing the reader set.
-Its write activation
-stays disabled in this development slice. The Account write rollout requires
-composed reader admission and current writer evidence.
+The completion owner records write activation in `accountScopedWriteV2At`.
 When an L-only predecessor is restored after the switch, legacy registration
 requires a new Machine sign-in. An installation with an exact durable
 acknowledgement can still reconnect with its existing custody.
@@ -2890,8 +2888,7 @@ Every active Account-owned new-Session, development Project Open, Discussion or
 new-Discussion draft participates in the incumbent atomic Account mode-transition
 request. Existing-Session drafts do not participate: their envelope remains bound to the owning
 Session. A missing or incomplete draft census, a revision mismatch, or a wrong target envelope
-aborts the Account transition without partially changing the mode. The partially adopted staged
-transition is not a second draft owner and has no draft-specific staging table.
+aborts the Account transition without partially changing the mode.
 
 Development Account authoring memory participates in that same atomic request through
 `authoringMemory: { items }`. The client reads the complete active reserved-row inventory

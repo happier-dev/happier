@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "CLI 用你连接终端时拿到的账号密钥打开封装的会话密钥，解密，再把明文交给 Claude Code、Codex、OpenCode 或正在运行的那个智能体。回复沿相反方向走同一趟路，在离开之前就已封装。",
   "security.SECURITY_HOPS.computer.label": "你的电脑",
   "security.SECURITY_HOPS.computer.verb": "在这里打开",
-  "security.SECURITY_HOPS.device.body": "消息在你敲下它的那台设备上加密，用的是一把只属于这个会话、别无他用的密钥 —— 会话创建时抽取的 32 个随机字节，AES-256-GCM，每条消息一个新的 nonce。随后这把会话密钥通过一次临时的 X25519 交换封装给你账号自己的密钥，交给 relay 的是这份封装后的副本。",
+  "security.SECURITY_HOPS.device.body": "在加密账号中，消息在你敲下它的那台设备上加密，用的是一把只属于这个会话、别无他用的密钥 —— 会话创建时抽取的 32 个随机字节，AES-256-GCM，每条消息一个新的 nonce。随后这把会话密钥封装给你账号自己的密钥，交给 relay 的是这份封装后的副本。",
   "security.SECURITY_HOPS.device.label": "你的手机",
   "security.SECURITY_HOPS.device.verb": "在这里封装",
   "security.SECURITY_HOPS.relay.body": "服务器写下的是一行形如 { t: \"encrypted\", c: \"…\" } 的记录 —— base64，外加一个它没有对应私钥的封装密钥信封。它可以路由这一行、统计它、保存它、再把它交还回去。它没有任何能打开它的东西，也没有任何端点要求它这么做。",

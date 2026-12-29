@@ -166,9 +166,9 @@ key with the Embed's recipient and seals it to the frame's public key in the
 105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily transports that
 opaque envelope without reading the key.
 
-On a Plain Account the child grant controls whether the frame offers the model
-and permission selectors. On an encrypted Account the selectors stay in Happier,
-where the owner can read the Session's metadata.
+The child grant controls whether the frame offers the model and permission
+selectors. For an encrypted Account, the frame uses the Session's resolved
+composer options when they are available.
 
 The credential-serving backend and active host-page code are trusted. The backend
 can open the Sessions delivered to its Embed. The credential endpoint accepts

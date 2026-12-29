@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "CLI は、ターミナルを接続したときに渡されたアカウントの鍵で、封をされたセッション鍵を開き、復号し、平文を Claude Code、Codex、OpenCode、あるいは動いているエージェントに渡します。返信は同じ道を逆にたどり、出る前に封をされます。",
   "security.SECURITY_HOPS.computer.label": "あなたのコンピュータ",
   "security.SECURITY_HOPS.computer.verb": "ここで開く",
-  "security.SECURITY_HOPS.device.body": "メッセージは、それを打ち込んだデバイスの上で、そのセッションだけに属する鍵で暗号化されます — セッションの作成時に引かれる 32 バイトの乱数、AES-256-GCM、メッセージごとに新しいノンスです。次にそのセッション鍵は、一時的な X25519 の鍵交換であなたのアカウント自身の鍵に対して封をされ、リレーに渡されるのは封をされた方のコピーです。",
+  "security.SECURITY_HOPS.device.body": "暗号化されたアカウントでは、メッセージは、それを打ち込んだデバイスの上で、そのセッションだけに属する鍵で暗号化されます — セッションの作成時に引かれる 32 バイトの乱数、AES-256-GCM、メッセージごとに新しいノンスです。次にそのセッション鍵は、あなたのアカウント自身の鍵に対して封をされ、リレーに渡されるのは封をされた方のコピーです。",
   "security.SECURITY_HOPS.device.label": "あなたの携帯電話",
   "security.SECURITY_HOPS.device.verb": "ここで封をする",
   "security.SECURITY_HOPS.relay.body": "サーバーが書き込むのは { t: \"encrypted\", c: \"…\" } という形の行です — base64 と、秘密鍵を持たない封をされた鍵のエンベロープです。サーバーはその行をルーティングし、数え、保持し、返すことができます。開くための手段は何も持っておらず、それを求めるエンドポイントもありません。",

@@ -250,8 +250,7 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   item or lists the Team's items; there is no background pass. The client reads the record once per
   page, and only when somebody waits. A row's first share starts from an empty entry, so an id that a
   plugin uses again after a delete doesn't bring back the earlier audience. Fields the plugin declares readable for the Home are not
-  part of the sealed content. The staged conversion of an Account's Collections has no client yet;
-  its first client has to write `$sealedFor` and the entries.
+  part of the sealed content.
 - **Comments on a Document or canvas** open with the item's own data key. The commenter's device
   seals the thread key with it when it creates the thread (`Discussion.artifactWrappedKey`,
   [`taskKeys.ts`](../packages/protocol/src/discussions/taskKeys.ts), shared with Task threads), and
@@ -1806,8 +1805,9 @@ On an encrypted Account, an Embed starts Sessions with the statement its owner s
 ([Limited API tokens on an encrypted Account](encryption.md#limited-api-tokens-on-an-encrypted-account)).
 An Embed made before that statement existed returns `client_required`: create a new one.
 `embed.listSessions` returns `client_required` too, because a list opens the title of
-every Session with the Account's keys, which an Embed never has. For an existing Session,
-model and permission selectors stay in Happier.
+every Session with the Account's keys, which an Embed never has. For an existing
+Session, the frame can show the model and permission selectors allowed by the
+child grant when the Session's composer options are available.
 
 Delivery requires the owner's proof. When the owner creates an Embed key or changes
 its targets, the App or a computer holding the Account content root seals `embedSessionRecipientBinding`
@@ -2223,11 +2223,7 @@ sealing. Home admits the same binding under the resource grant and content
 fences. Authorized historical reads still accept predecessor envelopes. Managed
 Tasks use the admitted target Account binding during Plain-to-E2EE conversion.
 
-Staged Collection mode conversion carries the direct Account mode producer's
-`targetAccountRecipient` in the Collection stage request. Home verifies and
-retains that exact proof on the transition, then rechecks it under the Account
-fence before applying Collection rows or flipping the mode. If the admitted
-binding is unavailable, the source rows and mode remain authoritative.
+Collection rows participate in the atomic Account-mode conversion request.
 
 Unpromoted Collection private payloads use the admitted Account storage policy
 and content material. Promoted Collection rows retain their private payload

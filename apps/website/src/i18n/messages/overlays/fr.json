@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "Le CLI ouvre la clé de session scellée avec la clé de compte qui lui a été donnée quand tu as connecté le terminal, déchiffre, et transmet le texte en clair à Claude Code, Codex, OpenCode ou à l’agent qui tourne. La réponse fait le même trajet en sens inverse, scellée avant de partir.",
   "security.SECURITY_HOPS.computer.label": "Ton ordinateur",
   "security.SECURITY_HOPS.computer.verb": "Ouvert ici",
-  "security.SECURITY_HOPS.device.body": "Le message est chiffré sur l’appareil où tu l’as tapé, sous une clé qui appartient à cette session et à rien d’autre — 32 octets aléatoires tirés à la création de la session, AES-256-GCM, un nonce neuf par message. La clé de session est ensuite scellée avec la clé propre à ton compte via un échange X25519 éphémère, et c’est la copie scellée qui est remise au relay.",
+  "security.SECURITY_HOPS.device.body": "Sur un compte chiffré, le message est chiffré sur l’appareil où tu l’as tapé, sous une clé qui appartient à cette session et à rien d’autre — 32 octets aléatoires tirés à la création de la session, AES-256-GCM, un nonce neuf par message. La clé de session est ensuite scellée avec la clé propre à ton compte, et c’est la copie scellée qui est remise au relay.",
   "security.SECURITY_HOPS.device.label": "Ton téléphone",
   "security.SECURITY_HOPS.device.verb": "Scellé ici",
   "security.SECURITY_HOPS.relay.body": "Ce que le serveur écrit, c’est une ligne de la forme { t: \"encrypted\", c: \"…\" } — du base64, plus une enveloppe de clé scellée dont il n’a aucune clé secrète. Il peut router cette ligne, la compter, la conserver et la restituer. Il n’a rien pour l’ouvrir, et aucun endpoint ne le lui demande.",

@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "La CLI obre la clau de sessió segellada amb la clau de compte que se li va donar quan vas connectar el terminal, desxifra, i passa el text pla a Claude Code, Codex, OpenCode o l'agent que s'estigui executant. La resposta fa el mateix viatge a la inversa, segellada abans de sortir.",
   "security.SECURITY_HOPS.computer.label": "El teu ordinador",
   "security.SECURITY_HOPS.computer.verb": "Obert aquí",
-  "security.SECURITY_HOPS.device.body": "El missatge es xifra al dispositiu on l'has escrit, amb una clau que pertany a aquella sessió i a res més — 32 bytes aleatoris generats quan es crea la sessió, AES-256-GCM, un nonce nou per missatge. Després la clau de sessió es segella amb la clau pròpia del teu compte mitjançant un intercanvi X25519 efímer, i és la còpia segellada la que es lliura al relay.",
+  "security.SECURITY_HOPS.device.body": "En un compte xifrat, el missatge es xifra al dispositiu on l'has escrit, amb una clau que pertany a aquella sessió i a res més — 32 bytes aleatoris generats quan es crea la sessió, AES-256-GCM, un nonce nou per missatge. Després la clau de sessió es segella amb la clau pròpia del teu compte, i és la còpia segellada la que es lliura al relay.",
   "security.SECURITY_HOPS.device.label": "El teu telèfon",
   "security.SECURITY_HOPS.device.verb": "Segellat aquí",
   "security.SECURITY_HOPS.relay.body": "El que el servidor escriu és una fila amb la forma { t: \"encrypted\", c: \"…\" } — base64, més un sobre de clau segellada del qual no té cap clau secreta. Pot encaminar aquella fila, comptar-la, guardar-la i tornar-la. No té res amb què obrir-la, i cap endpoint no li ho demana.",

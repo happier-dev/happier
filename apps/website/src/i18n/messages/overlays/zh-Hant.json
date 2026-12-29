@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "CLI 用你連結終端機時取得的帳號金鑰打開封裝的工作階段金鑰，解密，然後把明文傳給 Claude Code、Codex、OpenCode 或正在執行的任何代理程式。回覆以相反方向走同一趟路，在離開之前先封起來。",
   "security.SECURITY_HOPS.computer.label": "你的電腦",
   "security.SECURITY_HOPS.computer.verb": "在這裡打開",
-  "security.SECURITY_HOPS.device.body": "訊息在你輸入它的裝置上加密，用的是只屬於該工作階段的金鑰 — 建立工作階段時抽取的 32 個隨機位元組，AES-256-GCM，每則訊息一個新的 nonce。接著該工作階段金鑰會透過一次臨時的 X25519 交換封裝到你帳號自己的金鑰上，而交給中繼站的正是這份封裝後的副本。",
+  "security.SECURITY_HOPS.device.body": "在加密帳號中，訊息在你輸入它的裝置上加密，用的是只屬於該工作階段的金鑰 — 建立工作階段時抽取的 32 個隨機位元組，AES-256-GCM，每則訊息一個新的 nonce。接著該工作階段金鑰會封裝到你帳號自己的金鑰上，而交給中繼站的正是這份封裝後的副本。",
   "security.SECURITY_HOPS.device.label": "你的手機",
   "security.SECURITY_HOPS.device.verb": "在這裡封起來",
   "security.SECURITY_HOPS.relay.body": "伺服器寫下的是一列形如 { t: \"encrypted\", c: \"…\" } 的資料 — base64，加上一個它沒有秘密金鑰的封裝金鑰信封。它可以路由那一列、計數它、保存它並交還它。它沒有任何東西可以打開它，也沒有任何端點要求它這麼做。",

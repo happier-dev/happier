@@ -2760,11 +2760,8 @@ Happier app or sign the CLI in with the recovery key before requesting a fresh p
 `auth request --json` persists the terminal's complete private pairing context for `auth wait`.
 An in-flight request using the retired format needs a fresh pairing link.
 
-The 0.3 Home QR and Account Directory X-Wing token writers are prepared
-behind the shared Account Activation selector. The existing X25519 token box
-remains the fresh writer while that selector is off. Activation selects the
-variable-length X-Wing draft-11 OTHER envelope (tag `0x02`) for ordinary Home
-bearer tokens. Both Plain and E2EE Accounts use a fresh requester key per
+New 0.3 Home QR and Account Directory exchanges seal ordinary Home bearer tokens
+in a variable-length X-Wing draft-11 OTHER envelope (tag `0x02`). Both Plain and E2EE Accounts use a fresh requester key per
 exchange. The existing out-of-band provisioning envelope keeps its 32-byte
 X25519 recipient and its existing content material.
 

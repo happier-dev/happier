@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "A CLI abre a chave de sessão selada com a chave de conta que lhe foi dada quando ligou o terminal, desencripta, e passa o texto simples ao Claude Code, ao Codex, ao OpenCode ou ao agente que estiver a correr. A resposta faz a mesma viagem ao contrário, selada antes de sair.",
   "security.SECURITY_HOPS.computer.label": "O seu computador",
   "security.SECURITY_HOPS.computer.verb": "Aberta aqui",
-  "security.SECURITY_HOPS.device.body": "A mensagem é encriptada no dispositivo onde a escreveu, com uma chave que pertence àquela sessão e a mais nada — 32 bytes aleatórios sorteados quando a sessão é criada, AES-256-GCM, um nonce novo por mensagem. A chave de sessão é depois selada com a chave da sua própria conta através de uma troca X25519 efémera, e é a cópia selada que é entregue ao relay.",
+  "security.SECURITY_HOPS.device.body": "Numa conta encriptada, a mensagem é encriptada no dispositivo onde a escreveu, com uma chave que pertence àquela sessão e a mais nada — 32 bytes aleatórios sorteados quando a sessão é criada, AES-256-GCM, um nonce novo por mensagem. A chave de sessão é depois selada com a chave da sua própria conta, e é a cópia selada que é entregue ao relay.",
   "security.SECURITY_HOPS.device.label": "O seu telemóvel",
   "security.SECURITY_HOPS.device.verb": "Selada aqui",
   "security.SECURITY_HOPS.relay.body": "O que o servidor escreve é uma linha com o formato { t: \"encrypted\", c: \"…\" } — base64, mais um envelope de chave selado para o qual não tem chave secreta. Consegue encaminhar essa linha, contá-la, guardá-la e devolvê-la. Não tem nada com que a abrir, e nenhum endpoint lhe pede isso.",

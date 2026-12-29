@@ -30,8 +30,8 @@ This prevents a co-editor from amplifying a small encrypted message into an
 unbounded allocation in another member's reader.
 
 Pending content already encrypted before transcript admission remains readable
-in its original format when copied into SessionMessage. Pending and other
-content domains will adopt new writes in later batches. This describes
+in its original format when copied into SessionMessage. The App uses the
+Session message codec for new encrypted pending messages. This describes
 unreleased 0.3 development; 0.2-created data remains readable in 0.3, while old
 binaries reading newly written version-1 data are not a supported coexistence
 or rollback direction.

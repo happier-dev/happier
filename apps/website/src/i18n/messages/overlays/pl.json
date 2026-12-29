@@ -1098,7 +1098,7 @@
   "security.SECURITY_HOPS.computer.body": "CLI otwiera zapieczętowany klucz sesji kluczem konta, który dostało przy podłączaniu terminala, odszyfrowuje i przekazuje jawny tekst do Claude Code, Codex, OpenCode albo tego agenta, który akurat działa. Odpowiedź pokonuje tę samą drogę w drugą stronę, zapieczętowana, zanim wyruszy.",
   "security.SECURITY_HOPS.computer.label": "Twój komputer",
   "security.SECURITY_HOPS.computer.verb": "Tutaj otwierane",
-  "security.SECURITY_HOPS.device.body": "Wiadomość jest szyfrowana na urządzeniu, na którym ją napisałeś, kluczem należącym do tej sesji i do niczego więcej — 32 losowe bajty wylosowane przy tworzeniu sesji, AES-256-GCM, świeży nonce na każdą wiadomość. Klucz sesji jest następnie pieczętowany własnym kluczem twojego konta w efemerycznej wymianie X25519, i to zapieczętowaną kopię dostaje relay.",
+  "security.SECURITY_HOPS.device.body": "Na zaszyfrowanym koncie wiadomość jest szyfrowana na urządzeniu, na którym ją napisałeś, kluczem należącym do tej sesji i do niczego więcej — 32 losowe bajty wylosowane przy tworzeniu sesji, AES-256-GCM, świeży nonce na każdą wiadomość. Klucz sesji jest następnie pieczętowany własnym kluczem twojego konta, i to zapieczętowaną kopię dostaje relay.",
   "security.SECURITY_HOPS.device.label": "Twój telefon",
   "security.SECURITY_HOPS.device.verb": "Tutaj zapieczętowane",
   "security.SECURITY_HOPS.relay.body": "Serwer zapisuje wiersz o kształcie { t: \"encrypted\", c: \"…\" } — base64, plus zapieczętowana koperta klucza, do której nie ma klucza tajnego. Może ten wiersz trasować, policzyć, przechować i oddać. Nie ma czym go otworzyć i żaden endpoint go o to nie prosi.",

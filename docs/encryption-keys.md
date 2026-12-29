@@ -284,8 +284,9 @@ signed predecessor installation cohort. Existing Accounts start with all five
 fields unset. The incumbent Ed25519 public key remains the Account locator.
 The internal admission owner verifies the incumbent and possession signatures
 against the exact Home, Account and cohort under the Account mutation fence.
-Noble supplies pure, hedged ML-DSA-65 and loads on demand. Public enrollment
-and the Account write switch stay closed in this development slice.
+Noble supplies pure, hedged ML-DSA-65 and loads on demand. Clients enroll with
+`PATCH /v1/account/encryption`. The Home activates the Account's current
+write policy after enrollment and reader readiness are complete.
 
 The Account recipient-readiness owner exposes the signed PQ binding to
 operation-scoped OTHER callers for an admitted E2EE Account. Recipients verify
@@ -666,7 +667,7 @@ owners. It never replaces them:
   consumes the existing password-mutation Key Challenge bound to both the target verifier
   and canonical migration digest. The finalizer replaces the credential and flips
   `Account.encryptionMode` in the same transaction; passwordless transitions keep their
-  existing request. The independently gated staged V5 routes remain disabled.
+  existing request.
 - In 0.3 development, Account conversion moves plugin Settings, Account KV and
   Collection rows in the same transaction. The conversion device opens and
   reseals the existing envelopes. It converts marked 43-character Collection
