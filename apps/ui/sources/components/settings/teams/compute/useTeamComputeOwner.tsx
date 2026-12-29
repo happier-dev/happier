@@ -1,7 +1,8 @@
 import * as React from 'react';
 import type { TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
-import { isComputeOutdated, useComputeWrite, type ComputeFailure, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { computeProviderUpdates, isComputeOutdated, useComputeWrite, type ComputeFailure, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { asksComputePolicy } from '@/components/settings/compute/computePresentation';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
@@ -60,13 +61,13 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
       state,
       canChange: canMutate && state.read?.isDeploymentLocked === false && state.failure === null,
       canChangeMachines: canMutate,
-      setProviders: (change) => write(({ revision, providers }) =>
-        settle(setTeamCompute(target, { expectedRevision: revision, providers: [...change(providers.map(({ entry }) => entry))] }))),
-      setMemberLimit: (hours) => write(({ revision, memberLimit }) => settle(setTeamCompute(target, {
-        expectedRevision: revision, memberLimit: { expectedRevision: memberLimit.revision, standardHoursPerMemberPerMonth: hours } }))),
-      connect: (input) => write(({ revision }) => settle(connectTeamComputeProvider(target, { expectedRevision: revision, ...input }))),
-      replaceKey: (input) => write(({ revision }) => settle(replaceTeamComputeProviderKey(target, { expectedRevision: revision, ...input }))),
-      remove: (providerId) => write(({ revision }) => settle(removeTeamComputeProvider(target, { expectedRevision: revision, providerId }))),
+      setProviders: (change) => write((read) => settle(setTeamCompute(target, { expectedRevision: read.revision,
+        ...asksComputePolicy(read), providers: computeProviderUpdates(read.providers, change) }))),
+      setMemberLimit: (hours) => write((read) => settle(setTeamCompute(target, { expectedRevision: read.revision, ...asksComputePolicy(read),
+        memberLimit: { expectedRevision: read.memberLimit.revision, standardHoursPerMemberPerMonth: hours } }))),
+      connect: (input) => write((read) => settle(connectTeamComputeProvider(target, { expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),
+      replaceKey: (input) => write((read) => settle(replaceTeamComputeProviderKey(target, { expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),
+      remove: (providerId) => write((read) => settle(removeTeamComputeProvider(target, { expectedRevision: read.revision, ...asksComputePolicy(read), providerId }))),
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),
       deleteMachine: (managedId) => settle(deleteTeamComputeMachine(target, managedId)),

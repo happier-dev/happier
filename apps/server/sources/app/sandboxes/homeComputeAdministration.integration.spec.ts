@@ -26,6 +26,7 @@ import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleW
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { readManagedAdmissionState, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { hostedMachineProvisionerTargets } from '@/app/workers/hostedMachineProvisionerTargets';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
@@ -449,6 +450,78 @@ it('lists only the unrecorded E2B computer bearing this Home and connection mark
     } finally {
         vi.unstubAllGlobals();
     }
+}, 60_000);
+
+it('keeps new-computer size restrictions through a legacy provider edit and offers only approved sizes', async () => {
+    const home = await openHome();
+    const member = await home.signIn('member');
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    expect((await member.get(CLOUD_COMPUTER_OFFER_PATH_V1)).body.sizes).toContain('small');
+
+    const path = '/v1/home/compute/providers/set';
+    const { revision, providers: [{ entry }] } = await home.read();
+    const updated = await home.owner.post(path, { expectedRevision: revision, includeProviderPolicy: true,
+        providers: [{ ...entry, allowedSizes: ['standard'] }] });
+    expect(updated).toMatchObject({ status: 200, body: { providers: [{ entry: { allowedSizes: ['standard'] } }] } });
+    expect(updated.body.choices).toContainEqual(expect.objectContaining({ provider: e2b, sizes: ['small', 'standard', 'large', 'xlarge'] }));
+
+    const legacy = await home.read();
+    expect(legacy.providers[0]!.entry).not.toHaveProperty('allowedSizes');
+    expect(legacy.choices[0]).not.toHaveProperty('sizes');
+    expect(await home.owner.post(path, { expectedRevision: legacy.revision,
+        providers: [{ ...legacy.providers[0]!.entry, machinesAtOnce: 2 }] })).toMatchObject({ status: 200 });
+    const readPolicy = () => home.owner.post('/v1/home/compute/get', { includeProviderPolicy: true });
+    const reopened = await readPolicy();
+    expect(HomeComputeReadV1Schema.parse(reopened.body).providers[0]!.entry)
+        .toMatchObject({ allowedSizes: ['standard'], machinesAtOnce: 2 });
+    expect((await member.get(CLOUD_COMPUTER_OFFER_PATH_V1)).body.sizes).toEqual(['standard']);
+    const calls = home.web.calls.length;
+    expect(await pressComputer({ owner: member })).toMatchObject({ status: 409, body: { code: 'home_compute_policy_excluded' } });
+    expect(home.web.calls).toHaveLength(calls);
+
+    expect(await home.owner.post(path, { expectedRevision: reopened.body.revision,
+        providers: [{ ...reopened.body.providers[0].entry, allowedSizes: ['unknown'] }] })).toMatchObject({
+        status: 400, body: { error: 'home_compute_provider_options_invalid' },
+    });
+    expect(await home.owner.post(path, { expectedRevision: reopened.body.revision,
+        providers: [{ ...reopened.body.providers[0].entry, allowedSizes: [] }] })).toMatchObject({ status: 200 });
+    expect((await readPolicy()).body.providers[0].entry).not.toHaveProperty('allowedSizes');
+    expect((await member.get(CLOUD_COMPUTER_OFFER_PATH_V1)).body.sizes).toContain('standard');
+    const unrestricted = await readPolicy();
+    expect(await home.owner.post(path, { expectedRevision: unrestricted.body.revision,
+        providers: [{ ...unrestricted.body.providers[0].entry, allowedSizes: ['small'] }] })).toMatchObject({ status: 200 });
+    const allowed = await orderComputer({ ...home, owner: member });
+    await allowed.isAt('running');
+    expect(home.web.state.created).toBe(1);
+}, 60_000);
+
+it('retains a saved size while its provider omits it, and refuses a newly selected unavailable size', async () => {
+    const home = await openHome();
+    const member = await home.signIn('member');
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const path = '/v1/home/compute/providers/set';
+    const { revision, providers: [{ entry }] } = await home.read();
+    const set = (expectedRevision: number, allowedSizes: string[]) =>
+        home.owner.post(path, { expectedRevision, includeProviderPolicy: true, providers: [{ ...entry, allowedSizes }] });
+    const saved = await set(revision, ['standard']);
+    expect(saved).toMatchObject({ status: 200 });
+    const sizes = hostedMachineProvisionerTargets[`${e2b.pluginId}/${e2b.localId}`].sizes!;
+    const { standard, large } = sizes;
+    // Simulate the bundled provider changing its advertised sizes between an earlier save and this edit.
+    delete sizes.standard;
+    delete sizes.large;
+    try {
+        expect((await member.get(CLOUD_COMPUTER_OFFER_PATH_V1)).body.sizes).not.toContain('standard');
+        expect(await set(saved.body.revision, ['small', 'standard', 'large']))
+            .toMatchObject({ status: 400, body: { error: 'home_compute_provider_options_invalid' } });
+        expect(await set(saved.body.revision, ['small', 'standard']))
+            .toMatchObject({ status: 200, body: { providers: [{ entry: { allowedSizes: ['small', 'standard'] } }] } });
+        expect((await member.get(CLOUD_COMPUTER_OFFER_PATH_V1)).body.sizes).toEqual(['small']);
+    } finally {
+        sizes.standard = standard;
+        sizes.large = large;
+    }
+    expect((await member.get(CLOUD_COMPUTER_OFFER_PATH_V1)).body.sizes).toEqual(['small', 'standard']);
 }, 60_000);
 
 it('shows Access when the Home only has base limits, and keeps its values when plans decide', async () => {
@@ -997,6 +1070,28 @@ it('uses a seated member Team provider through start, stop, wake and delete with
     }
     const providerId = connected.body.providers[0].entry.id;
     for (const response of [connected, await call('get')]) expect(response.text.includes(teamKey)).toBe(false);
+
+    const homePolicyPath = '/v1/home/compute/providers/set';
+    const homeState = await home.read();
+    const homeEntry = homeState.providers[0]!.entry;
+    expect(await home.owner.post(homePolicyPath, { expectedRevision: homeState.revision,
+        providers: [{ ...homeEntry, allowedSizes: ['standard'] }] })).toMatchObject({ status: 200 });
+    const setTeamSizes = (expectedRevision: number, allowedSizes: string[]) => call('providers/set', {
+        expectedRevision, includeProviderPolicy: true, providers: [{ ...connected.body.providers[0].entry, allowedSizes }],
+    });
+    const restrictedTeam = await setTeamSizes(connected.body.revision, ['large']);
+    expect(restrictedTeam).toMatchObject({ status: 200, body: { providers: [{ entry: { allowedSizes: ['large'] } }] } });
+    const restrictedOffer = await member.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1);
+    expect(restrictedOffer.body.sizes).toEqual(['standard']);
+    expect(restrictedOffer.body.sources).toContainEqual(expect.objectContaining({
+        team: expect.objectContaining({ id: team.id }), directTeamProviderSizes: ['large'],
+    }));
+    const callsBeforeStart = home.web.calls.length;
+    expect(await pressComputer({ owner: member }, team.id)).toMatchObject({ status: 409, body: { code: 'team_compute_policy_excluded' } });
+    expect(home.web.calls).toHaveLength(callsBeforeStart);
+    expect(await setTeamSizes(restrictedTeam.body.revision, ['small'])).toMatchObject({ status: 200 });
+    expect(await home.owner.post(homePolicyPath, { expectedRevision: (await home.read()).revision,
+        providers: [{ ...homeEntry, allowedSizes: [] }] })).toMatchObject({ status: 200 });
 
     expect(await pressComputer({ owner: outsider }, team.id)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
     expect(await pressComputer({ owner: unseated }, unseatedTeam.id)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });

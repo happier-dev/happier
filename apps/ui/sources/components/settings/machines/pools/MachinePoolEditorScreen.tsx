@@ -654,7 +654,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             if (starts.length > 0 && binding?.isCurrent()) {
                 // The Pool is saved: the page doesn't wait, and only a refused start speaks up. Each computer shows its own progress.
                 void startKeepReadyComputers(props.poolId ?? createOperation.current.poolId, starts, binding).catch(() => 'action_failed').then(code => {
-                    if (code) Modal.alert(t('machinePools.keepReadyStartFailed'), describeManagedCreationFailureCode({ code }));
+                    if (code) Modal.alert(t('machinePools.keepReadyStartFailed'),
+                        describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code }));
                 });
             }
             if (!lifetimeCurrentRef.current) return;

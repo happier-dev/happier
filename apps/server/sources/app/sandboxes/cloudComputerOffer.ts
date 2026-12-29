@@ -2,20 +2,23 @@ import { CLOUD_COMPUTER_OFFER_PATH_V1, CloudComputerOfferV1Schema, HomeComputeSi
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Fastify } from '@/app/api/types';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { readHostedMachineProvisionerSizes, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
+import { readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { resolveHomeComputerPlans } from './homeComputeSettings';
-import { isComputeProviderPaused, readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
+import { isComputeProviderPaused, readAllowedNewHomeComputerSize, readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
 import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier, sandboxAwakeSecondsForCredits } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
     allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean) {
-    const choices = providers.flatMap(({ id, entry, hasKey }) => entry?.state === 'active' && hasKey && allowed(id, entry)
-        ? [readHostedMachineProvisionerSizes(entry.provider.pluginId, entry.provider.localId)] : []);
-    return HomeComputeSizeV1Schema.options.filter(size => choices.some(offered => offered && Object.hasOwn(offered, size)));
+    const entries = providers.flatMap(({ id, entry, hasKey }) =>
+        entry?.state === 'active' && hasKey && allowed(id, entry) ? [entry] : []);
+    return HomeComputeSizeV1Schema.options.filter(size => entries.some(entry => {
+        const choices = readAllowedNewHomeComputerSize(entry, size);
+        return choices !== undefined && choices !== 'policy_excluded';
+    }));
 }
 
 /** The existing computer uses its own provider and payer, even when new computers can use other providers. */

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { HomeComputeConnectionInventoryV1, HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -45,6 +46,12 @@ const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV
     entry: { id, provider: choice.provider, state: 'active' }, name: choice.name, service: choice.service,
     hasKey: true, running: 0, stopped: 0, standardHoursThisMonth: 0, ...more,
 });
+const withPolicy = (choice: typeof e2b, ...sizes: HomeComputeSizeV1[]) => ({ ...choice, sizes });
+/** What a Home keeps of a saved entry: sizes nobody mentions stay as they are, and none named means every size again. */
+function withSizes(row: HomeComputeReadV1['providers'][number], { allowedSizes, ...entry }: HomeComputeReadV1['providers'][number]['entry']) {
+    const sizes = allowedSizes ?? row.entry.allowedSizes;
+    return { ...row, entry: { ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}) } };
+}
 const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
 
 /** A Home that keeps what is written to it and refuses a write made against an older state. */
@@ -66,17 +73,22 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
         ? { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' }, capabilities: { ...projection.capabilities, manageHomeSettings: false } } : projection });
     let read: HomeComputeReadV1 = { revision: 3, isDeploymentLocked: false, providers: [], choices: [boat, e2b], access: { who: 'everyone' }, plansDecide: false, ...options.read };
     const refusals = new Map<string, { status: number; body: { error: string } }>();
-    harness.answer(serverId, `${PATH}/get`, { select: () => ({ body: read }) });
+    // Sizes are only for an App that asks for them: an older one refuses them, and an older Home refuses the question.
+    const answered = (input: unknown) => (input as { includeProviderPolicy?: true }).includeProviderPolicy ? read : { ...read,
+        choices: read.choices.map(({ sizes: _sizes, ...choice }) => choice),
+        providers: read.providers.map((row) => { const { allowedSizes: _allowed, ...entry } = row.entry; return { ...row, entry }; }) };
+    harness.answer(serverId, `${PATH}/get`, { select: (input) => options.isOlder && (input as { includeProviderPolicy?: true }).includeProviderPolicy
+        ? { status: 400, body: { error: 'invalid_home_input' } } : { body: answered(input) } });
     const onWrite = (path: string, next: (input: any) => Partial<HomeComputeReadV1>) => harness.answer(serverId, `${PATH}/${path}`, { select: (input) => {
         const refusal = refusals.get(path);
         if (refusal) return refusal;
         if ((input as { expectedRevision: number }).expectedRevision !== read.revision) return { status: 409, body: { error: 'home_settings_revision_conflict' } };
         read = { ...read, ...next(input), revision: read.revision + 1 };
-        return { body: read };
+        return { body: answered(input) };
     } });
     onWrite('providers/set', ({ providers, dailySpendUsd }) => ({
         ...(providers ? { providers: providers.map((entry: HomeComputeReadV1['providers'][number]['entry']) =>
-            ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
+            withSizes(read.providers.find((row) => row.entry.id === entry.id)!, entry)) } : {}),
         ...(dailySpendUsd === undefined ? {} : { dailySpendUsd: dailySpendUsd ?? undefined }),
     }));
     onWrite('providers/connect', ({ provider: chosen }) => ({ providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
@@ -279,6 +291,82 @@ describe('Cloud computers', () => {
         await fill(page, 'home-compute-hour-price.input', '');
         expect(page.getTextContent()).toContain('homeGovernance.compute.spendLimitFirst');
         expect(sent('providers/set')).toHaveLength(4);
+    });
+
+    describe('the sizes new computers may have', () => {
+        const ROW = 'home-compute-sizes';
+        const openProvider = async (options: Parameters<typeof openHome>[0]) => {
+            const home = await openHome(options);
+            const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+            await appears(page, 'home-compute-at-once');
+            return { home, page };
+        };
+        /** Opens the choice, presses these entries, and closes it, which saves. */
+        const choose = async (page: Screen, ...entries: string[]) => {
+            const menu = () => page.tree.findAll((node) => node.props?.items && node.props?.onOpenChange && node.props?.onSelect)[0]!.props;
+            await act(async () => { menu().onOpenChange(true); });
+            const items = menu().items as ReadonlyArray<{ id: string; title: string; subtitle?: string; checked: boolean }>;
+            for (const entry of entries) await act(async () => { menu().onSelect(entry); });
+            await act(async () => { menu().onOpenChange(false); });
+            return items;
+        };
+        const row = (page: Screen) => page.getTextContent(page.findByTestId(ROW)!);
+
+        it('starts with all, saves the ticked ones, keeps them when another limit changes, and goes back to all', async () => {
+            const { page } = await openProvider({ read: { providers: twoProviders(), choices: [withPolicy(boat, 'small', 'standard', 'large'), e2b] } });
+            await appears(page, ROW);
+            expect(row(page)).toContain('homeGovernance.compute.allSizes');
+            const items = await choose(page, 'standard', 'small');
+            expect(items.map(({ id, checked }) => [id, checked])).toEqual([['all', true], ['small', false], ['standard', false], ['large', false]]);
+            await waitForHomeGovernance(() => expect(row(page)).toContain('machineSummary.sizeCpu(count=2)'));
+            expect(row(page)).not.toContain('homeGovernance.compute.allSizes');
+            await fill(page, 'home-compute-at-once.input', '5');
+            await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(2));
+            await waitForHomeGovernance(() => expect(field(page, 'home-compute-at-once.input').props.value).toBe('5'));
+            expect(row(page)).toContain('machineSummary.sizeCpu(count=2)');
+            // The last tick doesn’t come off by itself: only "All sizes" lifts the rule.
+            await choose(page, 'small', 'standard');
+            await choose(page, 'all');
+            await waitForHomeGovernance(() => expect(row(page)).toContain('homeGovernance.compute.allSizes'));
+            const boats = { id: 'first', provider: boat.provider, state: 'active' };
+            const other = { id: 'second', provider: e2b.provider, state: 'active' };
+            expect(sent('providers/set')).toEqual([
+                { expectedRevision: 3, includeProviderPolicy: true, providers: [{ ...boats, allowedSizes: ['small', 'standard'] }, other] },
+                { expectedRevision: 4, includeProviderPolicy: true, providers: [{ ...boats, machinesAtOnce: 5 }, other] },
+                { expectedRevision: 5, includeProviderPolicy: true, providers: [{ ...boats, machinesAtOnce: 5, allowedSizes: ['standard'] }, other] },
+                { expectedRevision: 6, includeProviderPolicy: true, providers: [{ ...boats, machinesAtOnce: 5, allowedSizes: [] }, other] },
+            ]);
+        });
+
+        it('keeps a ticked size the provider no longer offers until the operator unticks it', async () => {
+            const first = provider('first', boat);
+            const { page } = await openProvider({ read: { choices: [withPolicy(boat, 'small', 'standard')],
+                providers: [{ ...first, entry: { ...first.entry, allowedSizes: ['small', 'xlarge'] } }] } });
+            await appears(page, ROW);
+            // An unrelated limit edit leaves the saved sizes alone.
+            await fill(page, 'home-compute-at-once.input', '5');
+            await waitForHomeGovernance(() => expect(sent('providers/set').at(-1)?.providers[0]).toEqual({ ...first.entry, machinesAtOnce: 5 }));
+            const items = await choose(page, 'standard');
+            expect(items.find(({ id }) => id === 'xlarge')).toMatchObject({ checked: true, subtitle: 'homeGovernance.compute.sizeGone' });
+            await waitForHomeGovernance(() => expect(sent('providers/set').at(-1).providers[0].allowedSizes).toEqual(['small', 'standard', 'xlarge']));
+            await waitForHomeGovernance(() => expect(row(page)).toContain('homeGovernance.compute.sizesAllowed(count=3)'));
+            await choose(page, 'xlarge');
+            await waitForHomeGovernance(() => expect(sent('providers/set').at(-1).providers[0].allowedSizes).toEqual(['small', 'standard']));
+            expect((await choose(page)).map(({ id }) => id)).toEqual(['all', 'small', 'standard']);
+        });
+
+        it('has no such row for a provider that names no sizes', async () => {
+            const { page } = await openProvider({ read: { providers: twoProviders(), choices: [boat, withPolicy(e2b, 'small')] } });
+            expect(ids(page)).not.toContain(ROW);
+        });
+
+        it('leaves the page as it was on a Home from before them', async () => {
+            const { page } = await openProvider({ isOlder: true, read: { providers: twoProviders(), choices: [withPolicy(boat, 'small'), e2b] } });
+            expect(ids(page)).not.toContain(ROW);
+            await fill(page, 'home-compute-at-once.input', '5');
+            await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(1));
+            expect(sent('providers/set')[0]).not.toHaveProperty('includeProviderPolicy');
+        });
     });
 
     it('says when a new key belongs to another account', async () => {

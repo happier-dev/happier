@@ -10041,6 +10041,8 @@ export const zhHans: TranslationStructure = {
         insufficient_credits: "本月已没有可用于这台云电脑的时长。下月初会有新的时长。",
         spend_limit_reached: "此 Home 或你的团队已达到云电脑的使用上限。请稍后再试，或联系管理员。",
         concurrent_computer_limit_reached: "你已达到可同时运行的云电脑数量上限。请停止一台后重试。",
+        home_compute_policy_excluded: "此 Home 不允许新建此规格的云电脑。请选择其他规格，或联系 Home 的所有者。",
+        team_compute_policy_excluded: "此团队不允许新建此规格的云电脑。请选择其他规格，或联系团队管理员。",
         plan_lapsed: "为此云机器付费的套餐已结束。请续订后重试。",
         provider_bill_unpaid: "云提供商处的账户余额不足或有未付账单。请在提供商处检查账单，然后重试。",
         lease_unavailable: "为此云机器预留的时间在它准备好之前已用完。请重试。",

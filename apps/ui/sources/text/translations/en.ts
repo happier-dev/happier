@@ -11032,6 +11032,8 @@ const enSession = {
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
       spend_limit_reached: "This Home or your Team has reached its limit for cloud computers. Try again later or ask an admin.",
       concurrent_computer_limit_reached: "You’ve reached the limit for cloud computers running at the same time. Stop one and try again.",
+      home_compute_policy_excluded: "This Home doesn’t allow new cloud computers of this size. Choose another size, or ask an owner of the Home.",
+      team_compute_policy_excluded: "This Team doesn’t allow new cloud computers of this size. Choose another size, or ask a Team admin.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
       provider_bill_unpaid: "The account at the cloud provider has no credit left or an unpaid bill. Check the billing there, then try again.",
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",

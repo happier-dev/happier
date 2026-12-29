@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HomeComputeConnectionInventoryV1, TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -66,9 +67,14 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
       return { status: 409, body: { error: 'home_settings_revision_conflict' } };
     }
     read = { ...read, ...next(input) };
-    return { body: read };
+    return { body: answered(input) };
   } });
-  harness.answer(serverId, `${PATH}/get`, { select: () => ({ body: read }) });
+  // Sizes are only for an App that asks for them, and an older Home refuses the question.
+  const answered = (input: unknown) => (input as { includeProviderPolicy?: true }).includeProviderPolicy ? read : { ...read,
+    choices: read.choices.map(({ sizes: _sizes, ...choice }) => choice),
+    providers: read.providers.map((row) => { const { allowedSizes: _allowed, ...entry } = row.entry; return { ...row, entry }; }) };
+  harness.answer(serverId, `${PATH}/get`, { select: (input) => options.isOlder && (input as { includeProviderPolicy?: true }).includeProviderPolicy
+    ? { status: 400, body: { error: 'invalid_team_input' } } : { body: answered(input) } });
   onWrite('providers/set', ({ providers, memberLimit }) => ({
     ...(providers ? { revision: read.revision + 1, providers: providers.map((entry: Provider['entry']) => ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
     ...(memberLimit ? { memberLimit: { revision: read.memberLimit.revision + 1, standardHoursPerMemberPerMonth: memberLimit.standardHoursPerMemberPerMonth } } : {}),
@@ -190,6 +196,26 @@ describe('Team › Cloud computers', () => {
     await act(async () => { field(page, HOURS).props.onSubmitEditing(); });
     expect(sent('providers/set').at(-1)).toEqual({ teamId: 'team-1', expectedRevision: 3, memberLimit: { expectedRevision: 8, standardHoursPerMemberPerMonth: 35 } });
     await waitForHomeGovernance(() => expect(field(page, HOURS).props.error).toBeNull());
+  });
+
+  it('saves which sizes new computers on the Team’s provider may have, and leaves an older Home as it was', async () => {
+    const sizes: HomeComputeSizeV1[] = ['small', 'standard'];
+    const openProvider = async (isOlder: boolean) => {
+      const team = await openTeam({ isOlder, read: { providers: [provider('first', boat)], choices: [{ ...boat, sizes }, e2b] } });
+      const page = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId="first" />);
+      await appears(page, 'team-compute-at-once');
+      return page;
+    };
+    const page = await openProvider(false);
+    await appears(page, 'team-compute-sizes');
+    const menu = () => page.tree.findAll((node) => node.props?.items && node.props?.onOpenChange && node.props?.onSelect)[0]!.props;
+    await act(async () => { menu().onOpenChange(true); });
+    await act(async () => { menu().onSelect('small'); });
+    await act(async () => { menu().onOpenChange(false); });
+    await waitForHomeGovernance(() => expect(page.getTextContent(page.findByTestId('team-compute-sizes')!)).toContain('machineSummary.sizeCpu(count=2)'));
+    expect(sent('providers/set')).toEqual([{ teamId: 'team-1', expectedRevision: 3, includeProviderPolicy: true,
+      providers: [{ id: 'first', provider: boat.provider, state: 'active', allowedSizes: ['small'] }] }]);
+    expect(ids(await openProvider(true))).not.toContain('team-compute-sizes');
   });
 
   it('keeps the others usable beside a provider that can’t be read, which can only be removed', async () => {

@@ -18,6 +18,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   // The computer that would make a Restricted one isn't signed for by the Account's current keys.
   'controller_pairing_required',
   'invalid_request', 'permission_denied', 'team_seat_required', 'account_mode_mismatch', MANAGED_POWER_REQUIRED, 'admission_unavailable', 'acquisition_disabled',
+  'home_compute_policy_excluded', 'team_compute_policy_excluded',
   'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'automation_resource_consent_required',
   'no_trusted_machine_online', 'full_access_required', 'credential_unavailable', 'provider_unavailable',
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',

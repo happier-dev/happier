@@ -16,7 +16,7 @@ import type { ActionApprovalRegistration } from '@/components/approvals/actionAp
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 
-import { deleteUnrecordedComputer, listComputeWithInventory } from '../home/homeComputeOperations';
+import { deleteUnrecordedComputer, listComputeWithInventory, readComputeWithPolicy } from '../home/homeComputeOperations';
 import { isTeamActionApprovalPendingError, runTeamAction, type TeamActionOutcome } from './teamActionClient';
 
 /**
@@ -28,10 +28,10 @@ type Target = Readonly<{ scope: ServerAccountScope; address: TeamAddress; signal
 type Ids = typeof TEAM_COMPUTE_ACTION_IDS_V1;
 export type TeamComputeChangeOutcome<Value> = TeamActionOutcome<Value> | Readonly<{ kind: 'approvalPending'; registration: ActionApprovalRegistration }>;
 
-export const readTeamCompute = ({ scope, address, signal }: Target): Promise<TeamActionOutcome<TeamComputeReadV1>> => runTeamAction({
-  scope, actionId: TEAM_COMPUTE_ACTION_IDS_V1.get, input: { teamId: address.teamId }, ...(signal ? { signal } : {}),
+export const readTeamCompute = ({ scope, address, signal }: Target): Promise<TeamActionOutcome<TeamComputeReadV1>> => readComputeWithPolicy((fields) => runTeamAction({
+  scope, actionId: TEAM_COMPUTE_ACTION_IDS_V1.get, input: { teamId: address.teamId, ...fields }, ...(signal ? { signal } : {}),
   parse: (value) => TeamComputeReadV1Schema.parse(value),
-});
+}));
 
 /** The page's own control or its confirmation names the effect, so nothing asks a second time. */
 async function change<Value>({ scope, address }: Target, actionId: Ids[keyof Ids], input: object, parse: (value: unknown) => Value): Promise<TeamComputeChangeOutcome<Value>> {

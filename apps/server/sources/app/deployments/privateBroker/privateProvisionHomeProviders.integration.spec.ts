@@ -214,6 +214,24 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
 const noCredit = () => Response.json({ ok: false, code: 'billing_required' }, { status: 402 });
 const soon = { timeout: 45_000, interval: 100 };
 
+it('applies each Home and Broker provider size rule to a scheduled Workflow', async () => {
+    const { web, vendor, brokerEnv, asked, lease, start, why } = await openHomeAndBroker({
+        home: ['first', 'excluded', 'second'], broker: ['first', 'excluded', 'second'],
+    });
+    const limitToStandard = (env: NodeJS.ProcessEnv, id: string) => {
+        const entries: { id: string }[] = JSON.parse(env.HAPPIER_COMPUTE_PROVIDERS!);
+        env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(entries.map(entry =>
+            entry.id === id ? { ...entry, allowedSizes: ['standard'] } : entry));
+    };
+    limitToStandard(process.env, 'excluded');
+    limitToStandard(brokerEnv, 'first');
+    start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'second' }); }, soon);
+    expect(asked()).toEqual(['managed.provision first', 'managed.provision second', 'managed.provision.complete']);
+    expect(vendor.calls.filter(({ call }) => call === 'POST /api/v1/sandboxes').map(({ key }) => key)).toEqual(['key-of-second']);
+    expect(web.state.created).toBe(1);
+}, 60_000);
+
 it('gets the computer from the next provider when the first one made nothing, and stops and deletes it there after a reorder', async () => {
     const { web, vendor, brokerEnv, managedId, asked, lease, row, start, control, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     vendor.answersCreate = key => key === 'key-of-first' ? noCredit() : undefined;

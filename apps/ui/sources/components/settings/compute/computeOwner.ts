@@ -99,6 +99,18 @@ export function useComputeWrite<Read>(state: ComputeState<Read>, adopt: (read: R
   });
 }
 
+/**
+ * The changed list as the Home takes it. An entry names its sizes only when they changed: the Home keeps what it isn't
+ * told, and it would refuse one the provider has stopped offering.
+ */
+export function computeProviderUpdates(
+  rows: ComputeRead['providers'], change: Parameters<ComputeOwner['setProviders']>[0],
+): HomeComputeProviderV1[] {
+  const entries = rows.map(({ entry }) => entry);
+  return change(entries).map(({ allowedSizes, ...entry }) => ({ ...entry,
+    ...(allowedSizes === entries.find(({ id }) => id === entry.id)?.allowedSizes ? {} : { allowedSizes }) }));
+}
+
 export function isComputeOutdated(failure: HomeActionFailure): boolean {
   return failure.code === 'home_settings_revision_conflict' || failure.kind === 'outcome_unknown';
 }

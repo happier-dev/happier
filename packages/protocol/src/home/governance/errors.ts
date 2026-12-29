@@ -74,6 +74,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'plans_overrides_deployment_locked',
   /** The deployment sets the compute providers itself, so the Home cannot change them. */
   'home_compute_deployment_locked',
+  'home_compute_provider_options_invalid',
   'home_compute_provider_not_found',
   /** The provider did not accept the key. */
   'home_compute_key_refused',
@@ -194,6 +195,7 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_plans_unavailable: 404,
   home_billing_provider_unavailable: 503,
   home_compute_key_refused: 400,
+  home_compute_provider_options_invalid: 400,
   home_compute_provider_not_found: 404,
   home_compute_provider_unavailable: 503,
   account_erasure_not_started: 503,

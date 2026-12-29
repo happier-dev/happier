@@ -15,9 +15,11 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { ComputeLimitRow } from './ComputeLimitRow';
 import { alertComputeFailure, computeRefusal, type ComputeOwner } from './computeOwner';
+import { ComputeSizesRow } from './ComputeSizesRow';
 import {
   COMPUTE_STATES,
   computeProviderName,
+  computeProviderSizes,
   computeSpend,
   computeStartRefusal,
   computeStateDescription,
@@ -88,6 +90,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
     if (key === 'standardHourUsd' && value === null && entry.monthlySpendUsd !== undefined) return t('homeGovernance.compute.spendLimitFirst');
     return computeRefusal(await save(({ [key]: _previous, ...item }) => ({ ...item, ...(value === null ? {} : { [key]: value }) }) as HomeComputeProviderV1));
   };
+  const sizes = computeProviderSizes(read, row);
   const machines = row.running + row.stopped;
   const remove = async () => {
     if (!await Modal.confirm(t('homeGovernance.compute.removeProvider', { name }), t('homeGovernance.compute.removeBody', { name }),
@@ -145,6 +148,10 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
         <ComputeLimitRow testID={`${testID}-spend-limit`} kind="usd" disabled={disabled || entry.standardHourUsd === undefined}
           title={t('homeGovernance.compute.spendLimit')} hint={entry.standardHourUsd === undefined ? t('homeGovernance.compute.priceFirst') : undefined}
           value={entry.monthlySpendUsd} onCommit={(value) => saveLimit('monthlySpendUsd', value)} />
+        {sizes.length > 0 ? (
+          <ComputeSizesRow testID={`${testID}-sizes`} offered={sizes} allowed={entry.allowedSizes} disabled={disabled}
+            onCommit={async (allowedSizes) => alertComputeFailure(await save((item) => ({ ...item, allowedSizes })))} />
+        ) : null}
       </ItemGroup>
       <ItemGroup>
         <Item

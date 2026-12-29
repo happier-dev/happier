@@ -1,5 +1,5 @@
-import { MachinePoolCreateInputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MachinePoolCreateInputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema, type MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1, MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -17,12 +17,21 @@ import type { Fastify } from "../../../types";
 import { getMachinePoolMemberEligibility } from '@/app/machines/pools/machinePoolMemberAdmission';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { resolveManagedPresetPool } from '@/app/machines/managed/machinePresetPool';
+import { isComputePolicyRefusal } from '@/app/sandboxes/homeComputeProviders';
 
 function statusForError(code: string): 400 | 403 | 404 | 409 {
     if (code === 'team_seat_required') return 403;
     if (code === "pool_not_found") return 404;
     if (code === "pool_changed") return 409;
     return 400;
+}
+
+function projectPoolResolveReply(value: MachinePoolResolveResultV1, accept: string | undefined): MachinePoolResolveResultV1 {
+    if (accept !== MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1 && value.kind === 'unavailable'
+        && value.code && isComputePolicyRefusal(value.code)) {
+        return { ...value, code: 'acquisition_disabled' };
+    }
+    return value;
 }
 
 export function registerMachinePoolRoutes(
@@ -118,10 +127,11 @@ export function registerMachinePoolRoutes(
             const result = await resolveManagedPresetPool({ accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request), input, io: deps.io,
                 ...(repository ? { repositoryLookup: { repository, forwardRpcForUser: app.forwardRpcForUser } } : {}) });
-            return await reply.send(result.value);
+            return await reply.send(projectPoolResolveReply(result.value, request.headers.accept));
         }
         const result = await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io, request,
             authentication: readTeamOperationAuthenticationFromRequest(request) });
-        return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
+        return result.ok ? await reply.send(projectPoolResolveReply(result.value, request.headers.accept))
+            : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 }

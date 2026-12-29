@@ -260,14 +260,16 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (!compute) return reply.code(503).send(brokerUncertain());
         // The Home only names the entry. What it stands for comes from the Broker's own list.
         const entry = compute.providers.find(item => item.entry.id === operation.provider);
-        const launch = entry ? readHomeComputerLaunch(entry, arm.funding.size) : null;
+        const selection = entry && readHomeComputerLaunch(entry, arm.funding.size);
+        const launch = selection && selection !== 'policy_excluded' ? selection : null;
+        const refusalCode = selection === 'policy_excluded' ? 'home_compute_policy_excluded' : 'provider_unavailable';
         const occurrence = { arm, scheduledFor };
-        const consumed = await store.consumeProvision({ brokerId, armId, operationId, scheduledFor, launch,
+        const consumed = await store.consumeProvision({ brokerId, armId, operationId, scheduledFor, launch, refusalCode,
             leaseExpiresAt: operation.leaseExpiresAt, maxLeaseSeconds: arm.maxLeaseSeconds,
             occurrenceExpiresAt: scheduled ? readPrivateProvisionLatestEndV1(occurrence) : undefined,
             provider: operation.provider }).catch(() => undefined);
         if (consumed === undefined) return reply.code(503).send(brokerUncertain());
-        if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure('provider_unavailable'));
+        if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure(refusalCode));
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, occurrence) ?? reply.code(503).send(brokerUncertain());
         }

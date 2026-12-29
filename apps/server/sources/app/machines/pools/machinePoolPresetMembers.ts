@@ -10,7 +10,7 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
-import { planHomeComputerStartInTx, type HomeCompute } from '@/app/sandboxes/homeComputeProviders';
+import { isComputePolicyRefusal, planHomeComputerStartInTx, type HomeCompute } from '@/app/sandboxes/homeComputeProviders';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
@@ -90,8 +90,7 @@ export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePo
                     const plan = await planHomeComputerStartInTx(tx, home, {
                         ...content.v.funding, accountId: actor.accountId, env, now: new Date(), mode: 'placement',
                     });
-                    // Admission reports refusals other than a computer count.
-                    if (plan.kind === 'count_reached') return plan.error.code;
+                    if (plan.kind === 'count_reached' || (plan.kind === 'refused' && isComputePolicyRefusal(plan.error.code))) return plan.error.code;
                 }
             }
             return start.preset;

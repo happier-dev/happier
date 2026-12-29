@@ -1,5 +1,5 @@
 import type { HomeComputeConnectionInventoryV1, HomeComputeReadV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
-import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { t } from '@/text';
@@ -45,6 +45,18 @@ export function formatComputeUsd(usd: number): string {
 
 export function formatComputeHours(hours: number): string {
   return formatWithCachedNumberFormatter(Math.round(hours * 10) / 10, undefined);
+}
+
+/** The sizes this row's provider offers; none when it names none, or on a Home from before sizes could be chosen. */
+export function computeProviderSizes(read: ComputeRead, row: ComputeProviderRow): readonly HomeComputeSizeV1[] {
+  const { pluginId, localId } = row.entry.provider;
+  const choice = read.choices.find(({ provider }) => provider.pluginId === pluginId && provider.localId === localId);
+  return choice?.sizes ?? [];
+}
+
+/** What a change asks for so that its answer holds as much as the read it was made on. An older Home refuses the question. */
+export function asksComputePolicy(read: ComputeRead): Readonly<{ includeProviderPolicy?: true }> {
+  return read.choices.some(({ sizes }) => sizes !== undefined) ? { includeProviderPolicy: true } : {};
 }
 
 /** What the month cost here, from the entry's rate; null without one. */

@@ -396,6 +396,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.compute.refusedHasMachines');
         case 'home_compute_provider_not_found':
             return t('homeGovernance.compute.refusedGone');
+        case 'home_compute_provider_options_invalid':
+            return t('homeGovernance.compute.refusedSize');
         case 'home_compute_machine_changed':
             return t('homeGovernance.compute.refusedMachineChanged');
         case 'plans_overrides_deployment_locked':

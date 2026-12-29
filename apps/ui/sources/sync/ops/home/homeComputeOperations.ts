@@ -31,8 +31,22 @@ import { mutateHomeGovernanceForValue as mutate, type HomeGovernanceValueMutatio
 type Scoped = Readonly<{ scope: ServerAccountScope; signal?: AbortSignal }>;
 type ComputeWrite = Promise<HomeGovernanceValueMutationOutcome<HomeComputeReadV1>>;
 
+type ComputeOutcome = Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
+
+/** Asks with the newer fields. A Home from before them refuses the whole request for the unknown fields, and is asked once more without. */
+async function askNewerFirst<Fields extends object, Outcome extends ComputeOutcome>(fields: Fields, ask: (fields: Partial<Fields>) => Promise<Outcome>): Promise<Outcome> {
+  const outcome = await ask(fields);
+  const isOlder = outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
+  return isOlder ? ask({}) : outcome;
+}
+
+/** Reads the providers with the sizes each one offers and allows. */
+export const readComputeWithPolicy = <Outcome extends ComputeOutcome>(read: (fields: { includeProviderPolicy?: true }) => Promise<Outcome>) =>
+  askNewerFirst({ includeProviderPolicy: true as const }, read);
+
 export function readHomeCompute(params: Scoped): Promise<HomeGovernanceQueryOutcome<HomeComputeReadV1>> {
-  return query({ ...params, actionId: 'home.compute.get', input: {}, parse: (value) => HomeComputeReadV1Schema.safeParse(value) });
+  return readComputeWithPolicy((input) =>
+    query({ ...params, actionId: 'home.compute.get', input, parse: (value) => HomeComputeReadV1Schema.safeParse(value) }));
 }
 
 /** The page's own control or its confirmation names the effect, so nothing asks a second time. */
@@ -56,20 +70,13 @@ export const removeHomeComputeProvider = ({ scope, ...input }: Scoped & HomeComp
 export const setHomeComputeAccess = ({ scope, ...input }: Scoped & HomeComputeAccessSetInputV1) =>
   write(scope, 'home.compute.access.set', input);
 
-/**
- * Asks for the list with the computers only the provider knows and what is unsure about the recorded ones. A Home from
- * before these refuses the request for the unknown fields; it is asked once more for the list alone.
- */
-export async function listComputeWithInventory<Outcome extends Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>>(
+/** Asks for the list with the computers only the provider knows and what is unsure about the recorded ones. */
+export const listComputeWithInventory = <Outcome extends ComputeOutcome>(
   input: HomeComputeMachinesListInputV1, list: (input: HomeComputeMachinesListInputV1) => Promise<Outcome>,
-): Promise<Outcome> {
-  const isOlder = (outcome: Outcome) => outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
-  const withInventory = { ...input, includeRecovery: true as const, includeInventory: true as const };
-  const outcome = await list({ ...withInventory, includeInventoryDeleteStatus: true });
-  if (!isOlder(outcome)) return outcome;
-  const legacyInventory = await list(withInventory);
-  return isOlder(legacyInventory) ? list(input) : legacyInventory;
-}
+): Promise<Outcome> => askNewerFirst({ includeInventoryDeleteStatus: true as const }, (status) =>
+  status.includeInventoryDeleteStatus
+    ? list({ ...input, includeRecovery: true, includeInventory: true, ...status })
+    : askNewerFirst({ includeRecovery: true as const, includeInventory: true as const }, (fields) => list({ ...input, ...fields })));
 
 /** The computers that are on, one page at a time. */
 export function listHomeComputeMachines(

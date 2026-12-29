@@ -191,11 +191,21 @@ it('starts when the App sends the saved content along', async () => {
 }, 60_000);
 
 it('moves on to the next provider only when the first certainly made nothing', async () => {
-    const { web, press, lease, signedIn } = await openHome([entry('first'), entry('second')]);
+    const { web, net, press, lease, signedIn } = await openHome([
+        entry('first'), entry('excluded', { allowedSizes: ['standard'] }),
+        entry('second', { allowedSizes: ['small'] }),
+    ]);
     web.state.acceptedKey = 'key-of-second';
-    const { body } = await press();
+    const attemptedKeys = new Set<string>();
+    net.before = (_path, init) => {
+        const key = new Headers(init?.headers).get('x-api-key');
+        if (key) attemptedKeys.add(key);
+    };
+    const { status, body } = await press();
+    expect(status, JSON.stringify(body)).toBe(200);
     await signedIn(body.machine.id);
     expect((await lease(body.machine.id)).provider).toBe('second');
+    expect([...attemptedKeys]).toEqual(['key-of-first', 'key-of-second']);
     expect(web.sandboxes.size).toBe(1);
 }, 60_000);
 
@@ -412,7 +422,7 @@ it('keeps a computer on past its first hour, stops it, and starts it again at th
     await look(id);
     expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
 
-    configure([entry('first', { state: 'draining' })]);
+    configure([entry('first', { state: 'draining', allowedSizes: ['standard'] })]);
     expect((await power(id, 'start')).status).toBe(200);
     await vi.waitFor(async () => { expect(await lease(id), JSON.stringify([errors(), web.calls.slice(-6), (await row(id)).desired, (await row(id)).observation, (await row(id)).admittedInput]))
         .toMatchObject({ status: 'running', provider: 'first' }); }, { timeout: 20_000 });
@@ -671,7 +681,11 @@ it.each(['Home native fallback', 'Team native', 'Team native fallback'] as const
         expect(refusals).toEqual([null, teamNative ? null : refused, null, null, placement === 'Team native fallback' ? refused : null, null]);
         expect(web.calls.every(call => !call.includes('/v2/droplets'))).toBe(true);
         expect(creates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            metadata: { 'happier-managed-id': machine.id },
+            metadata: {
+                'happier-home-id': homeId,
+                'happier-compute-connection-id': expectedProvider,
+                'happier-managed-id': machine.id,
+            },
             templateID: expect.stringMatching(/^happier-base-/),
         }));
         expect(JSON.stringify(creates.mock.calls)).not.toMatch(/Private computer name|paying|agentStart|recipient/i);

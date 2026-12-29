@@ -1564,6 +1564,13 @@ A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
 `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` in its own environment, for the
 same Happier files its Home serves, or it makes no computers.
 
+For newly funded computers, the Home or Team provider policy filters the provider's
+declared sizes through `allowedSizes`. An omitted or empty list permits every
+mapped size. Pool placement and the computer offer use that decision too. The
+Broker applies it against its own entry when it admits a creation. After a
+definite refusal, the Home checks the next provider's own entry. Once a resource
+exists, its lease keeps its provider and size, including while it is stopped.
+
 The Broker caps the allocation at
 the earlier of Home's lease expiry and the signed longest time. While the Run goes on and
 the computer reports in, Home holds the next hour when half an hour is left and asks the Broker with

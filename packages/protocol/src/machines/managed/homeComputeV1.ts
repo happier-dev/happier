@@ -21,8 +21,7 @@ const amount = () => z.number().check(z.nonnegative());
  */
 export const HomeComputeProviderStateV1Schema = z.enum(['active', 'draining', 'paused']);
 
-/** One provider account this Home makes computers with. Its key is never part of it. */
-export const HomeComputeProviderV1Schema = lazyDefinition(() => z.strictObject({
+const providerEntry = () => z.strictObject({
   id: z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,63}$/)),
   provider: z.strictObject({ pluginId: z.string().check(z.minLength(1)), localId: z.string().check(z.minLength(1)) }),
   state: HomeComputeProviderStateV1Schema,
@@ -32,8 +31,21 @@ export const HomeComputeProviderV1Schema = lazyDefinition(() => z.strictObject({
   monthlySpendUsd: z.optional(amount()),
   /** What one standard hour (4 vCPU, 8 GiB) costs this Home. Without it the cost is not tracked. */
   standardHourUsd: z.optional(amount()),
-}).check(z.refine(entry => entry.monthlySpendUsd === undefined || entry.standardHourUsd !== undefined,
-  { message: 'A spending limit requires the rate of a standard hour.' })));
+});
+const spendNeedsRate = () => z.refine<{ monthlySpendUsd?: number; standardHourUsd?: number }>(entry =>
+  entry.monthlySpendUsd === undefined || entry.standardHourUsd !== undefined,
+  { message: 'A spending limit requires the rate of a standard hour.' });
+
+/** One provider account this Home makes computers with. Its key is never part of it. */
+export const HomeComputeProviderV1Schema = lazyDefinition(() => z.extend(providerEntry(), {
+  allowedSizes: z.optional(z.array(HomeComputeSizeV1Schema)),
+}).check(spendNeedsRate()));
+
+/** Admin writes validate size IDs against the connected provider and return a typed refusal. */
+export const HomeComputeProviderUpdateV1Schema = lazyDefinition(() => z.extend(providerEntry(), {
+  allowedSizes: z.optional(z.array(z.string().check(z.minLength(1)))),
+}).check(spendNeedsRate()));
+
 export type HomeComputeProviderV1 = Readonly<z.infer<typeof HomeComputeProviderV1Schema>>;
 
 /** In start order. */

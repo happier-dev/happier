@@ -35,6 +35,9 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case 'insufficient_credits': return t('session.startFailure.cause.insufficient_credits');
         case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');
         case CONCURRENT_COMPUTER_LIMIT_REACHED: return t('session.startFailure.cause.concurrent_computer_limit_reached');
+        // An admin allows only some sizes for new computers.
+        case 'home_compute_policy_excluded': return t('session.startFailure.cause.home_compute_policy_excluded');
+        case 'team_compute_policy_excluded': return t('session.startFailure.cause.team_compute_policy_excluded');
         case 'plan_lapsed': return t('session.startFailure.cause.plan_lapsed');
         // Only for a person's own provider account: a Home keeps why its own refuses for its operator.
         case 'native_billing_required': return t('session.startFailure.cause.provider_bill_unpaid');

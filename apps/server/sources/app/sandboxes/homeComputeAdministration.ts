@@ -5,7 +5,7 @@ import type { HomeComputeMachinesListResultV1, HomeComputeProvidersSetInputV1, H
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import type { HomeComputeAccessV1, HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { HomeComputeSizeV1Schema, type HomeComputeAccessV1, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedRecoveryHintV1Schema } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -58,7 +58,7 @@ async function mayManageInTx(tx: Tx, actorAccountId: string): Promise<boolean> {
 
 type ComputeScope = string | undefined;
 type ComputeAdministrationInput<Scope extends ComputeScope = ComputeScope> = HomeComputeSettingsRead & Readonly<{
-    actorAccountId: string; now: Date; teamId?: Scope; authentication?: TeamOperationAuthenticationContext;
+    actorAccountId: string; now: Date; teamId?: Scope; authentication?: TeamOperationAuthenticationContext; includeProviderPolicy?: true;
 }>;
 type ComputeRead<Scope extends ComputeScope> = Scope extends string ? TeamComputeReadV1 : HomeComputeReadV1;
 
@@ -96,15 +96,23 @@ async function describeProvider(ref: ProviderRef) {
         service: { pluginId: target.pluginId, localId: ACCOUNT_ID } };
 }
 
-async function listChoices(): Promise<HomeComputeReadV1['choices']> {
+function supportedSizes(ref: ProviderRef): HomeComputeSizeV1[] {
+    const sizes = readTarget(ref)?.sizes;
+    return HomeComputeSizeV1Schema.options.filter(id => sizes?.[id] !== undefined);
+}
+
+async function listChoices(includeProviderPolicy: boolean): Promise<HomeComputeReadV1['choices']> {
     // An alias points at the same target.
     const offered = [...new Set(Object.values(hostedMachineProvisionerTargets))].filter(target => target.sizes);
     const choices = await Promise.all(offered.map(describeProvider));
-    return choices.flatMap(choice => choice ? [choice] : []).sort((left, right) => left.name.localeCompare(right.name));
+    return choices.flatMap(choice => choice ? [{
+        ...choice,
+        ...(includeProviderPolicy ? { sizes: supportedSizes(choice.provider) } : {}),
+    }] : []).sort((left, right) => left.name.localeCompare(right.name));
 }
 
 export async function readHomeCompute<Scope extends ComputeScope = undefined>(input: ComputeAdministrationInput<Scope>): Promise<Outcome<ComputeRead<Scope>>> {
-    const choices = await listChoices();
+    const choices = await listChoices(input.includeProviderPolicy === true);
     const dailySpendUsd = input.teamId ? undefined : readHomeComputeDailySpendUsd(input.env);
     return await inReadSnapshot(async (tx): Promise<Outcome<ComputeRead<Scope>>> => {
         const denied = await authorizeComputeAdministrationInTx(tx, input);
@@ -132,7 +140,8 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
             const code = failedCreation ? readManagedAdmissionState(failedCreation.admittedInput).homeCreation?.errorCode : undefined;
             const { on, millicredits } = usage.get(entry.id)!;
             const provider = described[index];
-            providers.push({ entry, ...(provider ? { name: provider.name, service: provider.service } : {}),
+            const { allowedSizes, ...legacyEntry } = entry;
+            providers.push({ entry: input.includeProviderPolicy ? entry : legacyEntry, ...(provider ? { name: provider.name, service: provider.service } : {}),
                 hasKey: valid[index]!.hasKey, running: on, stopped: stopped.get(entry.id) ?? 0,
                 standardHoursThisMonth: millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
                 ...(refusal && !refusal.isEnded ? { lastStart: { result: 'failed' as const, code: refusal.code, at: refusal.at } } : last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
@@ -265,10 +274,21 @@ export async function setHomeComputeProviders<Scope extends ComputeScope = undef
     const { providers, dailySpendUsd, memberLimit } = input;
     return await saveCompute({ ...input, prepareInTx: async (_tx, slots) => {
         if (providers === undefined) return { dailySpendUsd, memberLimit };
-        const current = new Map(slots.flatMap(slot => slot.entry ? [[slot.id, slot.entry.provider] as const] : []));
+        const current = new Map(slots.flatMap(slot => slot.entry ? [[slot.id, slot.entry] as const] : []));
         const isSameSet = providers.length === current.size && new Set(providers.map(entry => entry.id)).size === current.size
-            && providers.every(({ id, provider }) => current.get(id)?.pluginId === provider.pluginId && current.get(id)?.localId === provider.localId);
-        return isSameSet ? { providers, dailySpendUsd, memberLimit } : 'invalid_home_input';
+            && providers.every(({ id, provider }) => current.get(id)?.provider.pluginId === provider.pluginId && current.get(id)?.provider.localId === provider.localId);
+        if (!isSameSet) return 'invalid_home_input';
+        const updated: HomeComputeProviderV1[] = [];
+        for (const { allowedSizes, ...entry } of providers) {
+            const previous = current.get(entry.id)!;
+            const sizeChoices = supportedSizes(entry.provider);
+            if (allowedSizes?.some(id => !sizeChoices.some(size => size === id) && !previous.allowedSizes?.some(size => size === id))) {
+                return 'home_compute_provider_options_invalid';
+            }
+            const sizes = allowedSizes === undefined ? previous.allowedSizes : HomeComputeSizeV1Schema.options.filter(id => allowedSizes.includes(id));
+            updated.push({ ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}) });
+        }
+        return { providers: updated, dailySpendUsd, memberLimit };
     } });
 }
 

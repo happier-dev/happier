@@ -145,6 +145,8 @@ const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachine
     'invalid_request',
     'permission_denied',
     'team_seat_required',
+    'home_compute_policy_excluded',
+    'team_compute_policy_excluded',
     'account_mode_mismatch',
     'acquisition_disabled',
     'cloud_runs_required',
@@ -1646,7 +1648,7 @@ async function provisionPrivateHostedPreset(
             const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { id: true, admittedInput: true } });
             return await moveHoldToNextHomeProviderInTx(tx, home, { row, size: arm.funding.size, refusal: receipt.code, now: clockNow() });
         }, sandboxReserveTx);
-        if (!next || next === 'none_left') throw new ManagedMachineNativeRefusal('provider_unavailable');
+        if (!next || 'refusal' in next) throw new ManagedMachineNativeRefusal(next?.refusal ?? 'provider_unavailable');
         return await provisionPrivateHostedPreset(job, { ...lease, provider: next.id }, clockNow, signal);
     }
     if (receipt.nativeResult.kind !== 'bound') throw new ManagedMachineError('provider_unavailable');
@@ -2192,7 +2194,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (!next) throw error;
                 onError(error);
                 // The operator sees what each provider said; for the person there is none left.
-                if (next === 'none_left') throw new ManagedMachineNativeRefusal('provider_unavailable');
+                if ('refusal' in next) throw new ManagedMachineNativeRefusal(next.refusal);
                 candidate = next;
             }
         }

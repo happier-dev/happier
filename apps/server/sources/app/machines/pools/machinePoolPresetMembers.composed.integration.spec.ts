@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MachinePoolResolveResultV1Schema, type MachinePoolMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -50,8 +51,8 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         ownMachineId = (await db.machine.create({ data: { id: randomUUID(), accountId: owner, metadata: '{}' } })).id;
     });
 
-    const post = async (path: string, payload: object, userId = owner) => {
-        const reply = await app.inject({ method: 'POST', url: path, headers: { 'x-test-user-id': userId, 'x-happier-account-stored-content-protocol': '4' }, payload });
+    const post = async (path: string, payload: object, userId = owner, accept?: string) => {
+        const reply = await app.inject({ method: 'POST', url: path, headers: { 'x-test-user-id': userId, 'x-happier-account-stored-content-protocol': '4', ...(accept ? { accept } : {}) }, payload });
         return { status: reply.statusCode, body: reply.json() };
     };
     const savePreset = async (accountId = owner, maximum?: number, extra: object = {}) => {
@@ -69,8 +70,8 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         const saved = await post('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'), members, ...(routing ? { routing } : {}) });
         return { poolId, ...saved };
     };
-    const resolve = async (poolId: string, extra: object = {}) => {
-        const reply = await post('/v1/machines/pools/resolve', { poolId, requestKey: 'one', ...extra });
+    const resolve = async (poolId: string, extra: object = {}, accept?: string) => {
+        const reply = await post('/v1/machines/pools/resolve', { poolId, requestKey: 'one', ...extra }, owner, accept);
         expect(reply.status, JSON.stringify(reply.body)).toBe(200);
         return MachinePoolResolveResultV1Schema.parse(reply.body);
     };
@@ -103,6 +104,39 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
     };
     const presetMember = (presetId: string, extra: object = {}) =>
         ({ presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 2, maximumMachines: 1, ...extra });
+
+    it('keeps a funded preset out of Pool placement until its size is allowed', async () => {
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const entry = { id: 'fixture', state: 'active', provider };
+        vi.stubEnv('HAPPIER_COMPUTE_PROVIDER_KEYS', JSON.stringify({ fixture: 'unused-fixture' }));
+        vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone' }));
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', undefined);
+        try {
+            const id = randomUUID();
+            const saved = await post('/v1/machines/presets/create', { homeId, id, owner: { kind: 'account', accountId: owner },
+                contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
+            expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+            const { poolId } = await savePool([presetMember(id)]);
+            vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([entry]));
+            const before = await resolve(poolId);
+            if (before.kind !== 'start_preset') throw new Error(JSON.stringify(before));
+            vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([{ ...entry, allowedSizes: ['standard'] }]));
+            expect(await resolve(poolId)).toMatchObject({ kind: 'unavailable', code: 'acquisition_disabled' });
+            expect(await resolve(poolId, {}, MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1))
+                .toMatchObject({ kind: 'unavailable', code: 'home_compute_policy_excluded' });
+            expect(await startFunded(poolId, before.preset)).toMatchObject({ status: 409, body: { code: 'home_compute_policy_excluded' } });
+            expect(await db.hostedSandboxLease.count({ where: { accountId: owner } })).toBe(0);
+            vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([{ ...entry, allowedSizes: ['small'] }]));
+            const allowed = await resolve(poolId);
+            if (allowed.kind !== 'start_preset') throw new Error(JSON.stringify(allowed));
+            const accepted = await startFunded(poolId, allowed.preset);
+            expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+            expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: accepted.body.machine.id } }))
+                .toMatchObject({ provider: 'fixture' });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    }, 60_000);
 
     it('can place a Session on an own computer when the Home provider setting has the wrong shape', async () => {
         const presetId = await savePreset();

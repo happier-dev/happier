@@ -3,7 +3,8 @@ import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeAccessV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { useDestinationVisibility } from '@/components/appShell/workspace/destinationInstanceContext';
-import { isComputeOutdated, useComputeWrite, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { computeProviderUpdates, isComputeOutdated, useComputeWrite, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { asksComputePolicy } from '@/components/settings/compute/computePresentation';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { homeGovernanceFailureNotice, homePagedReadFailureLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
@@ -72,13 +73,15 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       state,
       canChange: mutationsAvailable && state.read?.isDeploymentLocked === false && state.failure === null,
       canChangeMachines: mutationsAvailable,
-      setProviders: (change) => write(({ revision, providers }) =>
-        settle(setHomeComputeProviders({ scope, expectedRevision: revision, providers: [...change(providers.map(({ entry }) => entry))] }))),
-      setDailySpend: (dailySpendUsd) => write(({ revision }) => settle(setHomeComputeProviders({ scope, expectedRevision: revision, dailySpendUsd }))),
-      setAccess: (change) => write(({ revision, access }) => settle(setHomeComputeAccess({ scope, expectedRevision: revision, access: change(access) }))),
-      connect: (input) => write(({ revision }) => settle(connectHomeComputeProvider({ scope, expectedRevision: revision, ...input }))),
-      replaceKey: (input) => write(({ revision }) => settle(replaceHomeComputeProviderKey({ scope, expectedRevision: revision, ...input }))),
-      remove: (providerId) => write(({ revision }) => settle(removeHomeComputeProvider({ scope, expectedRevision: revision, providerId }))),
+      setProviders: (change) => write((read) => settle(setHomeComputeProviders({ scope, expectedRevision: read.revision,
+        ...asksComputePolicy(read), providers: computeProviderUpdates(read.providers, change) }))),
+      setDailySpend: (dailySpendUsd) => write((read) =>
+        settle(setHomeComputeProviders({ scope, expectedRevision: read.revision, dailySpendUsd, ...asksComputePolicy(read) }))),
+      setAccess: (change) => write((read) =>
+        settle(setHomeComputeAccess({ scope, expectedRevision: read.revision, access: change(read.access), ...asksComputePolicy(read) }))),
+      connect: (input) => write((read) => settle(connectHomeComputeProvider({ scope, expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),
+      replaceKey: (input) => write((read) => settle(replaceHomeComputeProviderKey({ scope, expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),
+      remove: (providerId) => write((read) => settle(removeHomeComputeProvider({ scope, expectedRevision: read.revision, providerId, ...asksComputePolicy(read) }))),
       subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
       stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),

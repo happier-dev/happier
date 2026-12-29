@@ -1,7 +1,7 @@
 import { bindManagedPresetAcquireOriginV1, prepareManagedWorkflowPlacementV1 } from '@happier-dev/cli-common/machines/managed';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedAcquireInputV1Schema, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
 import { createMachinePresetActionClient } from './managedMachinePresets';
@@ -56,7 +56,8 @@ export function prepareUiManagedWorkflowPlacement(params: Omit<Parameters<typeof
             account, signal, selection: { kind: 'preset', ...selection }, requestId,
             resolvePool: async input => {
                 const response = await account.request(machinePoolActionEndpointPathV1('machines.pools.resolve'), {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+                    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1 },
+                    body: JSON.stringify(input),
                     ...(signal ? { signal } : {}),
                 }, { includeAuth: true, retry: 'none' });
                 return await response.json();

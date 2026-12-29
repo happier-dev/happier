@@ -660,7 +660,8 @@ describe('MachinePoolEditorScreen', () => {
             .some(node => node.props.subtitle === t('machinePools.presetNotEligibleDetail'))).toBe(true));
     });
 
-    it('says what machines kept ready cost in the sheet, and Save starts the missing ones for this pool', async () => {
+    it.each(['home_compute_policy_excluded', 'team_compute_policy_excluded'] as const)(
+        'says what machines kept ready cost and reports %s when Save tries to fill the Pool', async code => {
         const homeId = 'srv_pools_editor_keep_ready';
         await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
         boundaries.serverId = homeId;
@@ -685,6 +686,9 @@ describe('MachinePoolEditorScreen', () => {
         Reflect.set(sync, 'credentials', credentials);
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
         boundaries.update.mockResolvedValue(boundaries.pools[0]!);
+        boundaries.request.mockImplementation((url, init) => url.endsWith('/v1/machines/managed/controller/admit')
+            ? Promise.resolve(Response.json({ code }, { status: 409 }))
+            : actionResponse(url, init));
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={homeId} poolId={poolId} />);
         await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => String(url).endsWith('/v1/machines/presets/list'))).toBe(true));
@@ -714,7 +718,9 @@ describe('MachinePoolEditorScreen', () => {
         expect(acquired()).toHaveLength(1);
         expect(await readInput(acquired()[0]![1])).toMatchObject({ input: { keepReady: true, selection: { poolId } } });
         // This Home refuses it: the page is gone already, so a message says so.
-        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[0]).toBe(t('machinePools.keepReadyStartFailed')));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith(
+            t('machinePools.keepReadyStartFailed'), t(`session.startFailure.cause.${code}`),
+        ));
     });
 
     it.each(['creation', 'paused', 'hours'] as const)('shows a short Keep ready row with its existing %s reason', async reason => {

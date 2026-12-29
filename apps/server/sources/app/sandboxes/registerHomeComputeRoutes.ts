@@ -73,7 +73,7 @@ export function registerTeamComputeRoutes(app: Fastify): void {
 export function registerHomeComputeRoutes(app: Fastify): void {
     const route = computeRoute(app, 'home');
     route('home.compute.get', HomeComputeGetInputV1Schema, HomeComputeReadV1Schema,
-        async (_input, { readSettings, authentication: _authentication, ...caller }) => readHomeCompute({ ...caller, ...await readSettings() }));
+        async (input, { readSettings, authentication: _authentication, ...caller }) => readHomeCompute({ ...caller, ...await readSettings(), ...input }));
     route('home.compute.providers.set', HomeComputeProvidersSetInputV1Schema, HomeComputeReadV1Schema,
         async (input, { readSettings, authentication: _authentication, ...caller }) => setHomeComputeProviders({ ...caller, ...await readSettings(), ...input }));
     route('home.compute.providers.connect', HomeComputeProviderConnectInputV1Schema, HomeComputeReadV1Schema,

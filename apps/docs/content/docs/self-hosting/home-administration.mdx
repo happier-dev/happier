@@ -394,8 +394,13 @@ Connect a compute provider once, and the people you allow can start cloud comput
 on it. They never see the key. Only the Home's owners can open this page.
 
 - **Providers** lists the connected accounts in start order. Drag one to change the
-  order. A computer starts on the first provider that is active, under its limits and
-  offers the size. If that start fails, Happier tries the next one.
+  order. A computer starts on the first active provider that offers and allows its size
+  and has room under its limits. If that provider confirms it made nothing, Happier can
+  try the next eligible provider.
+- **Sizes**, on a provider's page, says which ones new computers may have: **All sizes**,
+  or only those you tick. Existing computers, including stopped ones, keep their size.
+  Placement follows the connected provider account or project
+  (for E2B, connect a key from a project in the region you want).
 - **Draining** makes no new computers; the ones it has keep working and can start
   again. **Paused** also keeps stopped computers off. Running computers finish in both.
 - **Limits** cap how many computers run at once and what the Home spends there in a

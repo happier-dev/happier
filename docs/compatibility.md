@@ -288,6 +288,21 @@ runtime sockets. Account-wide sign-out, Account deletion and Machine access
 withdrawal still apply. The Home change uses the existing public binding and
 stored formats.
 
+## Cloud provider policy (unreleased 0.3)
+
+Home and Team compute admin Actions accept `includeProviderPolicy: true` on
+requests that return admin state. With this flag, provider entries include saved
+`allowedSizes` and catalog choices include the offered size IDs in `sizes`.
+Older Apps use strict response schemas, so responses without the flag omit these
+fields. A provider update that omits `allowedSizes` preserves the saved selection.
+An explicit list may retain a saved size that the provider no longer offers. An
+empty list clears the restriction. Older Homes reject the new request fields.
+
+For `machines.pools.resolve`, current Apps ask for precise refusal codes with
+`Accept: application/json; happier-pool-refusals=1`. For other callers, the same
+unavailable reply uses `acquisition_disabled` for a Home or Team size refusal.
+Older Homes can still process the request.
+
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
 A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and

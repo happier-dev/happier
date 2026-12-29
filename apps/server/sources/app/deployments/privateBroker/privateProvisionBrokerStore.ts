@@ -152,7 +152,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             brokerId: string; armId: string; operationId: string; scheduledFor: number; leaseExpiresAt: number; maxLeaseSeconds: number;
             occurrenceExpiresAt?: number;
             /** The provider entry the Home named, and what the Broker's own list makes with it; null when it makes nothing new there. */
-            provider: string; launch: HomeComputerLaunch | null;
+            provider: string; launch: HomeComputerLaunch | null; refusalCode?: 'home_compute_policy_excluded' | 'provider_unavailable';
         }>): Promise<Readonly<{ kind: 'admitted'; operation: PrivateProvisionOperation; nativeResult?: AcquireResultV1 }>
             | Readonly<{ kind: 'refused'; code: string }> | Readonly<{ kind: 'replay'; result: unknown }> | null> {
             const { brokerId, armId, operationId, scheduledFor, leaseExpiresAt, provider, launch } = input;
@@ -160,7 +160,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const expiresAt = Math.min(leaseExpiresAt, admittedAt + input.maxLeaseSeconds * 1_000, input.occurrenceExpiresAt ?? Infinity);
             if (expiresAt > admittedAt) {
                 // Only the fresh admission can record that an unavailable entry never reached a provider.
-                const refusal = launch === null ? { kind: 'rejected', code: 'provider_unavailable' } satisfies AcquireResultV1 : null;
+                const refusal = launch === null ? { kind: 'rejected', code: input.refusalCode ?? 'provider_unavailable' } satisfies AcquireResultV1 : null;
                 const { rows } = await pool.query<OperationRow>(`WITH active AS (${activeForm})
                     INSERT INTO broker_computer_operation
                         (operation_id, broker_id, arm_id, scheduled_for, provider_id, launch, lease_expires_at, expires_at, result)

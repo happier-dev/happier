@@ -4,7 +4,7 @@ import { HomeGovernanceErrorV1Schema } from './errors.js';
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ManagedRecoveryHintV1Schema } from '../../machines/managed/managedResourceDependencyV1.js';
-import { HomeComputeAccessV1Schema, HomeComputeProviderV1Schema, HomeComputeSizeV1Schema } from '../../machines/managed/homeComputeV1.js';
+import { HomeComputeAccessV1Schema, HomeComputeProviderV1Schema, HomeComputeProviderUpdateV1Schema, HomeComputeSizeV1Schema } from '../../machines/managed/homeComputeV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 } from './accounts.js';
 
@@ -16,11 +16,15 @@ const cursor = () => z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_P
 /** The provider's key as its sign-in form asks for it: the secret, and what else the form needs (a team, a project). */
 const credentialShape = () => ({ key: text(), configuration: z.optional(z.record(z.string(), z.string())) });
 
+/** Older Apps decode admin responses with strict schemas. Emit policy fields only on an explicit opt-in. */
+const providerPolicyRead = () => ({ includeProviderPolicy: z.optional(z.literal(true)) });
+
 const ComputeProviderChoiceV1Schema = lazyZodSchema(() => z.strictObject({
   provider: contributionRef(),
   name: text(),
   /** The sign-in whose form and brand the App shows for this provider's key. */
   service: contributionRef(),
+  sizes: z.optional(z.array(HomeComputeSizeV1Schema)),
 }));
 
 /** What the operator of a Home sees of its compute providers. A key never leaves the server; `hasKey` says that one is there. */
@@ -51,12 +55,13 @@ export const HomeComputeReadV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type HomeComputeReadV1 = z.infer<typeof HomeComputeReadV1Schema>;
 
-const computeProviders = () => z.array(HomeComputeProviderV1Schema);
+const computeProviders = () => z.array(HomeComputeProviderUpdateV1Schema);
 
-export const HomeComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+export const HomeComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject(providerPolicyRead()));
 
 /** Update the Home's daily spending limit or the whole provider list in its new order. */
 export const HomeComputeProvidersSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerPolicyRead(),
   expectedRevision: revision(),
   providers: z.optional(computeProviders()),
   dailySpendUsd: z.optional(z.nullable(z.number().check(z.minimum(0)))),
@@ -64,6 +69,7 @@ export const HomeComputeProvidersSetInputV1Schema = lazyZodSchema(() => z.strict
 export type HomeComputeProvidersSetInputV1 = z.infer<typeof HomeComputeProvidersSetInputV1Schema>;
 
 export const HomeComputeProviderConnectInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerPolicyRead(),
   expectedRevision: revision(),
   provider: contributionRef(),
   ...credentialShape(),
@@ -71,6 +77,7 @@ export const HomeComputeProviderConnectInputV1Schema = lazyZodSchema(() => z.str
 export type HomeComputeProviderConnectInputV1 = z.infer<typeof HomeComputeProviderConnectInputV1Schema>;
 
 export const HomeComputeProviderKeyReplaceInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerPolicyRead(),
   expectedRevision: revision(),
   providerId: text(),
   ...credentialShape(),
@@ -78,6 +85,7 @@ export const HomeComputeProviderKeyReplaceInputV1Schema = lazyZodSchema(() => z.
 export type HomeComputeProviderKeyReplaceInputV1 = z.infer<typeof HomeComputeProviderKeyReplaceInputV1Schema>;
 
 export const HomeComputeProviderRemoveInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerPolicyRead(),
   expectedRevision: revision(),
   providerId: text(),
 }));
@@ -85,7 +93,7 @@ export type HomeComputeProviderRemoveInputV1 = z.infer<typeof HomeComputeProvide
 
 const teamScope = () => ({ teamId: TeamRefInputV1Schema.shape.teamId });
 export const TeamComputeErrorV1Schema = lazyZodSchema(() => z.union([TeamErrorV1Schema, HomeGovernanceErrorV1Schema]));
-export const TeamComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject(teamScope()));
+export const TeamComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject({ ...teamScope(), ...providerPolicyRead() }));
 const standardHoursPerMemberPerMonth = () => z.nullable(z.number().check(z.minimum(0)));
 export const TeamComputeMemberLimitV1Schema = lazyZodSchema(() => z.strictObject({
   revision: revision(),
@@ -94,6 +102,7 @@ export const TeamComputeMemberLimitV1Schema = lazyZodSchema(() => z.strictObject
 export type TeamComputeMemberLimitV1 = z.infer<typeof TeamComputeMemberLimitV1Schema>;
 
 export const TeamComputeProvidersSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerPolicyRead(),
   ...teamScope(),
   expectedRevision: revision(),
   providers: z.optional(computeProviders()),
@@ -114,6 +123,7 @@ export const TeamComputeReadV1Schema = lazyZodSchema(() => z.extend(z.omit(HomeC
 export type TeamComputeReadV1 = z.infer<typeof TeamComputeReadV1Schema>;
 
 export const HomeComputeAccessSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerPolicyRead(),
   expectedRevision: revision(),
   access: HomeComputeAccessV1Schema,
 }));
