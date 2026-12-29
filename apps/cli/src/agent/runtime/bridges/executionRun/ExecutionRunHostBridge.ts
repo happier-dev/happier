@@ -24,6 +24,10 @@ import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import { applyExecutionRunListRequest } from '@/session/services/applyExecutionRunListRequest';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
 import {
   type ExecutionRunHostRuntime,
@@ -5286,12 +5290,31 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
               diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
           }
+          const admitted = readAdmittedHappierStructuredInputV1FromMeta(input.meta);
+          if (admitted.status === 'invalid') {
+            return { status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
+              diagnostic: { code: 'session_structured_input_invalid', severity: 'error' }, retryable: false };
+          }
+          const structuredInput = admitted.status === 'admitted' ? admitted.structuredInput : undefined;
+          if (readSessionAttachmentDescriptorsV1(input.meta).length
+            || structuredInput?.imageInputs?.some(image => image.kind === 'localImage')
+            || (structuredInput && readAdmittedSessionMediaInputForDispatchV1({ meta: input.meta, structuredInput }).status !== 'absent')) {
+            const message = 'Send the recovery message without the attachment.';
+            // Pending status carries the code. The Run transcript carries the explanation.
+            void session.enqueueAgentMessageCommitted(this.parentProvider, { type: 'message', message, sidechainId }, {
+              localId: runtimeFailureDiagnosticLocalId(input.localId),
+              provenance: { kind: 'non_dependent', source: 'background' },
+            }).catch(() => logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId }));
+            return { status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
+              diagnostic: { code: 'session_structured_input_resolution_unavailable', severity: 'error', message }, retryable: false };
+          }
           const acceptance = consumer.awaitAcceptedUserAnchor(localId);
           // Begin observation only after this input is claimed. A queued row
           // correctly reads not_accepted and must not retire its binding early.
           void acceptance.then(retireRecoveryInput);
           const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true,
+            ...(structuredInput ? { structuredInput } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             requestedBy: input.actionRequestAttributionV1 ?? 'not_named',
             pendingInput: { acceptance, observe: outcome => observe(outcome),
