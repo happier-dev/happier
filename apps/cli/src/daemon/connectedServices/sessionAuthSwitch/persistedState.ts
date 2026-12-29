@@ -9,7 +9,7 @@ import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveMachineControlLocalityProof, resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -47,7 +47,7 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
     sessionId: string;
     signal?: AbortSignal;
   }>,
-): Promise<Readonly<{ metadata: Record<string, unknown> | null; archivedAt: unknown }>> {
+): Promise<Readonly<{ metadata: Record<string, unknown> | null; archivedAt: unknown; rawSession?: RawSessionRecord }>> {
   const token = input.token.trim();
   if (!token) return { metadata: null, archivedAt: undefined };
   const [rawSession, accountEncryptionCurrentness] = await Promise.all([
@@ -64,7 +64,7 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
     credentials: input.credentials,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
   });
-  return { metadata, archivedAt: rawSession.archivedAt };
+  return { metadata, archivedAt: rawSession.archivedAt, rawSession };
 }
 
 export async function resolveInactiveConnectedServiceSessionContext(

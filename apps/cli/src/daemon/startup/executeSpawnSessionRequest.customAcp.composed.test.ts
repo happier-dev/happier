@@ -2537,7 +2537,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'delayed-local-stop-resume', 'stopped-before-restart', 'missing-folder-resume', 'archive-during-explicit-resume',
     'rebuilt-private-folder-resume', 'rebuilt-chosen-folder-resume', 'same-machine-private-folder-resume', 'wrong-installation-private-folder-resume',
     'signed-stop', 'stale-signed-stop', 'foreign-machine-stop', 'manager-child-resume', 'archived-before-launch',
-    'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
+    'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-new-person-stop-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
     'manager-stopped-at-launch-resume', 'manager-home-unavailable-resume',
     'manager-prior-lead-hold-resume', 'manager-restart-resume', 'manager-home-replaced-resume',
@@ -2558,7 +2558,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       || outcome === 'manager-issued-resume' || outcome === 'manager-issued-member-resume'
       // An Agent may resume any of its person's Sessions, also one another Session leads.
       || outcome === 'manager-not-parent-resume'
-      || outcome === 'manager-replaced-at-launch-resume';
+      || outcome === 'manager-replaced-at-launch-resume' || outcome === 'manager-new-person-stop-resume';
     // The manager's own Machine issues the root from the manager Session's custody, so the Resume
     // crosses the installed Machine RPC admission instead of calling the lifecycle owner directly.
     const issuedManager = outcome.startsWith('manager-issued-');
@@ -2677,6 +2677,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         managerSessionId: outcome === 'manager-prior-lead-hold-resume' ? 'previous-manager' : managerId,
       } : {}),
     } as const;
+    const laterPersonStop = { v: 1, cause: 'explicit_stop', requestId: 'person-stop-after-manager-admission', requestedAtMs: 2 } as const;
     const rebuildFolderCase = outcome === 'rebuilt-private-folder-resume' || outcome === 'rebuilt-chosen-folder-resume'
       || outcome === 'wrong-installation-private-folder-resume' || outcome === 'same-machine-private-folder-resume';
     const hasReplacement = rebuildFolderCase && outcome !== 'same-machine-private-folder-resume';
@@ -3229,6 +3230,16 @@ describe('Custom ACP fresh daemon launch composition', () => {
                 return current!;
               });
               if (tracked.acceptedSpawnMarkerGate && !await tracked.acceptedSpawnMarkerGate) throw new Error('Real child custody was not accepted');
+              if (outcome === 'manager-new-person-stop-resume') {
+                // Home receives a person's newer Stop while the admitted runner is reporting startup.
+                const stopped = buildSessionMetadataEnvelopeFields({
+                  writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                  credentials: storage.credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+                  metadata: { ...callerMetadata, sessionExplicitStopV1: laterPersonStop }, agentState: null,
+                });
+                row = { ...row, metadata: stopped.sharedMetadata.ciphertext, ownerMetadata: stopped.ownerMetadata,
+                  metadataVersion: row.metadataVersion + 1 };
+              }
               lookupUnavailable = !nativeResume && outcome !== 'delayed-local-stop-resume'
                 && outcome !== 'automation-forged-resume' && !managerResume;
               const response = await originalFetch(`http://127.0.0.1:${control.controlPort}/session-started`, {
@@ -3574,9 +3585,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (owner.t !== 'plain') throw new Error('Expected plain owner metadata');
           expect(readSessionExplicitStopV1FromMetadata(projectSessionOwnerCompatibilityViewV1({
             sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata!)), ownerMetadata: owner.v,
-          }))).toBeNull();
+          }))).toEqual(outcome === 'manager-new-person-stop-resume' ? laterPersonStop : null);
           if (managerResume) expect(receivedResumeAuthorization).toBeUndefined();
-          if (managerResume) {
+          if (outcome === 'manager-new-person-stop-resume') {
+            expect(acceptedMetadataBearers).toEqual([]);
+          } else if (managerResume) {
             // The clear is signed by the admitted requester's own credential: the sealed requester
             // bearer, or the installed own custody only when a forwarded manager spends its own Account.
             const expectedBearer = `Bearer ${(outcome === 'manager-forwarded-resume' || issuedManager && !memberManager ? storage.credentials : managerRequesterCredentials).token}`;

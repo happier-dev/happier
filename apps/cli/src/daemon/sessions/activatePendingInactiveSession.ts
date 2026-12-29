@@ -16,13 +16,14 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionR
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { hasRetiredSessionOwnerMetadata, openSessionForRead, openSessionMessageContent, SessionMessageContentError,
   tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { peekObservedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import type { AdmittedSessionOwnerRead } from '../agentIsolation/agentIsolationAccountCustody';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { buildPendingSessionWakeBindingV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -84,6 +85,7 @@ export type PendingInactiveSessionActivationRejected = Readonly<{
 /** Host-private current input demand, supplied only after the Pending owner's reads. */
 export type PendingSessionResumeAdmission = Pick<PendingActivationAuthorizationV1, 'requestId' | 'requestedAt'> & Readonly<{
   personMessageAt?: number;
+  admittedSessionOwnerRead?: AdmittedSessionOwnerRead;
 }>;
 export type PendingSessionResumePort = (options: SpawnSessionOptions,
   pendingActivation?: PendingSessionResumeAdmission, signal?: AbortSignal) => Promise<SpawnSessionResult>;
@@ -110,13 +112,20 @@ type PendingInactiveSessionActivationParams = Readonly<{
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
 }>;
 
-export async function activatePendingInactiveSession(params: PendingInactiveSessionActivationParams): Promise<PendingInactiveSessionActivationResult> {
+export async function activatePendingInactiveSession(
+  params: PendingInactiveSessionActivationParams,
+  requesterSnapshotAfterSourceHandoff?: RawSessionRecord,
+): Promise<PendingInactiveSessionActivationResult> {
   return params.requester
-    ? await runWithServerHttpBaseUrl(params.requester.serverHttpBaseUrl, () => activateAtAdmittedHome(params))
+    ? await runWithServerHttpBaseUrl(params.requester.serverHttpBaseUrl, () =>
+      activateAtAdmittedHome(params, requesterSnapshotAfterSourceHandoff))
     : await activateAtAdmittedHome(params);
 }
 
-async function activateAtAdmittedHome(params: PendingInactiveSessionActivationParams): Promise<PendingInactiveSessionActivationResult> {
+async function activateAtAdmittedHome(
+  params: PendingInactiveSessionActivationParams,
+  requesterSnapshotAfterSourceHandoff?: RawSessionRecord,
+): Promise<PendingInactiveSessionActivationResult> {
   // Account reconnect scans see every owned Session. Only its admitted Machine
   // may terminalize activation, including when resume metadata cannot be opened.
   const matchesMachine = (authorization: PendingActivationAuthorizationV1) =>
@@ -154,7 +163,9 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
   const handoff = await params.awaitSourceHandoff?.(params.sessionId);
   if (handoff === 'aborted' || handoff === 'unavailable') return { status: 'not-needed', reason: 'spawn-retryable' };
-  const rawSession = await fetchSessionByIdCompat({
+  // Only the requester read from this activation can cross this boundary.
+  // A local handoff wait or a retry takes a new row from Home.
+  const rawSession = (params.awaitSourceHandoff ? undefined : requesterSnapshotAfterSourceHandoff) ?? await fetchSessionByIdCompat({
     token: params.credentials.token,
     sessionId: params.sessionId,
     reason: 'manual-recovery',
@@ -255,8 +266,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     if (pendingCandidate.status !== 'eligible') {
       return { ok: false as const, reason: 'pending-resolved' as const };
     }
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const finalRawSession = await fetchSessionByIdCompat({
       token: params.credentials.token,
+      serverUrl: serverHttpBaseUrl,
       sessionId: params.sessionId,
       reason: 'manual-recovery',
     });
@@ -290,6 +303,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       : null;
     return {
       ok: true as const,
+      admittedSessionOwnerRead: { token: params.credentials.token, serverHttpBaseUrl, session: finalRawSession },
       finalRawSession,
       finalAuthorization,
       pendingCandidate,
@@ -443,6 +457,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       ...(params.requester ? { requesterWorkAttributionV1: params.requester.attribution,
         verifyRequesterMachineAdmissionCurrent: isCurrent } : {}),
     }, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt,
+      ...(!params.requester ? { admittedSessionOwnerRead: finalSnapshot.admittedSessionOwnerRead } : {}),
       ...(pendingCandidate.personMessageAt === undefined ? {} : { personMessageAt: pendingCandidate.personMessageAt }) });
   } catch (error) {
     if (!(error instanceof PersistedProviderResumeBindingError)) throw error;

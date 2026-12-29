@@ -125,6 +125,7 @@ export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
     machineId?: string;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
+    admittedExistingSessionDetail?: Parameters<typeof resolveSpawnBackendIdentity>[0]['admittedExistingSessionDetail'];
     /** Account snapshot admitted by the daemon caller; never read from ambient UI/global state. */
     accountSettings?: Readonly<Record<string, unknown>>;
     /** The credentials only carry this launch; their Account's connected defaults are not the starter's. */
@@ -222,6 +223,7 @@ export async function prepareExecuteSpawnSessionRequest(
         agentTarget,
         backendTarget,
         credentials: params.request.credentials,
+        admittedExistingSessionDetail: params.request.admittedExistingSessionDetail,
         ...(options.admittedPendingSessionAttach ? { admittedPendingSessionAttach: options.admittedPendingSessionAttach } : {}),
     });
     if (!backendIdentityResolution.ok) {

@@ -224,7 +224,7 @@ describe('activatePendingInactiveSession', () => {
         .resolves.toEqual({ status: 'activated' });
       expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: session.id }),
-        { requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt });
+        expect.objectContaining({ requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt }));
     } finally {
       vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
       vi.mocked(readInstallationIdentityIfExistsSync).mockReset();
@@ -694,7 +694,7 @@ describe('activatePendingInactiveSession', () => {
       expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(
         expect.objectContaining({ machineId: outcome === 'committed' ? target.machineId : source.machineId }),
-        { requestId, requestedAt: source.pendingActivationAuthorization.requestedAt },
+        expect.objectContaining({ requestId, requestedAt: source.pendingActivationAuthorization.requestedAt }),
       );
     } finally {
       abort.abort();
@@ -731,7 +731,7 @@ describe('activatePendingInactiveSession', () => {
         requestId: 'pending-after-ui-death',
         requestedAt: 10,
       },
-    }), { requestId: 'pending-after-ui-death', requestedAt: 10 });
+    }), expect.objectContaining({ requestId: 'pending-after-ui-death', requestedAt: 10 }));
   });
 
   it('does not spawn when the exact durable authorization is rearmed before the final decision', async () => {
@@ -827,7 +827,7 @@ describe('activatePendingInactiveSession', () => {
           providerSessionId: 'vendor-1',
         }),
       },
-    }), { requestId: 'pending-after-ui-death', requestedAt: 10 });
+    }), expect.objectContaining({ requestId: 'pending-after-ui-death', requestedAt: 10 }));
   });
 
   it('keeps retained encrypted layout-v1 owner metadata locked for token-only credentials', async () => {

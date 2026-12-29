@@ -142,7 +142,7 @@ describe('requester pending reconnect through protected custody and the Home net
     const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({ serverUrl: origin,
       resolveCurrentMachineId: () => boundary.machineId });
     const recovery = { sessionId: target.sessionId, bootstrap, resolveCurrentMachineExecutionOriginContext };
-    expect(await readRequesterPendingSessionActivation(recovery)).toEqual({
+    expect(await readRequesterPendingSessionActivation(recovery)).toMatchObject({
       sessionId: target.sessionId, target, requestId: 'input-1', requestedAt: 12, pendingVersion: 9, source: 'scan',
     });
     const spawned: SpawnSessionOptions[] = [];
@@ -451,6 +451,10 @@ describe('first catalogue Bot prompt on the requester’s own computer', () => {
     app = fastify();
     let settlementAttempts = 0;
     let installedDetailReads = 0;
+    const measureRequesterHandoff = source === 'changes' && retained && !ended;
+    const requesterActivationReads: string[] = [];
+    const finalSessionRead = createDeferred<void>();
+    const releaseFinalSessionRead = createDeferred<void>();
     app.addHook('onRequest', async (request, reply) => {
       const sessionPath = '/v2/sessions/bob-session';
       const path = request.url.split('?')[0];
@@ -471,8 +475,19 @@ describe('first catalogue Bot prompt on the requester’s own computer', () => {
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
     app.get('/v2/sessions', async () => createCompactSessionListQueryResponseFixture({ sessions: [row],
       nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
-    app.get('/v2/sessions/bob-session', async () => ({ session: { ...row,
-      pendingActivationAuthorization: { ...authorization, admittedTarget: catalogueTarget } } }));
+    app.get('/v2/sessions/bob-session', async request => {
+      const purpose = request.headers['x-happier-request-purpose'];
+      if (measureRequesterHandoff && request.headers.authorization === `Bearer ${requester.token}`
+        && (purpose === 'session-detail:session-control' || purpose === 'session-detail:manual-recovery')) {
+        const afterPending = requesterActivationReads.includes('pending');
+        requesterActivationReads.push(afterPending ? 'session after pending' : 'session before pending');
+        if (afterPending) {
+          finalSessionRead.resolve();
+          await releaseFinalSessionRead.promise;
+        }
+      }
+      return { session: { ...row, pendingActivationAuthorization: { ...authorization, admittedTarget: catalogueTarget } } };
+    });
     app.post('/v2/sessions/bob-session/pending/activation/fail', async () => ({ ok: true, didFail: true }));
     app.get('/v1/machines/alice-machine', async () => ({ machine: { id: catalogueTarget.machineId, installationId: catalogueTarget.installationId,
       metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 1,
@@ -489,8 +504,11 @@ describe('first catalogue Bot prompt on the requester’s own computer', () => {
             installationId: catalogueTarget.installationId, rpcAdmission: { context: body.context, purpose: body.purpose } } });
       return valid ? { v: 1, ok: true } : reply.code(403).send({ error: 'access_denied' });
     });
-    app.get('/v2/sessions/bob-session/pending', async () => ({ pending: [{ localId: descriptor.requestId, messageRole: 'user',
-      requestedAction: { v: 1, kind: 'send_now' }, deliveryStatus: { status: 'queued' } }] }));
+    app.get('/v2/sessions/bob-session/pending', async () => {
+      if (measureRequesterHandoff) requesterActivationReads.push('pending');
+      return { pending: [{ localId: descriptor.requestId, messageRole: 'user',
+        requestedAction: { v: 1, kind: 'send_now' }, deliveryStatus: { status: 'queued' } }] };
+    });
     await app.ready();
     restore = installAxiosFastifyAdapter({ app, origin });
     currentnessChannel = await createRequesterCurrentnessSocketHarness();
@@ -591,7 +609,19 @@ describe('first catalogue Bot prompt on the requester’s own computer', () => {
         expect(launchSignIns).toEqual([]);
         return;
       }
-      await activate();
+      if (measureRequesterHandoff) {
+        const activation = activate();
+        try {
+          await Promise.race([finalSessionRead.promise, activation]);
+          expect(launchSignIns).toEqual([]);
+          expect(requesterActivationReads).toEqual(['session before pending', 'pending', 'pending', 'session after pending']);
+        } finally {
+          releaseFinalSessionRead.resolve();
+          await activation;
+        }
+      } else {
+        await activate();
+      }
       if (ended) {
         expect(launchSignIns).toEqual(otherAccount ? [] : ['installed']);
         expect(settlementAttempts).toBe(1);

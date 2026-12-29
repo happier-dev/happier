@@ -137,6 +137,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
   agentTarget: AgentExecutionTargetV1 | undefined;
   backendTarget: BackendTargetRefV2 | undefined;
   credentials: StoredCredentials | null;
+  admittedExistingSessionDetail?: Parameters<typeof resolveExistingSessionAttachContext>[0]['rawSession'];
   admittedPendingSessionAttach?: SpawnSessionOptions['admittedPendingSessionAttach'];
 }>): Promise<ResolveSpawnBackendIdentitySuccess | ResolveSpawnBackendIdentityFailure> {
   const normalizedExistingSessionId = params.existingSessionId.trim();
@@ -196,6 +197,8 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
       token: tokenForFetch,
       sessionId: normalizedExistingSessionId,
       credentials: effectiveCredentials,
+      ...(params.admittedExistingSessionDetail?.id === normalizedExistingSessionId
+        ? { rawSession: params.admittedExistingSessionDetail } : {}),
     });
 
     if (attachContext.ok === false) {

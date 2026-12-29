@@ -280,6 +280,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     readSpawnFailureLimits?: SpawnFailureLimitsReader;
     checkRegistryUpdates?: () => Promise<void>;
     options: SpawnSessionOptions;
+    admittedExistingSessionDetail?: PrepareExecuteSpawnSessionRequestInput['admittedExistingSessionDetail'];
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     /** Opens the runtime of a scoped Session's person from the sign-in kept for that Session. */
     resolveRequesterSessionRuntimeContext?: import('../sessionEncryption/requesterSessionCredentials').ResolveRequesterSessionRuntimeContext;

@@ -4851,6 +4851,7 @@ export async function startDaemonSessionControlRuntime(
             hostHomeServerIdentityId: origin?.machineId === params.machineId ? origin.serverIdentityId : null,
             sessionCustodianAccountId: params.externalActionAccountId, credentials: params.credentials,
             attribution: options.requesterWorkAttributionV1, isCurrent, signal,
+            admittedSessionOwnerRead: behavior.pendingActivation?.admittedSessionOwnerRead,
           }));
           if (!ordinary.value) {
             if (!behavior.isLaunchAdmissionCurrent()) {
@@ -4887,7 +4888,7 @@ export async function startDaemonSessionControlRuntime(
       // Automatic launch admission precedes all native preparation, including
       // a never-opened template's admitted software setup. The later physical
       // launch boundary still observes local Stop/cancellation and requester custody.
-      let personMessageStopMetadata: Record<string, unknown> | null = null;
+      let automaticResumeState: Awaited<ReturnType<typeof resolvePersistedConnectedServiceSwitchSessionState>> | null = null;
       if (behavior.automaticExistingSessionResume && existingSessionId) {
         if (await params.daemonSessionMutationCustody.flushStopHold?.(existingSessionId) === false) {
           return projectDaemonSpawnUnavailable('held_by_person', 'Automatic Session resume refused');
@@ -4904,7 +4905,7 @@ export async function startDaemonSessionControlRuntime(
         const refusal = projectSessionRunnerLaunchAdmissionFailure(admission === 'eligible' ? true
           : { kind: 'launch_error', code: admission, message: 'Automatic Session resume refused' });
         if (refusal) return refusal;
-        if (behavior.pendingActivation?.personMessageAt !== undefined) personMessageStopMetadata = state?.metadata ?? null;
+        automaticResumeState = state;
       }
       if (requesterRuntime || behavior.automaticExistingSessionResume && existingSessionId) {
         const beforeSessionRunnerLaunch = options.beforeSessionRunnerLaunch;
@@ -4951,10 +4952,12 @@ export async function startDaemonSessionControlRuntime(
         await spawnRequestCoalescer.run(key, async freshCallerDemand => {
           // The Stop barrier has settled. Reject a dated explicit wake before the
           // terminal pre-gate can change custody, then clear only this observed Stop on success.
-          const resumeStopMetadata = !behavior.managerResume && behavior.freshExplicitResumeAdmission && existingSessionId
+          const resumeState = !behavior.managerResume && behavior.freshExplicitResumeAdmission && existingSessionId
             ? await resolvePersistedConnectedServiceSwitchSessionState({
                 token: spawnParams.credentials.token, credentials: spawnParams.credentials, sessionId: existingSessionId,
-              }).then(state => state.metadata) : personMessageStopMetadata;
+              }) : automaticResumeState;
+          const resumeStopMetadata = (behavior.freshExplicitResumeAdmission && !behavior.managerResume) || behavior.pendingActivation?.personMessageAt !== undefined
+            ? resumeState?.metadata : null;
           const observedStop = resumeStopMetadata ? readSessionExplicitStopV1FromMetadata(resumeStopMetadata) : null;
           if (behavior.freshExplicitResumeAdmission && !behavior.managerResume && explicitRequestedAt !== undefined) {
             if (!resumeStopMetadata || observedStop && 'status' in observedStop) {
@@ -4965,11 +4968,15 @@ export async function startDaemonSessionControlRuntime(
             }
           }
           let retainedTerminalRecovery: 'adopt' | undefined;
+          let repairedOrRetiredRunner = false;
           if (options.existingSessionId) {
             const preGateResult =
               await disconnectedTerminalHostResumeLifecycle.resolveResumePreGate(
                 options.existingSessionId,
-                async (sessionId) => await stopSession(sessionId, undefined, behavior.freshExplicitResumeAdmission ?? behavior.currentResumeAdmission),
+                async (sessionId) => {
+                  repairedOrRetiredRunner = true;
+                  return await stopSession(sessionId, undefined, behavior.freshExplicitResumeAdmission ?? behavior.currentResumeAdmission);
+                },
               );
             if (preGateResult?.type === 'error') {
               return {
@@ -5042,6 +5049,7 @@ export async function startDaemonSessionControlRuntime(
                     return missingDirectoryResult;
                   // Consent admits a new launch, not the old process whose cwd is missing.
                   // Preserve exact-process custody until the normal Stop owner retires it.
+                  repairedOrRetiredRunner = true;
                   const stopped = await stopSession(sessionId, {
                     expectedTrackedRunner: {
                       tracked,
@@ -5225,6 +5233,9 @@ export async function startDaemonSessionControlRuntime(
                       readRequesterModelProjection: createRequesterLaunchModelProjectionReader(requesterRuntime) }
                   : { projectProviderModelsForAccount: params.projectProviderModelsForAccount }),
                 retainedTerminalRecovery,
+                ...(!scopedLaunch && !retainedTerminalRecovery && !repairedOrRetiredRunner
+                  && !existingSessionPreGate.waitedForRunnerExit && behavior.isLaunchAdmissionCurrent()
+                  && resumeState?.rawSession ? { admittedExistingSessionDetail: resumeState.rawSession } : {}),
                 credentials: spawnParams.credentials,
                 // Called at spawn time only: the managed adapter is built later in this runtime.
                 openManagedSessionTarget: request => managedMachinePolicyAdapter.openSessionTarget(request),

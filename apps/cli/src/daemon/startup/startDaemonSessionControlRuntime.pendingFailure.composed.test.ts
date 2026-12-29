@@ -35,6 +35,8 @@ import { TeamsPageV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-de
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readStoredCredentialsForServerId } from '@/persistence';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -130,6 +132,7 @@ it.each([
   { route: 'public-later-stop', stop: 'guard' },
   { route: 'owner', stop: 'mismatched-context' },
   { route: 'ordinary-owner', stop: 'guard-background' },
+  { route: 'ordinary-owner', stop: 'absent' },
   { route: 'follow', stop: 'guard' },
   { route: 'follow', stop: 'persisted' },
 ] as const)('honors Stop for pending activation ($route / $stop / delivery $heldDeliveryAt / person message $personMessageAt)', async scenario => withTempHappyCliEntrypoint(async runner => {
@@ -203,10 +206,12 @@ it.each([
   const followedRun = { kind: 'workflow_run' as const, runId: 'followed-run' };
   const followInputs: unknown[] = [];
   let sessionReads = 0;
+  const sessionReadPurposes: string[] = [];
   // Public wake reaches the canonical pre-preparation admission after its
   // requester lookup; Pending first performs its own authorization read.
   const launchAdmissionRead = scenario.route === 'public' ? 2 : 3;
   let stopAdmissionCurrentnessReads = 0;
+  const ordinaryPendingHomeQuestions: string[] = [];
   const readStopSignalAuthorityPhase = () => {
     const phase = [...diagnostic.mock.calls].reverse().find(([message]) =>
       message === '[DAEMON STOP] Physical Stop phase started' || message === '[DAEMON STOP] Physical Stop phase settled');
@@ -219,7 +224,13 @@ it.each([
   const get = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
     const path = new URL(String(url)).pathname;
+    if (scenario.route === 'ordinary-owner') {
+      if (path === '/v1/machines/machine') ordinaryPendingHomeQuestions.push('machine');
+      if (path === `/v2/sessions/${h.sessionId}/pending`) ordinaryPendingHomeQuestions.push('pending');
+      if (path === `/v2/sessions/${h.sessionId}`) ordinaryPendingHomeQuestions.push(String(args[0]?.headers?.['X-Happier-Request-Purpose']));
+    }
     if (path === `/v2/sessions/${h.sessionId}`) {
+      sessionReadPurposes.push(String(args[0]?.headers?.['X-Happier-Request-Purpose']));
       // Home commits Stop after Pending's final authorization read, before the
       // canonical launch owner revalidates persisted admission.
       if (++sessionReads === launchAdmissionRead && scenario.stop === 'during-preparation') {
@@ -514,6 +525,19 @@ it.each([
     // earlier automatic Stop like any Send, and never the person's own hold.
     await h.daemon.dispatchSessionFollowOccurrence({ destinationSessionId: h.sessionId, observations: [] });
     expect(followInputs).toHaveLength(1);
+  } else if (scenario.route === 'ordinary-owner') {
+    const credentials = await readStoredCredentialsForServerId('session-home');
+    if (!credentials) throw new Error('Missing the installed Account sign-in');
+    result = await runWithServerHttpBaseUrl(h.requester.bootstrap.serverHttpBaseUrl, () =>
+      activatePendingInactiveSession({ ...h.daemon, credentials,
+        machineId: 'machine', sessionId: h.sessionId, requestId, pendingVersion: 1,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_requester_home', machineId: 'machine' }) }));
+    expect(launches).toHaveLength(1);
+    const launchRead = ordinaryPendingHomeQuestions.indexOf('session-detail:session-control');
+    expect(launchRead).toBeGreaterThan(0);
+    expect(ordinaryPendingHomeQuestions.slice(0, launchRead)).toEqual([
+      'session-detail:manual-recovery', 'pending', 'pending', 'session-detail:manual-recovery', 'machine',
+    ]);
   } else if (scenario.route === 'owner') {
     result = await activatePendingInactiveSession({ ...h.daemon, credentials: h.requester.bootstrap.credentials,
       machineId: 'machine', sessionId: h.sessionId, requestId, pendingVersion: 1 });
@@ -537,6 +561,8 @@ it.each([
       expect(launches).toHaveLength(0);
     } else {
       expect(launches).toHaveLength(1);
+      expect(sessionReadPurposes.filter(purpose => purpose === 'session-detail:session-control'
+        || purpose === 'session-detail:manual-recovery')).toEqual(['session-detail:session-control']);
     }
     expect(failureReports).toEqual([]);
     expect(raw.pendingCount).toBe(1);
