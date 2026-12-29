@@ -14,6 +14,7 @@ import { inTx } from '@/storage/inTx';
 import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { executeClaimedScheduledSocial } from '@/app/workers/hostedScheduledSocialExecution';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunListResultV1Schema, type WorkflowRunListRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -1066,7 +1067,7 @@ describe('Cloud Automation occurrence', () => {
         } })).toEqual({ state: 'succeeded', dataViewResultCiphertext: null });
     });
 
-    it('releases the reserved Social quota without retrying a provider effect after worker death', async () => {
+    it('closes a Social run as uncertain and releases quota when the worker dies without a checkpoint', async () => {
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         harness.resetEnv(env);
         const now = new Date();
@@ -1179,7 +1180,7 @@ describe('Cloud Automation occurrence', () => {
         expect(await startCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt })).toBe(true);
         expect(await store.putScheduledSocialPost({ ...saved, activeDraftRevision: claim.triggerRevision,
             outcome: { status: 'outcome_unknown', code: 'publish_in_progress',
-                container: { id: 'video-1', createdAt: now.getTime() } } }, 1)).toMatchObject({ ok: true });
+                container: { id: 'video-1', createdAt: now.getTime(), finalizing: true } } }, 1)).toMatchObject({ ok: true });
         await db.automationRun.update({ where: { id: claim!.runId },
             data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         const recoveryWorker = randomUUID();
@@ -1187,6 +1188,30 @@ describe('Cloud Automation occurrence', () => {
         expect(recovered).toMatchObject({ runId: claim.runId, scheduledPostId, attempt: 2, recoveryOnly: true });
         expect(await startCloudAutomationRun({ runId: claim.runId, workerId, attempt: 1 })).toBe(false);
         expect(await startCloudAutomationRun({ runId: claim.runId, workerId: recoveryWorker, attempt: 2 })).toBe(true);
+        if (recovered?.jobKind !== 'social_publish') throw new Error('Expected recovered Social claim');
+        const url = 'https://www.facebook.com/watch/?v=video-1';
+        const provider = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+            published: true, status: { video_status: 'ready' }, permalink_url: url,
+        }));
+        try {
+            const { signal } = new AbortController();
+            const publication = { status: 'published', posts: [{ id: 'video-1', url }] };
+            expect(await executeClaimedScheduledSocial({
+                claim: recovered, env: {}, signal, occurrenceSignal: signal,
+                issueGrowthMediaDeliveryGrant: async () => null,
+                acquireMediaBody: async () => null,
+                acquireGrant: async () => JSON.stringify({
+                    token: 'fixture-token', identity: { id: 'pub-1', handle: 'publisher', displayName: 'Publisher' },
+                }),
+            })).toMatchObject(publication);
+            expect(provider).toHaveBeenCalledExactlyOnceWith(
+                expect.stringMatching(/^https:\/\/graph\.facebook\.com\/[^/]+\/video-1\?/),
+                expect.objectContaining({ method: 'GET' }),
+            );
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject(publication);
+        } finally {
+            provider.mockRestore();
+        }
     });
 
 

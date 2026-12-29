@@ -1137,7 +1137,10 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             });
             await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
             expect((await catalogOpen(machine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
-            await expect(start(allowed)).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+            await expect(start(allowed)).rejects.toMatchObject({
+                code: 'session_team_credential_binding_rejected',
+                failureCause: { providerErrorCode: 'access_removed' },
+            });
         } finally {
             await app.close();
             await rm(workingDir, { recursive: true, force: true });

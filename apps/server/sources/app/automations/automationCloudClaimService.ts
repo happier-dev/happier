@@ -503,7 +503,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 const settledState = !recoveringSocial && !receipt?.brokerEffect ? null
                     : status === 'published' ? 'succeeded'
                         : status === 'failed' && errorCode ? 'failed'
-                            : (status === 'partial' || status === 'outcome_unknown' || (run.state === 'running' && !recoveryOnly))
+                            : (status === 'partial' || ((status === 'outcome_unknown' || run.state === 'running') && !recoveryOnly))
                                 ? 'outcome_uncertain' : null;
                 if (settledState !== null) {
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
