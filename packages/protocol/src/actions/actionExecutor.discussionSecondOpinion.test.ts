@@ -31,6 +31,7 @@ import { readCommittedDiscussionMessage } from './executor/docCollaborationActio
 import { readDiscussionSecondOpinionSourceV1 } from './executor/discussionSecondOpinion.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { projectSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
+import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 
 const request = {
   intent: 'preview', title: 'Review this answer', question: 'What would you change?',
@@ -42,7 +43,7 @@ const request = {
 function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCreate?: boolean; lostPost?: boolean;
   reviewer?: DiscussionSecondOpinionReviewerV1; sourcePages?: 'paged' | 'truncated'; lostGrant?: boolean;
   publisherSessionId?: string; publisherDisclosure?: boolean; noReviewers?: boolean;
-  discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean;
+  discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean; inviteRefused?: boolean;
   reviewers?: readonly DiscussionSecondOpinionReviewerV1[];
   sourceText?: () => string;
   sourceReadable?: () => boolean;
@@ -146,6 +147,8 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
       if (args.actionId === 'discussion.participants.list') return { discussionId: 'opinion', ownerAccountId: 'alice', access: 'owner', grants: [],
         participants: [...speakers].map(([sessionId, answerPolicy]) => ({ participant: { kind: 'session', sessionId }, answerPolicy, createdAt: 1 })) };
       if (args.actionId === 'discussion.invite') { invites.push(args.input);
+        if (options.inviteRefused) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          details: { reason: 'engine_unavailable' } };
         const invite = DiscussionInviteInputV1Schema.parse(args.input);
         if (invite.participant.kind === 'session') speakers.set(invite.participant.sessionId, invite.answerPolicy ?? 'when_addressed');
         return { discussionId: 'opinion', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true,
@@ -445,6 +448,31 @@ describe('Second opinion canonical Action composition', () => {
       firstMessage: { localId: request.retry.quoteLocalId, content: { parts: [{ t: 'text', text: 'Exact source answer' }] } } });
     expect(f.posts[0]).toMatchObject({ localId: request.retry.questionLocalId, replyTarget: { kind: 'message', messageId: 'quote' },
       content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}` }] } });
+  });
+
+  it('keeps the approved question visible in reopened review history when inviting fails before it can be posted', async () => {
+    const f = fixture({ inviteRefused: true, publisherSessionId: 'source', deps: {
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+    } });
+    const ask = { ...request, intent: 'ask', confirmedPreview: f.preview() };
+    const agentContext = { ...f.context, surface: 'agent' as const, authority: 'account_automation' as const,
+      bypassApprovals: false, runtimeAccountId: 'alice',
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'unposted-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1 }) };
+    expect(await f.executor.execute('discussion.second_opinion.start', ask, agentContext))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'opinion-approval-1' } });
+    const decision = await f.executor.execute('approval.request.decide',
+      { artifactId: 'opinion-approval-1', decision: 'approve' }, { ...f.context, runtimeAccountId: 'alice' });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+      errorCode: 'target_unavailable', details: { stage: 'invite', failure: { details: { reason: 'engine_unavailable' } } },
+    } } });
+    expect(f.posts).toHaveLength(0);
+    const reopened = f.approvals[0]!;
+    expect(reopened.actionArgs).toEqual({ question: request.question });
+    expect(describeApprovalActionFields(reopened).rows).toContainEqual(expect.objectContaining({
+      kind: 'value', path: 'question', value: request.question,
+    }));
   });
 
   it.each([

@@ -48,8 +48,9 @@ function presentDiscussionReply(input: unknown, context?: ApprovalPresentationCo
 }
 
 /** The approval shows who is asked, who joins the Discussion, and who gains access to the source. */
-function presentSecondOpinion(input: unknown) {
+function presentSecondOpinion(input: unknown, context?: ApprovalPresentationContext) {
   const { question, title, source, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
+  if (context?.settlement) return { question };
   const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
   const started = reviewers.flatMap<unknown>(({ selection }) => {
     if (selection.kind === 'model') return [selection.launch];
@@ -147,7 +148,22 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       { path: 'retry', title: 'Retained retry identities', widget: 'json', required: true },
       { path: 'confirmedPreview', title: 'Confirmed access preview', widget: 'json' },
     ] },
-    approvalPresentation: { projectInput: presentSecondOpinion,
+    approvalPresentation: { projectInput: presentSecondOpinion, retainInputOnSettlement: true,
+      inputSchema: lazyZodSchema(() => {
+        const { question, title, participants } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].shape;
+        return z.strictObject({
+          question,
+          title: z.optional(title),
+          sourceSession: z.optional(z.string()),
+          sourceDoc: z.optional(z.string()),
+          quote: z.optional(z.string()),
+          reviewerSessions: z.optional(z.array(z.string())),
+          reviewers: z.optional(z.array(z.json())),
+          participants,
+          addedPeople: participants,
+          newReaders: participants,
+        });
+      }),
       referenceForField: (path, value) => {
         if (path === 'reviewers.[].executionTarget') {
           const target = SessionExecutionTargetV1Schema.safeParse(value);
