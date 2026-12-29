@@ -3522,7 +3522,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const pl: Copy = {
     encryptionModeDescription: "Szyfruje zawartość konta przed wysłaniem jej do Twojego Home.",
     enableEncryptionConfirmTitle: "Włącz szyfrowanie od końca do końca",
-    enableEncryptionConfirmSummary: "Zawartość Twojego konta zostanie zaszyfrowana. Ten Home nadal będzie mógł odczytywać Twoje niezaszyfrowane sesje, w tym wszystko, co do nich dodasz. Rozpocznij nową sesję, aby korzystać z szyfrowania od końca do końca. Zachowaj klucz odzyskiwania, aby otwierać zaszyfrowane treści na innym urządzeniu. Sparuj ponownie komputery, które zostały sparowane przy wyłączonym szyfrowaniu. Historia korzystania z połączonych usług zostanie usunięta.",
+    enableEncryptionConfirmSummary: "Zawartość Twojego konta zostanie zaszyfrowana. Ten Home i osoby, którym je udostępniono, nadal będą mogły odczytywać Twoje niezaszyfrowane sesje, w tym wszystko, co do nich dodasz. Rozpocznij nową sesję, aby korzystać z szyfrowania od końca do końca. Zachowaj klucz odzyskiwania, aby otwierać zaszyfrowane treści na innym urządzeniu. Sparuj ponownie komputery, które zostały sparowane przy wyłączonym szyfrowaniu. Historia korzystania z połączonych usług zostanie usunięta.",
     encryptionKeepAccess: ({ names, plural }: { names: string; plural: boolean }) => `${names} ${plural ? 'zachowają' : 'zachowa'} dostęp do udostępnionych im treści.`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `zespół ${name}`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count} ${count === 1 ? 'osoba' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'osoby' : 'osób'}`,

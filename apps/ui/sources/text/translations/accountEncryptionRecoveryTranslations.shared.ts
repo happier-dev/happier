@@ -7,7 +7,7 @@ export type Copy = typeof en;
 export const en = {
     encryptionModeDescription: "Encrypt your Account content before it’s sent to your Home.",
     enableEncryptionConfirmTitle: "Turn on end-to-end encryption",
-    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Your unencrypted Sessions stay readable to this Home, including anything you add to them. Start a new Session to use end-to-end encryption. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.",
+    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Your unencrypted Sessions stay readable to this Home and to the people you shared them with, including anything you add to them. Start a new Session to use end-to-end encryption. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.",
     encryptionKeepAccess: ({ names, plural }: { names: string; plural: boolean }) => `${names} ${plural ? 'keep' : 'keeps'} access to what you shared with them.`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `the Team ${name}`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count} ${count === 1 ? 'person' : 'people'}`,

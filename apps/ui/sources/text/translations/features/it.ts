@@ -3517,7 +3517,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const it: Copy = {
     encryptionModeDescription: "Cifra il contenuto del tuo account prima di inviarlo al tuo Home.",
     enableEncryptionConfirmTitle: "Attiva la crittografia end-to-end",
-    enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Questo Home potrà continuare a leggere le tue sessioni non crittografate, compreso tutto ciò che aggiungi. Avvia una nuova sessione per usare la crittografia end-to-end. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo. Associa di nuovo i computer che hai associato quando la crittografia era disattivata. La cronologia di utilizzo dei servizi connessi viene eliminata.",
+    enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Questo Home e le persone con cui le hai condivise potranno continuare a leggere le tue sessioni non crittografate, compreso tutto ciò che aggiungi. Avvia una nuova sessione per usare la crittografia end-to-end. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo. Associa di nuovo i computer che hai associato quando la crittografia era disattivata. La cronologia di utilizzo dei servizi connessi viene eliminata.",
     encryptionKeepAccess: ({ names, plural }: { names: string; plural: boolean }) => `${names} ${plural ? 'mantengono' : 'mantiene'} l’accesso a ciò che hai condiviso.`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `il team ${name}`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count} ${count === 1 ? 'persona' : 'persone'}`,

@@ -3523,7 +3523,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const de: Copy = {
     encryptionModeDescription: "Verschlüsselt deine Kontoinhalte, bevor sie an dein Home gesendet werden.",
     enableEncryptionConfirmTitle: "Ende-zu-Ende-Verschlüsselung aktivieren",
-    enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Dieses Home kann deine unverschlüsselten Sessions weiterhin lesen, auch alles, was du darin hinzufügst. Starte eine neue Session, um die Ende-zu-Ende-Verschlüsselung zu nutzen. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen. Kopple alle Computer erneut, die du bei ausgeschalteter Verschlüsselung gekoppelt hast. Der Nutzungsverlauf verbundener Dienste wird gelöscht.",
+    enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Dieses Home und die Personen, mit denen du sie geteilt hast, können deine unverschlüsselten Sessions weiterhin lesen, auch alles, was du darin hinzufügst. Starte eine neue Session, um die Ende-zu-Ende-Verschlüsselung zu nutzen. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen. Kopple alle Computer erneut, die du bei ausgeschalteter Verschlüsselung gekoppelt hast. Der Nutzungsverlauf verbundener Dienste wird gelöscht.",
     encryptionKeepAccess: ({ names, plural }: { names: string; plural: boolean }) => `${names} ${plural ? 'behalten' : 'behält'} Zugriff auf die Inhalte, die du geteilt hast.`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `das Team ${name}`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Person' : 'Personen'}`,

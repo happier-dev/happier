@@ -3504,7 +3504,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const pt: Copy = {
     encryptionModeDescription: "Criptografa o conteúdo da sua conta antes de enviá-lo ao seu Home.",
     enableEncryptionConfirmTitle: "Ativar a criptografia de ponta a ponta",
-    enableEncryptionConfirmSummary: "O conteúdo da sua conta será criptografado. Este Home continuará podendo ler suas sessões não criptografadas, inclusive o que você adicionar a elas. Inicie uma nova sessão para usar a criptografia de ponta a ponta. Guarde a chave de recuperação para abrir o conteúdo criptografado em outro dispositivo. Emparelhe novamente os computadores que você emparelhou enquanto a criptografia estava desativada. O histórico de utilização dos serviços ligados é eliminado.",
+    enableEncryptionConfirmSummary: "O conteúdo da sua conta será criptografado. Este Home e as pessoas com quem você as compartilhou continuarão podendo ler suas sessões não criptografadas, inclusive o que você adicionar a elas. Inicie uma nova sessão para usar a criptografia de ponta a ponta. Guarde a chave de recuperação para abrir o conteúdo criptografado em outro dispositivo. Emparelhe novamente os computadores que você emparelhou enquanto a criptografia estava desativada. O histórico de utilização dos serviços ligados é eliminado.",
     encryptionKeepAccess: ({ names, plural }: { names: string; plural: boolean }) => `${names} ${plural ? 'mantêm' : 'mantém'} o acesso ao que você compartilhou.`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `a equipe ${name}`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count} ${count === 1 ? 'pessoa' : 'pessoas'}`,

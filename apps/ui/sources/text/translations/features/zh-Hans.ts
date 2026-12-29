@@ -3413,7 +3413,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const zhHans: Copy = {
     encryptionModeDescription: "将账户内容发送到 Home 之前先加密。",
     enableEncryptionConfirmTitle: "开启端到端加密",
-    enableEncryptionConfirmSummary: "你的账户内容将被加密。此 Home 仍可读取你未加密的会话，包括之后添加到这些会话中的内容。要使用端到端加密，请开始新会话。请保管好恢复密钥，以便在其他设备上打开加密内容。请重新配对在加密关闭期间配对的电脑。 已连接服务的使用历史记录将被删除。",
+    enableEncryptionConfirmSummary: "你的账户内容将被加密。此 Home 和你分享过的人仍可读取你未加密的会话，包括之后添加到这些会话中的内容。要使用端到端加密，请开始新会话。请保管好恢复密钥，以便在其他设备上打开加密内容。请重新配对在加密关闭期间配对的电脑。 已连接服务的使用历史记录将被删除。",
     encryptionKeepAccess: ({ names }: { names: string; plural: boolean }) => `${names}可以继续访问你共享的内容。`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `${name}团队`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count}位联系人`,

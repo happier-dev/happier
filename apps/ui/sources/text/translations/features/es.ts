@@ -3405,7 +3405,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const es: Copy = {
     encryptionModeDescription: "Cifra el contenido de tu cuenta antes de enviarlo a tu Home.",
     enableEncryptionConfirmTitle: "Activar el cifrado de extremo a extremo",
-    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Este Home podrá seguir leyendo tus sesiones sin cifrar, incluido todo lo que añadas a ellas. Inicia una sesión nueva para usar el cifrado de extremo a extremo. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo. Vuelve a vincular los ordenadores que vinculaste mientras el cifrado estaba desactivado. Se elimina el historial de uso de los servicios conectados.",
+    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Este Home y las personas con quienes las compartiste podrán seguir leyendo tus sesiones sin cifrar, incluido todo lo que añadas a ellas. Inicia una sesión nueva para usar el cifrado de extremo a extremo. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo. Vuelve a vincular los ordenadores que vinculaste mientras el cifrado estaba desactivado. Se elimina el historial de uso de los servicios conectados.",
     encryptionKeepAccess: ({ names, plural }: { names: string; plural: boolean }) => `${names} ${plural ? 'conservan' : 'conserva'} el acceso a lo que compartiste.`,
     encryptionKeepAccessTeamName: ({ name }: { name: string }) => `el equipo ${name}`,
     encryptionKeepAccessPeople: ({ count }: { count: number }) => `${count} ${count === 1 ? 'persona' : 'personas'}`,
