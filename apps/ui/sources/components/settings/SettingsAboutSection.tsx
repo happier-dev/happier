@@ -11,11 +11,10 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
+import { useOnboardingTourLauncher } from '@/onboarding/showcase/openOnboardingTour';
 import { t } from '@/text';
 import { trackWhatsNewClicked } from '@/track';
 import { useReleaseNotesLauncher } from '@/changelog/releaseNotes';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { canRequestReview, requestReview } from '@/utils/system/requestReview';
 import { HAPPIER_CLOUD_STATUS_URL } from '@/utils/url/happierCloudStatusUrl';
 
@@ -35,6 +34,7 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
     handleVersionClick,
     showChangelog,
 }: SettingsAboutSectionProps) {
+    const takeTour = useOnboardingTourLauncher();
     const { openWhatsNew } = useReleaseNotesLauncher();
     const [showRateUs, setShowRateUs] = React.useState(false);
     const onHappierCloud = isHappierCloudServerUrl(useActiveServerSnapshot().serverUrl);
@@ -77,7 +77,7 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
             <SettingRow
                 setting={ABOUT.takeTour}
                 icon={<Icon name="book-open" />}
-                onPress={() => fireAndForget(openOnboardingTour(), { tag: 'SettingsAbout.takeTour' })}
+                onPress={takeTour}
             />
             {showRateUs ? (
                 <SettingRow

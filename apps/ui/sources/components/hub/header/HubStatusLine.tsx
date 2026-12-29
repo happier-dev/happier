@@ -8,12 +8,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
-import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
+import { useOnboardingTourLauncher } from '@/onboarding/showcase/openOnboardingTour';
 import { useOnboardingShowcaseState } from '@/onboarding/showcase/useOnboardingShowcaseState';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
-
-const takeTour = () => fireAndForget(openOnboardingTour(), { tag: 'HubStatusLine.takeTour' });
 
 /**
  * Home's one line about the present, under the greeting: "◌ 2 sessions working · ● 8 in your Inbox",
@@ -27,6 +24,7 @@ export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     /** Home holds no session yet, so it offers the tour until that was opened. */
     empty?: boolean;
 }>) {
+    const takeTour = useOnboardingTourLauncher();
     const tourUnread = useOnboardingShowcaseState().hasUnread;
     const summary = useActivityOverviewSummary();
     const inbox = useSharedInboxSummary(true, { exactArtifactCounts: !props.inboxPresented });
