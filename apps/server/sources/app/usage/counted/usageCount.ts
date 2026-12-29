@@ -236,7 +236,7 @@ export function startUsageCounter(): { stop(): Promise<void> } {
                     continue;
                 }
                 if (discovering) {
-                    discovering = await discoverFirstUsageCountPage();
+                    discovering = await discoverFirstUsageCountPage(notices);
                     await flushNotices();
                     await setImmediate();
                     continue;

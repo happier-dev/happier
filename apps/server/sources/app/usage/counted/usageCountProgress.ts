@@ -1,5 +1,5 @@
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { writeUsageCountHeads } from './noteUsageWritten';
@@ -50,7 +50,7 @@ export async function initializeUsageCount() {
     });
 }
 
-export async function discoverFirstUsageCountPage(): Promise<boolean> {
+export async function discoverFirstUsageCountPage(notices?: Set<string>): Promise<boolean> {
     return inTx(async tx => {
         const progress = await tx.usageCountProgress.findUniqueOrThrow({ where: { id: progressId } });
         checkVersion(progress);
@@ -97,7 +97,18 @@ export async function discoverFirstUsageCountPage(): Promise<boolean> {
             data: { phase: advance ? progress.phase + 1 : progress.phase,
                 cursorAt: advance ? null : last?.at, cursorId: advance ? null : last?.id },
         });
-        if (updated.count) await writeUsageCountHeads(tx, [...heads.values()], true);
+        if (updated.count) {
+            await writeUsageCountHeads(tx, [...heads.values()], true);
+            if (notices && !isEvent && advance) {
+                // This transition completes discovery for Accounts whose heads already counted.
+                const { sql, identifier } = storageSql();
+                const accounts = await tx.$queryRaw<{ accountId: string }[]>(sql.sql`
+                    SELECT ${identifier('accountId')} FROM ${identifier('UsageCountedConversation')}
+                    GROUP BY ${identifier('accountId')}
+                    HAVING MAX(CASE WHEN ${identifier('firstCount')} THEN 1 ELSE 0 END) = 0`);
+                afterTx(tx, () => { for (const { accountId } of accounts) notices.add(accountId); });
+            }
+        }
         return true;
     });
 }

@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { eventRouter } from '@/app/events/eventRouter';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { noteUsageWritten, writeUsageCountHeads } from './noteUsageWritten';
 import { settleUsageCount, startUsageCounter } from './usageCount';
-import { initializeUsageCount } from './usageCountProgress';
+import { initializeUsageCount, readUsageCountState } from './usageCountProgress';
 import { usageCountHead } from './usageCountedSubject';
 
 // The background counter processes every Account. Use an isolated database so
@@ -15,6 +17,52 @@ beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-counted-notices-', initAuth: false });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
+
+it('notifies an already-counted Account when discovery finishes on another Account', async () => {
+    await db.usageCountProgress.deleteMany();
+    const first = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const second = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await db.usageEvent.create({ data: {
+        accountId: first.id, agentId: 'claude', source: 'runtime', scope: 'turn_delta',
+        observedAt: new Date(200), totalTokens: 7,
+    } });
+    const session = await db.session.create({ data: {
+        accountId: second.id, tag: 'usage-discovery', encryptionMode: 'plain', metadata: '{}',
+    } });
+    await db.usageEvent.createMany({ data: Array.from({ length: portableQueryMaxChunkSize({ bindingsPerValue: 5 }) }, () => ({
+        accountId: second.id, sessionId: session.id, agentId: 'claude', source: 'runtime', scope: 'turn_delta',
+        observedAt: new Date(100), totalTokens: 1,
+    })) });
+    await db.usageReport.create({ data: {
+        accountId: second.id, key: 'claude', createdAt: new Date(100), updatedAt: new Date(100),
+        data: { tokens: { input: 2, output: 3, total: 5 }, cost: { total: 0 } },
+    } });
+    const pause = pauseSqliteRequest(({ model, action, args }) => {
+        const select = (args as { select?: { updatedAt?: boolean; data?: boolean } }).select;
+        return model === 'UsageReport' && action === 'findMany' && select?.updatedAt === true && !select.data;
+    });
+    const deliveries: number[] = [];
+    const unsubscribe = eventRouter.onAccountChangeDelivery(first.id, delivery => { deliveries.push(delivery.toCursor); });
+    const counter = startUsageCounter();
+    try {
+        await pause.reached;
+        expect(deliveries).toEqual([1]);
+        expect(await readUsageCountState(first.id)).toEqual({ complete: false });
+        pause.release();
+        await vi.waitFor(async () => expect(await readUsageCountState(second.id)).toEqual({ complete: true }), { timeout: 5000 });
+        expect(await readUsageCountState(first.id)).toEqual({ complete: true });
+        await vi.waitFor(async () => {
+            expect(deliveries).toEqual([1, 2]);
+        }, { timeout: 1000 });
+    } finally {
+        pause.restore();
+        unsubscribe();
+        await counter.stop();
+        await db.usageReport.deleteMany({ where: { accountId: second.id } });
+        await db.session.delete({ where: { id: session.id } });
+        await db.account.deleteMany({ where: { id: { in: [first.id, second.id] } } });
+    }
+});
 
 it('counts waiting live work ahead of first-count heads and batches their unchanged-Account notices', async () => {
     await initializeUsageCount();
