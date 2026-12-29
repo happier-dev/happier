@@ -562,8 +562,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                             return [projectArtifactHeaderV1({ ...artifact, artifactId: artifact.id, header: artifact.rawHeader }, { includeBodyVersion: true })];
                         }) };
                     }
+                    // A search or a Project filter reads the private header, so a locked row would drop out of it unseen.
+                    const showsLockedRows = args.search === undefined && args.projectKey === undefined;
                     const page = await listArtifactHeadersV1({ options: artifactActionListSelectionV1({ ...args, signal }),
-                        readPage: (options) => account.listArtifacts({ ...options, includeStoredSize: true }), encodeCursor: account.encodeArtifactListCursor });
+                        readPage: (options) => account.listArtifacts({ ...options, includeStoredSize: true }, { showsLockedRows }), encodeCursor: account.encodeArtifactListCursor });
                     // Native document lists also carry retained body metadata. The ordinary
                     // Action publishes only its existing strict header projection.
                     // A locked row's kind is a fact the Home serves beside it; its name and contents stay hidden.

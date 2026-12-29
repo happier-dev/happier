@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -24,12 +26,19 @@ export function ArtifactBodyReadFailure(props: Readonly<{
     title?: string;
     replacesContent?: boolean;
     teamSignIn?: Readonly<{ serverId: string | null; returnTo: string }>;
+    /** Present while this App has to be linked again. */
+    onRelink?: () => void;
 }>): React.ReactElement {
     const failure = readArtifactActionFailure(props.failure);
     const teamId = readArtifactSignInTeamId(failure);
     if (teamId && props.teamSignIn) {
         return <TeamSignInRequiredCard testID={props.testID ?? 'artifact:teamSignInRequired'} teamId={teamId}
             serverId={props.teamSignIn.serverId} returnTo={props.teamSignIn.returnTo} />;
+    }
+    if (props.onRelink && failure.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+        return <SurfaceStateCard testID={props.testID ?? 'artifact:bodyFailed'} kind="warning" title={t('status.encryptedRepairNeeded')}
+            action={{ label: t('connect.signInShowQr'), onPress: props.onRelink }} accessibilitySemantics="alert"
+            replacesContent={props.replacesContent} />;
     }
     const canRetry = failure.code !== 'artifact_content_unavailable' || failure.failureCause?.httpStatus === 503;
     const refusal = presentArtifactActionFailure(failure,

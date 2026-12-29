@@ -69,6 +69,18 @@ describe('deployment Artifact content boundary', () => {
         expect(await read([reference], { ...boundArtifact, revision: { headerVersion: 1, bodyVersion: 2 } })).toEqual(references);
         expect(references).toEqual([{ owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }]);
     });
+    it('keeps the unnamed use beside the named one while another Environment stays locked', async () => {
+        const ref = formatSharedSavedSecretRefV1('shared-secret');
+        const references = projectSavedSecretUsedByV1({ ref, references: [], deploymentReferenceState: 'referenced' });
+        const bound = { ...artifact, body: JSON.stringify({ ...detail.content, bindings: [{ purpose: 'variable',
+            name: 'API_KEY', phase: 'runtime', source: { kind: 'secret', ref, resourceRevision: 1 } }] }) };
+        const locked = { ...reference, id: 'environment-locked', contentArtifactId: 'artifact-locked' };
+        expect(await resolveSavedSecretEnvironmentLabelsV1(ref, references, {
+            listEnvironments: async () => ({ ok: true, items: [reference, locked], nextCursor: null, coverage: 'complete' }),
+            readArtifacts: async ids => ids.map(id => id === locked.contentArtifactId
+                ? { status: 'rejected', reason: Object.assign(new Error('locked'), { code: 're_link_required' }) } : { status: 'fulfilled', value: bound }),
+        })).toEqual([{ ...references?.[0], referrer: { kind: 'deploymentEnvironment', id: reference.id, displayName: 'Staging' } }, references?.[0]]);
+    });
     it('opens exact private Domains with optional health without accepting credentials', () => {
         const content = { hostname: 'app.example.test', target: { service: 'web', containerPort: 3000, redirectTo: 'example.test' },
             healthCheck: { path: '/ready', expectStatus: 204 }, tls: { kind: 'custom' },

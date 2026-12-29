@@ -21,6 +21,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -227,7 +228,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // comments column stands beside it from the first frame, so nothing moves when threads arrive (lab K1-A/R).
     const docColumn = collaboration !== null;
 
-    const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry} /> : null;
+    const onRelink = useAccountContentRelink(useRouter(), scope);
+    const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry} onRelink={onRelink} /> : null;
     // A state standing in for the page names the phone header itself (its route title is only the parent's "Artifacts"):
     // leave the header title empty while the Artifact is unknown, then name the Artifact once it settles, so the header never
     // repeats the state the body says (G3b). A pane leaves its host's title.
@@ -245,12 +247,14 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     }
     if (artifact.isDecrypted === false) {
         const locked = presentLockedArtifact(artifact);
+        const relink = artifact.availability.reason === 'decryption_failed' ? onRelink : undefined;
         return titled(t('artifacts.kind'),
             <SurfaceStateCard
                 testID="artifact:locked"
                 kind="warning"
-                title={locked.title}
+                title={relink ? t('status.encryptedRepairNeeded') : locked.title}
                 reason={locked.body ?? null}
+                action={relink ? { label: t('connect.signInShowQr'), onPress: relink } : undefined}
                 {...(operations.canManage ? { secondaryAction: { label: t('artifacts.delete'), testID: 'artifact:locked:delete',
                     busy: operations.deleting, onPress: () => operations.remove() } } : {})}
             />,

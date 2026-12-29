@@ -935,4 +935,35 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             harness.dispose();
         }
     });
+
+    it('refuses a whole query while this App has to be linked again for one of its rows, and still opens the others by id', async () => {
+        const accountSecret = deterministicBytes(23, 32);
+        const material = { type: 'legacy' as const, secret: accountSecret };
+        const xWingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
+        const { Encryption: AccountEncryption } = await import('@/sync/encryption/encryption');
+        const account = await AccountEncryption.create(accountSecret);
+        const collection = normalizePluginAccountCollectionContractV1({ pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+            contribution: { ...contribution, id: CHANNEL_DELIVERIES_COLLECTION_ID } });
+        const row = (rowId: string, seed: number, encryptedDataKey: string) => buildEncryptedCollectionRow({ collection, rowId, title: rowId, privateNote: `note-${rowId}`,
+            material, writePolicy: null, resourceDataKey: deterministicBytes(seed, 32), encryptedDataKey, seed: seed + 100 });
+        const open = row('open', 81, encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy',
+            dataKey: deterministicBytes(81, 32), recipientPublicKey: account.contentDataKey, randomBytes: length => deterministicBytes(500, length) }), 'base64'));
+        const locked = row('locked', 82, await sealOtherCollectionEnvelope({ recipientPublicKey: xWingRecipient.publicKey, dataKey: deterministicBytes(82, 32), seed: 501 }));
+        const harness = await loadComposedHarness({
+            credentials: { token: 'account-token', secret: Buffer.from(accountSecret).toString('base64url') },
+            currentness: buildStandardE2eeCurrentness(accountSecret),
+            createEncryption: async () => (await import('@/auth/encryption/createEncryptionFromAuthCredentials')).createEncryptionFromAuthCredentials({
+                token: 'account-token', encryption: { publicKey: encodeBase64(account.contentDataKey), machineKey: encodeBase64(account.getContentPrivateKey()) } }),
+            responseForDataPath: (path, init) => path === '/v1/plugins/data/query' ? Response.json({ rows: [open.wireRow, locked.wireRow], changeCursor: 42 })
+                : path === '/v1/plugins/data/get' ? Response.json({ row: (JSON.parse(String(init.body)).rowId === 'open' ? open : locked).wireRow, absenceEpoch: 0 })
+                : new Response(null, { status: 404 }),
+        });
+        try {
+            const client = harness.client.createActivePluginCollectionClient({ contract: collection });
+            // Leaving the row out would read as deleted, so there is no shorter answer.
+            expect(await client.query({ indexId: 'by-status', order: 'asc' })).toMatchObject({ status: 'unavailable', reason: 'account-content-mismatch' });
+            expect(await client.get('open')).toMatchObject({ status: 'ready', row: { value: open.value } });
+            expect((await client.get('locked')).status).toBe('unavailable');
+        } finally { harness.dispose(); }
+    });
 });

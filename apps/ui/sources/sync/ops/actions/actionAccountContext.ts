@@ -67,7 +67,7 @@ import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/tran
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 import { prepareArtifactHeaderForRevisionV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
-import { createArtifactWithHeaderResultViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
+import { collectArtifactRelinkRefusals, createArtifactWithHeaderResultViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
     fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
@@ -934,9 +934,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     request, readTransport, signal: borrowerSignal, fresh: options?.fresh, projection: 'headers',
                 });
                 assertCurrent();
+                const relink = collectArtifactRelinkRefusals();
                 const opened = await decryptArtifactListItems({ ...params,
                     artifacts: results.flatMap(result => result.ok ? [result.artifact] : []),
-                    includeBody: false });
+                    includeBody: false, onUnavailable: relink.onUnavailable });
                 assertCurrent();
                 const byId = new Map(opened.flatMap(artifact => artifact ? [[artifact.id, artifact] as const] : []));
                 return Promise.allSettled(results.map(async result => {
@@ -945,6 +946,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         throw new HappyError(result.error, result.retryable, { code: result.error, status: result.status });
                     }
                     const artifact = byId.get(result.artifactId);
+                    if (!artifact?.isDecrypted) relink.throwIfRefused(result.artifactId);
                     if (!artifact) throw artifactContentUnavailable();
                     const authoredBy = artifact.rawHeader && readArtifactKeyAuthorship(artifact.id, result.artifact.dataEncryptionKey, artifact.rawHeader);
                     return authoredBy ? { ...artifact, authoredBy } : artifact;
@@ -1070,7 +1072,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 ...(artifact.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: artifact.sharedWithTeamScope }),
                 publicAudience: availability ? artifact.publicAudience : opened?.publicAudience,
             });
-        const openArtifactListPage = async (options: ArtifactListPageOptionsV1) => {
+        /** Only a reader that shows a locked row passes `relink`; for every other one such a row fails the read. */
+        const openArtifactListPage = async (options: ArtifactListPageOptionsV1, relink?: ReturnType<typeof collectArtifactRelinkRefusals>) => {
                 // Explicit Account reads own their capture; Session bootstrap cannot hold them.
                 assertCurrent();
                 const page = await withArtifactReadSignal(options.signal, async borrowerSignal => {
@@ -1091,19 +1094,24 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const openedArtifacts = readable.length === 0 ? [] : await decryptArtifactListItems({ ...await artifactParams(), artifacts: readable,
                     includeBody: options.includeBody, includeProvenance: options.includeBody === true || options.coarseKind === 'skill'
                         || options.kinds?.includes('prompt_bundle.v2') === true
-                        || options.kinds?.includes(workflowDefinitionArtifactSharingAdapterV1.kind) === true });
+                        || options.kinds?.includes(workflowDefinitionArtifactSharingAdapterV1.kind) === true,
+                    // A row without a stored kind can't say which list it belongs to.
+                    onUnavailable: options.unclassified ? undefined : relink?.onUnavailable });
                 assertCurrent();
                 return { page, openedArtifacts };
         };
         const readOpenedArtifactListPage = async (options: ArtifactListPageOptionsV1) => {
-            const { page, openedArtifacts } = await openArtifactListPage(options);
+            const relink = collectArtifactRelinkRefusals();
+            const { page, openedArtifacts } = await openArtifactListPage(options, relink);
             return { items: openedArtifacts, nextCursor: page.nextCursor,
-                partial: Boolean(page.skippedRows) || page.items.length !== openedArtifacts.length };
+                partial: Boolean(page.skippedRows) || page.items.length !== openedArtifacts.length
+                    || openedArtifacts.some(artifact => !artifact.isDecrypted && relink.has(artifact.id)) };
         };
-        const listArtifacts = async (options: ArtifactListPageOptionsV1) => {
+        const listArtifacts = async (options: ArtifactListPageOptionsV1, reader?: Readonly<{ showsLockedRows?: boolean }>) => {
+                const relink = reader?.showsLockedRows ? collectArtifactRelinkRefusals() : undefined;
                 const skillInventoryReadStartedWith = options.coarseKind === 'skill' && canPublish()
                     ? storage.getState().artifacts : undefined;
-                const { page, openedArtifacts } = await openArtifactListPage(options);
+                const { page, openedArtifacts } = await openArtifactListPage(options, relink);
                 if (skillInventoryReadStartedWith && openedArtifacts.length > 0 && canPublish()) {
                     throwIfAborted(options.signal);
                     // The focused Account's partial Skill page supplies addressable rows for
@@ -1127,6 +1135,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         // A failed header remains a structural row in ordinary
                         // lists, but cannot supply a classification repair.
                         if (options.unclassified) continue;
+                        if (relink?.has(artifact.id)) {
+                            items.push(projectArtifactListItem(artifact, null, false, { kind: 'locked', reason: 'encryption_material_unavailable' }));
+                            continue;
+                        }
                     }
                     items.push(projectArtifactListItem(artifact, opened, options.includeBody));
                 }

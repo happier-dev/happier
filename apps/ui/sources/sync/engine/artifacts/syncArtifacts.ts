@@ -190,6 +190,26 @@ export type ArtifactDataKeyCacheEntry = Readonly<{
 
 export type ArtifactDataKeyCache = Map<string, ArtifactDataKeyCacheEntry>;
 
+/** Answers a key that could not be read; `false` still fails the whole read. */
+type ArtifactKeyUnavailable = (error: unknown, artifactId: string) => void | boolean;
+
+/** An App linked without the current Account key refuses only the items that need it; any other failure fails the read. */
+export function collectArtifactRelinkRefusals() {
+    const refused = new Map<string, PairingContentRelinkRequiredError>();
+    return {
+        onUnavailable: (error: unknown, artifactId: string): boolean => {
+            if (!(error instanceof PairingContentRelinkRequiredError)) return false;
+            refused.set(artifactId, error);
+            return true;
+        },
+        has: (artifactId: string): boolean => refused.has(artifactId),
+        throwIfRefused: (artifactId: string): void => {
+            const error = refused.get(artifactId);
+            if (error) throw error;
+        },
+    };
+}
+
 /**
  * Single owner of "which artifact data keys must actually be unwrapped".
  *
@@ -206,7 +226,7 @@ async function resolveArtifactDataKeys(params: {
     artifactDataKeys: ArtifactDataKeyCache;
     provenanceKeys?: Map<string, Uint8Array | null>;
     workClass?: CryptoWorkerWorkClass;
-    onUnavailable?: (error: unknown) => void;
+    onUnavailable?: ArtifactKeyUnavailable;
 }): Promise<Map<string, Uint8Array | null>> {
     const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
@@ -267,7 +287,12 @@ async function resolveArtifactDataKeys(params: {
                     : { dataKeyPurpose: purpose }),
                 workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
                 currentDataKeyOnly: historyUnavailable,
-                onUnavailable: params.onUnavailable && ((_index, error) => { historyUnavailable = true; params.onUnavailable?.(error); }),
+                onUnavailable: params.onUnavailable && ((index, error) => {
+                    if (params.onUnavailable?.(error, batch[index]!.artifactId) === false) return false;
+                    // An App to link again lacks its current key; that says nothing about the earlier ones.
+                    if (!(error instanceof PairingContentRelinkRequiredError)) historyUnavailable = true;
+                    return true;
+                }),
             }) : [];
             batch.forEach((entry, index) => {
                 const key = keys[index] ?? null;
@@ -551,8 +576,8 @@ export async function decryptArtifactListItems(params: {
     workClass?: CryptoWorkerWorkClass;
     /** Background indexes do not consume private attribution. Exact readers keep it by default. */
     includeProvenance?: boolean;
-    /** Earlier keys could not be read: the caller shows those rows locked and reads them again. Without it the read fails. */
-    onUnavailable?: (error: unknown) => void;
+    /** These keys could not be read: the caller shows those rows locked and reads them again. Without it the read fails. */
+    onUnavailable?: ArtifactKeyUnavailable;
     /** Captured by the scoped producer before its read; never a second inventory. */
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
 } & KeylessArtifactReader): Promise<DecryptedArtifact[]> {
@@ -1273,6 +1298,8 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     getCurrentArtifacts: () => Readonly<Record<string, DecryptedArtifact>>;
     applyArtifacts: (artifacts: DecryptedArtifact[]) => void;
     deleteArtifact: import('@/sync/store/domains/artifacts').ArtifactsDomain['deleteArtifact'];
+    /** The reader shows these rows locked. Without it the read fails. */
+    onUnavailable?: ArtifactKeyUnavailable;
     shouldContinue?: () => boolean;
 }>): Promise<void> {
     const shouldContinue = params.shouldContinue ?? (() => !params.signal?.aborted);
@@ -1296,6 +1323,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
         artifactDataKeys: params.artifactDataKeys,
         previousArtifacts: current,
         workClass: 'bulk',
+        onUnavailable: params.onUnavailable,
     });
     if (!shouldContinue()) return;
     const openedById = new Map(opened.flatMap(artifact => artifact ? [[artifact.id, artifact] as const] : []));
@@ -1411,7 +1439,9 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
     const artifacts = detailReads.flatMap(item => item.ok && (!params.ownerOnly || item.artifact.access === 'owner') ? [item.artifact] : []);
     const workClass = params.workClass ?? 'interactive';
     const provenanceKeys = new Map<string, Uint8Array | null>();
-    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys, workClass });
+    const relink = collectArtifactRelinkRefusals();
+    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys, workClass,
+        onUnavailable: relink.onUnavailable });
     throwIfAborted(params.signal);
     if (!shouldContinue()) return [];
     const readShareAdmissions = params.readShareAdmissions ?? readRecordedArtifactShares(params);
@@ -1422,9 +1452,11 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
             if (item.error === 'artifact_not_found') return null;
             throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
         }
+        if (!contentKeys.get(item.artifactId)) relink.throwIfRefused(item.artifactId);
         const artifact = await openArtifactWithRecipientKeyPreparation({ ...params, readShareAdmissions, workClass, artifact: item.artifact,
             recipientCensus: item.recipientCensus, resolvedDataKey: contentKeys.get(item.artifactId) ?? null,
             resolvedProvenanceDataKey: provenanceKeys.get(item.artifactId) ?? null });
+        if (artifact?.isDecrypted === false) relink.throwIfRefused(item.artifactId);
         return artifact ? { artifact, audience: item.audience } : null;
     }));
 }

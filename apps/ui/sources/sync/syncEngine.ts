@@ -616,6 +616,7 @@ import {
     createArtifactWithHeaderViaApi,
     fetchAndApplyArtifactsList,
     fetchAndApplyArtifactBodies,
+    collectArtifactRelinkRefusals,
     fetchAndApplyArtifactChanges,
     fetchArtifactWithBodyFromApi,
     fetchArtifactBinaryFromApi,
@@ -11730,6 +11731,7 @@ class Sync {
             getCurrentArtifacts: () => storage.getState().artifacts,
             applyArtifacts: storage.getState().applyArtifacts,
             deleteArtifact: storage.getState().deleteArtifact,
+            onUnavailable: collectArtifactRelinkRefusals().onUnavailable,
         }));
     }
 
