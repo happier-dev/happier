@@ -3577,6 +3577,61 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
+    it('opens the compact Wizard folder picker on demand and keeps the existing draft after selection', async () => {
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        const folder = '/home/work';
+        accountHttpSettings = {
+            useEnhancedSessionWizard: true,
+            newSessionWizardSectionPresentationV1: { paths: 'dropdown' },
+            favoriteDirectories: [folder],
+        };
+        const arranged = await arrangeFocusedHomeA('wizard-folder-picker', { applyConnectionManager: true });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const text = 'Keep this draft when I change folders';
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: text, selectedMachineId: null, selectedPath: '/home/previous', selectedProfileId: null, selectedSecretId: null,
+            agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 123,
+        } });
+        routeBoundary.params = { draftId };
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        onTestFinished(restorePopoverGlobals);
+        const screen = await renderScreen(<OverlayPortalProvider>
+            <InjectedAuthProvider credentials={{ token: arranged.homeAToken }}>
+                <NewSessionScreen presentation="screen" />
+            </InjectedAuthProvider>
+            <OverlayPortalHost />
+        </OverlayPortalProvider>, {
+            createNodeMock: () => ({
+                offsetTop: 0, offsetHeight: 44,
+                measureInWindow: (measure: (x: number, y: number, width: number, height: number) => void) => measure(80, 120, 44, 44),
+                getBoundingClientRect: () => ({ x: 80, y: 120, left: 80, top: 120, width: 44, height: 44, right: 124, bottom: 164 }),
+                focus: () => {}, blur: () => {}, addEventListener: () => {}, removeEventListener: () => {},
+                ownerDocument: { addEventListener: () => {}, removeEventListener: () => {} },
+            }),
+        });
+        const trigger = 'new-session-folder-dropdown-trigger';
+        const option = `path-selection-list:path-root:option:favorite:${folder}`;
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(trigger)).not.toBeNull());
+            expect(screen.findByTestId(option)).toBeNull();
+            await screen.pressByTestIdAsync(trigger);
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
+            await vi.waitFor(() => expect(screen.findByTestId(option)).not.toBeNull());
+            await screen.pressByTestIdAsync(option);
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                selectedPath: folder, input: text,
+            }));
+            expect(composerText(screen.findByType(AgentInput))).toBe(text);
+            expect(sessionSpawnCalls()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('reopens an exact Side Chat draft with the rich expression staged by its mounted composer', async () => {
         const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');

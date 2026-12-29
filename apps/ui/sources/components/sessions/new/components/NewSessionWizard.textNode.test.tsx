@@ -1449,14 +1449,13 @@ describe('NewSessionWizard', () => {
                 emptyAutocompleteKinds: [],
                 emptyAutocompleteSuggestions: async () => [],
                 agentInputExtraActionChips: [],
+                pathPopover: { renderContent: null },
             }}
         />);
 
         expect(screen.findByTestId('new-session-machine-dropdown-trigger')).toBeTruthy();
-        expect(pathSelectorPropsRef.current).toMatchObject({
-            initialValue: '/tmp',
-            maxHeight: 320,
-        });
+        expect(screen.findByTestId('new-session-folder-dropdown-trigger')).toBeTruthy();
+        expect(pathSelectorPropsRef.current).toBeNull();
         expect(modelSelectionPropsRef.current).toMatchObject({
             presentation: 'compact',
         });

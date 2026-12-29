@@ -689,6 +689,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.paths,
         pathVisibleRowCount >= WIZARD_AUTO_DROPDOWN_MIN_VISIBLE_ROWS ? 'compact' : 'expanded',
     );
+    const pathDropdown = pathPresentation === 'compact' ? props.footer.pathPopover : undefined;
     const acceptsGenericPermissions = selectedBackendEntry?.kind === 'configuredBackend';
     const permissionOptions = React.useMemo(() => restrictPermissionModeOptions(
         getPermissionModeOptionsForAuthoring(agentType, acceptsGenericPermissions), allowedPermissionModes,
@@ -1278,35 +1279,45 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         <ItemGroup
                                             title={t('newSession.wizardSection.folder')}
                                             description={t('newSession.selectWorkingDirectoryDescription')}
-                                            clipContent
+                                            clipContent={!pathDropdown}
                                         >
-                                            <PathSelectionList
-                                                autoFocusInput={false}
-                                                initialValue={selectedPath}
-                                                machineHomeDir={selectedMachineHomeDir}
-                                                favorites={favoriteDirectories.map((path) => ({ path }))}
-                                                recents={recentPaths.map((path, index) => ({ path, lastUsedAt: index }))}
-                                                machineId={selectedMachine?.id ?? null}
-                                                serverId={serverId ?? null}
-                                                machinePlatform={machineMetadataPlatformToTarget(selectedMachine?.metadata?.platform)}
-                                                onCommit={(path) => {
-                                                    setDraftSelectedPath?.(path);
-                                                    setSelectedPath(path);
-                                                }}
-                                                onChangeDraftPath={setDraftSelectedPath}
-                                                onRequestClose={() => {}}
-                                                isFavorite={(path) =>
-                                                    favoriteDirectoryKeys.has(resolveDirectoryFavoriteComparisonKey(path, selectedMachineHomeDir))
-                                                }
-                                                onToggleFavorite={(path) => {
-                                                    setFavoriteDirectories([...toggleHomeAwareDirectoryFavorite(
-                                                        favoriteDirectories,
-                                                        path,
-                                                        selectedMachineHomeDir,
-                                                    )]);
-                                                }}
-                                                maxHeight={pathPresentation === 'compact' ? 320 : 420}
-                                            />
+                                            {pathDropdown ? (
+                                                <NewSessionWizardPopoverItem
+                                                    testID="new-session-folder-dropdown-trigger"
+                                                    title={selectedPath || t('newSession.selectWorkingDirectoryTitle')}
+                                                    icon={renderIconNode('folder', 24, theme.colors.text.secondary)}
+                                                    popover={pathDropdown}
+                                                    boundaryRef={props.popoverBoundaryRef}
+                                                />
+                                            ) : (
+                                                <PathSelectionList
+                                                    autoFocusInput={false}
+                                                    initialValue={selectedPath}
+                                                    machineHomeDir={selectedMachineHomeDir}
+                                                    favorites={favoriteDirectories.map((path) => ({ path }))}
+                                                    recents={recentPaths.map((path, index) => ({ path, lastUsedAt: index }))}
+                                                    machineId={selectedMachine?.id ?? null}
+                                                    serverId={serverId ?? null}
+                                                    machinePlatform={machineMetadataPlatformToTarget(selectedMachine?.metadata?.platform)}
+                                                    onCommit={(path) => {
+                                                        setDraftSelectedPath?.(path);
+                                                        setSelectedPath(path);
+                                                    }}
+                                                    onChangeDraftPath={setDraftSelectedPath}
+                                                    onRequestClose={() => {}}
+                                                    isFavorite={(path) =>
+                                                        favoriteDirectoryKeys.has(resolveDirectoryFavoriteComparisonKey(path, selectedMachineHomeDir))
+                                                    }
+                                                    onToggleFavorite={(path) => {
+                                                        setFavoriteDirectories([...toggleHomeAwareDirectoryFavorite(
+                                                            favoriteDirectories,
+                                                            path,
+                                                            selectedMachineHomeDir,
+                                                        )]);
+                                                    }}
+                                                    maxHeight={420}
+                                                />
+                                            )}
                                         </ItemGroup>
                                     </View>
                                 </View>
