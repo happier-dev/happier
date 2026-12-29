@@ -2,6 +2,7 @@ import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedP
 import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import * as React from 'react';
+import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -309,9 +310,10 @@ export function useProjectShellCheckout(
         checked,
       };
     };
+    const visibleWorktrees = filterVisibleRepoWorktreeRows(worktrees ?? []);
     const local: DropdownMenuItem[] =
-      worktrees && worktrees.length > 0
-        ? worktrees.map((worktree) => localItem(worktree.path, worktree.branch ?? null, worktree.path === props.activeRootPath))
+      visibleWorktrees.length > 0
+        ? visibleWorktrees.map((worktree) => localItem(worktree.path, worktree.branch ?? null, worktree.path === props.activeRootPath))
         : [localItem(props.activeRootPath, branch, true)];
     const elsewhere: DropdownMenuItem[] = siblings
       .map((ref) => {

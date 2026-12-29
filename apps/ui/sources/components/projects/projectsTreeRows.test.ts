@@ -431,6 +431,17 @@ describe('buildProjectsTreeRows (lab p-projects RULES)', () => {
 });
 
 describe('filterProjectsTreeByQuery (the Projects main screen search)', () => {
+    it('finds a branch shown from the cached facts for its exact checkout', async () => {
+        const { filterProjectsTreeByQuery, projectsTreeCheckoutKey } = await import('./projectsTreeRows');
+        const cached = checkout('d1', 'devbox', 'docs-folder');
+        const projects = [project('docs', [cached]), project('site', [checkout('s1', 'devbox', 'site-folder')])];
+        const facts = new Map([[projectsTreeCheckoutKey(cached), {
+            branch: 'release/v3', isWorktree: false, attention: null, newFromSession: false,
+        }]]);
+        expect(filterProjectsTreeByQuery(projects, 'RELEASE/v3', facts)).toEqual([projects[0]]);
+        expect(filterProjectsTreeByQuery(projects, ' ', facts)).toBe(projects);
+    });
+
     it('keeps a Project whose name, Team, Machine or checkout matches, case-insensitively, and returns the same list for an empty query', async () => {
         const { filterProjectsTreeByQuery } = await import('./projectsTreeRows');
         const projects = [

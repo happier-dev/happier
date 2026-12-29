@@ -209,6 +209,45 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
             || request.method === RPC_METHODS.SCM_HISTORY_ENTRIES)).toHaveLength(readsBeforeExpiry);
     });
 
+    it('keeps history on a failed refresh and labels only source drift as a checkout change', async () => {
+        const rootPath = '/code-history-refresh';
+        const headOid = 'c'.repeat(40);
+        let failure: 'BACKEND_UNAVAILABLE' | 'SCM_SOURCE_CHANGED' | undefined;
+        fixture = await createSessionFilesViewFixture({ rootPath, serverIdentityId: 'srv_code_history_refresh', rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, entries: [{ name: 'LICENSE', type: 'file' }] };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const snapshot = fileViewSnapshot({ rootPath });
+                return { success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, headOid } } };
+            }
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) {
+                if (failure) return { success: false, errorCode: failure, error: 'History read failed' };
+                const payload = request.payload as { paths: string[] };
+                return { success: true, headOid, entries: payload.paths.map(path => ({ path, kind: 'commit',
+                    commit: { oid: headOid, subject: 'Kept commit', authorName: 'Ana Ruiz', committedAt: 1000 } })) };
+            }
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-history-refresh" scope={fixture.scope}
+            rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Kept commit'));
+        const tree = screen.root.findAll(node => typeof node.props?.onRequestRefresh === 'function')[0]!;
+        const refresh = async (reason: typeof failure) => {
+            failure = reason;
+            const reads = fixture!.requests.filter(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES).length;
+            await act(async () => tree.props.onRequestRefresh());
+            await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES).length).toBeGreaterThan(reads));
+            await flushHookEffects({ cycles: 10 });
+        };
+        const staleReason = () => screen.root.findAll(node => node.props.testID === 'workspace-code-history-stale'
+            && typeof node.props.reason === 'string')[0]?.props.reason;
+        await refresh('BACKEND_UNAVAILABLE');
+        await vi.waitFor(() => expect(staleReason()).toBe('projects.code.historyUnavailable'));
+        expect(screen.getTextContent()).toContain('Kept commit');
+        await refresh('SCM_SOURCE_CHANGED');
+        await vi.waitFor(() => expect(staleReason()).toBe('projects.code.historyChanged'));
+        expect(screen.getTextContent()).toContain('Kept commit');
+    });
+
     it('does not call a stopped workspace a changed checkout: no history drift line under the kept rows (lab project-stopped)', async () => {
         const rootPath = '/home/member/stopped';
         const controller = { machineId: 'm1', installationId: 'test-installation' };
@@ -483,7 +522,7 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         let readme: { success: true; content: string } | { success: false; error: string } = { success: false, error: 'EIO' };
         fixture = await createSessionFilesViewFixture({ rootPath, serverIdentityId: 'srv_code_readme_refresh', rpc: request => {
             if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false,
-                entries: [{ name: 'README.md', type: 'file' }] };
+                entries: [{ name: 'ReadMe.MdX', type: 'file' }] };
             if (request.method === 'daemon.filesystem.readFile') return readme;
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });
@@ -496,7 +535,7 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         // The error must come from this Machine's real read, not failed Action admission.
         expect(fixture.requests).toContainEqual(expect.objectContaining({
             targetId: fixture.scope.machineId, method: 'daemon.filesystem.readFile',
-            payload: expect.objectContaining({ rootPath, path: `${rootPath}/README.md` }),
+            payload: expect.objectContaining({ rootPath, path: `${rootPath}/ReadMe.MdX` }),
         }));
         readme = { success: true, content: btoa('First version') };
         await screen.pressByTestIdAsync('workspace-code-readme-error-action');

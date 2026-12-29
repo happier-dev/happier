@@ -25,8 +25,8 @@ import { ProjectHideUndoNotice } from './ProjectHideUndoNotice';
 import { ProjectOpenResolutionCard, ProjectRowsStaleLine, isProjectRowsPending, openProjectCandidate, useProjectRowsRetry } from './ProjectOpenResolution';
 import { ProjectActionApprovalNotice } from './ProjectActionApprovalNotice';
 import { useProjectRowCreationActions } from './ProjectSaveAsSourceSheet';
-import { buildProjectsTreeRows, filterProjectsTreeByQuery, type ProjectsTreeRow } from './projectsTreeRows';
-import { useProjectsTreeCheckoutFactsSource } from './useProjectsTreeCheckoutFacts';
+import { buildProjectsTreeRows, type ProjectsTreeRow } from './projectsTreeRows';
+import { useFilteredProjectsTreeProjects, useProjectsTreeCheckoutFactsSource } from './useProjectsTreeCheckoutFacts';
 import { useProjectsTreeOpenEnvironmentId } from './useProjectsTreeEnvironments';
 import { ProjectsTreeEnvironmentReads, useProjectsTreeEnvironmentChildren } from './ProjectsTreeEnvironmentReads';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
@@ -124,14 +124,14 @@ export const ProjectsColumn = React.memo(function ProjectsColumn() {
     const [environmentChildren, publishEnvironmentChildren] = useProjectsTreeEnvironmentChildren();
     const router = useRouter();
     const openHref = React.useCallback((href: string) => { router.push(href as never); }, [router]);
-    const projects = React.useMemo(() => filterProjectsTreeByQuery(treeProjects, query), [treeProjects, query]);
+    const factsSource = useProjectsTreeCheckoutFactsSource(model.checkoutRefs);
+    const projects = useFilteredProjectsTreeProjects(treeProjects, query, factsSource);
     // Structural rows only: a checkout's live facts are read by its Project's own tree section, so a fact
-    // change never re-renders this column or the other rows.
+    // change outside search leaves the column and other Project rows alone.
     const rows = React.useMemo(
         () => buildProjectsTreeRows({ projects, openRefId: openId, openEnvironmentId, expandedKeys, collapsedKeys, environmentChildren }),
         [collapsedKeys, environmentChildren, expandedKeys, openId, openEnvironmentId, projects],
     );
-    const factsSource = useProjectsTreeCheckoutFactsSource(model.checkoutRefs);
     const live = React.useMemo(
         () => ({ source: factsSource, projects, openRefId: openId, openEnvironmentId, expandedKeys, collapsedKeys, environmentChildren }),
         [collapsedKeys, environmentChildren, expandedKeys, factsSource, openId, openEnvironmentId, projects],

@@ -47,6 +47,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
     canCheckout: boolean;
     canCreateWorktrees: boolean;
     canLaunchWorktreeSession: boolean;
+    canOpenWorktree?: boolean;
     canReadBranches: boolean;
     currentBranch: string | null;
     hasMachineTarget: boolean;
@@ -97,19 +98,21 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
 
     if (input.canLaunchWorktreeSession && input.worktreeRows.length > 0) {
         for (const worktree of input.worktreeRows) {
-            const title = worktree.branch ?? worktree.path;
-            worktreeItems.push({
-                id: `worktree:open:${worktree.path}`,
-                title,
-                subtitle: worktree.path,
-                subtitleNode: <WorktreePathSubtitle path={formatPathRelativeToHome(worktree.path, input.homeDir)} />,
-                accessibilityLabel: worktree.branch ? `${worktree.branch}, ${worktree.path}` : worktree.path,
-                category: t('sessionGitBranches.category.worktrees'),
-                left: glyph('git-branch'),
-                right: renderWorktreePatchMergeBadge(worktree),
-                disabled: worktree.isCurrent === true,
-                checked: worktree.isCurrent === true,
-            });
+            if (input.canOpenWorktree !== false) {
+                const title = worktree.branch ?? worktree.path;
+                worktreeItems.push({
+                    id: `worktree:open:${worktree.path}`,
+                    title,
+                    subtitle: worktree.path,
+                    subtitleNode: <WorktreePathSubtitle path={formatPathRelativeToHome(worktree.path, input.homeDir)} />,
+                    accessibilityLabel: worktree.branch ? `${worktree.branch}, ${worktree.path}` : worktree.path,
+                    category: t('sessionGitBranches.category.worktrees'),
+                    left: glyph('git-branch'),
+                    right: renderWorktreePatchMergeBadge(worktree),
+                    disabled: worktree.isCurrent === true,
+                    checked: worktree.isCurrent === true,
+                });
+            }
 
             if (input.canCreateWorktrees && worktree.isCurrent !== true && worktree.isMain !== true) {
                 worktreeItems.push({

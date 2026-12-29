@@ -138,10 +138,12 @@ function AboutBody(props: Props): React.ReactElement {
     const teamServerIds = React.useMemo(() => (teamId ? [scope.serverId] : []), [scope.serverId, teamId]);
     const teams = useTeamsDirectory({ serverIds: teamServerIds, enabled: teamId != null });
     const teamName = teamId ? teams.rows.find(row => row.team.id === teamId)?.team.name ?? null : null;
-    const repository = source && !source.repository ? null : props.checkout.repositoryIdentity?.repository
-        ?? (source?.repository ? formatProjectSourceAddress(source.repository) : null);
+    const checkoutRepository = props.checkout.repositoryIdentity?.repository ?? null;
+    const repository = source ? (source.repository ? formatProjectSourceAddress(source.repository) : null) : checkoutRepository;
     const snapshot = useWorkspaceScmSummarySnapshot(scope);
-    const defaultBranch = source && !source.repository ? null : source?.defaultRef ?? snapshot?.repo.defaultBranch ?? null;
+    // The folder's own default branch counts only while it is a checkout of the repository named above.
+    const defaultBranch = (source?.repository ? source.defaultRef : null)
+        ?? (!source || (checkoutRepository !== null && source.repository?.repository.nameWithOwner === checkoutRepository) ? snapshot?.repo.defaultBranch : null) ?? null;
     // A folder without a repository is named where it lives, home-relative on its own machine (`~/code/x`).
     const machine = useMachinePresenceSummary(scope.serverId, scope.machineId);
     const folder = formatPathRelativeToHome(scope.rootPath, machine.homeDir ?? undefined);

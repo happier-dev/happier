@@ -16,12 +16,6 @@ import { t } from '@/text';
 
 import { useCodeTextFile } from './useCodeTextFile';
 
-/** A folder's README, the one GitHub and every forge render below the listing. */
-export function findCodeReadmePath(entries: ReadonlyArray<Readonly<{ name: string; path: string; type: string }>>): string | null {
-    const readme = entries.find((entry) => entry.type === 'file' && /^readme(\.(md|markdown|mdx|txt))?$/i.test(entry.name));
-    return readme?.path ?? null;
-}
-
 /**
  * The README under a Code folder's table (lab p-code BROWSE): its name, a way to edit it, and the
  * rendered text. A folder without one shows nothing — the page ends after the files. It is the last

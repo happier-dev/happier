@@ -506,7 +506,8 @@ describe('ProjectDetailScreen active worktree selection', () => {
         const scope = storage.getState().projectAccountRows!.scope;
         const worktreePath = '/repo-sibling';
         const sibling = { id: 'gitwt_sibling', path: worktreePath, branch: 'feature/sibling', isCurrent: false };
-        const scm = { ...snapshot, repo: { ...snapshot.repo, worktrees: [worktrees[0], sibling] } };
+        const prunable = { id: 'gitwt_prunable', path: '/old-checkout', branch: 'old', isCurrent: false, isPrunable: true };
+        const scm = { ...snapshot, repo: { ...snapshot.repo, worktrees: [worktrees[0], sibling, prunable] } };
         daemon.mockImplementation(async ({ method, payload }: { method: string; payload?: { cwd?: string } }) =>
             method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot: {
                 ...scm, branch: { ...scm.branch, head: payload?.cwd === worktreePath ? sibling.branch : 'main' },
@@ -533,6 +534,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
         const screen = await renderScreen(destination());
         const chip = () => screen.findAllByType(ProjectCheckoutChip)
             .find(node => node.props.testID === 'project-shell-header.checkout')!.props.checkout;
+        expect.soft(chip().choices.map((item: { subtitle?: string }) => item.subtitle)).not.toContain(prunable.path);
         const choice = chip().choices.find((item: { subtitle?: string }) => item.subtitle === worktreePath);
         expect(choice).toBeDefined();
         await act(async () => chip().onSelect(choice!.id));

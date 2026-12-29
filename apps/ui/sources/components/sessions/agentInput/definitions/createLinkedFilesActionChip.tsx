@@ -36,6 +36,7 @@ function createBaseLinkFileChip(params: Readonly<{
         collapsedContentPopover: {
             title: label,
             label,
+            disabled: params.disabled,
             icon: (tint: string) =>
                 normalizeNodeForView(<Icon name={LINK_FILE_ICON} size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
             renderContent: params.popoverContent,

@@ -457,9 +457,7 @@ export class ScmRepositoryService {
                 continue;
             }
 
-            const isMatch =
-                normalizedResolvedPath === normalizedRootPath
-                || normalizedResolvedPath.startsWith(/^[a-z]:\/$/.test(normalizedRootPath) ? normalizedRootPath : `${normalizedRootPath}/`);
+            const isMatch = isWorkspacePathWithinRootV1(normalizedResolvedPath, normalizedRootPath);
             if (!isMatch) {
                 continue;
             }
@@ -892,9 +890,7 @@ export class ScmRepositoryService {
             if (!normalizedRootPath) {
                 continue;
             }
-            const isMatch =
-                normalizedResolvedPath === normalizedRootPath
-                || normalizedResolvedPath.startsWith(/^[a-z]:\/$/.test(normalizedRootPath) ? normalizedRootPath : `${normalizedRootPath}/`);
+            const isMatch = isWorkspacePathWithinRootV1(normalizedResolvedPath, normalizedRootPath);
             if (isMatch && normalizedRootPath.length > bestMatchRootLen) {
                 bestMatchRootLen = normalizedRootPath.length;
                 bestMatchKey = candidateKey;

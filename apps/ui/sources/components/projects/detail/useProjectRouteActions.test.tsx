@@ -140,6 +140,21 @@ describe('project route actions', () => {
         expect(workspace.replacements.at(-1)).toBe(true);
         await hook.unmount();
     });
+    it('opens a phone companion on the selected dashboard and checkout, then returns to that page', async () => {
+        const hook = await renderHook(() => useProjectRouteActions({ workspaceRef,
+            activeRootPath: '/repo/feature', activeWorktreeId: 'checkout-a' }), { wrapper: ProjectDestination });
+        const selection = { kind: 'builtin', page: 'overview' } as const;
+        const companion = new URL(hook.getCurrent().buildHref({ selection, surface: 'terminal' }), 'https://happier.test');
+        const overview = new URL(hook.getCurrent().buildHref({ selection }), 'https://happier.test');
+        expect(companion.pathname).toBe(overview.pathname);
+        expect(Object.fromEntries(companion.searchParams)).toEqual({
+            serverId: workspaceRef.serverId, worktreeId: 'checkout-a', layoutId: 'selected',
+            comparisonId: 'comparison-a', initialFile: 'a.ts', mobileSurface: 'terminal',
+        });
+        expect(overview.searchParams.get('layoutId')).toBe('selected');
+        await hook.unmount();
+    });
+
     it('changes pages without dropping qualified dashboard, comparison, and file intent', async () => {
         const workspace = mountWorkspace();
         const hook = await renderHook(() => useProjectRouteActions({ workspaceRef,

@@ -453,6 +453,15 @@ describe('ProjectsColumn', () => {
         const field = screen.findAllByTestId('projects-column:search')[0]!;
         await act(async () => { field.props.onChangeText('gam'); });
         expect(rowIds(screen)).toEqual(['projects-column:tree-row-ref-c']);
+        const checkout = { serverId, machineId: 'm1', rootPath: '/Users/tester/alpha' };
+        await act(async () => storage.getState().updateWorkspaceScmSnapshot(checkout, {
+            projectKey: 'fixture', fetchedAt: Date.now(), repo: { isRepo: true, rootPath: checkout.rootPath },
+            branch: { head: 'ready-for-review', upstream: null, ahead: 0, behind: 0, detached: false },
+            hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+        }));
+        await act(async () => { field.props.onChangeText('ready-for-review'); });
+        expect(rowIds(screen)).toEqual(['projects-column:tree-row-alpha']);
     });
 
     it('waits quietly while the Project rows load and offers Retry on one line when the read failed', async () => {

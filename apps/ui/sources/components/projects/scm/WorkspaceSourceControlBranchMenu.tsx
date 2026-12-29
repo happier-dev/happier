@@ -64,6 +64,7 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
     const canCreate = !props.workspace && snapshot?.capabilities?.writeBranchCreate === true && writeEnabled && !disabled;
     const canCreateWorktrees = !props.workspace && snapshot?.capabilities?.worktreeCreate === true && writeEnabled && !disabled;
     const canLaunchWorktreeSession = !props.workspace && snapshot?.repo.isRepo === true;
+    const canOpenWorktree = Boolean(props.onSelectWorkspacePath);
 
     const [open, setOpen] = React.useState(false);
     const homeDir = useMachineField(props.machineId, 'metadata', 'homeDir', {
@@ -120,6 +121,7 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
             canCheckout,
             canCreateWorktrees,
             canLaunchWorktreeSession,
+            canOpenWorktree,
             canReadBranches,
             currentBranch,
             includeRemotes,
@@ -147,6 +149,7 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
         canCheckout,
         canCreateWorktrees,
         canLaunchWorktreeSession,
+        canOpenWorktree,
         canReadBranches,
         currentBranch,
         homeDir,

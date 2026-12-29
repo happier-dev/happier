@@ -129,7 +129,7 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
     renderRowActions?: ((node: WorkspaceRepositoryTreeNode, control: FilesystemBrowserRowActionsControl) => React.ReactNode) | null;
     /**
      * Permanent trailing metadata, visible without hover or opening the row's actions. `sizeAndDateWidth`
-     * is what the row's own size and date columns take beside it, 0 when they are off.
+     * is the inline width of the row's size and date columns, 0 when they are off.
      */
     renderRowMetadata?: ((node: WorkspaceRepositoryTreeNode, sizeAndDateWidth: number) => React.ReactNode) | null;
     /** A second line under the name (a Code folder page on a phone: the entry's latest commit subject). */
@@ -156,7 +156,7 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
      * A Code folder page (plan 13 §2, lab p-code BROWSE): the rows are a table, a folder's name goes
      * into that folder's page, and its chevron alone opens it in place.
      */
-    folderPage?: Readonly<{ onOpenFolder: (path: string) => void }> | null;
+    folderPage?: Readonly<{ onOpenFolder: (path: string) => void; width?: number | null }> | null;
     /** What an empty folder says (default: the project's empty-files line). */
     emptyLabel?: string;
     /** Loaded rows, used for directory facts such as README discovery and entry count. */
@@ -230,6 +230,9 @@ function buildWebDropTarget(
 /** The columns "Size and date" adds to a row on the web. */
 const SIZE_COLUMN_WIDTH = 74;
 const DATE_COLUMN_WIDTH = 132;
+// Keep about 150 px for the name after the file facts, commit time and row controls.
+const MIN_WIDTH_FOR_INLINE_FILE_DETAILS = 520;
+const INLINE_MODIFIED_DATE_FIELDS = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' } as const;
 const NO_CHANGED_FILES: readonly never[] = [];
 const NO_CLOSED_PATHS: ReadonlySet<string> = new Set();
 
@@ -286,6 +289,9 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     const { theme, expandedPaths, onExpandedPathsChange, onOpenFile } = props;
     const accountScope = useActiveServerAccountScope();
     const detailsMode = props.detailsMode === true;
+    const folderPageWidth = props.folderPage?.width;
+    const stackFileDetails = detailsMode && Platform.OS === 'web' &&
+        folderPageWidth != null && folderPageWidth < MIN_WIDTH_FOR_INLINE_FILE_DETAILS;
 
     const preservedPaths = React.useMemo(() => [
         ...(props.revealedPaths ?? []),
@@ -410,6 +416,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         changedOnly,
         selectedPathStore,
         detailsMode,
+        stackFileDetails,
         liveFileWrites,
         writerLabels,
         claimArrival,
@@ -443,6 +450,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         changedOnly,
         selectedPathStore,
         detailsMode,
+        stackFileDetails,
         liveFileWrites,
         writerLabels,
         claimArrival,
@@ -527,7 +535,8 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         badgeIndex,
         review,
         touchPrimaryPointer,
-    }), [badgeIndex, review, props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
+        stackFileDetails,
+    }), [badgeIndex, review, props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer, stackFileDetails]);
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;
@@ -557,17 +566,18 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             ? resolveScmChangeToneColor(resolveScmChangeToneForCode(badge.kindLetter), rowState.theme)
             : undefined;
 
-        const showDetailsInline = node.type !== 'error' && rowState.detailsMode && Platform.OS === 'web';
+        const webFileDetails = node.type !== 'error' && rowState.detailsMode && Platform.OS === 'web';
+        const showDetailsInline = webFileDetails && !rowState.stackFileDetails;
         const detailsSize =
             node.type === 'file' && typeof node.sizeBytes === 'number'
                 ? formatAppDataBytes(node.sizeBytes, { kind: 'storage' })
                 : '';
         const detailsModified =
             typeof node.modifiedMs === 'number'
-                ? formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+                ? formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, INLINE_MODIFIED_DATE_FIELDS)
                 : '';
 
-        const sizeAndDateWidth = showDetailsInline ? theme.space.s10 + SIZE_COLUMN_WIDTH + theme.space.s12 + DATE_COLUMN_WIDTH : 0;
+        const sizeAndDateWidth = webFileDetails ? theme.space.s10 + SIZE_COLUMN_WIDTH + theme.space.s12 + DATE_COLUMN_WIDTH : 0;
         const metadata = rowState.renderRowMetadata?.(node, sizeAndDateWidth);
         const liveWrite = node.type === 'file' && workspacePath !== null ? rowState.liveFileWrites.get(workspacePath) : undefined;
         // Spins in the change mark's slot while the write runs, then the letter returns (lab FB1 `.fl-wspin`).
@@ -656,7 +666,18 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             </View>
         ) : undefined;
 
-        const subtitle = rowState.renderRowSubtitle?.(node, sizeAndDateWidth) ?? (() => {
+        const commitSubtitle = rowState.renderRowSubtitle?.(node, sizeAndDateWidth);
+        const stackedFileDetails = webFileDetails && rowState.stackFileDetails;
+        const subtitle = stackedFileDetails ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0, minHeight: Typography.variant('meta').lineHeight }}>
+                {detailsSize || detailsModified ? (
+                    <Text numberOfLines={1} style={{ maxWidth: '100%', flexShrink: 1, ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
+                        {[detailsSize, detailsModified].filter(Boolean).join(' · ')}
+                    </Text>
+                ) : null}
+                {commitSubtitle == null ? null : <View style={{ flex: 1, minWidth: 0 }}>{commitSubtitle}</View>}
+            </View>
+        ) : commitSubtitle ?? (() => {
             if (node.type === 'info') return undefined;
             if (!rowState.detailsMode || Platform.OS === 'web') return undefined;
             const parts: string[] = [];
@@ -768,6 +789,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 onDoublePress={openPinned}
                 paddingRight={8}
                 style={{
+                    ...(stackedFileDetails && !showDivider ? { borderBottomWidth: 1, borderBottomColor: 'transparent' } : null),
                     backgroundColor: actionPath !== null && rowState.webDropHoverPath === node.path ? rowState.theme.colors.surface.pressed : undefined,
                 }}
                 wrapContent={
@@ -865,7 +887,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             onScroll={props.onScroll}
             scrollEventThrottle={props.scrollEventThrottle ?? 16}
             getItemLayout={
-                Platform.OS === 'web'
+                Platform.OS === 'web' && !stackFileDetails
                     ? (_data, index) => ({ length: rowHeight, offset: rowHeight * index, index })
                     : undefined
             }

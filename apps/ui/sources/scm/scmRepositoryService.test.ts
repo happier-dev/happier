@@ -691,21 +691,21 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         })).toEqual(result);
     });
 
-    it('reads a cached drive-root snapshot from a subdirectory', async () => {
+    it.each(['/', 'c:/'])('reads a cached snapshot at %s from a subdirectory', async rootPath => {
         statusRpcMock.mockResolvedValue({
             success: true,
             snapshot: makeScmSnapshot({
                 projectKey: '',
-                repo: { isRepo: true, rootPath: 'c:/', backendId: 'git', mode: '.git', worktrees: [] },
+                repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git', worktrees: [] },
             }),
         });
 
         const service = new ScmRepositoryService();
-        const result = await service.fetchSnapshotForMachinePath({ machineId: 'machine-a', path: 'c:/' });
+        const result = await service.fetchSnapshotForMachinePath({ machineId: 'machine-a', path: rootPath });
 
-        expect(result?.projectKey).toBe('machine-a:c:/');
+        expect(result?.projectKey).toBe(`machine-a:${rootPath}`);
         expect(service.readCachedSnapshotForMachinePath({
-            machineId: 'machine-a', path: 'c:/subdir',
+            machineId: 'machine-a', path: `${rootPath}subdir`,
         })).toEqual(result);
     });
 
@@ -739,7 +739,7 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
 });
 
 describe('ScmRepositoryService.fetchWorktreesEnrichment', () => {
-    it.each(['/repo', 'c:/'])('uses the dedicated enrichment RPC and caches worktrees under %s', async rootPath => {
+    it.each(['/repo', '/', 'c:/'])('uses the dedicated enrichment RPC and caches worktrees under %s', async rootPath => {
         const prefix = rootPath.endsWith('/') ? rootPath : `${rootPath}/`;
         const featurePath = `${prefix}.worktrees/feature`;
         enrichmentRpcMock.mockResolvedValue({

@@ -343,6 +343,15 @@ describe('ProjectsListView', () => {
         await act(async () => { screen.findByTestId('projects-search:toggle')!.props.onPress(); });
         await act(async () => { screen.findByTestId('projects-search')!.props.onChangeText('a-young'); });
         expect(titles()).toContain('z-baseline');
+        const checkout = { serverId, machineId: 'machine', rootPath: '/a-young' };
+        await act(async () => storage.getState().updateWorkspaceScmSnapshot(checkout, {
+            projectKey: 'fixture', fetchedAt: Date.now(), repo: { isRepo: true, rootPath: checkout.rootPath },
+            branch: { head: 'ready-for-review', upstream: null, ahead: 0, behind: 0, detached: false },
+            hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+        }));
+        await act(async () => { screen.findByTestId('projects-search')!.props.onChangeText('ready-for-review'); });
+        expect(titles()).toContain('z-baseline');
         await act(async () => { screen.findByTestId('projects-search')!.props.onChangeText(''); });
         expect(titles()).toContain('z-baseline');
         const held = storage.getState().projectAccountRows!;
