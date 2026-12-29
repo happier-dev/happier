@@ -409,6 +409,7 @@ describe('Provider broker target application integration', () => {
           authenticatedRemoteEndpointId: payload.initiator.endpointId,
           authority: signedAuthority(), expected: expectedBinding,
         }));
+        if (!payload.teamId) throw new Error('Expected an external API key bound to a Team');
         const binding = { v: 1, kind: 'external_api_key', teamId: payload.teamId, resourceId: payload.resourceId,
           requestId: 'external-request', brokerPlacementFingerprint: payload.brokerPlacementFingerprint,
           externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000',

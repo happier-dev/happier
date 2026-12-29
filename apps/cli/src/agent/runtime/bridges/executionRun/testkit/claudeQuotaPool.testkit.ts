@@ -278,7 +278,8 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
                 const credentials = { claudeAiOauth: { accessToken: activeProfileId, refreshToken: activeProfileId, expiresAt: Date.now() + 3_600_000, scopes: [] } };
                 await writeFile(join(login.CLAUDE_CONFIG_DIR, '.credentials.json'), JSON.stringify(credentials));
                 await writeFile(join(login.CLAUDE_CONFIG_DIR, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify(
-                    buildClaudeCodeNativeAuthProvenance({ record: { profileId: activeProfileId, createdAt: 1 }, payload: credentials, groupId, generation, credentialRevision })));
+                    buildClaudeCodeNativeAuthProvenance({ record: { profileId: activeProfileId, createdAt: 1 },
+                        payload: credentials, groupId, generation, credentialRevision: credentialRevision ?? undefined })));
             }
             return { env: { ...env,
                 [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]: serializeConnectedServiceMaterializedEnvKeys(Object.keys(env))!,

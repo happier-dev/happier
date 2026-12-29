@@ -185,7 +185,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         ['view', undefined, false],
         ['owner', true, false],
     ] as const)('applies the HTML button policy for %s access (viewer attribution: %s)', async (accessLevel, contentWrittenByViewer, runs) => {
-        storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: 'home-a', accessLevel })]);
+        storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: 'home-a',
+            ...(accessLevel === 'owner' ? {} : { accessLevel }) })]);
         const actions = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
             approvalWaivedSurfaces: { 'browser.reload': ['ui'] },
             callerSurfacePolicies: { foreign_session_html: { 'browser.reload': 'ask_first' } } });

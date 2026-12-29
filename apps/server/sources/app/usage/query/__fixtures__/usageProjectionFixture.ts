@@ -21,8 +21,8 @@ export interface UsageAnalyticsSnapshot extends UsageAnalyticsProjectionContext 
 export function projectUsageAnalyticsPopulation(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest) {
     const { startMs, endMs } = request.dateRange ?? {};
     const session = createUsageSessionMembership(request.filters?.sessionIds);
-    const rows = [...snapshot.rows.map(row => toScopedUsageEventRow(row)),
-        ...resolveUsageLegacyReportRows(snapshot.legacyReports, toUsageLegacyBridgeFacts(snapshot.rows))];
+    const eventRows = snapshot.rows.map(row => toScopedUsageEventRow(row));
+    const rows = [...eventRows, ...resolveUsageLegacyReportRows(snapshot.legacyReports, toUsageLegacyBridgeFacts(eventRows))];
     const { totalContributions: all } = resolveScopedUsageContributions(rows.filter(row => endMs === undefined || row.observedAt.getTime() < endMs), request.dateRange);
     const admits = (row: typeof rows[number]) => (!session || session(row.sessionId))
         && (request.population !== 'public_eligible_personal' || isPublicEligibleUsageRow(row))

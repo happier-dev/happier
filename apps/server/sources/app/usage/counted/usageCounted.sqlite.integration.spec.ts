@@ -433,7 +433,7 @@ it('removes the counts with the raw usage before Account erasure removes the Acc
     expect(await db.usageCounted.count({ where: { accountId } })).toBe(1);
 
     expect(await deleteErasedAccountRows({
-        accountId, deletedBlobIds: new Set(),
+        accountId,
         admit: async (_tx, audience) => ({ status: 'admitted', scope: audience
             ? { ownedSessionIds: [], scopedLifecycleSessionIds: [], machineAccountIds: [] } : null }),
     })).toEqual({ status: 'finished' });

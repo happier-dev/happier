@@ -465,6 +465,7 @@ describe('Session-owned question answer return', () => {
                 expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/execution-runs/guest-kept-run/pending`);
                 expect(config?.headers?.Authorization).toBe(`Bearer ${guestSignIn}`);
                 const pending = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(body);
+                if (!pending.targetMachineId) throw new Error('Expected a Machine target for the guest Run');
                 sent.push({ v: 2, sessionId, recipient: { kind: 'execution_run', runId: 'guest-kept-run' },
                     localId: pending.localId, targetMachineId: pending.targetMachineId, content: pending.content,
                     requestedAction: pending.requestedAction });
