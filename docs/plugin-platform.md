@@ -7185,6 +7185,9 @@ failed row-level read keeps them for the trailing refresh.
 When a change supersedes an in-flight read in the same Account, the Sync queue
 keeps callers awaiting that read on the replacement attempt. A caller awaiting
 an explicit post-claim refresh can then read the published Collection intent.
+An imperative Account UI catalogue read from another Home joins that Home’s
+mounted census refresh. With no mounted census reader, it requests a fresh census
+using that Home’s Account credential.
 On the wire, `materializations.read` sends each distinct Machine UI-artifact list
 once in `uiArtifactSets`; a materialization row names it by index
 (`uiArtifactSet`). Indexed rows inherit the snapshot's Machine and Home identity.

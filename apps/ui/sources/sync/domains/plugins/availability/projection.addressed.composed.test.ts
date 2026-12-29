@@ -8,7 +8,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { openEnvironmentWorkbenchPage } from '@happier-dev/plugins-database-workbench/navigation';
 
-import { flushHookEffects, renderHook } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -53,7 +53,7 @@ const addressedUrl = 'https://availability-addressed.test';
 async function restoreTwoHomes(initialAddressedEnabled: boolean) {
     const bridge = await loadSyncSingletonForTests();
     const { clearPluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded,
-        readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, usePluginAccountUiProjectionInputs,
+        readAddressedPluginAccountUiProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, usePluginAccountUiProjectionInputs,
         usePluginSettingsAvailability } = await import('./projection');
     await ensureBundledPluginUiDeclarationsLoaded();
     const { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -64,6 +64,7 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
 
     let addressedEnabled = initialAddressedEnabled;
     let cursor = 1;
+    let heldCensus: ReturnType<typeof createDeferred<void>> | undefined;
     const namedReads: Array<{ origin: string; pluginIds: string[]; addressedCredential: boolean }> = [];
     const readIntent = (enabled: boolean, pluginId: string = DATABASE_PLUGIN_ID_V1) => ({
         availabilityCursor: cursor, hostingCapability: { enabled: false },
@@ -94,6 +95,7 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
         const addressedCredential = new Headers(init?.headers).get('authorization') === `Bearer ${addressedToken}`;
         if (requested.pluginIds && addressedToken) namedReads.push({ origin, pluginIds: requested.pluginIds, addressedCredential });
         if (isAddressed && addressedToken && !addressedCredential) return new Response(null, { status: 401 });
+        if (isAddressed && !requested.pluginIds && heldCensus) await heldCensus.promise;
         const listed = requested.pluginIds ?? [otherPluginId, DATABASE_PLUGIN_ID_V1];
         return Response.json({
             availabilityCursor: cursor, pluginIds: listed, failedPluginIds: [], nextCursor: null,
@@ -131,7 +133,13 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
     expect(lifetime.isCurrent()).toBe(true);
     return {
         lifetime, focusedScope, namedReads, readPluginAccountAvailability, usePluginAccountUiProjectionInputs, usePluginSettingsAvailability, getHomeAccountChangeDemandedServerIds,
+        readAddressedPluginAccountUiProjection,
         replacePluginAccountAvailabilityProjection,
+        holdAddressedCensus() {
+            const hold = createDeferred<void>();
+            heldCensus = hold;
+            return () => { heldCensus = undefined; hold.resolve(); };
+        },
         setAddressedEnabled(enabled: boolean, push = false) {
             addressedEnabled = enabled;
             cursor++;
@@ -273,6 +281,31 @@ describe('Availability outside the focused Home', () => {
         }
         await flushHookEffects();
         expect(fixture.getHomeAccountChangeDemandedServerIds()).not.toContain(fixture.lifetime.scope.serverId);
+    });
+
+    it('settles the first off-Home catalogue read from the refreshed census after reopening', async () => {
+        const fixture = await restoreTwoHomes(false);
+        const { lifetime } = fixture;
+        const open = () => renderHook(() => fixture.usePluginAccountUiProjectionInputs(lifetime.scope, { addressedCensus: true }));
+        const containsWorkbench = (projection: Awaited<ReturnType<typeof fixture.readAddressedPluginAccountUiProjection>>) =>
+            Object.values(projection?.surfacePlacementsById ?? {}).some(view => view.pluginId === DATABASE_PLUGIN_ID_V1);
+        const first = await open();
+        await expect.poll(() => fixture.readPluginAccountAvailability(lifetime.scope).readCurrentAccountEnablement(DATABASE_PLUGIN_ID_V1)).toBe(false);
+        expect(containsWorkbench(await fixture.readAddressedPluginAccountUiProjection(lifetime))).toBe(false);
+        await first.unmount();
+        expect(fixture.getHomeAccountChangeDemandedServerIds()).not.toContain(lifetime.scope.serverId);
+
+        fixture.setAddressedEnabled(true);
+        const release = fixture.holdAddressedCensus();
+        const reopened = await open();
+        try {
+            const catalogue = fixture.readAddressedPluginAccountUiProjection(lifetime);
+            release();
+            expect(containsWorkbench(await catalogue)).toBe(true);
+        } finally {
+            release();
+            await reopened.unmount();
+        }
     });
 
     it('reads again what changed while no page observed a kept complete list', async () => {
