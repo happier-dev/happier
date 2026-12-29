@@ -36,6 +36,7 @@ function serveSession(overrides: Readonly<{
   servedKey?: Uint8Array; metadata?: string; metadataLayoutVersion?: 0 | 1 | null; protectedEnvelope?: Uint8Array;
   namedOwnerKey?: Uint8Array;
   ownerRecord?: 'missing' | 'unreadable';
+  effectiveAccess?: unknown;
 }> = {}) {
   const opened = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'holder' } });
   if (!opened.ok) throw new Error('Expected owner metadata fixture');
@@ -43,6 +44,7 @@ function serveSession(overrides: Readonly<{
   const session = { id: 'shared-session', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
     encryptionMode: overrides.encryptionMode ?? 'e2ee',
     ...(metadataLayoutVersion === undefined ? {} : { metadataLayoutVersion }), metadataVersion: 1,
+    ...(overrides.effectiveAccess ? { effectiveAccess: overrides.effectiveAccess } : {}),
     share: overrides.ownerRecord === 'missing' ? { accessLevel: 'edit', canApprovePermissions: false } : null,
     metadata: overrides.metadata ?? encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 })), agentState: null, agentStateVersion: 0,
     // Layout-0 and shared-recipient rows omit the owner field.
@@ -229,6 +231,21 @@ describe('materializeSessionAccessGrantEnvelope Team share statement', () => {
   it.each([materializeTeamGrant, materializeDirectGrant])('refuses to materialize an add when the share statement cannot be written', async materialize => {
     serveSession({ patchStatus: 400 });
     await expect(materialize()).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+  });
+});
+
+describe('sharing onward without the right to manage access', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([materializeTeamGrant, materializeDirectGrant])('names the missing right and writes nothing', async materialize => {
+    const patch = serveSession({ ownerRecord: 'missing', patchStatus: 403, effectiveAccess: {
+      v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share-1' }],
+      capabilities: { readTranscript: true, submitAgentInput: true, editSessionRecords: true, approveRuntimePermissions: false,
+        manageAccess: false, managePermissionDelegation: false, managePublicLink: false, archiveSession: false, renameSession: false,
+        assignResponsibility: false, stopSession: true, deleteSession: false },
+    } });
+    await expect(materialize()).rejects.toMatchObject({ code: 'session_access_forbidden' });
+    expect(patch).not.toHaveBeenCalled();
   });
 });
 

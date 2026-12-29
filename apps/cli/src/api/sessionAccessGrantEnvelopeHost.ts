@@ -124,6 +124,10 @@ async function updateSessionShareStatementForRow(
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!session || session.encryptionMode === 'plain') return;
+    // Only an access manager may write the statement; name that refusal instead of the failed metadata write.
+    if (params.change !== 'retainTeams' && params.change.kind === 'add' && session.effectiveAccess?.capabilities.manageAccess === false) {
+      throw new SessionAccessGrantEnvelopeHostError('session_access_forbidden');
+    }
     if (!provenSession) {
       const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session, signal: params.signal, history });
       if (!opened) return;

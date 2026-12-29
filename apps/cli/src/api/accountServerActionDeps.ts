@@ -269,6 +269,11 @@ function projectAccountSecurityResponse<TOutputSchema extends z.ZodMiniType>(
  * only reaches the existing Account-scoped HTTP owners with the daemon's
  * configured signed Account credential.
  */
+function describeSessionAccessRefusal(code: string, sharing: boolean): string {
+  return sharing && code === 'session_access_forbidden'
+    ? `${code}: Only the owner and Session admins can change who has access.` : code;
+}
+
 export function createAccountServerActionDeps(input: Readonly<{
   token: string;
   /** Executing host identity captured by the daemon, retained across approval replay. */
@@ -2529,7 +2534,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       } catch (error) {
         const code = signal?.aborted || axios.isCancel(error) ? 'cancelled'
           : error instanceof SessionAccessGrantEnvelopeHostError ? error.code : 'session_access_request_failed';
-        return { ok: false, errorCode: code, error: code };
+        return { ok: false, errorCode: code, error: describeSessionAccessRefusal(code, actionId === 'session.access.grant.set') };
       }
       if (actionId === 'session.access.grant.set' && input.isCredentialCurrent) {
         let credentialCurrent = false;
@@ -2578,7 +2583,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             return { ok: false, errorCode: code, error:
               `${code}: this Session uses the legacy metadata layout. Run ${repairActionId} for it, then share again.` };
           }
-          return { ok: false, errorCode: code, error: code };
+          return { ok: false, errorCode: code, error: describeSessionAccessRefusal(code, actionId === 'session.access.grant.set') };
         }
         if (actionId === 'session.access.grant.set') {
           const refusal = projectSessionAccessGrantCredentialRefusalV1(response.status, body);
