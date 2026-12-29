@@ -1,3 +1,4 @@
+import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -19206,6 +19207,7 @@ const zhHans: typeof en = {
         updateCount: ({ count }) => (count === 1 ? '1 条更新' : `${count} 条更新`),
         notFromYou: '不是你发送的消息',
     },
+    cameBack: cameBackTranslations['zh-Hans'],
     workerFollow: {
         manager: '你的工作会话',
         follower: '你关注了它',

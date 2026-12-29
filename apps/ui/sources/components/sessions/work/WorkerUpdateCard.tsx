@@ -20,6 +20,8 @@ import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
@@ -139,87 +141,35 @@ const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: Work
     return <Icon name={WORKER_KIND_GLYPHS[props.update.workerKind]} size={MARK_SIZE} color={theme.colors.text.secondary} />;
 });
 
-/** Closed rows do no reads. File destinations own their reads; inline Artifacts recheck access. */
-function WorkerDeliverable(props: Readonly<{
-    reference: WorkerDeliverableReferenceV1;
-    index: number;
-    serverId: string | null | undefined;
-    enabled: boolean;
-}>) {
-    const transcriptSource = useSessionTranscriptSource();
-    const [preview, setPreview] = React.useState<Readonly<{ title: string; body: string }> | null>(null);
-    const [unavailable, setUnavailable] = React.useState(false);
-    const reference = props.reference;
-    const operation = React.useRef<Readonly<{ controller: AbortController; dispose: () => void }> | null>(null);
-    React.useEffect(() => () => {
-        operation.current?.controller.abort();
-        operation.current?.dispose();
-    }, []);
-    const open = async () => {
-        operation.current?.controller.abort();
-        operation.current?.dispose();
-        operation.current = null;
-        setPreview(null);
-        if (preview) return;
-        setUnavailable(false);
-        const controller = new AbortController();
-        operation.current = { controller, dispose: () => {} };
-        let context: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>> | null = null;
-        let keepPreview = false;
-        try {
-            if (!props.enabled || !props.serverId) throw new Error('content_unavailable');
-            if (reference.kind === 'pull_request' || reference.kind === 'preview_url') {
-                const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
-                if (!await requestOpenExternalUrl(reference.url, { serverId: props.serverId, signal: controller.signal })) {
-                    setUnavailable(!controller.signal.aborted);
-                }
-                return;
-            }
-            if (reference.kind === 'check_outcome') return;
-            if (reference.kind === 'workspace_file') {
-                if (!transcriptSource.navigate) throw new Error('content_unavailable');
-                // The existing Home-qualified file route owns hydration, access and file failures.
-                transcriptSource.navigate(buildScopedSessionRouteHref({
-                    sessionId: reference.sessionId, serverId: props.serverId,
-                    suffix: '/file', query: { path: reference.path },
-                }));
-                return;
-            }
-            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-            context = await captureLazyActionAccountContext(props.serverId, controller.signal);
-            const retirement = context.accountLifetime.onRetire(() => {
-                if (!controller.signal.aborted) { setPreview(null); setUnavailable(true); }
-            });
-            operation.current = { controller, dispose: () => { retirement.dispose(); context?.dispose(); } };
-            const artifact = await context.fetchArtifact(reference.artifactId);
-            if (!artifact?.isDecrypted || (artifact.body !== null && typeof artifact.body !== 'string')) throw new Error('content_unavailable');
-            context.assertCurrent();
-            setPreview({ title: artifact.title ?? t('artifacts.untitled'), body: artifact.body ?? '' });
-            keepPreview = true;
-        } catch {
-            if (!controller.signal.aborted) { setPreview(null); setUnavailable(true); }
-        } finally {
-            if (!keepPreview && operation.current?.controller === controller) {
-                operation.current.dispose();
-                operation.current = null;
-            }
+/** Opening is a press: the destination owns its read, its access and its failures. False: there was nothing to open. */
+async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId: string, navigate: ((href: string) => void) | null): Promise<boolean> {
+    switch (reference.kind) {
+        case 'pull_request':
+        case 'preview_url': {
+            const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
+            return requestOpenExternalUrl(reference.url, { serverId });
         }
-    };
-    if (reference.kind === 'check_outcome') {
-        const label = reference.outcome === 'passed'
-            ? t('workflows.triggers.checks.passed', { workflow: reference.name })
-            : joinHappierFacts(reference.name, t(`workflows.runState.${reference.outcome}`));
-        return <Text testID={`worker-deliverable:${props.index}`} style={styles.fact}>{label}</Text>;
+        case 'workspace_file':
+            navigate?.(buildScopedSessionRouteHref({ sessionId: reference.sessionId, serverId, suffix: '/file', query: { path: reference.path } }));
+            return navigate !== null;
+        case 'artifact':
+        case 'screenshot':
+            // The version that came back, also after somebody has changed the entry.
+            navigate?.(artifactViewRoute(reference.artifactId, { serverId, bodyVersion: reference.bodyVersion }));
+            return navigate !== null;
+        case 'check_outcome': return false;
     }
-    const label = reference.kind === 'workspace_file' ? reference.path
-        : 'url' in reference ? reference.url : preview?.title ?? t('artifacts.untitled');
-    return <View style={styles.deliverable}>
-        <RoundButton testID={`worker-deliverable:${props.index}`} size="small" display="inverted"
-            title={label} titleNumberOfLines="complete" action={open} disabled={!props.enabled}
-            expanded={preview !== null} />
-        {unavailable || !props.enabled ? <Text testID="worker-deliverable-unavailable" style={styles.fact}>{t('common.unavailable')}</Text> : null}
-        {preview ? <MarkdownView testID="worker-deliverable-preview" markdown={preview.body} selectable /> : null}
-    </View>;
+}
+
+function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean }>) {
+    const { navigate } = useSessionTranscriptSource();
+    const { deliverables, serverId, enabled } = props;
+    const items = React.useMemo(() => deliverables.map((reference, index): WhatCameBackItem => {
+        const opens = enabled && Boolean(serverId) && ('url' in reference || navigate !== null);
+        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
+            ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate) } : {}) };
+    }), [deliverables, enabled, navigate, serverId]);
+    return <WhatCameBack testID="worker-deliverables" items={items} />;
 }
 
 /**
@@ -481,9 +431,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
             selectable style={styles.issue} text={content.issue} /> : null}
         {content.issue && content.technicalLines.length ? <TechnicalDetailsDisclosure testID="worker-update-details-toggle"
             title={t('approvals.technicalDetails')} lines={content.technicalLines} /> : null}
-        {update.deliverables?.map((reference, index) => <WorkerDeliverable
-            key={JSON.stringify([serverId, reference, index])} reference={reference} index={index}
-            serverId={serverId} enabled={props.navigationEnabled !== false && Boolean(serverId)} />)}
+        {update.deliverables?.length ? <WorkerDeliverables deliverables={update.deliverables}
+            serverId={serverId} enabled={props.navigationEnabled !== false} /> : null}
         {answersAddress ? <WorkerUpdateAnswers address={answersAddress} /> : null}
     </> : null;
 
@@ -563,12 +512,6 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default(),
         color: theme.colors.text.primary,
         lineHeight: 21,
-    },
-    deliverable: {
-        alignItems: 'flex-start',
-        alignSelf: 'stretch',
-        gap: theme.space.s4,
-        marginTop: theme.space.s8,
     },
     answers: {
         alignSelf: 'stretch',

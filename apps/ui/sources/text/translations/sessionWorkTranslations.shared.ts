@@ -1,3 +1,5 @@
+import { cameBackTranslations } from './cameBackTranslations';
+
 
 
 export const en = {
@@ -50,6 +52,7 @@ export const en = {
         updateCount: ({ count }: { count: number }) => (count === 1 ? '1 update' : `${count} updates`),
         notFromYou: 'not a message from you',
     },
+    cameBack: cameBackTranslations.en,
     workerFollow: {
         manager: 'Your worker',
         follower: 'You follow it',

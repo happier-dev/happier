@@ -1,3 +1,4 @@
+import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -19321,6 +19322,7 @@ const ca: typeof en = {
         updateCount: ({ count }) => (count === 1 ? '1 actualització' : `${count} actualitzacions`),
         notFromYou: 'no és un missatge teu',
     },
+    cameBack: cameBackTranslations.ca,
     workerFollow: {
         manager: 'El teu worker',
         follower: 'La segueixes',

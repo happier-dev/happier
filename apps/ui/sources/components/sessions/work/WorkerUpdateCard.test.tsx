@@ -2,10 +2,7 @@ import * as React from 'react';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1, SessionOwnerMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
@@ -13,10 +10,10 @@ import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persis
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { storage } from '@/sync/domains/state/storageStore';
-import { encodeBase64 } from '@/encryption/base64';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
 import { pressTestInstanceAsync, renderScreen as renderAppScreen, standardCleanup } from '@/dev/testkit';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { t } from '@/text';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
@@ -38,7 +35,7 @@ vi.mock('expo-router', async () => {
     const module = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module;
     return { ...module, useRouter: () => { throw new Error('Worker card has no Expo navigator'); } };
 });
-// Substitute HTTP and machine transport only; inline Artifact reads stay real.
+// Substitute HTTP and machine transport only; the card itself stays real.
 const readerBoundaries = vi.hoisted(() => ({
     hostFetch: vi.fn<(url: unknown, init?: RequestInit) => Response | undefined>(),
     fetch: vi.fn(),
@@ -136,98 +133,45 @@ describe('WorkerUpdateCard deliverable readers', () => {
         );
 
         expect(screen.getTextContent()).toContain('Focused tests');
-        expect(screen.getTextContent()).toContain('https://example.test/pull/4');
-        expect(screen.getTextContent()).toContain('https://preview.example.test/change');
+        expect(screen.getTextContent()).toContain('#4');
+        expect(screen.getTextContent()).toContain('preview.example.test');
         expect(screen.getTextContent()).toContain('Used the existing fixture.');
         expect(screen.getTextContent()).toContain('Review the preview.');
         expect(readerBoundaries.fetch).not.toHaveBeenCalled();
         expect(readerBoundaries.machineRpc).not.toHaveBeenCalled();
     });
 
-    it.each([
-        { kind: 'artifact', denied: false },
-        { kind: 'artifact', denied: true },
-        { kind: 'screenshot', denied: false },
-    ] as const)('opens source-scoped $kind evidence only on press; denied=$denied', async ({ kind, denied }) => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://worker-deliverables-${denied}.test`, scope: 'tab' });
-        await upsertAndActivateServer({ serverUrl: 'https://focused-deliverables.test', scope: 'tab' });
-        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'viewer' })), 'base64url')}.signature`;
-        const artifactId = '11111111-1111-4111-8111-111111111111';
-        const artifactRoute = `/v1/artifacts/${artifactId}`;
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
-        const reads: string[] = [];
-        const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
-        readerBoundaries.fetch.mockImplementation(async (url: unknown) => {
-            const target = new URL(String(url));
-            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
-            if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json(accountFeatures);
-            expect(target.origin).toBe(home.serverUrl);
-            if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
-            if (target.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
-            reads.push(target.pathname);
-            if (denied) return json({ error: 'PRIVATE_CONTENT' }, 403);
-            if (target.pathname === '/v2/sessions/worker') return json({ session: {
-                id: 'worker', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1, archivedAt: null,
-                encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
-                metadata: JSON.stringify(projectSessionSharedMetadataV1({
-                    metadata: { path: '/worker-workspace', machineId: 'worker-machine', host: 'worker-host' },
-                    agentState: null,
-                })),
-                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
-                    v: 1, workspace: { path: '/worker-workspace', machineId: 'worker-machine', host: 'worker-host' },
-                })),
-                effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner', canApprovePermissions: true }) },
-                share: null, responsibleAccountId: null, responsibleAccount: null,
-                agentState: null, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
-            } });
-            if (target.pathname === artifactRoute) return json({
-                id: artifactId, ownerAccountId: 'author', access: 'view', encryptionMode: 'plain',
-                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-                header: encodePlainArtifactStoredContent({ title: 'Worker document' }),
-                body: encodePlainArtifactStoredContent({ body: 'Artifact preview content' }),
-                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-            });
-            return json({ error: 'unexpected' }, 404);
-        });
-        // Two Homes are saved; the Session list names the one that holds the lead.
-        storage.setState({ ordinarySessionListMembershipByServerId: { [home.id]: ['lead'] } });
+    it('opens each kept result at the version that came back, and says why another one was not kept', async () => {
+        await signInToSavedHomes('source-home');
         const push = vi.fn();
         const update: WorkerUpdateV1 = {
             v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'published', wake: 'published',
             headline: 'Worker report', result: 'Ready for review', canInspect: true,
-            deliverables: [{ kind, artifactId }],
+            deliverables: [
+                { kind: 'artifact', artifactId: 'page', bodyVersion: 1, title: 'Sale page', mime: 'text/html', sourcePath: 'sale/index.html' },
+                { kind: 'artifact', artifactId: 'prices', bodyVersion: 3, mime: 'text/plain', sourcePath: 'out/prices.csv' },
+                { kind: 'workspace_file', sessionId: 'worker', path: '../private.txt', notKept: { code: 'permission_denied' } },
+            ],
         };
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="deliverables" ref={{ kind: 'session', params: { id: 'lead', serverId: home.id } }}
+            <DestinationInstanceHost tabId="deliverables" ref={{ kind: 'session', params: { id: 'lead', serverId: 'source-home' } }}
                 pathname="/session/lead" focused visible navigation={{ push, replace: () => {}, back: () => {} }}>
-                <AppSessionTranscriptSourceProvider sessionId="lead" serverId={home.id}>
-                    <WorkerUpdateCard update={update} serverId={home.id} />
+                <AppSessionTranscriptSourceProvider sessionId="lead" serverId="source-home">
+                    <WorkerUpdateCard update={update} serverId="source-home" />
                 </AppSessionTranscriptSourceProvider>
             </DestinationInstanceHost>,
         );
-        expect(reads).toEqual([]);
+        expect(screen.getTextContent()).toContain('Sale page');
+        expect(screen.getTextContent()).toContain('prices.csv');
+        expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.somebodyElse'));
+
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:0'));
-        await vi.waitFor(async () => {
-            await act(async () => {});
-            const routes = readerBoundaries.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname);
-            expect(reads, routes.join(', ')).toContain(artifactRoute);
-            if (denied) expect(screen.findAllHostsByTestId('worker-deliverable-unavailable')).toHaveLength(1);
-            else expect(screen.getTextContent()).toContain('Artifact preview content');
-        });
-        expect(reads).toContain(artifactRoute);
-        expect(push).not.toHaveBeenCalled();
-        expect(readerBoundaries.machineRpc).not.toHaveBeenCalled();
-        if (denied) {
-            expect(screen.findAllHostsByTestId('worker-deliverable-unavailable')).toHaveLength(1);
-            expect(screen.getTextContent()).not.toContain('PRIVATE_CONTENT');
-        } else {
-            expect(screen.getTextContent()).toContain('Artifact preview content');
-            await act(async () => {
-                await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: 'retired-account' });
-            });
-            expect(screen.getTextContent()).not.toContain('Artifact preview content');
-            expect(screen.findAllHostsByTestId('worker-deliverable-unavailable')).toHaveLength(1);
-        }
+        await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:1'));
+        expect(push.mock.calls.map(([href]) => href)).toEqual([
+            artifactViewRoute('page', { serverId: 'source-home', bodyVersion: 1 }),
+            artifactViewRoute('prices', { serverId: 'source-home', bodyVersion: 3 }),
+        ]);
+        expect(readerBoundaries.fetch).not.toHaveBeenCalled();
     });
 });
 

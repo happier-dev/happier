@@ -1,0 +1,98 @@
+import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+
+import type { IconName } from '@/components/ui/icons/Icon';
+import { t } from '@/text';
+
+export type ReturnedResultPresentation = Readonly<{
+    icon: IconName;
+    title: string;
+    /** What it is, or where it is. */
+    fact: string | null;
+    /** The words of its one press ("Open the page"); null when there is nothing to open. */
+    open: string | null;
+    /** Why it wasn't kept and what helps. It takes the place of the fact. */
+    problem: string | null;
+}>;
+
+type ResultKind = 'page' | 'picture' | 'document' | 'table' | 'file';
+
+const KIND_ICONS: Readonly<Record<ResultKind, IconName>> = {
+    page: 'browsers', picture: 'image', document: 'file-text', table: 'table', file: 'file',
+};
+
+function readResultKind(mime: string | undefined, path: string | undefined): ResultKind {
+    const type = mime?.split(';', 1)[0].trim().toLowerCase();
+    const extension = /\.([a-z0-9]+)$/iu.exec(path ?? '')?.[1].toLowerCase() ?? '';
+    if (type === 'text/html' || type === ARTIFACT_HTML_BUNDLE_MIME_V1 || (!type && /^html?$/u.test(extension))) return 'page';
+    if (type?.startsWith('image/') || (!type && /^(png|jpe?g|gif|webp|svg)$/u.test(extension))) return 'picture';
+    if (/^(csv|tsv|xlsx?|ods)$/u.test(extension)) return 'table';
+    if (type === 'application/pdf' || type === 'text/markdown' || /^(md|markdown|pdf|txt|docx?|odt|rtf)$/u.test(extension)) return 'document';
+    // An older entry names neither: it was written as a document.
+    return type || extension ? 'file' : 'document';
+}
+
+/** `sale/index.html` is the page "sale"; any other path is its file name. */
+function readPathTitle(path: string | undefined): string | null {
+    const parts = path?.split(/[\\/]/u).filter(Boolean) ?? [];
+    const name = parts.at(-1);
+    return (name === 'index.html' ? parts.at(-2) : undefined) ?? name ?? null;
+}
+
+/** The owner's refusal code in the person's words. An unknown code says only that the file wasn't kept. */
+function describeNotKept(code: string): string {
+    switch (code) {
+        case 'artifact_source_forbidden': return t('sessionWork.cameBack.notKept.outside');
+        case 'ENOENT': return t('sessionWork.cameBack.notKept.missing');
+        case 'artifact_source_unavailable':
+        case 'artifact_source_transfer_failed': return t('sessionWork.cameBack.notKept.unreachable');
+        case 'permission_denied': return t('sessionWork.cameBack.notKept.somebodyElse');
+        case 'artifact_encryption_material_unavailable':
+        case 'account_encryption_mode_unavailable': return t('sessionWork.cameBack.notKept.locked');
+        case 'not_authenticated': return t('sessionWork.cameBack.notKept.signedOut');
+        default: return t('sessionWork.cameBack.notKept.other');
+    }
+}
+
+function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonly<{ title: string; repository: string }> | null }> {
+    try {
+        const { host, pathname } = new URL(url);
+        const match = /^\/(?:(.+?)(?:\/-)?\/)?(?:pull|pulls|pull-requests|merge_requests)\/(\d+)(?:\/|$)/u.exec(pathname);
+        return { host, pullRequest: match ? { title: `${t('sessionWork.cameBack.kind.pullRequest')} #${match[2]}`, repository: match[1] ?? host } : null };
+    } catch {
+        return { host: url, pullRequest: null };
+    }
+}
+
+/** What one returned thing says in the small What came back. Everything comes from the report itself: no read. */
+export function presentReturnedResult(reference: WorkerDeliverableReferenceV1): ReturnedResultPresentation {
+    switch (reference.kind) {
+        case 'artifact':
+        case 'screenshot': {
+            const kind = reference.kind === 'screenshot' && !reference.mime ? 'picture' : readResultKind(reference.mime, reference.sourcePath);
+            const label = t(`sessionWork.cameBack.kind.${kind}`);
+            const title = reference.title ?? readPathTitle(reference.sourcePath);
+            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`), problem: null };
+        }
+        case 'workspace_file': {
+            const kind = readResultKind(undefined, reference.path);
+            // Neither a missing file nor one outside the worker's folder can be read there now.
+            const unreadable = reference.notKept?.code === 'ENOENT' || reference.notKept?.code === 'artifact_source_forbidden';
+            return { icon: KIND_ICONS[kind], title: reference.title ?? readPathTitle(reference.path) ?? reference.path,
+                fact: t('sessionWork.cameBack.onWorkersComputer'), open: unreadable ? null : t(`sessionWork.cameBack.open.${kind}`),
+                problem: reference.notKept ? describeNotKept(reference.notKept.code) : null };
+        }
+        case 'pull_request': {
+            const { host, pullRequest } = readAddress(reference.url);
+            return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),
+                fact: pullRequest?.repository ?? host, open: t('sessionWork.cameBack.open.link'), problem: null };
+        }
+        case 'preview_url':
+            return { icon: 'browsers', title: readAddress(reference.url).host, fact: t('sessionWork.cameBack.kind.preview'),
+                open: t('sessionWork.cameBack.open.link'), problem: null };
+        case 'check_outcome':
+            return { icon: reference.outcome === 'passed' ? 'check-circle' : reference.outcome === 'failed' ? 'x-circle' : 'circle', 
+                title: reference.outcome === 'passed' ? t('workflows.triggers.checks.passed', { workflow: reference.name }) : reference.name,
+                fact: reference.outcome === 'passed' ? null : t(`workflows.runState.${reference.outcome}`), open: null, problem: null };
+    }
+}
