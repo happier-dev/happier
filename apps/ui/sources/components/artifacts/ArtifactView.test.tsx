@@ -1739,13 +1739,12 @@ describe('Artifact composed view reads', () => {
         disposeHome = served.dispose;
         expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
         const row = workspaceCopy(served.homes.published!.id);
-        const artifact = {
-            ...row,
+        const artifact = Object.assign(row, {
             header: { ...row.header, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
                 machineId: 'machine', path: 'report/index.html', sessionId: 'source-session', sha: 'a'.repeat(64),
             } },
-        };
+        });
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
         try {
             reviewDestinationNavigation.push.mockClear();

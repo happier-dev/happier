@@ -228,7 +228,9 @@ describe('repository Workflow save', () => {
     await rm(join(rootPath, path));
 
     await expect(execute({ actionId: 'workflow.definition.update', context: person,
-      input: { workflow, expectedHash: opened.digest, definition: opened.document.definition } }))
+      input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({
+        workflow, expectedHash: opened.digest, definition: opened.document.definition,
+      }) }))
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
     await expect(stat(join(rootPath, path))).rejects.toMatchObject({ code: 'ENOENT' });
   });

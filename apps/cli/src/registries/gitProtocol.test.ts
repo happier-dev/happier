@@ -216,12 +216,17 @@ describe('Node Git registry transport',()=>{
       const forbidden=async()=>{throw new Error('Git fixture must not use HTTP');};
       const http={getJson:forbidden,getText:forbidden,getBytes:forbidden};
       const host=createRegistryHostV1({host:'node',git,http,readSources:async()=>[source]});
-      const installed=await host.readRegistryItem({sourceId:source.id,itemId:'example'});
+      const read=async(registry:typeof host)=>{
+        const response=await registry.fetchRequest({op:'read',kind:'skill',sourceId:source.id,itemId:'example'});
+        if(response.op!=='read'||response.item.payload.kind!=='skill')throw new Error('Expected the catalog Skill.');
+        return {...response.item,payload:response.item.payload};
+      };
+      const installed=await read(host);
       const ref=installed.payload.skill.ref;
       const provenance={sourceId:source.id,format:source.format,sourceUrl:source.url,itemId:'example',importedAt:1,ref};
       const moved={...source,path:'new'};
       const currentHost=createRegistryHostV1({host:'node',git,http,readSources:async()=>[moved]});
-      const browsed=await currentHost.readRegistryItem({sourceId:source.id,itemId:'example'});
+      const browsed=await read(currentHost);
       expect(browsed.payload.skill.ref).toMatchObject({kind:'gitTree',path:'new/example'});
       expect(browsed.summary.version).toBe(installed.summary.version);
       const downloaded=await git.files(installed.payload.skill,moved);
