@@ -153,7 +153,7 @@ describe('admitSessionStructuredInputV1', () => {
       meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: attachments } },
       preparedComposerAttachments: attachments,
     });
-    expect(admitted.structuredInput.composerAttachments).toEqual(attachments);
+    expect(admitted.structuredInput?.composerAttachments).toEqual(attachments);
   });
 
   it('rejects duplicate attachment semantic identities before they can bypass document upsert semantics', () => {
