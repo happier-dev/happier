@@ -302,7 +302,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsNotifications.local.title": "Device notifications",
   "settingsNotifications.push.title": "Push notifications",
   "settingsNotifications.pushTroubleshooting.actions.refreshSubtitle": "Reload permission, token, and Home devices.",
-  "settingsNotifications.pushTroubleshooting.remoteTest.subtitle": "Send a real push through this Home. This checks delivery plumbing, not alert, mute, quiet-hour or enrollment settings.",
+  "settingsNotifications.pushTroubleshooting.remoteTest.subtitle": "Sends a real notification to this phone.",
   "settingsNotifications.pushTroubleshooting.status.title": "Status",
   "settingsNotifications.quietHours.nightlyShort": "Nightly",
   "settingsNotifications.quietHours.title": "Quiet hours",
