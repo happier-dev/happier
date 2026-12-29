@@ -703,7 +703,7 @@ describe('SessionParticipantComposer', () => {
         const readAttachments = () => readMountedComposerPickedAttachments({ scope, ref: participantComposerRef, editable: false });
         const submitted = vi.fn(async (submission: ParticipantComposerPreparedSubmission) => {
             expect.soft(readAttachments()?.getDraftsSnapshot()).toEqual([{
-                id: pictureId, source: replacement, status: 'pending',
+                id: pictureId, source: replacement, sourceRevision: expect.any(String), status: 'pending',
             }]);
             submission.onOutboundHandoff();
         });
