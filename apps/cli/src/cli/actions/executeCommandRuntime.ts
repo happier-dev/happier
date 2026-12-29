@@ -606,11 +606,12 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
     let liveDaemonTargetProbe: LiveDaemonTargetProbe | undefined;
     let executorPromise: Promise<Executor> | undefined;
-    const readExecutor = () => executorPromise ??= Promise.resolve(deps.createExecutorFn({
-      ...executorOptions,
-      ...(liveDaemonTargetProbe ? { initialLiveDaemonTargetProbe: liveDaemonTargetProbe } : {}),
-      ...fixedServer,
-    }));
+    const readExecutor = () => {
+      const options = liveDaemonTargetProbe
+        ? { ...executorOptions, initialLiveDaemonTargetProbe: liveDaemonTargetProbe }
+        : executorOptions;
+      return executorPromise ??= Promise.resolve(deps.createExecutorFn(fixedServer ? { ...options, ...fixedServer } : options));
+    };
     resolvedOperationServerId = serverIdentityId ?? fixedServer?.serverId ?? configuration.activeServerId;
     followUpUseSharedTransport = true;
     followUpExecute = async (actionId, actionInput, signal) => (await readExecutor()).execute(actionId, actionInput, {
