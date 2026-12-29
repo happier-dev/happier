@@ -36,6 +36,11 @@ import { createInstalledMachineRpcFixture } from '@/testkit/apiMachineTransport'
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1, ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
+import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import { readProjectTestInboxCode } from './testInbox';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createProjectDefinitionAction } from '@/rpc/handlers/projectDefinitions';
 import { ProjectTrustMutationRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
@@ -959,6 +964,51 @@ describe('authenticated finite Project Action owner', () => {
                 try { process.kill(helperPid, 'SIGKILL'); } catch { /* Already proven absent on success. */ }
             }
         }
+    });
+
+    it('finds the admitted Home’s Project inbox service when the daemon has a local profile name', async () => {
+        await withTempDir('finite-inbox-home-', async home => {
+            const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+            const profileId = 'local-inbox-profile';
+            const homeId = 'srv_inboxHome';
+            const services = createManagedServicesOwner({
+                processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+                dependencies() { throw new Error('Project command has no plugin dependencies'); },
+                resolveScope: seed => seed,
+            });
+            try {
+                scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: profileId });
+                reloadConfiguration();
+                await seedTestServerProfile({ id: profileId, homeId, serverUrl: 'https://home.example' });
+                const h = await harness(undefined, null, 'machine', ownerToken, profileId, homeId);
+                const [workspace] = h.workspaceRefs;
+                if (!workspace) throw new Error('Project workspace missing');
+                const selection = { kind: 'manifest', name: 'mailpit' } as const;
+                const serviceId = createProjectServiceDeclarationTargetIdV1(workspace, selection);
+                await services.superviseProject({ kind: 'workspace', workspace,
+                    declaration: { workspaceRefId: workspace.id, selection },
+                    cwd: workspace.rootPath, serviceId, specIdentity: 'inbox-fixture', isCurrent: () => true,
+                    requester: { accountId: 'owner', serverId: homeId, machineId: 'machine', installationId: 'installation' },
+                    processSpec: { mode: { kind: 'managedSpawn', endpointNone: true } },
+                    authorizeLaunch: async () => ({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
+                        env: {}, release: async () => undefined }),
+                });
+                const run = (runtime: ProjectFiniteActionRuntime, ingress: RpcHandlerContext) =>
+                    createProjectFiniteAction({ ...runtime, readTestInboxCode: (input, requester, signal) =>
+                        readProjectTestInboxCode(services, input, requester, signal) }, ingress)({
+                        actionId: TEST_INBOX_CODE_READ_ACTION_ID_V1,
+                        input: { projectService: { ...h.address, serviceId }, address: 'signup@example.test' },
+                        context: { serverId: profileId },
+                    });
+                // A matched declaration without a serving endpoint reports unavailability.
+                expect(await run(h.runtime, h.context)).toMatchObject({
+                    ok: false, errorCode: 'test_inbox_service_unavailable', details: { serviceId },
+                });
+                expect(await run({ ...h.runtime, accountId: 'other' }, { ...h.context,
+                    machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'other', custodianAccountId: 'other' } }))
+                    .toMatchObject({ ok: false, errorCode: 'test_inbox_service_missing', details: { serviceId } });
+            } finally { await services.dispose(); scope.restore(); reloadConfiguration(); }
+        });
     });
 
     it.each([['this Home', 'srv_finiteHome'], ['another Home', 'srv_otherHome']] as const)(

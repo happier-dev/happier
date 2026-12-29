@@ -311,7 +311,9 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             if (authorityRuntime.machineId !== projectService.machineId
                 || !await isServerProfileHomeIdentity(authorityRuntime.serverId, projectService.serverId)) return failure('target_mismatch');
             if (signal.aborted) return failure('cancelled');
-            return authorityRuntime.readTestInboxCode?.(parsed.data, authorityRuntime, signal) ?? {
+            // Managed Project services are scoped to the admitted Workspace Home.
+            const requester = { accountId: authorityRuntime.accountId, serverId: projectService.serverId };
+            return authorityRuntime.readTestInboxCode?.(parsed.data, requester, signal) ?? {
                 ...failure('test_inbox_service_unavailable'), details: { serviceId: projectService.serviceId },
             };
         }
