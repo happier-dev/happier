@@ -1694,6 +1694,11 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         await app.ready();
         try {
             // 1. External Remote MCP tools/call on plain account (2025-11-25 & 2026-07-28)
+            const suiteStart = {
+                runId: "11111111-1111-4111-8111-111111111111",
+                source: { kind: "saved", definitionId: "22222222-2222-4222-8222-222222222222", revision: { headerVersion: 1, bodyVersion: 1 } },
+                testSelection: { kind: "exact", tests: [{ blockId: "check" }] },
+            };
             const cases: ReadonlyArray<Readonly<{
                 toolName: string;
                 actionId: ActionId;
@@ -1735,6 +1740,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                             },
                         },
                     },
+                    protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
+                },
+                {
+                    toolName: "workflow_run_start",
+                    actionId: "workflow.run.start",
+                    args: suiteStart,
                     protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
                 },
                 {
@@ -1816,6 +1827,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
 
             // 4. HTTP API: POST /v1/actions/:actionId for workflow.run.start, artifact.folders.list, ui.side_chat.list, actions.policy.get
             for (const [actionId, input] of [
+                ["workflow.run.start", suiteStart],
                 ["ui.side_chat.list", {}],
                 ["artifact.folders.list", { artifactIds: ["art_1"] }],
                 ["actions.policy.get", { profiles: true }],
