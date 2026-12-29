@@ -125,8 +125,8 @@ describe('Deployment Insights inventory', () => {
             await waitForHomeGovernance(() => expect(open).toHaveBeenCalledWith('environment/site/measured/product'));
             const row = (id: string) => screen.findByTestId(`telemetry-insights.environment.${id}`);
             await waitForHomeGovernance(() => expect(row('measured')).not.toBeNull());
-            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*12 events.*4 pageviews/));
-            expect(row('zero')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Preview.*0 events.*0 pageviews/));
+            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*Events: 12.*Pageviews: 4/));
+            expect(row('zero')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Preview.*Events: 0.*Pageviews: 0/));
             // Home knows nothing about what a computer keeps; the row must not call it unavailable.
             for (const id of ['measured', 'zero', 'unavailable']) expect(row(id)?.props.accessibilityLabel).not.toMatch(/unavailable|No regression/);
             await screen.pressByTestIdAsync('telemetry-insights.environment.zero');
