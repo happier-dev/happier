@@ -18,6 +18,7 @@ import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
+import { callSessionScopedRpc } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
@@ -28,7 +29,7 @@ import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-it.skipIf(process.platform === 'win32')('refuses an ordinary App send while the disconnected Pi terminal still owns its session', async () => {
+it.skipIf(process.platform === 'win32')('explains repeated App sends once while a disconnected Pi terminal still owns its session', async () => {
   const testDir = run.testDir('pi-native-terminal-bridge-drop');
   const project = await createTempDirHandle({ prefix: 'happier-e2e-pi-terminal-' });
   onTestFinished(() => project.cleanup());
@@ -176,26 +177,43 @@ it.skipIf(process.platform === 'win32')('refuses an ordinary App send while the 
 
   terminal.write('/drop-fixture-bridge\r');
   await onScreen('Fixture bridge disconnected');
-  const localId = randomUUID();
-  const response = await app.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
-    sessionId, localId, message: 'App message after loss', requestedAction: { v: 1, kind: 'send_now' }, reply: 'none',
-  }, {
-    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-    serverId: app.serverId, actionRequestId: localId, defaultSessionId: sessionId,
-  });
-
-  expect(response).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-  await waitForApi(async () => {
+  const send = async (message: string) => {
+    const localId = randomUUID();
+    const response = await app.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+      sessionId, localId, message, requestedAction: { v: 1, kind: 'send_now' }, reply: 'none',
+    }, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: app.serverId, actionRequestId: localId, defaultSessionId: sessionId,
+    });
+    expect(response).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+    return localId;
+  };
+  const writerNotice = 'Pi is still open in the terminal. Close it there.';
+  const readWriterNotices = async () => {
     const rows = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
-    return rows.some(row => JSON.stringify(decryptDataKeyBase64(row.content.c, selectedSecret))
-      .includes('Pi is still open in the terminal. Close it there.'));
-  }, { timeoutMs: 20_000, context: 'the App transcript explains why the message is waiting' });
+    return rows.filter(row => JSON.stringify(decryptDataKeyBase64(row.content.c, selectedSecret)).includes(writerNotice));
+  };
+  const first = await send('First App message after loss');
+  await waitForApi(async () => (await readWriterNotices()).length > 0,
+    { timeoutMs: 20_000, context: 'the App transcript explains why the message is waiting' });
+  const second = await send('Second App message after loss');
+
+  // Exercise an acknowledged takeover too. App sends acknowledge queue custody
+  // before the Session host consults the terminal, while switch awaits its refusal.
+  expect(await callSessionScopedRpc({
+    baseUrl: server.baseUrl, token: auth.token, sessionId, secret: selectedSecret, encryptionVariant: 'dataKey',
+    method: 'switch', payload: { to: 'remote', includeRefusal: true },
+  })).toMatchObject({ ok: false, code: 'provider_temporarily_unavailable', message: writerNotice });
+
   const queued = await listPendingQueueV2({ baseUrl: server.baseUrl, token: auth.token, sessionId });
-  expect(queued.data.pending).toEqual(expect.arrayContaining([expect.objectContaining({ localId, status: 'queued' })]));
+  expect(queued.data.pending).toEqual(expect.arrayContaining(
+    [first, second].map(localId => expect.objectContaining({ localId, status: 'queued' })),
+  ));
   terminal.write('Second terminal turn\r');
   await onScreen('Pi Answer 2');
   await waitFor(async () => (await readWriters()).length === 2,
     { timeoutMs: 20_000, context: 'the same terminal writes after the App sends' });
   expect(await readWriters()).toEqual([owner, owner]);
   expect(prompts).toEqual(['First terminal turn', 'Second terminal turn']);
+  expect((await readWriterNotices()).length, 'one transcript notice for the same lost connection').toBe(1);
 });

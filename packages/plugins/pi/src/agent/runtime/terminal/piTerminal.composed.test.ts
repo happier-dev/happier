@@ -119,7 +119,7 @@ it.skipIf(process.platform === 'win32').each([
       const snapshots: AgentSessionRuntimeEvent[] = [];
       runtime.watch(event => snapshots.push(event));
       const faultProof = join(home, 'socket-dropped');
-      const openNative = async (dropBridge: boolean) => {
+      const openNative = async () => {
         const presentation = await runtime!.prepareTerminalPresentation!({ modelSelection: null });
         expect(presentation.kind).toBe('provider_attach');
         if (presentation.kind !== 'provider_attach') throw new Error('Expected attached Pi');
@@ -127,16 +127,14 @@ it.skipIf(process.platform === 'win32').each([
         const fixture = join(home, `terminal-fixture-${children.length}.mjs`);
         await writeFile(fixture, `import { writeFileSync } from 'node:fs';
           export default pi => pi.on('session_start', () => {
-            if (${JSON.stringify(dropBridge)}) {
-              pi.registerCommand('drop-fixture-bridge', { handler: async () => {
-                for (const handle of process._getActiveHandles()) {
-                  if (handle.remoteAddress === '127.0.0.1' && handle.remotePort) {
-                    handle.destroy();
-                    writeFileSync(${JSON.stringify(faultProof)}, 'dropped');
-                  }
+            pi.registerCommand('drop-fixture-bridge', { handler: async () => {
+              for (const handle of process._getActiveHandles()) {
+                if (handle.remoteAddress === '127.0.0.1' && handle.remotePort) {
+                  handle.destroy();
+                  writeFileSync(${JSON.stringify(faultProof)}, 'dropped');
                 }
-              } });
-            }
+              }
+            } });
             writeFileSync(${JSON.stringify(ready)}, 'ready');
           });`);
         const attach = createProviderCliAttachSurface({
@@ -161,7 +159,8 @@ it.skipIf(process.platform === 'win32').each([
         shell.stdout.on('data', data => { output += String(data); });
         shell.stderr.on('data', data => { output += String(data); });
         await vi.waitFor(() => expect(existsSync(ready), stripVTControlCharacters(output)).toBe(true), { timeout: 8_000 });
-        return { output: () => stripVTControlCharacters(output).slice(-2000), input: (text: string) => shell.stdin.write(`${text}\r`),
+        return { checkRemoteHandoff: presentation.checkRemoteHandoff,
+          output: () => stripVTControlCharacters(output).slice(-2000), input: (text: string) => shell.stdin.write(`${text}\r`),
           async quit() { shell.stdin.write('\x04'); expect(await exited).toEqual([0, null]); } };
       };
       const send = () => runtime!.send({
@@ -186,7 +185,7 @@ it.skipIf(process.platform === 'win32').each([
           });
       };
 
-      const first = await openNative(true);
+      const first = await openNative();
       first.input('First terminal turn');
       await vi.waitFor(() => {
         expect(snapshots.some(event => event.kind === 'turn-complete'), first.output()).toBe(true);
@@ -198,13 +197,14 @@ it.skipIf(process.platform === 'win32').each([
       // Observe a terminal turn after the socket has been dropped.
       first.input('Terminal after bridge loss');
       await vi.waitFor(async () => expect(await readMessages()).toContain('Answer 2'), { timeout: 8_000 });
-      expect(await send()).toMatchObject({
-        status: 'rejected', retryable: true, diagnostic: {
-          code: 'provider_temporarily_unavailable',
-          message: 'Pi is still open in the terminal. Close it there.',
-        },
-      });
-      expect(notices).toEqual(['Pi is still open in the terminal. Close it there.']);
+      const refusal = {
+        code: 'provider_temporarily_unavailable',
+        message: 'Pi is still open in the terminal. Close it there.',
+      };
+      const rejectedInput = { status: 'rejected', retryable: true, diagnostic: refusal };
+      expect(await send()).toMatchObject(rejectedInput);
+      expect(await send()).toMatchObject(rejectedInput);
+      expect(notices).toEqual([refusal.message]);
       expect(prompts).toEqual(['First terminal turn', 'Terminal after bridge loss']);
       await first.quit();
 
@@ -214,12 +214,18 @@ it.skipIf(process.platform === 'win32').each([
         expect(snapshots.filter(event => event.kind === 'turn-complete')).toHaveLength(2);
         expect(JSON.stringify(snapshots)).toContain('Answer 3');
       }, { timeout: 8_000 });
-      const second = await openNative(false);
+      const second = await openNative();
       second.input('Resumed terminal turn');
       await vi.waitFor(async () => expect(await readMessages()).toEqual([
         'First terminal turn', 'Answer 1', 'Terminal after bridge loss', 'Answer 2',
         'App turn', 'Answer 3', 'Resumed terminal turn', 'Answer 4',
       ]), { timeout: 8_000 });
+      await rm(faultProof);
+      second.input('/drop-fixture-bridge');
+      await vi.waitFor(() => expect(existsSync(faultProof)).toBe(true), { timeout: 8_000 });
+      await vi.waitFor(async () => expect(await second.checkRemoteHandoff?.()).toEqual(refusal), { timeout: 8_000 });
+      expect(await send()).toMatchObject(rejectedInput);
+      expect(notices).toEqual([refusal.message, refusal.message]);
       await second.quit();
       expect(prompts).toEqual(['First terminal turn', 'Terminal after bridge loss', 'App turn', 'Resumed terminal turn']);
     } finally {

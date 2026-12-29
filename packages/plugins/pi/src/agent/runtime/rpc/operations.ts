@@ -2385,7 +2385,8 @@ async function createPiConversationRuntimeOperations(
     finally { transition = null; }
   }
 
-  async function publishTerminalWriterNotice(message: string): Promise<void> {
+  async function publishTerminalWriterNotice(message: string, bridge = terminalBridge): Promise<void> {
+    if (bridge?.claimWriterOpenNotice() === false) return;
     try {
       await params.publishTerminalWriterNotice?.(message);
     } catch {
@@ -2433,7 +2434,7 @@ async function createPiConversationRuntimeOperations(
         async checkRemoteHandoff() {
           if (!bridge.hasLostWriterConnection()) return null;
           const { code, message } = new PiTerminalWriterOpenError(params.terminalWriterNotice);
-          await publishTerminalWriterNotice(message);
+          await publishTerminalWriterNotice(message, bridge);
           return { code, message };
         },
       };
