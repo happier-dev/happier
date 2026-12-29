@@ -92,7 +92,8 @@ export function WorkflowContainerLane(props: Readonly<{
         ? <InlineTextField editor={{ ...props.nameEditor, testID: props.labelTestID }}
             style={[workflowEditorStyles.laneLabelInput, { width: nameWidth ?? undefined, maxWidth: '100%' }]} />
         : onPressLabel === undefined
-            ? <Text testID={props.labelTestID} numberOfLines={props.content === undefined ? 1 : 2}
+            // A read condition holds the rule and opens nothing, so it wraps whole; a lane's name keeps one line.
+            ? <Text testID={props.labelTestID} numberOfLines={props.content === undefined ? 1 : undefined}
                 style={[workflowEditorStyles.laneLabel, props.tone === 'failure' ? { color: theme.colors.state.danger.textForeground } : null]}>{words}</Text>
             : (
                 <View ref={labelAnchorRef} collapsable={false} style={workflowEditorStyles.laneLabelButton}>

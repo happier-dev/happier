@@ -971,6 +971,20 @@ it('reads a compound condition as one compact sentence, and leaves an empty Othe
     expect(screen.getTextContent()).not.toContain('workflows.editor.otherwise');
 });
 
+it('reads a named If\u2019s condition whole where its branch starts, and keeps an ordinary lane name to one line', async () => {
+    const harness = await loadHarness();
+    const screen = await renderList(harness, {
+        draft: buildDraft(harness, [
+            { kind: 'if', id: 'gate', name: 'If the second opinion disagrees',
+                when: { kind: 'exists', value: { kind: 'input', name: 'goal' } }, then: [],
+                otherwise: [{ kind: 'step', id: 'go', document: { text: 'Go', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+        ]),
+        presentation: { editable: false },
+    });
+    expect(screen.findHostByTestId('workflow-editor-if-gate-then-label')!.props.numberOfLines).toBeUndefined();
+    expect(screen.findHostByTestId('workflow-editor-if-gate-otherwise-label')!.props.numberOfLines).toBe(1);
+});
+
 it('names a conditional container separately from its ordinal', async () => {
     const harness = await loadHarness();
     const screen = await renderList(harness, {
