@@ -77,7 +77,7 @@ async function signedInTerminal(dir: string, configure?: Parameters<typeof start
   /** Stores a Session as `writer` created it; `layout0` is the pre-envelope shape, `sharedIn` a row another Account shares. */
   const store = async (input: Readonly<{ id: string; writer: typeof original | typeof credentials; title: string; layout0?: boolean;
     sharedIn?: boolean; active?: boolean; terminal?: TerminalAttachmentInfo['terminal']; sharedProvider?: boolean;
-    metadata?: Record<string, unknown> }>) => {
+    metadata?: Record<string, unknown>; tag?: string }>) => {
     const key = await createResourceDataKey({ credentials: input.writer, mode: 'e2ee', suite: 'self', purpose: 'session' });
     if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session producer');
     dataKeys.set(input.id, key.dataKey);
@@ -96,7 +96,7 @@ async function signedInTerminal(dir: string, configure?: Parameters<typeof start
       })();
     const row = createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(input.id), encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
-      agentState: null, active: input.active ?? false,
+      agentState: null, active: input.active ?? false, ...(input.tag ? { tag: input.tag } : {}),
       ...storedFields,
     });
     // The Home serves a recipient their grant and never the owner's private envelope.
@@ -157,6 +157,46 @@ async function signedInTerminal(dir: string, configure?: Parameters<typeof start
 }
 
 describe('Sessions written before two recovery-key replacements, listed, picked and resumed through the CLI', () => {
+  it('uses one exact read per selector and opens a prefix match once', async () => {
+    await withTempDir('resume-selectors-', async dir => {
+      const t = await signedInTerminal(dir);
+      const shortId = 'short';
+      const tag = 'saved-project-session';
+      const prefix = 'project-session-id';
+      const fullId = `${prefix}-1`;
+      const missing = 'missing-session-id';
+      await t.store({ id: shortId, writer: t.credentials, title: 'Short ID' });
+      await t.store({ id: fullId, writer: t.credentials, title: 'Tagged Session', tag });
+
+      const cases = [
+        { input: shortId, id: shortId, exactReads: [shortId], listReads: 0 },
+        { input: fullId, id: fullId, exactReads: [fullId], listReads: 0 },
+        { input: tag, id: fullId, exactReads: [tag, fullId], listReads: 0 },
+        { input: prefix, id: fullId, exactReads: [prefix, fullId], listReads: 2 },
+      ];
+      for (const { input, id, exactReads, listReads } of cases) {
+        const beforeExact = t.home.state.exactSessionReads.length;
+        const beforeList = t.home.state.sessionListReads;
+        expect(await t.resume(input)).toMatchObject({
+          value: [{ args: expect.arrayContaining(['--existing-session', id]) }],
+        });
+        expect.soft(t.home.state.exactSessionReads.slice(beforeExact), input).toEqual(exactReads);
+        expect(t.home.state.sessionListReads - beforeList, input).toBe(listReads);
+      }
+
+      const beforeMissing = t.home.state.exactSessionReads.length;
+      expect(await t.resume(missing)).toHaveProperty('error');
+      expect.soft(t.home.state.exactSessionReads.slice(beforeMissing)).toEqual([missing]);
+
+      selector.selection = shortId;
+      const beforePicker = t.home.state.exactSessionReads.length;
+      expect(await t.resume('')).toMatchObject({
+        value: [{ args: expect.arrayContaining(['--existing-session', shortId]) }],
+      });
+      expect(t.home.state.exactSessionReads.slice(beforePicker)).toEqual([shortId]);
+    });
+  });
+
   it('continues earlier conversations by ID and from the picker', async () => {
     await withTempDir('rotated-resume-', async dir => {
       const t = await signedInTerminal(dir);

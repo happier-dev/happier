@@ -13,7 +13,7 @@ import { configuration } from '@/configuration';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import { resolveSessionIdForResume } from '@/session/query/resolveSessionId';
 import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import {
   readSessionRowsPredecessorHistory,
@@ -244,25 +244,24 @@ export async function handleResumeCommand(
       process.exit(1);
     }
 
-    let fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
-    if (!fetched) {
-      const resolved = await resolveSessionIdOrPrefix({
-        reason: 'session-control',
-        credentials,
-        idOrPrefix: sessionIdOrPrefix,
-      });
-      if (!resolved.ok) {
-        if (resolved.code === 'session_id_ambiguous') {
-          throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
-        }
-        const lookupFailure = describeSessionIdLookupFailure(resolved.code);
-        if (lookupFailure) throw new Error(lookupFailure);
-        throw new Error('Session not found');
+    const resolved = await resolveSessionIdForResume({
+      reason: 'session-control',
+      credentials,
+      idOrPrefix: sessionIdOrPrefix,
+      ...(isInteractive ? { exact: true } : {}),
+    }, fetchSessionByIdFn);
+    if (!resolved.ok) {
+      if (resolved.code === 'session_id_ambiguous') {
+        throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
       }
-      fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });
+      const lookupFailure = describeSessionIdLookupFailure(resolved.code);
+      if (lookupFailure) throw new Error(lookupFailure);
+      throw new Error('Session not found');
     }
-    if (!fetched) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
-    const rawSession = fetched;
+    const rawSession = resolved.rawSession ?? await fetchSessionByIdFn({
+      reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId,
+    });
+    if (!rawSession) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
 
     // The owner view is opened once; a Session written before a recovery-key replacement reads the history for it.
     const read = { credentials, rawSession, accountEncryptionMode };
