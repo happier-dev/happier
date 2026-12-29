@@ -1553,6 +1553,24 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect((await postEvent(noAssignmentFixture.opaqueRouteId, { ...mixedEvent, eventId: "evt_next" })).statusCode).toBe(202);
             expect(await runCounts()).toEqual([1, 2]);
 
+
+            const waitingReady = await db.automationTrigger.findUniqueOrThrow({ where: { id: waitingTriggerId } });
+            await db.automationTrigger.update({
+                where: { id: waitingTriggerId },
+                data: { definitionEnvelope: "{not valid json" },
+            });
+            const mixedAdmittedEvent = { ...mixedEvent, eventId: "evt_mixed_admitted" };
+            const mixedAdmittedRes = await postEvent(noAssignmentFixture.opaqueRouteId, mixedAdmittedEvent);
+            expect(await runCounts()).toEqual([2, 2]);
+            expect(mixedAdmittedRes.statusCode, mixedAdmittedRes.body).toBe(503);
+            await db.automationTrigger.update({
+                where: { id: waitingTriggerId },
+                data: { definitionEnvelope: waitingReady.definitionEnvelope },
+            });
+            const mixedAdmittedRetry = await postEvent(noAssignmentFixture.opaqueRouteId, mixedAdmittedEvent);
+            expect(mixedAdmittedRetry.statusCode, mixedAdmittedRetry.body).toBe(202);
+            expect(await runCounts()).toEqual([2, 3]);
+
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({
                 encryptionMode: "e2ee",

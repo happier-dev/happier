@@ -1450,6 +1450,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     });
     // One Workflow still waits for a place: ask for the event again. Its started siblings rejoin their Runs.
     if (waiting !== null) return { kind: "ineligible", reason: waiting };
+    if (retryable) return { kind: "skipped", reason: "temporarilyUnavailable" };
     if (runIds.length > 0 && firstOccurrenceKey !== null) {
         return {
             kind: anyAdmitted ? "admitted" : "rejoined",
@@ -1457,10 +1458,10 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             occurrenceKey: firstOccurrenceKey,
         };
     }
-    if (firstIneligible !== null && !(firstIneligible === "noEnabledAssignment" && retryable)) {
+    if (firstIneligible !== null) {
         return { kind: "ineligible", reason: firstIneligible };
     }
-    return { kind: "skipped", reason: firstIneligible === null ? firstSkipReason ?? "filtered" : "temporarilyUnavailable" };
+    return { kind: "skipped", reason: firstSkipReason ?? "filtered" };
 }
 
 /**
