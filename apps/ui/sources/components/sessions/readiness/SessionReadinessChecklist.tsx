@@ -110,7 +110,7 @@ export const SessionReadinessChecklist = React.memo(function SessionReadinessChe
     ? props.readiness.machine.machineId
     : null;
   const machineIds = React.useMemo(() => (machineId ? [machineId] : []), [machineId]);
-  const machineNames = useMachineDisplayNamesById(machineIds);
+  const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.scope.serverId });
   const checks = presentSessionReadinessChecklist(props.readiness, {
     machineName: machineId ? (machineNames[machineId] ?? null) : null,
   });

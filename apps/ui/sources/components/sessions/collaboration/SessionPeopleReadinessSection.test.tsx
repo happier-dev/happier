@@ -6,7 +6,7 @@ import {
   type SessionReadinessFactsV1,
 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -129,6 +129,31 @@ function ancestorsOf(screen: Screen, id: string) {
 }
 
 describe('SessionPeopleReadinessSection when the Bot is not ready', () => {
+  it('names the checked Machine on its own Home when the active Home uses the same ID', async () => {
+    const { selectActiveTestHomeForTests } = await import('@/dev/testkit/fixtures/persistedHomeProfiles');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { presentSessionReadiness } = await import('@/components/sessions/model/sessionReadinessPresentation');
+    const { SessionReadinessChecklist } = await import('@/components/sessions/readiness/SessionReadinessChecklist');
+    await selectActiveTestHomeForTests();
+    const sourceServerId = getActiveServerSnapshot().serverId;
+    const previous = storage.getState();
+    const current = composeSessionReadinessV1(facts);
+    const presentation = presentSessionReadiness({ readiness: current, demanded: true, repair: null, loading: false, unavailableReason: null });
+    try {
+      previous.applyMachines([createMachineFixture({
+        id: 'm1', metadata: createMachineMetadataFixture({ displayName: 'Active Computer' }),
+      })], true, { sourceServerId });
+      previous.applyMachines([createMachineFixture({
+        id: 'm1', metadata: createMachineMetadataFixture({ displayName: 'Checked Computer' }),
+      })], true, { sourceServerId: scope.serverId });
+      const screen = await renderScreen(<SessionReadinessChecklist readiness={current} presentation={presentation} sessionId="s1" scope={scope} />);
+      try {
+        expect(screen.findHostByTestId('session-readiness-check.machine')?.props.accessibilityLabel).toContain('Checked Computer');
+      } finally { await screen.unmount(); }
+    } finally { storage.setState(previous, true); }
+  });
+
   it('names the inactive Sessions role in the Machine check', async () => {
     const { resolveMachineSpawnReadinessV1 } = await import('@happier-dev/protocol/machines/machineSpawnReadinessV1');
     const { machineRolesMetadataFieldV1 } = await import('@happier-dev/protocol/machines/roles/machineRolesV1');
