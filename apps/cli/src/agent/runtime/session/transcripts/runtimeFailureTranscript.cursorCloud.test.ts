@@ -70,7 +70,7 @@ describe('Cursor Cloud refusal in the Session transcript', () => {
     const session = await runtime.sessions.open({ kind: 'create', sessionId, cwd: '/fixture', runtimeDescriptorV1: descriptor }, {
       signal, services: { http, connectedAccounts },
       session: { id: sessionId, services: { modes } },
-    } as AgentSessionRuntimeContext);
+    } as unknown as AgentSessionRuntimeContext);
 
     const stored: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
     const project = createRuntimeFailureTranscriptProjector({ provider: 'cursor', providerName: 'Cursor', session: {

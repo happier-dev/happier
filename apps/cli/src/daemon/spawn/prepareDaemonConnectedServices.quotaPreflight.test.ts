@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     buildProviderAccountUsageRecordId, isOwnedQualifiedConnectedAccountGroupMemberV4,
-    QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema,
+    QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema,
 } from '@happier-dev/protocol';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
@@ -311,7 +311,7 @@ describe('connected-service quota spawn preflight', () => {
                 const materializationIdentity = { v: 1 as const, id: 'pool-session-material', createdAt: now };
                 const launch = async (options: SpawnSessionOptions) => {
                     const admission = start === 'guest birth' ? await admitBirthConnectedServices({
-                        options, ownMachine: false, catalogAgentId: 'codex', credentials, api,
+                        options, ownMachine: false, catalogAgentId: 'codex', credentials, api, connectedServiceRefreshCoordinator: null,
                         pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
                         providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,
                     }) : null;
@@ -407,10 +407,11 @@ describe('connected-service quota spawn preflight', () => {
                     const runtimeApi: NonNullable<Parameters<typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]['api']> = {
                         ...qualifiedApi,
                         updateRuntimeState: async ({ patch }) => {
+                            const { memberStates } = QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema.parse(patch).runtimeState;
                             group = { ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
                                 members: group.members.map(member => {
                                     if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return member;
-                                    const change = patch.runtimeState.memberStates.find(change =>
+                                    const change = memberStates.find(change =>
                                         'connectedAccountId' in change && change.connectedAccountId === member.connectedAccountId);
                                     return change ? { ...member, state: change.state } : member;
                                 }) };
