@@ -24279,6 +24279,7 @@ settingsSession: {
         transportUnavailable: "O Happier não conseguiu acessar a fonte desta visualização. Verifique a conexão e tente novamente.",
         sourceUnavailable: "Os arquivos da visualização selecionada não estão disponíveis. Tente carregá-la novamente.",
         viewNotCurrent: "A vista selecionada deste plugin já não está atualizada. Volte a abrir a página, atualize o plugin na respetiva máquina ou escolha outra máquina.",
+        telegramChatMismatch: "Este bot está associado a outra conversa do Telegram ou a um único tópico. Use a conversa a que está associado ou ligue outro bot.",
         unavailableGeneric: 'Pode ainda estar a iniciar.',
         crashLoop: 'O plugin foi parado após falhas repetidas.',
         homeUnreachableTitle: "Não é possível acessar esta Home agora",

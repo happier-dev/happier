@@ -23805,6 +23805,7 @@ settingsSession: {
         transportUnavailable: "Happier 无法连接到此视图的来源。请检查连接后重试。",
         sourceUnavailable: "所选插件视图的文件不可用。请尝试重新加载。",
         viewNotCurrent: "所选插件视图已不是当前版本。请重新打开页面、在运行它的机器上更新插件，或选择另一台机器。",
+        telegramChatMismatch: "此机器人已关联到另一个 Telegram 聊天，或仅关联到一个话题。请使用它关联的聊天，或连接其他机器人。",
         unavailableGeneric: '可能仍在启动。',
         crashLoop: '插件因反复崩溃已被停止。',
         homeUnreachableTitle: "暂时无法连接此 Home",

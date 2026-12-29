@@ -24296,6 +24296,7 @@ settingsSession: {
         transportUnavailable: "Happier konnte die Quelle dieser Plugin-Ansicht nicht erreichen. Prüfe die Verbindung und versuche es erneut.",
         sourceUnavailable: "Die Dateien der ausgewählten Plugin-Ansicht sind nicht verfügbar. Lade sie erneut.",
         viewNotCurrent: "Die ausgewählte Plugin-Ansicht ist nicht mehr aktuell. Öffne die Seite erneut, aktualisiere das Plugin auf seinem Rechner oder wähle einen anderen Rechner.",
+        telegramChatMismatch: "Dieser Bot ist mit einem anderen Telegram-Chat oder nur mit einem Thema verknüpft. Verwende den verknüpften Chat oder verbinde einen anderen Bot.",
         unavailableGeneric: 'Möglicherweise startet sie noch.',
         crashLoop: 'Das Plugin wurde nach wiederholten Abstürzen gestoppt.',
         homeUnreachableTitle: "Dieses Home ist gerade nicht erreichbar",

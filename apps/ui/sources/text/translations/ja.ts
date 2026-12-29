@@ -24094,6 +24094,7 @@ settingsSession: {
         transportUnavailable: "Happier はこのビューの取得元に接続できませんでした。接続を確認して、もう一度お試しください。",
         sourceUnavailable: "選択したプラグインビューのファイルを利用できません。もう一度読み込んでください。",
         viewNotCurrent: "選択したプラグインビューは最新ではありません。ページを開き直すか、実行先のマシンでプラグインを更新するか、別のマシンを選択してください。",
+        telegramChatMismatch: "このボットは別の Telegram チャット、または 1 つのトピックだけにリンクされています。リンク先のチャットを使うか、別のボットを接続してください。",
         unavailableGeneric: 'まだ起動中の可能性があります。',
         crashLoop: 'クラッシュが繰り返されたため、プラグインを停止しました。',
         homeUnreachableTitle: "現在この Home に接続できません",

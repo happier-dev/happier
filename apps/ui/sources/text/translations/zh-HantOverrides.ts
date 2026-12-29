@@ -18547,6 +18547,7 @@ settingsSession: {
       transportUnavailable: "Happier 無法連線到此檢視的來源。請檢查連線後再試。",
       sourceUnavailable: "所選外掛檢視的檔案無法使用。請嘗試重新載入。",
       viewNotCurrent: "所選外掛檢視已不是目前版本。請重新開啟頁面、在執行它的機器上更新外掛，或選擇另一台機器。",
+      telegramChatMismatch: "此機器人已連結到另一個 Telegram 聊天，或僅連結到一個主題。請使用它連結的聊天，或連接其他機器人。",
       unavailableGeneric: '可能仍在啟動。',
       crashLoop: '外掛因反覆當機已停止。',
       homeUnreachableTitle: "暫時無法連線到此 Home",

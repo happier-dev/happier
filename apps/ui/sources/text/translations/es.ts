@@ -24179,6 +24179,7 @@ settingsSession: {
         transportUnavailable: "Happier no pudo conectar con la fuente de esta vista. Comprueba la conexión e inténtalo de nuevo.",
         sourceUnavailable: "Los archivos de la vista seleccionada no están disponibles. Intenta cargarla de nuevo.",
         viewNotCurrent: "La vista seleccionada de este plugin ya no está actualizada. Vuelve a abrir la página, actualiza el plugin en su equipo o elige otro equipo.",
+        telegramChatMismatch: "Este bot está vinculado a otro chat de Telegram o a un solo tema. Usa el chat al que está vinculado o conecta otro bot.",
         unavailableGeneric: 'Puede que aún se esté iniciando.',
         crashLoop: 'El plugin se detuvo tras fallos repetidos.',
         homeUnreachableTitle: "No se puede conectar con esta Home ahora",

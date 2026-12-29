@@ -23998,6 +23998,7 @@ settingsSession: {
         transportUnavailable: "Happier nie mógł połączyć się ze źródłem tego widoku. Sprawdź połączenie i spróbuj ponownie.",
         sourceUnavailable: "Pliki wybranego widoku wtyczki są niedostępne. Spróbuj załadować go ponownie.",
         viewNotCurrent: "Wybrany widok tej wtyczki jest nieaktualny. Otwórz stronę ponownie, zaktualizuj wtyczkę na jej komputerze lub wybierz inny komputer.",
+        telegramChatMismatch: "Ten bot jest połączony z innym czatem Telegrama albo z jednym tematem. Użyj czatu, z którym jest połączony, lub połącz innego bota.",
         unavailableGeneric: 'Może jeszcze się uruchamia.',
         crashLoop: 'Wtyczka została zatrzymana po wielokrotnych awariach.',
         homeUnreachableTitle: "Nie można teraz połączyć się z tym Home",

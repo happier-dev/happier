@@ -463,7 +463,7 @@ const PLUGIN_RUNTIME_KEYS = {
     'update-required': 'pluginRuntime.routeUnavailable',
     'invalid-response': 'pluginRuntime.responseInvalid',
     'projection-stale': 'pluginRuntime.viewNotCurrent',
-    telegram_webhook_chat_unavailable: 'plugins.channels.surface.bindingCreatePrivateChatOnly',
+    telegram_webhook_chat_unavailable: 'pluginRuntime.telegramChatMismatch',
     event_retired: 'pluginRuntime.viewNotCurrent',
     'request-failed': 'pluginRuntime.transportUnavailable',
     'transport-error': 'pluginRuntime.transportUnavailable',
@@ -665,7 +665,7 @@ type StreamPlayerMessageKey =
 type PluginRuntimeMessageKey =
     | 'errors.dataViewQueryFailed'
     | 'deploymentTelemetry.exceptionSummary.ownerOpenEnvironment'
-    | 'plugins.channels.surface.bindingCreatePrivateChatOnly'
+    | 'pluginRuntime.telegramChatMismatch'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_target_unavailable'
     | 'errors.authenticationFailed'

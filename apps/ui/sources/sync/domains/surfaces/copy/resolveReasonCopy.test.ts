@@ -23,6 +23,11 @@ import {
   resolveReasonCopy,
 } from './resolveReasonCopy';
 
+it('says in words that a bot is linked to another Telegram chat', () => {
+  expect(resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'telegram_webhook_chat_unavailable' }).body)
+    .toMatch(/linked to a different Telegram chat/u);
+});
+
 describe('a Machine waiting for its encryption change to be confirmed', () => {
   it('names the confirmation step, not a start failure', () => {
     const values = { plugin: 'Channels', machine: 'Studio' };
