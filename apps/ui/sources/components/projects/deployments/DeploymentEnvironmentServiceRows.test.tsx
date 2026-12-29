@@ -566,7 +566,7 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       const { accountLifetime } = await captureLazyActionAccountContext(serverId);
       const destinations: unknown[] = [];
       const databases: string[] = [];
-      const { screen, retire } = await open({ services: ['web', 'db'], template: template(['web', 'db']), domains: [domain('main', 'shop.example.test', 'web')] },
+      const { screen, retire, detail } = await open({ services: ['web', 'db'], template: template(['web', 'db']), domains: [domain('main', 'shop.example.test', 'web')] },
         { home: accountLifetime.scope.serverId, onNavigate: next => { destinations.push(next); }, onOpenDatabase: id => { databases.push(id); } });
       try {
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${map}.address:main`)).not.toBeNull());
@@ -577,7 +577,13 @@ describe('Environment service row ⋯ (P1 §3)', () => {
         expect(databases).toEqual(['db']);
         routerMock.spies.push.mockClear();
         await screen.pressByTestIdAsync(`${map}.service:web`);
-        expect(JSON.stringify(routerMock.spies.push.mock.calls)).toContain('web');
+        const [href] = routerMock.spies.push.mock.lastCall ?? [];
+        expect(typeof href).toBe('string');
+        const { searchParams } = new URL(String(href), 'http://localhost');
+        const { resolveMachinePageTab } = await import('@/components/machines/page/machinePageTabs');
+        expect(resolveMachinePageTab(Object.fromEntries(searchParams)).params).toMatchObject({
+          id: 'services', page: 'service', service: 'instance-a/web', environmentId: detail.environment.id,
+        });
       } finally { await retire(); }
     });
 

@@ -222,10 +222,13 @@ export const ProjectSourcesCreateActionOutputV1Schema = lazyZodSchema(() => z.un
     checkout: z.optional(ProjectSourceCheckoutLinkV1Schema) }),
   ProjectSourcesFailureV1Schema,
 ]));
-const projectSourceMoveDocumentRecipients = () => z.optional(z.array(z.strictObject({ accountId: id, displayName: z.nullable(id) })));
+const ProjectSourceMoveDocumentRecipientsV1Schema = lazyZodSchema(() => z.array(z.strictObject({ accountId: id, displayName: z.nullable(id) })));
+export const ProjectSourceMoveDocumentRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  documentRecipientsAwaitingSignIn: ProjectSourceMoveDocumentRecipientsV1Schema,
+}));
 export const ProjectSourcesUpdateOutputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...ProjectSourcesReadSuccessV1Schema.shape, documentRecipientsAwaitingSignIn: projectSourceMoveDocumentRecipients() }),
-  ProjectSourcesFailureV1Schema,
+  z.strictObject({ ...ProjectSourcesReadSuccessV1Schema.shape, documentRecipientsAwaitingSignIn: z.optional(ProjectSourceMoveDocumentRecipientsV1Schema) }),
+  z.strictObject({ ...ProjectSourcesFailureV1Schema.shape, details: z.optional(ProjectSourceMoveDocumentRefusalDetailsV1Schema) }),
 ]));
 export const ProjectSourcesDeleteOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), sourceId: id, revision }),
@@ -254,7 +257,7 @@ export type ProjectSourceMoveResourceEffectsV1 = z.infer<typeof ProjectSourceMov
 export const ProjectSourcesMoveToTeamOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('completed'), source: z.extend(ProjectSourceV1Schema, { owner: TeamPrincipalRefV1Schema }),
     childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema),
-    documentRecipientsAwaitingSignIn: projectSourceMoveDocumentRecipients() }),
+    documentRecipientsAwaitingSignIn: z.optional(ProjectSourceMoveDocumentRecipientsV1Schema) }),
   z.strictObject({ kind: z.enum(['held', 'partial', 'outcome_unknown']), source: z.optional(ProjectSourceV1Schema),
     childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema),
     failure: z.optional(ActionExecuteFailureSchema) }),

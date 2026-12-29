@@ -458,9 +458,13 @@ describe('Source catalog real SQLite owner', () => {
             const keepRunning = scenario === 'a plain member and a removed Environment with keep running';
             const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
             const { accountId: memberId } = await createRotatedE2eeAccount();
+            const waiting = scenario === 'encrypted members' ? await db.account.create({
+                data: { encryptionMode: 'e2ee', publicKey: createSignedAccountContentBinding().publicKey, name: 'Waiting Member' },
+            }) : null;
             const plain = await account();
             const team = await db.team.create({ data: { name: 'Deployment Team', memberships: { create: [
                 { accountId: owner.id, role: 'owner' }, { accountId: memberId, role: clean || keepRunning ? 'admin' : 'member' },
+                ...(waiting ? [{ accountId: waiting.id, role: 'member' as const }] : []),
                 { accountId: plain.id, role: 'member', status: scenario === 'encrypted members' ? 'suspended' : 'active' },
             ] } } });
             const project = await source(owner.id);
@@ -614,6 +618,18 @@ describe('Source catalog real SQLite owner', () => {
                 const move = () => app.inject({ method: 'PATCH', url: `/v1/projects/sources/${project.id}`,
                     headers: { 'x-test-user-id': owner.id }, payload: { serverId, sourceId: project.id,
                         expectedRevision: project.revision, patch: { owner: { kind: 'team', teamId: team.id } } } });
+                if (waiting) {
+                    const envelope = await db.artifactKeyEnvelope.findFirstOrThrow({ where: {
+                        artifactId: serving.contentArtifactId!, recipientAccountId: memberId,
+                    } });
+                    await db.artifactKeyEnvelope.deleteMany({ where: { artifactId: envelope.artifactId, recipientAccountId: memberId } });
+                    const refused = await move();
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable',
+                        current: { id: project.id, revision: project.revision, owner: { kind: 'account', accountId: owner.id } },
+                        details: { documentRecipientsAwaitingSignIn: [{ accountId: waiting.id, displayName: waiting.name }] } });
+                    await db.artifactKeyEnvelope.create({ data: envelope });
+                }
                 if (scenario !== 'encrypted members') {
                     const grant = await db.artifactGrant.findFirstOrThrow({ where: { artifactId: serving.contentArtifactId! } });
                     await db.artifactGrant.delete({ where: { id: grant.id } });
@@ -641,7 +657,8 @@ describe('Source catalog real SQLite owner', () => {
                 }
                 const moved = await move();
                 expect(moved.statusCode, moved.body).toBe(200);
-                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository } });
+                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository },
+                    ...(waiting ? { documentRecipientsAwaitingSignIn: [{ accountId: waiting.id, displayName: waiting.name }] } : {}) });
                 if (ordinaryRead) {
                     expect(await ordinaryRead()).toMatchObject({ ok: true });
                     if (clean || keepRunning) expect(await ordinaryRead(memberId)).toMatchObject({ ok: true });

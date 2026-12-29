@@ -15,7 +15,7 @@ export type MachinePageTabParams =
      * Plan 30 S30-6e: the services list, one service's page with its logs (`page=service&service=<serviceId>`), or
      * every Environment the Machine has a deployment role for (`page=roles`).
      */
-    | Readonly<{ id: 'services'; page?: 'service' | 'roles'; service?: string }>
+    | Readonly<{ id: 'services'; page?: 'service' | 'roles'; service?: string; environmentId?: string }>
     /**
      * Plan 30 §10: sorted by a column; on a phone an owner (`page=owner&owner=<row>`), one external app
      * (`page=app&app=<name>`, All processes) or one process pushes.
@@ -94,7 +94,7 @@ const MACHINE_PAGE_TAB_PARAM_KEYS = Object.keys({
     sort: true, page: true, owner: true, process: true, app: true, scope: true, filter: true,
     view: true, categoryId: true, nodeId: true, files: true, prepare: true, volumeId: true,
     pluginId: true, localId: true, pluginPath: true,
-    service: true, add: true, reveal: true,
+    service: true, environmentId: true, add: true, reveal: true,
 } satisfies Record<MachinePageTabParamKey, true>);
 
 /**

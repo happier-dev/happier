@@ -121,7 +121,10 @@ async function installSourceHostPorts() {
       const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
       if (!current) return { ok: false, error: 'source_unavailable' };
       if (shared.moveRefusal) return { kind: 'partial', source: current, childOperations: [],
-        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal } };
+        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal,
+          ...(shared.moveRefusal === 'source_move_documents_unavailable' ? { details: { documentRecipientsAwaitingSignIn: [
+            { accountId: 'recipient-1', displayName: 'Alex' }, { accountId: 'recipient-2', displayName: 'Jamie' },
+          ] } } : {}) } };
       const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
       shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
       return { kind: 'completed', source: moved, childOperations: [],
@@ -1367,6 +1370,10 @@ describe('Projects › Sources', () => {
       await screen.update(renderDetail());
       expect(screen.getTextContent()).toContain(t(outcome === 'recipient_encryption_incompatible'
         ? 'projects.sources.moveReview.encryptedComputers' : 'projects.sources.moveDocumentsUnavailable'));
+      if (outcome === 'source_move_documents_unavailable') {
+        expect(screen.getTextContent()).toContain(t('projects.sources.moveIncomplete'));
+        expect(screen.getTextContent()).toMatch(/projects\.sources\.moveDocumentsAwaitingSignIn.*Alex.*Jamie/);
+      }
       await screen.unmount();
       controller.dispose();
       return;

@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 import {
     ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesCreateActionInputV1Schema,
     ProjectSourcesCreateActionOutputV1Schema, ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourcesDeleteOutputV1Schema,
-    ProjectSourcesMoveToTeamOutputV1Schema,
+    ProjectSourcesMoveToTeamOutputV1Schema, ProjectSourceMoveDocumentRefusalDetailsV1Schema,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourcesCreateInputV1, type ProjectSourcesUpdateInputV1,
     type ProjectSourcesListInputV1, type ProjectSourcesCreateActionInputV1, type ProjectSourceCheckoutLinkV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -636,7 +636,12 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         uncertainSources.add(current.id);
                         publish({ issue: 'outcome_unknown' });
                     } else if (result.kind !== 'completed') {
-                        publish({ issue: result.kind === 'partial' ? 'move_partial' : 'move_failed', moveFailure: result.failure });
+                        const documents = state.selectedId === current.id && result.failure?.errorCode === 'source_move_documents_unavailable'
+                            ? ProjectSourceMoveDocumentRefusalDetailsV1Schema.safeParse(result.failure.details) : undefined;
+                        publish({ issue: result.kind === 'partial' ? 'move_partial' : 'move_failed', moveFailure: result.failure,
+                            ...(documents?.success ? {
+                                moveDocumentRecipients: documents.data.documentRecipientsAwaitingSignIn.map(recipient => recipient.displayName),
+                            } : {}) });
                     } else if (state.selectedId === current.id && result.documentRecipientsAwaitingSignIn?.length) {
                         publish({ issue: 'move_documents_awaiting_sign_in',
                             moveDocumentRecipients: result.documentRecipientsAwaitingSignIn.map(recipient => recipient.displayName) });

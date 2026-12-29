@@ -874,6 +874,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     const ownerChanged = !isDeepStrictEqual(loaded.owner, nextOwner);
     const continuity = ownerChanged ? await readProjectSourceOwnerContinuityInTx(tx, actorAccountId, { source: next, owner: nextOwner }) : null;
     if (typeof continuity === 'string') return { ok: false, error: continuity, current: source };
+    if (continuity && 'error' in continuity) return { ok: false, ...continuity, current: source };
     const previousRepository = readProjectSourceRepositoryIdentityV1(source.repository);
     const nextRepository = readProjectSourceRepositoryIdentityV1(next.repository);
     const repositoryReplaced = previousRepository && nextRepository

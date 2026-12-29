@@ -1949,6 +1949,32 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(inputs).toHaveLength(1);
     });
 
+    it('opens the retained Environment service when its Machine is offline', async () => {
+        await shareWith('use');
+        const environmentId = 'production';
+        const row = service('Retained', { authority: 'project', environmentId });
+        const value = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] });
+        const list = answerResource(value);
+        const { useMachineServicesList } = await import('./useMachineServicesList');
+        const overview = await renderHook(() => useMachineServicesList({ serverId, machineId, environmentId,
+            includeUsage: true, active: true }));
+        try {
+            await vi.waitFor(() => expect(overview.getCurrent().rows?.[0]?.serviceId).toBe(row.serviceId));
+            list.fail('target_unavailable');
+            await list.publish(value);
+            await vi.waitFor(() => expect(overview.getCurrent().error).toBeTruthy());
+
+            const { screen } = await mount({ online: false,
+                params: { id: 'services', page: 'service', service: row.serviceId, environmentId } });
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-stale')).not.toBeNull());
+            expect(screen.findHostByTestId('machine-service-page')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(row.name);
+            expect(screen.getTextContent()).toContain(t('machineServices.staleService', { machine: machineName }));
+        } finally {
+            await overview.unmount();
+        }
+    });
+
     it('qualifies a retained service detail when its pushed list refresh fails', async () => {
         await shareWith('use');
         const row = service('Retained');

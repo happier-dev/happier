@@ -189,7 +189,8 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                         if (!changed && !PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1.some(code => code === owner.error)) return owner;
                         return { kind: changed ? 'partial' : 'held', source: owner.current ?? source, childOperations, resourceEffects,
                             failure: { ...moveFailure(owner.error),
-                                ...(owner.effectAttempted === undefined ? {} : { effectAttempted: owner.effectAttempted }) } };
+                                ...(owner.effectAttempted === undefined ? {} : { effectAttempted: owner.effectAttempted }),
+                                ...(owner.details ? { details: owner.details } : {}) } };
                     }
                     changed = true;
                     source = owner.source;

@@ -77,6 +77,7 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
     serverId: props.serverId,
     machineId: props.machineId,
     active: presented,
+    environmentId: params.environmentId,
     includeUsage: true,
   });
   const setParams = props.setParams;

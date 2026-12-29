@@ -78,7 +78,10 @@ const SETTINGS_PARAMS: MachinePageTabParams = Object.freeze({ id: 'settings' });
 function parseServicesParams(raw: Readonly<Record<string, string | undefined>>): MachinePageTabParams {
     const service = raw.service?.trim();
     if (raw.page === 'roles') return { id: 'services', page: 'roles' };
-    return raw.page === 'service' && service ? { id: 'services', page: 'service', service } : SERVICES_PARAMS;
+    const environmentId = raw.environmentId?.trim();
+    return raw.page === 'service' && service
+        ? { id: 'services', page: 'service', service, ...(environmentId ? { environmentId } : {}) }
+        : SERVICES_PARAMS;
 }
 
 /** Security's own params: the tab, or the Network, Sharing or Isolation page it pushes; anything else reads as the tab. */

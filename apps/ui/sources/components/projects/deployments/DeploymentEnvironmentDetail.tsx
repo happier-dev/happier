@@ -3453,10 +3453,11 @@ export function EnvironmentServiceRows(
     serves: groups.services[index]!.addresses.map((edge) => edge.resource),
     stores: groups.services[index]!.volumes.map((edge) => edge.resource),
   })), [props.services, rows, groups]);
-  const { machineId, serverId } = props;
+  const { machineId, serverId, environmentId } = props;
   const openOnMachine = React.useCallback((item: EnvironmentServiceItem) => item.row && machineId ? () => router.push(machinePageHref({
-    door: 'rail', target: { machineId, serverId }, tab: { id: 'services', page: 'service', service: item.row!.serviceId },
-  }) as never) : null, [machineId, router, serverId]);
+    door: 'rail', target: { machineId, serverId },
+    tab: { id: 'services', page: 'service', service: item.row!.serviceId, environmentId },
+  }) as never) : null, [environmentId, machineId, router, serverId]);
   const model = useHappierCollection<EnvironmentServiceItem>({
     items,
     keyOf: serviceItemKey,
