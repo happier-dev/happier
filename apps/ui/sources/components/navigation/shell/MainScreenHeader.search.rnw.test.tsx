@@ -56,6 +56,37 @@ describe('a main screen search on web', () => {
             container.remove();
         }
     });
+    it.each(['', 'workspace'])('keeps only a search with a query open after focus moves to a project row (%j)', async (query) => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        function Projects() {
+            const [value, onChangeText] = React.useState('');
+            return <>
+                <MainScreenHeader title="Projects" search={{ value, onChangeText, placeholder: 'Search', testID: 'projects-search' }} />
+                <button data-testid="project-row">Workspace</button>
+            </>;
+        }
+        try {
+            await act(async () => root.render(<Projects />));
+            const magnifier = container.querySelector<HTMLElement>('[data-testid="projects-search:toggle"]')!;
+            await act(async () => magnifier.click());
+            const input = container.querySelector<HTMLInputElement>('input')!;
+            await act(async () => {
+                input.focus();
+                if (query) typeInto(input, query);
+            });
+            expect(input.value).toBe(query);
+            const row = container.querySelector<HTMLButtonElement>('[data-testid="project-row"]')!;
+            await act(async () => row.focus());
+            expect(document.activeElement).toBe(row);
+            expect(container.querySelector<HTMLInputElement>('input')?.value ?? null).toBe(query || null);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it('Escape in the field with a query clears it and folds the field away', async () => {
         const container = document.createElement('div');
         document.body.appendChild(container);

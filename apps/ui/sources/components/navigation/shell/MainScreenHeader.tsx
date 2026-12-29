@@ -204,6 +204,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
       placeholder={search.placeholder}
       autoFocus={!standingOpen && searchState.focusOnOpen}
       onKeyPress={searchState.onKeyPress}
+      onBlur={standingOpen ? undefined : (event) => searchState.onBlur(event, headRef.current)}
       {...(search.onSubmitEditing === undefined ? {} : { onSubmitEditing: search.onSubmitEditing })}
       // The field ends with what narrows it (a funnel), then its close (My work's field, owner 11-11). A field that
       // stands open has nothing to close: empty, it says the key that reaches it, as a Collection's field does; with
