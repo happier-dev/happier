@@ -542,7 +542,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                                 testID={`settings-actions:action:${entry.actionId}:use-account-setting`}
                                 size="small"
                                 display="inverted"
-                                title={t('workflows.triggers.guided.profile.useAccountSetting')}
+                                title={t(profile?.unlistedDefault === 'off' ? 'approvalProfilePage.remove' : 'workflows.triggers.guided.profile.useAccountSetting')}
                                 onPress={() => { void writePolicy({ edit: (current) => resetApprovalProfileActionV1(current, entry.actionId) }); }}
                             />
                         ) : undefined}

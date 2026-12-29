@@ -564,6 +564,38 @@ describe('ActionSettingsDetailView', () => {
         });
     });
 
+    it.each(['off', 'inherit'] as const)('labels and saves an Action reset for a profile starting %s', async (unlistedDefault) => {
+        const actionId = 'review.start';
+        const id = 'reset-action-profile';
+        const content = ApprovalProfileArtifactV1Schema.parse({
+            kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Reset profile', unlistedDefault, actions: { [actionId]: { enabled: true } } },
+        });
+        account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+            body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.scope.accountId));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { t } = await import('@/text');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        await readApprovalProfileCatalog(context);
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
+        const reset = `settings-actions:action:${actionId}:use-account-setting`;
+        const button = () => renderedProps(RoundButton).find(props => props.testID === reset);
+        await vi.waitFor(() => expect(button()?.title).toBe(t(unlistedDefault === 'off'
+            ? 'approvalProfilePage.remove' : 'workflows.triggers.guided.profile.useAccountSetting')));
+        await screen.pressByTestIdAsync(reset);
+        await screen.pressByTestIdAsync('settings-actions:approval-profile-draft:save');
+        await vi.waitFor(() => {
+            const profile = ApprovalProfileArtifactV1Schema.parse(JSON.parse(account.artifacts.readPlainBody(id)!)).profile;
+            expect(profile.unlistedDefault).toBe(unlistedDefault);
+            expect(profile.actions?.[actionId]).toBeUndefined();
+        });
+    });
+
     it('reopens explicit Off separately from inherited approval for automatic Session responses', async () => {
         const actionId = 'session.user_action.answer';
         const inheritedId = 'inherited-attention-profile';
