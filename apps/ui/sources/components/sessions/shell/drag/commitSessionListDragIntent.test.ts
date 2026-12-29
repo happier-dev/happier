@@ -808,6 +808,24 @@ describe('session list chooser destinations independent of folder presentation',
         expect(resolve('folder-a').status).toBe('refused');
     });
 
+    it('files only the selected Sessions that need moving regardless of which Session initiated the move', () => {
+        const scope = { serverId: 'server-a', accountId: 'account' };
+        const filed = sessionItem('inside-a', folderAGroupKey, 'folder-a', 1);
+        const unfiled = sessionItem('root-a', projectGroupKey, null, 0);
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true,
+            latestItems: [projectHeader(), folderHeader('folder-a', folderAGroupKey, 0), filed, unfiled] });
+        const resolve = (sessionId: string, carriedSessions: readonly (typeof filed)[]) => resolveSessionListFolderAssignmentDrop({
+            item: { kind: 'session', scope, address: { serverId: scope.serverId, sessionId } },
+            folderId: 'folder-a', context, carriedSessions,
+            preview: () => ({ verb: 'Move', target: 'Folder' }), reason: code => ({ code, message: code }),
+        });
+        expect(resolve('root-a', [filed, unfiled])).toMatchObject({ status: 'allowed', effect: {
+            actionId: 'session.folder.set', input: { sessionIds: ['root-a'], folderId: 'folder-a' },
+        } });
+        expect(resolve('inside-a', [filed, unfiled])).toEqual(resolve('root-a', [filed, unfiled]));
+        expect(resolve('inside-a', [filed])).toMatchObject({ status: 'refused', reason: { code: 'no-change' } });
+    });
+
     it('offers a workspace folder absent from the visible list index', async () => {
         const scope = { serverId: 'server-a', accountId: 'account' };
         const { context } = makeContext({
