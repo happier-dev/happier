@@ -10,6 +10,7 @@ export function getContextWarning({
     contextSize,
     contextWindowTokens,
     contextSnapshot,
+    baselineTokens = null,
     contextSnapshotStale = false,
     alwaysShow = false,
     theme,
@@ -17,6 +18,7 @@ export function getContextWarning({
     contextSize: number;
     contextWindowTokens: number | null;
     contextSnapshot?: SessionContextUsageSnapshotV1;
+    baselineTokens?: number | null;
     contextSnapshotStale?: boolean;
     alwaysShow?: boolean;
     theme: Pick<Theme, 'colors'>;
@@ -34,7 +36,7 @@ export function getContextWarning({
             usedTokens: safeContextSize,
             windowTokens: contextWindowTokens,
             totalProcessedTokens: null,
-            baselineTokens: null,
+            baselineTokens,
             isAutoCompactEnabled: null,
             categories: null,
             observedAtMs: 0,

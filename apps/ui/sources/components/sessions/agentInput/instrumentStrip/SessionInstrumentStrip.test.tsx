@@ -79,9 +79,6 @@ vi.mock('../components/AgentInputContentPopover', () => ({
     AgentInputContentPopover: (props: { open: boolean; content: React.ReactNode }) =>
         props.open ? React.createElement('Popover', { testID: 'overflow-popover' }, props.content as React.ReactNode) : null,
 }));
-vi.mock('../contextWarning', () => ({
-    getContextWarning: () => ({ text: '12% left', color: '#f00' }),
-}));
 vi.mock('../resolveContextWarningWindowTokens', () => ({
     resolveContextWarningWindowTokens: () => 200_000,
 }));
@@ -90,7 +87,8 @@ vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeResolution: () => ({ kind: 'unbound' }),
 }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string, params?: { percent?: number }) =>
+    key === 'agentInput.context.remaining' ? `${params?.percent}% left` : key }));
 
 import { SessionInstrumentStrip } from './SessionInstrumentStrip';
 
@@ -393,8 +391,10 @@ describe('SessionInstrumentStrip', () => {
         expect(badge('work-badge').props.accessibilityState).toEqual({ expanded: false });
     });
 
-    it('honors contextGaugeStyle="hidden" (no gauge) and "text" (warning line)', () => {
-        modelStore.state.current = modelWith({ context: CONTEXT_MODEL });
+    it('honors hidden style and accounts for the provider baseline in the text warning', () => {
+        modelStore.state.current = modelWith({ context: {
+            ...CONTEXT_MODEL, usedPct: 88, usedTokens: 188_000, baselineTokens: 100_000,
+        } });
         motionState.contextGaugeStyle = 'hidden';
         act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} />); });
         layout(tree!, 420);

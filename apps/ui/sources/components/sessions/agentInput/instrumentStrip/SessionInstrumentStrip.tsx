@@ -227,6 +227,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         return getContextWarning({
             contextSize: model.context?.usedTokens ?? 0,
             contextWindowTokens: windowTokens,
+            baselineTokens: model.context?.baselineTokens,
             contextSnapshotStale: model.context?.stale ?? false,
             alwaysShow: alwaysShowContextSize,
             theme,
