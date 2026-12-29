@@ -4774,6 +4774,7 @@ describe('Studio editing commands', () => {
             return { status: 'ready' as const, value: null };
         };
         let presenceListener: Parameters<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchPresence']>>[1] | undefined;
+        let receiveAction: Parameters<NonNullable<NonNullable<DesignEditorMountInput['hostApi']>['watchCurrentUiAction']>>[0] | undefined;
         let page = new AbortController();
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
@@ -4794,7 +4795,12 @@ describe('Studio editing commands', () => {
             presentFailure: async error => error.code === 'action_failed' ? saveFailureMessage : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
-            ...(device ? { hostApi: { deviceState, ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext: async () => {}, watchCurrentUiAction: async () => ({ dispose() {} }) } as unknown as
+            ...(device || observeSaves ? { hostApi: { ...(device ? { deviceState } : {}),
+                ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext: async () => {},
+                watchCurrentUiAction: async (listener: NonNullable<typeof receiveAction>) => {
+                    receiveAction = listener;
+                    return { dispose() {} };
+                } } as unknown as
                 NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
         await mount();
@@ -4821,14 +4827,17 @@ describe('Studio editing commands', () => {
         return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
             waitingEdits: createDesignWaitingEdits({ request: deviceState, key: 'designWaitingEdits:["home","work"]' }),
             publishRevision: () => revisionListener?.(head.revision),
-            async saveObservedText(nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy']) {
+            async saveObservedText(nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) {
+                const request = {
+                    ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
+                    expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
+                    operations: [{ op: 'set_text', nodeId, text }],
+                };
                 savedBy = author;
                 try {
-                    await designActions[DESIGN_ACTION_IDS.edit].run({
-                        ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedRevision: head.revision,
-                        expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
-                        operations: [{ op: 'set_text', nodeId, text }],
-                    }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
+                    const result = await designActions[DESIGN_ACTION_IDS.edit].run(request,
+                        { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
+                    return () => receiveAction?.({ action: DESIGN_ACTION_IDS.edit, input: request, result });
                 } finally {
                     savedBy = undefined;
                 }
@@ -6234,6 +6243,24 @@ describe('Studio editing commands', () => {
         expect(f.persist).toHaveBeenCalledTimes(4);
         expect(f.status).toHaveBeenLastCalledWith('This Design version is unavailable.');
         expect(undo().disabled).toBe(true);
+    });
+
+    it('uses the late Agent receipt to undo its frame after a collaborator saves another frame', async () => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const receipt = await f.saveObservedText(textId, 'Own Agent text', ownAgent);
+        await act(async () => f.publishRevision());
+        await f.saveObservedText(textId, 'Collaborator text', { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => receipt());
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Own Agent text' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
     });
 
     it.each(['separate', 'joined'] as const)('withdraws Agent Undo after a collaborator upload with %s notifications', async notifications => {

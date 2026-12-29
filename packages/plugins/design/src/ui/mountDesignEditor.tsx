@@ -3938,10 +3938,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       let observed: Readonly<{ restore?: RestoreStep }> | undefined;
       if (artifact && current === frameRevision) {
         const revision = ArtifactRevisionV1Schema.safeParse(result.revision).data;
-        if (!revision || revision.bodyVersion !== artifact.revision.bodyVersion) return;
+        if (!revision || revision.bodyVersion > artifact.revision.bodyVersion
+            || (replaying && revision.bodyVersion !== artifact.revision.bodyVersion)) return;
         const undo = layerHistory.peek('undo');
         const restore = undo && 'restore' in undo && undo.restore.bodyVersion === revision.bodyVersion - 1 ? undo : undefined;
-        // The revision watcher already loaded this edit. Replace its whole-version step with the receipt's inverse.
+        // The watcher already loaded this edit. Its frame can still match after another frame was saved.
+        // Replace the whole-version step with the frame inverse so Undo preserves the other save.
         if (!restore && !replaying) return;
         if (replaying && typeof mutationId === 'string' && result.rebased === false) layerHistory.confirmObservedReplay(mutationId);
         observed = { restore };
