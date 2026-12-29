@@ -176,7 +176,7 @@ syncBuiltinESMExports();
 printf invoked > ${JSON.stringify(ghInvokedPath)}
 printf 'gh\n' >> ${JSON.stringify(eventsPath)}
 cat <<'JSON'
-{"workflow_runs":[{"id":123,"head_sha":"${authorizedSha}","head_branch":"preview","event":"push","status":"completed","conclusion":"success","head_repository":{"full_name":"happier-dev/happier"},"html_url":"https://github.com/happier-dev/happier/actions/runs/123"}]}
+{"workflow_runs":[{"id":123,"path":".github/workflows/tests.yml","head_sha":"${authorizedSha}","head_branch":"preview","event":"push","status":"completed","conclusion":"success","head_repository":{"full_name":"happier-dev/happier"},"html_url":"https://github.com/happier-dev/happier/actions/runs/123"}]}
 JSON
 `, { mode: 0o755 });
 
