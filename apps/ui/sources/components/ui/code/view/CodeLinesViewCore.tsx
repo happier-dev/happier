@@ -411,6 +411,9 @@ export function CodeLinesViewCore(
     }, [intelligenceEnabled, lineNativeIdPrefix]);
     const lastPressedLineIdRef = React.useRef<string | null>(null);
     const explicitRangeStartLineIdRef = React.useRef<string | null>(null);
+    React.useLayoutEffect(() => {
+        if (rangeSelectionActive !== true) explicitRangeStartLineIdRef.current = null;
+    }, [rangeSelectionActive]);
     const selectAnchorLineIdRef = React.useRef<string | null>(null);
     const dragStartLineIdRef = React.useRef<string | null>(null);
     const dragCurrentLineIdRef = React.useRef<string | null>(null);
