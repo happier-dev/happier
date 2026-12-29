@@ -117,6 +117,10 @@ function Thumb({ reference }: { reference: DesignReference }) {
 
 type WindowTarget = Readonly<{ displayId: string; pid: number; windowId: number | string; title: string }>;
 
+function windowTargetKey(window: WindowTarget) {
+    return JSON.stringify([window.displayId, window.pid, window.windowId]);
+}
+
 export function pinnedRegistryInput({ sourceId, itemId, version }: DesignRegistryItem) {
     if (!version) throw new Error(say('plugins.design.ui.thisListingHasNoPinned', 'This listing has no pinned version yet.'));
     return { sourceId, itemId, version };
@@ -206,9 +210,9 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
             return onAdd([repoReference(checkout.label, checkout.checkout)]);
         }
         if (kind === 'window') {
-            const window = windows?.find(entry => `${entry.pid}:${entry.windowId}` === picked);
-            if (!window || !machineId) { setMessage(say('plugins.design.ui.pickOneWindowToRead', 'Pick one window to read.')); return; }
-            return onAdd([{ id: `window-${picked}`, kind: 'window', name: window.title, detail: say('plugins.design.ui.appOneWindowSeeOnly', 'App · one window · see only'),
+            const window = windows?.find(entry => windowTargetKey(entry) === picked);
+            if (!window || !machineId || !sourceSession) { setMessage(say('plugins.design.ui.pickOneWindowToRead', 'Pick one window to read.')); return; }
+            return onAdd([{ id: `window-${JSON.stringify([machineId, windowTargetKey(window)])}`, sourceSession, kind: 'window', name: window.title, detail: say('plugins.design.ui.appOneWindowSeeOnly', 'App · one window · see only'),
                 input: { kind: 'window', machineId, displayId: window.displayId, pid: window.pid, windowId: window.windowId } }]);
         }
         if (kind === 'registry') {
@@ -239,7 +243,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
             {kind === 'window' && windows ? (
                 <div className="dss-opt" role="group" aria-label={say('plugins.design.ui.openWindows', 'Open windows')}>
                     {windows.length ? windows.map(window => {
-                        const key = `${window.pid}:${window.windowId}`;
+                        const key = windowTargetKey(window);
                         return <button key={key} type="button" aria-pressed={picked === key} onClick={() => setPicked(key)}><DesignIcon name="desktop" /><span>{window.title}</span></button>;
                     }) : <button type="button" disabled><span>{say('plugins.design.ui.noWindowsAreOpenOn', 'No windows are open on this Machine.')}</span></button>}
                 </div>
@@ -305,7 +309,8 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const sourceSessions = sessionPage?.sessions;
     const [sessionError, setSessionError] = useState<string>();
     const [selectedSessionId, setSelectedSessionId] = useState('');
-    const needsSession = references.some(reference => reference.kind === 'website' || reference.kind === 'window');
+    const needsSession = references.some(reference => reference.kind === 'website'
+        || (reference.kind === 'window' && !reference.sourceSession));
     const windowDrawerOpen = open === 'window';
     const listsSessions = needsSession || windowDrawerOpen;
     const sessionScopeLabel = project ? say('plugins.design.ui.inThisProject', 'in this Project') : say('plugins.design.ui.onThisHome', 'on this Home');
@@ -426,7 +431,8 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         }
         publish({ status: 'running' });
         try {
-            const address = reference.kind === 'website' || reference.kind === 'window' ? active.sessionAddress : undefined;
+            const address = reference.kind === 'window' ? reference.sourceSession ?? active.sessionAddress
+                : reference.kind === 'website' ? active.sessionAddress : undefined;
             const input = address ? { ...reference.input, sessionId: address.sessionId } : reference.input;
             const evidence = await readDesignSourceEvidence(executeAction, input, {
                 signal: active.signal, ...(address ? { sessionAddress: address } : {}),

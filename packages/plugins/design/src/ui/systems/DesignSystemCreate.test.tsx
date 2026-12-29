@@ -174,6 +174,52 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
+    it('reads identically numbered windows through the Sessions and Machines that listed them', async () => {
+        const captured: unknown[] = [];
+        const onBlended = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') return { sessions: ['work', 'home'].map(machineId => ({
+                id: machineId, machineId, serverId: 'home', title: machineId, active: true, presence: null, updatedAt: 1,
+            })), nextCursor: null };
+            if (id === 'computer.targets.list') return {
+                targets: [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Ledgerline' }],
+            };
+            if (id === DESIGN_ACTION_IDS.extract) {
+                captured.push({ input, address: options.sessionAddress });
+                return { evidence: extractDesignEvidence({ source: 'window', locator: `computer:${options.sessionAddress?.sessionId}`,
+                    revision: 'observed-window', tokensCss: options.sessionAddress?.sessionId === 'work'
+                        ? ':root { --primary: #123456; }' : ':root { --spacing-lg: 24px; }' }) };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={onBlended} />);
+        try {
+            await view.render();
+            for (const session of ['work', 'home']) {
+                await act(async () => view.button('App on this Machine').click());
+                const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
+                await act(async () => { select.value = session; select.dispatchEvent(new Event('change', { bubbles: true })); });
+                const item = [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')]
+                    .find(button => button.textContent?.includes('Ledgerline'))!;
+                await act(async () => item.click());
+                await act(async () => view.button('Add').click());
+            }
+            await act(async () => view.button('Extract').click());
+            expect(captured).toEqual(['work', 'home'].map(session => ({
+                input: { kind: 'window', machineId: session, displayId: 'display', pid: 7, windowId: 3, sessionId: session },
+                address: { serverId: 'home', sessionId: session },
+            })));
+            expect(onBlended).toHaveBeenCalledWith(expect.objectContaining({
+                evidence: ['work', 'home'].map(session => expect.objectContaining({ locator: `computer:${session}` })),
+                result: expect.objectContaining({ system: expect.objectContaining({
+                    provenance: ['work', 'home'].map(session => expect.objectContaining({ source: `computer:${session}`, revision: 'observed-window' })),
+                }) }),
+            }));
+        } finally { await view.unmount(); }
+    });
+
     it('finds a window on a later page of Source Sessions', async () => {
         const requests: unknown[] = [];
         const captures: unknown[] = [];

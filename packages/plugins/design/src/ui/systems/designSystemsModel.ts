@@ -4,6 +4,7 @@
  * `system/blend` returns after reading. Pure: every decision here comes from an owner's result (`projectDesignBreakpoints`,
  * `sources/extract`, `system/blend`); the hosted page only executes the owners' Actions.
  */
+import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRelativeLuminance } from '@happier-dev/plugin-sdk/ui';
 
 import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignSystemV1, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
@@ -24,6 +25,8 @@ export type DesignReference = Readonly<{
     detail: string;
     /** Absent when the hosted page cannot form the owner's input; `missing` then says what is needed. */
     input?: DesignExtractInput;
+    /** A window is read through the Session that listed it. */
+    sourceSession?: ActionSessionAddressV1;
     missing?: string;
     /** Colours already read (sampled when the reference landed), in reading order. */
     colours?: readonly string[];
