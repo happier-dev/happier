@@ -14,6 +14,7 @@ import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/ru
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { resolveConnectedServiceNativeHomeTargetRoot } from '@/daemon/connectedServices/materialize/resolveConnectedServiceNativeHomeTarget';
 
 import { readTranscriptSessionMediaMeta } from '../../../../ui/sources/components/sessions/transcript/structured/happierMetaEnvelope';
@@ -55,6 +56,7 @@ vi.mock('react-native-typography', async () => (
 
 installVitestRnShim();
 const { presentExecutionRunFailureSummary } = await import('../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation');
+const { resolveSessionStartFailureNotice } = await import('../../../../ui/sources/components/sessions/startFailure/sessionStartFailureNotice');
 const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText');
 const { buildChatListItems } = await import('../../../../ui/sources/components/sessions/chatListItems');
 const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
@@ -1170,6 +1172,31 @@ it.each([
   stdout: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
   stderr: new TextEncoder().encode('refusing to launch: no account has room under the 95% threshold, usage limit reached, resets at 2027-01-01T10:00:00Z (/home/person/private-config.toml); Bearer fake-starter-secret'),
 } }));
+
+it.each([
+  ['invalid TOML', '1:16: unclosed array, expected `]`'],
+  ['an unknown approval policy', '1:19: unknown variant `w25_unknown`, expected one of `untrusted`, `on-failure`, `on-request`, `granular`, `never`'],
+] as const)('shows Codex’s configuration refusal for %s in the Session', (_case, diagnostic) => withCodexEngine(async engine => {
+  const error = await openSession(engine, 'First message').then(async session => {
+    await session.dispose();
+    throw new Error('Codex unexpectedly opened the Session');
+  }, (refusal: unknown) => refusal);
+  const issue = classifyPrimarySessionRuntimeIssue({
+    cause: 'session_error', error, provider: 'codex', startupPhase: 'client_start',
+  });
+  expect(issue).toMatchObject({
+    code: 'agent_startup_rpc_rejected', failureCause: { phase: 'thread_open', providerErrorCode: -32600 },
+  });
+  const published = projectRuntimeIssueForServer(issue);
+  const notice = resolveSessionStartFailureNotice({ issue: published, sessionActive: false });
+  expect(notice?.message).toContain('failed to load configuration');
+  expect(readNativeFailureReason(issue, published)?.line).toContain('failed to load configuration');
+  expect(JSON.stringify({ issue, published })).not.toMatch(/config[.]toml|fixture-private|w25_unknown|unclosed array|expected one of/);
+  expect(engine.vendor.prompts).toHaveLength(0);
+}, undefined, undefined, false, {
+  nativeVersion: '0.180.0',
+  threadStartFailure: { code: -32600, message: `failed to load configuration: /home/fixture-private/config.toml:${diagnostic}` },
+}));
 
 it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
   await withCodexEngine(async engine => {

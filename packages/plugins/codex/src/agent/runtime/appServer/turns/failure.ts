@@ -867,7 +867,11 @@ export function createCodexAppServerTurnFailure(
     && !authContext.profileId && !authContext.groupId
     && nativeError !== 'serveroverloaded'
     && (nativeError === 'internalservererror' || (payload?.httpStatus ?? 0) >= 500);
-  const providerFailureReason = phase === 'turn'
+  // Codex app-server 0.180 reports the parser's private diagnostic after this fixed prefix.
+  const configurationRefusal = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
+    && applicationRejection.providerErrorCode === -32600 && params.value instanceof Error
+    && params.value.message.startsWith('failed to load configuration:');
+  const providerFailureReason = configurationRefusal ? 'session_configuration_invalid' : phase === 'turn'
     ? exhaustedNativeCapacity
       ? 'capacity'
       : readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
@@ -879,12 +883,15 @@ export function createCodexAppServerTurnFailure(
   const stderr = nativeStartup && (rawCode === 'PLUGIN_EXEC_CLIENT_EXITED'
     || (startupFailure?.phase === 'socket_wait' && startupFailure.reason === 'process_exited'))
     ? readRecord(params.value)?.stderrPreview : undefined;
-  const vendorMessage = startRejection?.method === 'thread/start'
+  const configurationPreview = configurationRefusal
+    ? readSessionStartupFailurePreview('agent_startup_rpc_rejected', null, { failureReason: 'session_configuration_invalid' })
+    : null;
+  const vendorMessage = configurationPreview ?? (startRejection?.method === 'thread/start'
     ? projectPluginFailureText(params.value)
     : typeof stderr === 'string'
       ? stderr.trim().split(/[\r\n\u2028\u2029]/u, 1)[0]
       : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
-        ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined;
+        ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined);
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
   );
@@ -910,7 +917,7 @@ export function createCodexAppServerTurnFailure(
   const failure = new CodexAppServerTurnFailure(
     nativeAuthenticationRequired
       ? 'Sign in to Codex or choose a Codex account.'
-      : (readSessionStartupFailurePreview(code) ??
+      : (configurationPreview ?? readSessionStartupFailurePreview(code) ??
           CODEX_APP_SERVER_TURN_FAILURE_MESSAGE),
     {
       ...(code ? { code } : {}),

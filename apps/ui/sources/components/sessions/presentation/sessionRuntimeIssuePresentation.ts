@@ -16,6 +16,7 @@ import {
     readRequesterSessionRuntimeRefusalCode,
     readSessionRuntimeIssueNativeAuthAgentId,
     readSessionPreparationFailureCode,
+    readSessionStartupConfigurationRefusalPreview,
     isAgentIsolationLaunchMaterialFailureCode,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -371,6 +372,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
     if (setupFailure) return setupFailure;
+    const configurationRefusal = readSessionStartupConfigurationRefusalPreview(code, failureCause);
+    if (configurationRefusal) return configurationRefusal;
     // A refused start carries the typed cause and the launcher already knows the selected Agent.
     const nativeStartupAuth = !issue && code === 'provider_endpoint_auth_required'
         && failureCause?.failureReason === 'authentication_required';

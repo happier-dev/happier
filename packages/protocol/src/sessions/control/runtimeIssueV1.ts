@@ -255,6 +255,16 @@ export function readSessionPreparationFailureCode(value: unknown): SessionPrepar
   return brokerCode.success ? brokerCode.data : null;
 }
 
+/** The fixed native summary for a configuration refusal, with no parser diagnostics. */
+export function readSessionStartupConfigurationRefusalPreview(
+  value: unknown,
+  failureCause?: Pick<z.infer<typeof SessionRuntimeFailureCauseV1Schema>, 'code' | 'failureReason'>,
+): string | null {
+  return (value === 'agent_startup_rpc_rejected' || failureCause?.code === 'agent_startup_rpc_rejected')
+    && failureCause?.failureReason === 'session_configuration_invalid'
+    ? 'failed to load configuration' : null;
+}
+
 /** The person-facing cause of a closed startup failure, or null when the code names no startup failure. */
 export function readSessionStartupFailurePreview(
   value: unknown,
@@ -271,6 +281,8 @@ export function readSessionStartupFailurePreview(
     && failureCause?.failureReason === 'model_selection_required') {
     return 'Choose an explicit model before starting this session. The connected account has no verified default model.';
   }
+  const configurationRefusal = readSessionStartupConfigurationRefusalPreview(value, failureCause);
+  if (configurationRefusal) return configurationRefusal;
   if (value === 'preparation_pending' && failureCause?.code === 'encryption-material-unavailable') {
     return 'This Machine needs Account encryption access to open the Prompt Library before starting this Session.';
   }

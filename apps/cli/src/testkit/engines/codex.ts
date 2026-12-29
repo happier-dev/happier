@@ -50,7 +50,7 @@ type CodexEngine = SimulatedEngine & {
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
-    'nativeVersion' | 'configRequirements' | 'nativeProcessResult'>) => {
+    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure'>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -284,7 +284,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
-    get threadStartFailure() { return refusal === null ? undefined : { code: -32000, message: refusal }; },
+    get threadStartFailure() { return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal }); },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     async beforeTurnStartResponse() {
       if (readTurnStarts().length === activityBeforeRefusalAt) publishBeforeRefusal();
