@@ -3886,6 +3886,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workspaces/readWorkspacePathSpellingV1': () => require('@happier-dev/protocol/workspaces/readWorkspacePathSpellingV1'),
     '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1': () => require('@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1'),
     '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1': () => require('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1'),
+    '@happier-dev/protocol/workspaces/workspaceFileOpenOptionsV1': () => require('@happier-dev/protocol/workspaces/workspaceFileOpenOptionsV1'),
     '@happier-dev/protocol/workspaces/workspacePathSpellingV1': () => require('@happier-dev/protocol/workspaces/workspacePathSpellingV1'),
     '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1': () => require('@happier-dev/protocol/workspaces/workspaceRefMaterializationV1'),
     '@happier-dev/protocol/workspaces/workspaceRefResolutionV1': () => require('@happier-dev/protocol/workspaces/workspaceRefResolutionV1'),

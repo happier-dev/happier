@@ -6,8 +6,8 @@ import { ApprovalRequestConflict, ApprovalRequestInvalid } from '../../approvals
 import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registryListV1.js';
 import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registryRpcV1.js';
 import { MemoryDocFailureV1 } from '../../prompts/library/memoryDocFailureV1.js';
-import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionsV1.js';
-import { PromptStackPreparationError } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
+import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionSchemasV1.js';
+import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import { SessionOrganizationContentUnavailableError } from '../../sessions/organization/content.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../../account/encryptionMode.js';

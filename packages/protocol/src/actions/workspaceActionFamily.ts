@@ -7,6 +7,7 @@ import type { ActionInputFieldHint, PreNormalizedActionSpec } from './actionSpec
 import { actionInputServerId } from './specs/definition.js';
 import { FindOptionsSchema } from './findActionSpecs.js';
 import { WorkspaceAnchorV1Schema } from '../workspace/anchors/v1.js';
+import { WorkspaceFileOpenOptionsV1Schema } from '../workspaces/workspaceFileOpenOptionsV1.js';
 import { FileChangesScopeSchema } from '../scm/fileChangesScope.js';
 import { PluginUiResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -48,14 +49,12 @@ export const WorkspaceFileTargetSchema = lazyZodSchema(() => z.union([
 export const WorkspaceFileOpenInputSchema = lazyZodSchema(() => z.strictObject({
   target: WorkspaceFileTargetSchema,
   path: z.string().check(z.refine(isSafeWorkspaceFilePath, { message: 'A workspace-relative file path is required' })),
-  /** Exact file base when the producer's paths are not relative to the Session cwd. */
-  rootPath: z.optional(z.string().check(z.minLength(1))),
+  rootPath: WorkspaceFileOpenOptionsV1Schema.shape.rootPath,
   anchor: z.optional(WorkspaceAnchorV1Schema),
   anchorSource: z.optional(z.enum(['file', 'diff'])),
-  view: z.optional(z.enum(['view', 'changes', 'edit'])),
-  /** Explicit raw-source intent bypasses contributed viewers without entering Edit. */
-  viewer: z.optional(z.literal('text')),
-  blame: z.optional(z.boolean()),
+  view: WorkspaceFileOpenOptionsV1Schema.shape.view,
+  viewer: WorkspaceFileOpenOptionsV1Schema.shape.viewer,
+  blame: WorkspaceFileOpenOptionsV1Schema.shape.blame,
   changesScope: z.optional(FileChangesScopeSchema),
 }));
 export type WorkspaceFileTarget = z.infer<typeof WorkspaceFileTargetSchema>;

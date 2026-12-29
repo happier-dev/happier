@@ -33,6 +33,9 @@ import {
   ORGANIZATION_POLICY_LOCKED_FIELDS, OrganizationPolicyLimitsV3Schema, type OrganizationPolicyLoadResult,
 } from '../organizationPolicy/organizationPolicyV1.js';
 
+import { DeploymentAppMachineBindingV1Schema } from '../deployments/deploymentTelemetryV1.js';
+export { DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '../deployments/deploymentTelemetryV1.js';
+
 const IrohEndpointProofV1Schema = z.union([
   RequesterAccountKeyProofV1Schema,
   z.strictObject({ installationSignature: canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES) }),
@@ -47,13 +50,6 @@ export const MachinePublishedAgentInventoryV1Schema = lazyZodSchema(() => z.stri
   checkedAt: z.number().check(z.int(), z.nonnegative()),
   installedAgentIds: z.array(z.string().check(z.minLength(1))),
 }));
-
-/** Authored service coordinates stay inside the Account-mode Machine content envelope. */
-export const DeploymentAppMachineBindingV1Schema = lazyZodSchema(() => z.strictObject({
-  serviceName: z.string().check(z.minLength(1)),
-  port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
-}));
-export type DeploymentAppMachineBindingV1 = z.infer<typeof DeploymentAppMachineBindingV1Schema>;
 
 /** Machine-wide display facts from the same process snapshot that admits launches. */
 export const OrganizationPolicyMachineSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
