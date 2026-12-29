@@ -27,6 +27,10 @@ export function resolveWorkflowInputCopy(text: PluginLocalizedStringV2): string 
 }
 
 export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): string {
+    if (input.name === 'steps' && input.presentation?.title === undefined) {
+        const label = readWorkflowTranslation('workflows.tabs.steps');
+        if (label !== undefined) return label;
+    }
     return workflowInputTitle(input, resolveWorkflowInputCopy);
 }
 

@@ -29,6 +29,24 @@ describe('built-in workflow input presentation', () => {
             .toContain('Titel des Pull-Requests');
     });
 
+    it('names the built-in Review steps condition in German without adding an input to Start', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+
+        const builtin = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!;
+        const definition = localizeWorkflowBuiltinDefinition(builtin.id, builtin.definition);
+        const block = definition.blocks[0]!;
+        if (block.kind !== 'if' || block.when.kind !== 'exists') throw new Error('Review composition condition required');
+
+        expect(formatWorkflowValueReference(definition, block.when.value)).toContain('Schritte');
+        expect(listWorkflowPersonInputs(definition.inputs).map(input => input.name)).not.toContain('steps');
+        expect(resolveWorkflowInputTitle({
+            name: 'steps', required: false, valueType: 'json', presentation: { title: 'Release checklist' },
+        })).toBe('Release checklist');
+    });
+
     it('shows an authored text input even when its name matches the JSON replay binding', () => {
         const inputs = [{ name: 'previousRoundContext', valueType: 'string' as const, required: false }];
         expect(listWorkflowPersonInputs(inputs)).toEqual(inputs);
