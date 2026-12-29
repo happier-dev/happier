@@ -23,6 +23,15 @@ export const COMPOSER_SUGGESTION_TRIGGERS = ['@', '$', '/', ':'] as const;
 
 export type ComposerSuggestionTrigger = (typeof COMPOSER_SUGGESTION_TRIGGERS)[number];
 
+const SHORTCODE_NAME_CHARACTER = '[\\p{L}\\p{N}_+-]';
+const SHORTCODE_TOKEN = new RegExp(`^${SHORTCODE_NAME_CHARACTER}*:?`, 'u');
+const SHORTCODE_QUERY = new RegExp(`^${SHORTCODE_NAME_CHARACTER}{2,}:?$`, 'u');
+
+/** Two name characters keep a lone colon, emoticons and incidental prose from opening suggestions. */
+export function isExpressionShortcodeQuery(query: string): boolean {
+    return SHORTCODE_QUERY.test(query);
+}
+
 type ComposerSuggestionTokenGrammar = Readonly<{
     /**
      * Whether `<trigger>"…"` spans are available for this trigger.
@@ -81,6 +90,10 @@ export function parseComposerTokenEnd(content: string, triggerIndex: number, max
         ? COMPOSER_SUGGESTION_TOKEN_GRAMMAR[trigger]
         : null;
     let index = triggerIndex + 1;
+
+    if (trigger === ':') {
+        return index + (SHORTCODE_TOKEN.exec(content.slice(index, maxEnd))?.[0].length ?? 0);
+    }
 
     if (grammar?.quoting && opensQuotedSpan(content, index)) {
         index += 1;
