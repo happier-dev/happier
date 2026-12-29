@@ -415,6 +415,7 @@ const ItemGroupSharedCardBody = React.memo(function ItemGroupSharedCardBody(prop
     if (props.bare) {
         return (
             <View
+                accessibilityRole={Platform.OS === 'web' ? undefined : props.accessibilityRole}
                 accessibilityLabel={props.accessibilityLabel}
                 aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
                 role={itemGroupWebRole(props.accessibilityRole, props.accessibilityLabel)}

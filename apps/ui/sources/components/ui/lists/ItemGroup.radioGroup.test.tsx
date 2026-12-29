@@ -165,6 +165,27 @@ describe('ItemGroup radio selection', () => {
         }
     });
 
+    it('exposes a named native radio group for a bare Home picker', async () => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
+        (Platform as { OS: string }).OS = 'ios';
+        try {
+            const screen = await renderScreen(
+                <ItemGroupComponent surface="none" accessibilityRole="radiogroup" accessibilityLabel="Choose a Home">
+                    <ItemComponent title="Home A" testID="home-a" accessibilityRole="radio" selected onPress={() => {}} />
+                    <ItemComponent title="Home B" testID="home-b" accessibilityRole="radio" onPress={() => {}} />
+                </ItemGroupComponent>,
+            );
+            const group = screen.findAllByType('View' as never)
+                .find(node => node.props.accessibilityRole === 'radiogroup');
+            expect(group?.props.accessibilityLabel).toBe('Choose a Home');
+            expect(screen.findByTestId('home-a')?.props.accessibilityState.checked).toBe(true);
+            expect(screen.findByTestId('home-b')?.props.accessibilityState.checked).toBe(false);
+        } finally {
+            (Platform as { OS: string }).OS = previousPlatform;
+        }
+    });
+
     it('uses a string title as the native radio-group name', async () => {
         const { Platform } = await import('react-native');
         const previousPlatform = Platform.OS;
