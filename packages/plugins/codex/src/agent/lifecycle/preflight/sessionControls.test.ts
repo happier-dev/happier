@@ -312,7 +312,7 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
 
   it.each([
     { stalled: 'collaborationMode/list', probe: 'probeModels', expected: [{ id: 'default' }, { id: 'fixture-model' }] },
-    { stalled: 'model/list', probe: 'probeModes', expected: [{ id: 'default' }] },
+    { stalled: 'model/list', probe: 'probeModes', expected: [{ id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }] },
   ] as const)('settles $probe while $stalled is unresponsive', async ({ stalled, probe, expected }) => {
     let release!: (response: JsonValue) => void;
     const pending = new Promise<JsonValue>(resolve => { release = resolve; });
@@ -320,7 +320,10 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
       if (method === 'initialize') return {};
       if (method === stalled) return pending;
       if (method === 'model/list') return { data: [{ id: 'fixture-model' }] };
-      if (method === 'collaborationMode/list') return { data: [{ id: 'default', mode: 'default', name: 'Default' }] };
+      if (method === 'collaborationMode/list') return { data: [
+        { name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'medium' },
+        { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
+      ] };
       throw new Error(`Unexpected request: ${method}`);
     } });
     let result: Awaited<ReturnType<typeof CODEX_PREFLIGHT_SESSION_CONTROLS[typeof probe]>> | undefined;

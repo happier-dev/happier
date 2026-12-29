@@ -282,6 +282,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
       accessToken, accountId, runtimeFetch: context.services.http, signal: context.signal,
     }),
     accountUsage,
+    modes: session.services.modes,
     models: session.services.models,
     transcripts: session.services.transcripts,
     subagents: session.services.subagents,

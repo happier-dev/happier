@@ -379,8 +379,9 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
     };
 }
 
-export async function readCodexAppServerModes(client: JsonRpcClient): Promise<SessionControlOption[]> {
+export async function readCodexAppServerModes(client: JsonRpcClient): Promise<SessionControlOption[] | null> {
     const response = await client.request('collaborationMode/list', {}).catch(() => null);
+    if (!readList(response)) return null;
     return normalizeCollaborationModeMasks(response).map(({ id, name, description }) => ({
         id,
         name,

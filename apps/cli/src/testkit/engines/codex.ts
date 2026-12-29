@@ -52,7 +52,8 @@ type CodexEngine = SimulatedEngine & {
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
-    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'>) => {
+    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
+    | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -279,14 +280,18 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
       } });
   }, {
-    ...fixtureOptions,
     ...(stdioMaxFrameBytes === undefined ? {} : { stdioMaxFrameBytes }),
     ...(connectedAccount ? { processEnv: connectedAccountEnvironment,
       accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }) } : {}),
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
-    collaborationModeListResponse: { data: [{ id: 'plan', name: 'Plan', mode: 'plan', model: MODEL, reasoning_effort: DEFAULT_EFFORT }] },
+    // Codex 0.180.0 with a loopback model provider and no signed-in Account.
+    collaborationModeListResponse: { data: [
+      { name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'medium' },
+      { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
+    ] },
+    ...fixtureOptions,
     get threadStartFailure() { return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal }); },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     async beforeTurnStartResponse() {

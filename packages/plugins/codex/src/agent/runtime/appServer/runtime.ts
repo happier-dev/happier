@@ -21,6 +21,7 @@ import type {
   AgentSessionSkillDelivery,
   AgentSessionRuntime,
   AgentSessionModelsSnapshot,
+  AgentSessionModesSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
@@ -154,6 +155,7 @@ import { createCodexAppServerAssistantReasoningProjector } from './projection/as
 import {
   hasCodexAppServerCollaborationMode,
   readCodexAppServerModels,
+  readCodexAppServerModes,
   resolveCodexAppServerCollaborationModeSelection,
 } from './state/controls.js';
 import { createCodexNativeChildObserver, type NativeChildProjectionContext } from './nativeChildren.js';
@@ -405,6 +407,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
 export type CodexAppServerRuntimeHost = Readonly<{
   baseProcessEnv: Readonly<Record<string, string | undefined>>;
   models?: AgentSessionRuntimeContext['session']['services']['models'];
+  modes?: AgentSessionRuntimeContext['session']['services']['modes'];
   transcripts?: Pick<AgentSessionRuntimeContext['session']['services']['transcripts'], 'publishSessionEvent'>;
   inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
   nativeHome?: NonNullable<AgentSessionRuntimeContext['session']['services']['nativeHome']>;
@@ -1074,6 +1077,7 @@ export function createCodexAppServerRuntime(
     ? readProviderReasoningEffortOption(params.initialProviderModel)
     : null;
   let currentReasoningEffort: string | null = null;
+  let nativeThreadEffort: Readonly<{ modelId: string; value: string }> | null = null;
   // Every update repeats the options, so only a new choice can be refused.
   let requestedReasoningEffort: string | null = null;
   let currentServiceTier: string | null = null;
@@ -1089,6 +1093,20 @@ export function createCodexAppServerRuntime(
       return { dispose: () => { modelListeners.delete(listener); } };
     },
   });
+  let modesSnapshot: AgentSessionModesSnapshot = { modes: null };
+  const modeListeners = new Set<(snapshot: AgentSessionModesSnapshot) => void>();
+  const modesBinding = params.host.modes?.bind({
+    read: () => modesSnapshot,
+    subscribe(listener) {
+      modeListeners.add(listener);
+      return { dispose: () => { modeListeners.delete(listener); } };
+    },
+  });
+  const publishCurrentMode = (modeId: string): void => {
+    if (modesSnapshot.currentModeId === modeId) return;
+    modesSnapshot = { ...modesSnapshot, currentModeId: modeId, observedAt: Date.now() };
+    for (const listener of modeListeners) listener(modesSnapshot);
+  };
   const publishCurrentModel = (
     observedModelId: string | null,
     requestedModelId: string | null = null,
@@ -2980,6 +2998,13 @@ export function createCodexAppServerRuntime(
           throw new Error('Codex app-server runtime has been disposed.');
         }
         client = createdClient;
+        if (modesBinding) {
+          void readCodexAppServerModes(createdClient).then(modes => {
+            if (modes === null || disposed || client !== createdClient) return;
+            modesSnapshot = { ...modesSnapshot, modes, observedAt: Date.now() };
+            for (const listener of modeListeners) listener(modesSnapshot);
+          }).catch(() => undefined);
+        }
         if (params.host.accountUsage) {
           const operationIdentity = latestConnectedServiceRuntimeIdentity;
           void readCodexRuntimeRateLimitsSnapshot(createdClient)
@@ -3002,62 +3027,46 @@ export function createCodexAppServerRuntime(
     return clientPromise;
   };
 
-  const resolveCollaborationMode = async (modeId: string): Promise<void> => {
-    const normalizedModeId = trimStringValue(modeId);
-    if (normalizedModeId === 'default') {
-      currentCollaborationModeId = normalizedModeId;
-      currentCollaborationModePayload = null;
-      return;
-    }
-    if (!normalizedModeId) {
-      throw Object.assign(new Error('Codex collaboration mode is unavailable.'), {
-        code: 'codex_collaboration_mode_unavailable',
-      });
-    }
+  const resolveCollaborationMode = async (modeId: string) => {
+    const isDefault = modeId === 'default';
     const appServerClient = await ensureClient();
     const cacheKey = JSON.stringify([
-      normalizedModeId,
+      modeId,
       currentModelId,
       currentReasoningEffort,
       latestConnectedServiceRuntimeIdentity?.credentialFingerprint ?? null,
     ]);
     const cachedSelection = collaborationModeSelectionCache.get(cacheKey);
-    if (cachedSelection) {
-      currentCollaborationModeId = cachedSelection.modeId;
-      currentCollaborationModePayload = cachedSelection.payload;
-      return;
-    }
+    if (cachedSelection) return cachedSelection;
 
-    const modesResponse = await appServerClient.request('collaborationMode/list', {});
-    if (!hasCodexAppServerCollaborationMode(modesResponse, normalizedModeId)) {
-      throw Object.assign(new Error('Codex collaboration mode is unavailable.'), {
-        code: 'codex_collaboration_mode_unavailable',
-      });
-    }
+    const modesResponse = await appServerClient.request('collaborationMode/list', {}).catch(error => {
+      if (!isDefault) throw error;
+      return null;
+    });
     let selection = resolveCodexAppServerCollaborationModeSelection({
       modesResponse,
-      modeId: normalizedModeId,
+      modeId,
       currentModelId,
       currentReasoningEffort,
     });
-    if (!selection) {
+    if (!selection && !isDefault && hasCodexAppServerCollaborationMode(modesResponse, modeId)) {
       const modelsResponse = await appServerClient.request('model/list', {});
       selection = resolveCodexAppServerCollaborationModeSelection({
         modesResponse,
         modelsResponse,
-        modeId: normalizedModeId,
+        modeId,
         currentModelId,
         currentReasoningEffort,
       });
     }
     if (!selection) {
+      if (isDefault) return null;
       throw Object.assign(new Error('Codex collaboration mode is unavailable.'), {
         code: 'codex_collaboration_mode_unavailable',
       });
     }
     collaborationModeSelectionCache.set(cacheKey, selection);
-    currentCollaborationModeId = selection.modeId;
-    currentCollaborationModePayload = selection.payload;
+    return selection;
   };
 
   const waitForConnectedServiceAuthApply = async (): Promise<void> => {
@@ -3333,6 +3342,7 @@ export function createCodexAppServerRuntime(
       throw new Error('Codex app-server thread/start returned no thread id');
     }
     threadId = nextThreadId;
+    if (!requestedThreadId) publishCurrentMode('default');
     ephemeralThreadId = opensEphemeralThread ? nextThreadId : null;
     const observedThread = readRecord(readRecord(response)?.thread);
     forkedThreadId = trimStringValue(observedThread?.forkedFromId) ? nextThreadId : null;
@@ -3355,6 +3365,9 @@ export function createCodexAppServerRuntime(
     if (startedEmptyThreadWithoutExplicitModel) ownDefaultModelRequested = false;
     startedEmptyThreadPolicyKey = requestedThreadId ? null : policyKey;
     const observedModelId = readModelId(response);
+    const observedEffort = trimStringValue(readRecord(response)?.reasoningEffort);
+    const threadModelId = observedModelId ?? trimStringValue(commonFields.model);
+    nativeThreadEffort = threadModelId && observedEffort ? { modelId: threadModelId, value: observedEffort } : null;
     // Resume can report the previous native model before the next turn applies the Provider selection.
     if (!requestedThreadId || !params.initialProviderBinding || !hasExplicitModelSelection) {
       currentModelId = observedModelId ?? currentModelId;
@@ -3524,8 +3537,17 @@ export function createCodexAppServerRuntime(
         const controls = await readCodexAppServerModels({ client: appServerClient, configuredModelCwd: params.directory });
         currentModelId = controls.configuredModelId ?? controls.currentModelId;
       }
-      if (currentCollaborationModeId && !currentCollaborationModePayload) {
-        await resolveCollaborationMode(currentCollaborationModeId);
+      const requestedModeId = currentCollaborationModeId;
+      let collaborationModePayload = currentCollaborationModePayload;
+      if (requestedModeId === 'default') {
+        // A resumed thread's mode may be unknown. A Default intent can then
+        // switch it without replacing the native model or its reasoning effort.
+        if (modesSnapshot.currentModeId !== 'default' && currentModelId) {
+          collaborationModePayload = (await resolveCollaborationMode(requestedModeId))?.payload ?? null;
+        }
+      } else if (requestedModeId && !collaborationModePayload) {
+        collaborationModePayload = (await resolveCollaborationMode(requestedModeId))?.payload ?? null;
+        currentCollaborationModePayload = collaborationModePayload;
       }
       const requestedPolicy = resolveCurrentPolicy();
       const policy = await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
@@ -3535,6 +3557,10 @@ export function createCodexAppServerRuntime(
           .then(readCodexNativeWorkspaceAccess, () => undefined);
       }
       const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
+      const observedThreadEffort = nativeThreadEffort && nativeThreadEffort.modelId === currentModelId
+        ? nativeThreadEffort.value
+        : null;
+      const collaborationReasoningEffort = effectiveReasoningEffort ?? observedThreadEffort;
       const turnInput = buildCodexAppServerTurnInput({
         text: prompt,
         ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
@@ -3558,14 +3584,14 @@ export function createCodexAppServerRuntime(
         ...(hasServiceTierOverride
           ? (currentServiceTier === 'fast' ? { serviceTier: 'fast' } : { serviceTier: null })
           : {}),
-        ...(currentCollaborationModePayload
+        ...(collaborationModePayload
           ? {
               collaborationMode: {
-                ...currentCollaborationModePayload,
+                ...collaborationModePayload,
                 settings: {
-                  ...currentCollaborationModePayload.settings,
+                  ...collaborationModePayload.settings,
                   ...(currentModelId ? { model: currentModelId } : {}),
-                  ...(currentReasoningEffort ? { reasoning_effort: currentReasoningEffort } : {}),
+                  ...(collaborationReasoningEffort ? { reasoning_effort: collaborationReasoningEffort } : {}),
                 },
               },
             }
@@ -3630,6 +3656,7 @@ export function createCodexAppServerRuntime(
           });
       };
       const started = await requestTurnStart(requestParams);
+      if (collaborationModePayload && requestedModeId) publishCurrentMode(requestedModeId);
       const observedModel = 'value' in started ? readModelId(started.value) : null;
       publishCurrentModel(observedModel, trimStringValue(requestParams.model), effectiveReasoningEffort);
       const { agentTurnId } = started;
@@ -3963,6 +3990,8 @@ export function createCodexAppServerRuntime(
     activeInputBinding?.dispose();
     modelsBinding?.dispose();
     modelListeners.clear();
+    modesBinding?.dispose();
+    modeListeners.clear();
     await realtimeConversation.dispose();
     clearAllPendingProviderPrompts(new Error('Codex runtime disposed before provider input acceptance was observed'));
     const activeTurn = pendingTurn;
@@ -4517,10 +4546,13 @@ export function createCodexAppServerRuntime(
       ) {
         currentReasoningEffort = configOptionValue ?? currentReasoningEffort;
       }
-      // Collaboration-mode selection depends on the effective model and reasoning effort. Apply
-      // the rest of this atomic configuration update first so same-update values can satisfy the
-      // mode without an avoidable model catalog request on the session-start hot path.
-      if (collaborationModeId) await resolveCollaborationMode(collaborationModeId);
+      // Validate explicit Plan with the model and effort from this update. Default waits
+      // for dispatch, when the runtime has opened the thread and observed its settings.
+      if (collaborationModeId) {
+        const selection = collaborationModeId === 'default' ? null : await resolveCollaborationMode(collaborationModeId);
+        currentCollaborationModeId = collaborationModeId;
+        currentCollaborationModePayload = selection?.payload ?? null;
+      }
       const serviceTier = trimStringValue(updateRecord?.serviceTier)
         ?? (configOptionId === CODEX_APP_SERVER_SERVICE_TIER_CONFIG_OPTION_ID ? configOptionValue : null);
       if (serviceTier === 'fast' || serviceTier === 'standard') {

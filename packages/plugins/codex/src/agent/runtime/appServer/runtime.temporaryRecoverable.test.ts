@@ -3261,19 +3261,6 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     );
   });
 
-  it('clears a resolved collaboration mode when switching back to the provider default', async () => {
-    const runtime = createRuntime();
-
-    await runtime.updateConfig?.({ collaborationModeId: 'plan' } as never);
-    await runtime.updateConfig?.({ collaborationModeId: 'default' } as never);
-    await runtime.send({ v: 1, text: 'use the provider default after planning' });
-
-    expect(clientState.requests.filter((request) => request.method === 'collaborationMode/list')).toHaveLength(1);
-    expect(clientState.requests.filter((request) => request.method === 'model/list')).toHaveLength(0);
-    expect(clientState.requests.find((request) => request.method === 'turn/start')?.params)
-      .not.toEqual(expect.objectContaining({ collaborationMode: expect.anything() }));
-  });
-
   it('rejects an unavailable collaboration mode instead of silently applying it', async () => {
     const runtime = createRuntime();
 

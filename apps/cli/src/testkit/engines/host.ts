@@ -49,6 +49,7 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
+import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -551,6 +552,7 @@ export async function openSession(
   } as never);
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
+  const modes = operations.modes ? createSessionRuntimeModesPublisher({ agentId: agent.id, session, source: operations.modes }) : null;
   const models = operations.models ? createSessionRuntimeModelsPublisher({ agentId: agent.id, session, source: operations.models }) : null;
   // Home's boundary: what the Session keeps for its next opening goes into its stored metadata.
   const state = createCliRuntimeSessionStateBridge({ credentials: credentials as never, session, metadataPort: { update: async (_id, update) => {
@@ -638,6 +640,7 @@ export async function openSession(
     await running.catch(() => undefined);
     stopIdentityEvents();
     identity();
+    modes?.dispose();
     models?.dispose();
     await registry.release();
     restoreHttp();

@@ -84,6 +84,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   http?: AgentSessionRuntimeContext['services']['http'];
   modelListResponse?: unknown;
   collaborationModeListResponse?: unknown;
+  collaborationModeListFailure?: Readonly<{ code: number; message: string }>;
   configuredModel?: string;
   configuredWorkspace?: Readonly<Record<string, unknown>>;
   accountRead?: () => unknown | Promise<unknown>;
@@ -355,6 +356,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         result = options.modelListResponse ?? { data: [{ id: 'fixture-model', model: 'fixture-model', displayName: 'Fixture Model', isDefault: true }], nextCursor: null };
       } else if (message.method === 'collaborationMode/list') {
         result = options.collaborationModeListResponse ?? { data: [] };
+        error = options.collaborationModeListFailure;
       } else if (message.method === 'plugin/list') {
         result = options.pluginListResponse ?? { marketplaces: [] };
       } else if (message.method === 'skills/list') {
