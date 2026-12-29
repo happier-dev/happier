@@ -122,7 +122,7 @@ describe('WebPromptModal', () => {
         expect(input.props.onSubmitEditing).toBeTypeOf('function');
     });
 
-    it('keeps the typed value when pointer confirm races with modal close', async () => {
+    it('waits for a completed pointer press before confirming the typed value', async () => {
         const { WebPromptModal } = await import('./WebPromptModal');
 
         baseModalSpy.mockClear();
@@ -150,14 +150,11 @@ describe('WebPromptModal', () => {
         });
 
         const confirmButton = getNodeByTestID(screen, 'web-prompt-confirm');
-        expect(baseModalSpy).toHaveBeenCalled();
-        const [baseModalProps] = baseModalSpy.mock.calls.at(-1)!;
+        act(() => { confirmButton.props.onPressIn?.(); });
+        expect(onConfirm).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
 
-        act(() => {
-            confirmButton.props.onPressIn?.();
-            baseModalProps.onClose();
-            confirmButton.props.onPress();
-        });
+        act(() => { confirmButton.props.onPress(); });
 
         expect(onConfirm).toHaveBeenCalledTimes(1);
         expect(onConfirm).toHaveBeenCalledWith('/srv/workspace');
