@@ -44,15 +44,28 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         } : null;
     },
 }));
+const recoveryBackup = vi.hoisted(() => ({
+    confirmOptions: [] as (import('@/modal/types').ConfirmModalConfig['messageParagraphs'])[],
+    savedKeys: [] as string[],
+    pressSave: false,
+}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
         spies: {
             alert: (title) => { modalSpies.alerts.push(title); },
-            confirm: async (_title, message) => {
+            confirm: async (_title, message, options) => {
                 modalSpies.confirmMessages.push(message);
+                recoveryBackup.confirmOptions.push(options?.messageParagraphs);
+                if (recoveryBackup.pressSave) options?.messageParagraphs?.find(paragraph => paragraph.link)?.link?.onPress();
                 modalSpies.confirms += 1;
                 return modalSpies.confirmAnswers.shift() ?? false;
+            },
+            show: config => {
+                const props = config.props as { secret?: string; onSaved?: () => void } | undefined;
+                if (props?.secret) recoveryBackup.savedKeys.push(props.secret);
+                props?.onSaved?.();
+                return 'backup';
             },
         },
     }).module;
@@ -69,6 +82,9 @@ afterEach(() => {
         // Test cleanup is best-effort when a case deliberately breaks storage.
     }
     modalSpies.confirmMessages.length = 0;
+    recoveryBackup.confirmOptions.length = 0;
+    recoveryBackup.savedKeys.length = 0;
+    recoveryBackup.pressSave = false;
     nativeBindings.active = false;
     nativeBindings.bindings.clear();
     vi.unstubAllGlobals();
@@ -114,9 +130,16 @@ describe('removeServerProfileUiAction', () => {
                 const question = modalSpies.confirmMessages.at(-1);
                 expect(question).toContain(t('server.removeServerConfirm', { name: home.name }));
                 expect([recoveryKeyLoss, deviceKeyLoss].filter(sentence => question?.includes(sentence))).toEqual(keyLoss ? [keyLoss] : []);
+                const save = recoveryBackup.confirmOptions.at(-1)?.find(paragraph => paragraph.link)?.link;
+                expect(save?.label).toBe(home === recoveryHome ? t('settingsOverview.saveRecoveryKeyTitle') : undefined);
                 expect(Boolean(getServerProfileById(home.id))).toBe(true);
                 expect(Boolean(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))).toBe(true);
             }
+            expect(recoveryBackup.savedKeys).toEqual([]);
+            recoveryBackup.pressSave = true;
+            expect(await confirmForgetServerProfile(recoveryHome)).toBe(false);
+            await vi.waitFor(() => expect(recoveryBackup.savedKeys).toEqual([Buffer.from(accountSecret).toString('base64url')]));
+            expect(Boolean(getServerProfileById(recoveryHome.id))).toBe(true);
         } finally {
             localStorage.restore();
         }

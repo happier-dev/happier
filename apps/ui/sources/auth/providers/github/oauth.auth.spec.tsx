@@ -454,7 +454,8 @@ describe('/oauth/[provider] (auth flow)', () => {
         { count: 0, confirmed: true },
         { count: 3, confirmed: true },
         { count: 3, confirmed: false },
-    ])('asks once after the provider verifies a reset (items $count, confirm $confirmed)', async ({ count, confirmed }) => {
+        { count: 3, confirmed: true, revisedCount: 5 },
+    ])('asks after the provider verifies a reset (items $count, confirm $confirmed, revised $revisedCount)', async ({ count, confirmed, revisedCount }) => {
         setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'https://api.example.test' });
         setPendingExternalAuthState({
             provider: 'github',
@@ -474,6 +475,7 @@ describe('/oauth/[provider] (auth flow)', () => {
 
         modal.confirm.mockClear();
         modal.confirm.mockResolvedValueOnce(confirmed);
+        if (revisedCount !== undefined) modal.confirm.mockResolvedValueOnce(false);
         const confirmations: unknown[] = [];
         stubFetch(async (url, init) => {
             const health = await handleHealthCheck(url);
@@ -488,6 +490,11 @@ describe('/oauth/[provider] (auth flow)', () => {
                         error: 'provider_reset_confirmation_required', teamArtifactCustodyLossCount: count,
                     } };
                 }
+                if (revisedCount !== undefined) {
+                    return { ok: false, status: 409, body: {
+                        error: 'provider_reset_confirmation_required', teamArtifactCustodyLossCount: revisedCount,
+                    } };
+                }
                 return { ok: true, body: ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token: createAccountTokenForTests('tok_1') }) };
             }
             throw new Error(`Unexpected fetch: ${url}`);
@@ -496,14 +503,13 @@ describe('/oauth/[provider] (auth flow)', () => {
         await runWithOAuthScreen(async () => {
             await flushOAuthEffects();
             expect(confirmations).toEqual(confirmed ? ['preview', count] : ['preview']);
-            expect(modal.confirm).toHaveBeenCalledOnce();
             const body = t('connect.lostAccessConfirmBody');
-            expect(modal.confirm).toHaveBeenCalledWith(
+            expect(modal.confirm.mock.calls).toEqual((revisedCount === undefined ? [count] : [count, revisedCount]).map(items => [
                 t('connect.lostAccessConfirmTitle'),
-                count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
+                items > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count: items })].join('\n\n') : body,
                 expect.objectContaining({ destructive: true }),
-            );
-            expect(await TokenStorage.getCredentialsForServerUrl('https://api.example.test')).toEqual(confirmed
+            ]));
+            expect(await TokenStorage.getCredentialsForServerUrl('https://api.example.test')).toEqual(confirmed && revisedCount === undefined
                 ? { token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) }
                 : null);
         });

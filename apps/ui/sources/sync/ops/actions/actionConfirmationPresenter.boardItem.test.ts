@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { SessionSystemRecordStoredSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -8,6 +9,7 @@ import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/provider
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -93,6 +95,23 @@ describe('Action confirmations', () => {
             try {
                 await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
             } finally { await screen.unmount(); }
+        } finally { account.dispose(); }
+    });
+
+    it('offers the saved key in the Account sign-out question', async () => {
+        const accountId = 'alice';
+        const serverId = await homes.addHome({
+            name: 'Home', serverUrl: 'https://sign-out.example.test', accountId, accountEncryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(accountId), secret: Buffer.alloc(32, 7).toString('base64url') },
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const present = createActionConfirmationPresenter(account);
+            await present({ actionId: ACCOUNT_SIGN_OUT_ACTION_ID_V1, input: {}, context: { surface: 'ui', serverId } });
+            const call = vi.mocked(Modal.confirm).mock.calls.at(-1);
+            expect(call?.[1]).toContain(t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey'));
+            expect(call?.[2]?.messageParagraphs?.[0]?.link?.label).toBe(t('settingsOverview.saveRecoveryKeyTitle'));
+            expect(Modal.show).not.toHaveBeenCalled();
         } finally { account.dispose(); }
     });
 

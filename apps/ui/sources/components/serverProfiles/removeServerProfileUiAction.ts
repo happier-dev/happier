@@ -1,3 +1,4 @@
+import { confirmAccountKeyRemoval } from '@/components/account/confirmAccountKeyDiscard';
 import { describeRemovedAccountKey, readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { homeAccountCredentialScope, TokenStorage } from '@/auth/storage/tokenStorage';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
@@ -23,7 +24,6 @@ import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRe
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { disconnectThisComputerBeforeForgettingHome } from './disconnectThisComputerFromHome';
@@ -37,11 +37,12 @@ export async function confirmForgetServerProfile(profile: ServerProfile): Promis
     });
     const keyLoss = describeRemovedAccountKey(readRemovedAccountKey([credentials]));
     const message = t('server.removeServerConfirm', { name: resolveHomeDisplayLabel(profile, profile.id) });
-    return Modal.confirm(
-        t('server.removeServer'),
-        keyLoss ? `${message}\n\n${keyLoss}` : message,
-        { confirmText: t('common.remove'), destructive: true },
-    );
+    return confirmAccountKeyRemoval({
+        credentials,
+        title: t('server.removeServer'),
+        message: keyLoss ? `${message}\n\n${keyLoss}` : message,
+        options: { confirmText: t('common.remove'), destructive: true },
+    });
 }
 
 type ServerProfileRemovalInput = Readonly<{

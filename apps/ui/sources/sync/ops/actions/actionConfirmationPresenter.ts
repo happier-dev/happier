@@ -18,7 +18,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAuthenticationMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -139,7 +139,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const homeDir = targetMachineId
       ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
-    const removedAccountKey = actionId === 'account.signOut' ? readKeyRemovedHere(accountContext)
+    const removedAccountKey = actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? readKeyRemovedHere(accountContext)
       : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
         TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeId(profile) }).catch(() => null)))) : null;
     const heldByProvider = actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
@@ -178,6 +178,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     // effect, its included steps) reads through the approval family presenters, not as a bare sentence.
     const reviewFacts = preview !== undefined || reviewRecovery
       ? await import('@/components/approvals/ActionConfirmationReview') : null;
+    const confirmationOptions = {
+      ...(confirmLabel ? { confirmText: confirmLabel } : {}),
+      ...(presentation.destructive ? { destructive: true } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    };
     const confirmed = reviewFacts
       ? await reviewFacts.confirmActionReview({ actionId, actionArgs: input, preview,
         summaryPlacement: 'host',
@@ -207,10 +212,12 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         [t('homeGovernance.erasureTeamOwnershipConsequence'), t('settingsAccount.deleteAccountConfirmBody')].join('\n\n'), {
           placeholder: 'DELETE', confirmText: t('settingsAccount.deleteAccount'),
         }) === 'DELETE'
-      : await Modal.confirm(title ?? t('approvals.untitled'), confirmationSummary,
-        { ...(confirmLabel ? { confirmText: confirmLabel } : {}),
-          ...(presentation.destructive ? { destructive: true } : {}),
-          ...(context.signal ? { signal: context.signal } : {}), });
+      : actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1
+      ? await (await import('@/components/account/confirmAccountKeyDiscard')).confirmAccountKeyRemoval({
+        credentials: accountContext.credentials, title: title ?? t('approvals.untitled'), message: confirmationSummary,
+        options: confirmationOptions, isCurrent: accountContext.accountLifetime.isCurrent,
+      })
+      : await Modal.confirm(title ?? t('approvals.untitled'), confirmationSummary, confirmationOptions);
     // Let the Action owner project invocation cancellation before checking
     // Account currentness, which also throws for an aborted invocation.
     if (context.signal?.aborted) return false;

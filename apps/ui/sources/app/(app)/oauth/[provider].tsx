@@ -630,26 +630,25 @@ function OAuthProviderReturnBody() {
                             } } : {}),
                         });
                         response = await finalize(reset ? 'preview' : undefined);
-                        if (reset && response.status === 409) {
+                        while (reset && response.status === 409) {
                             const preview = ProviderResetConfirmationRequiredSchema.safeParse(await response.clone().json().catch(() => null));
-                            if (preview.success) {
-                                if (!await ownsContinuation()) return;
-                                const count = preview.data.teamArtifactCustodyLossCount;
-                                const body = t('connect.lostAccessConfirmBody');
-                                const confirmed = await Modal.confirm(
-                                    t('connect.lostAccessConfirmTitle'),
-                                    count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
-                                    { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
-                                );
-                                if (!await ownsContinuation()) return;
-                                if (!confirmed) {
-                                    await clearTeamContinuationCustody();
-                                    pendingAuthContextRef.current = null;
-                                    replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
-                                    return;
-                                }
-                                response = await finalize(count);
+                            if (!preview.success) break;
+                            if (!await ownsContinuation()) return;
+                            const count = preview.data.teamArtifactCustodyLossCount;
+                            const body = t('connect.lostAccessConfirmBody');
+                            const confirmed = await Modal.confirm(
+                                t('connect.lostAccessConfirmTitle'),
+                                count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
+                                { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
+                            );
+                            if (!await ownsContinuation()) return;
+                            if (!confirmed) {
+                                await clearTeamContinuationCustody();
+                                pendingAuthContextRef.current = null;
+                                replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+                                return;
                             }
+                            response = await finalize(count);
                         }
                     } finally {
                         secretBytes.fill(0);

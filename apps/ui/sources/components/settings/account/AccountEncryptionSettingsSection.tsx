@@ -24,6 +24,7 @@ import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionMode,
 import { useAccountEncryptionModeRevision } from './useAccountEncryptionMode';
 import { useCanChangeAccountEncryptionMode } from './useCanChangeAccountEncryptionMode';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AccountEncryptionMigrateInvalidParamsReasonSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { retryPendingAccountEncryptionFirstKeyExternalAuth } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -39,7 +40,7 @@ import { AccountEncryptionModeConversionFailureSchema, AccountEncryptionModeConv
 import { AccountHistoricalEncryptionKeyForgetResultV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { useUnistyles } from 'react-native-unistyles';
-import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationSignal, usePluginSurfaceFocusEligibilityStore } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import { isInterruptedFirstKeySetupInProgress } from '@/sync/runtime/orchestration/connectionManager';
@@ -118,6 +119,17 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const [encryptionModeOffered, setEncryptionModeOffered] = useState(false);
     if (canChangeEncryptionMode && !encryptionModeOffered) setEncryptionModeOffered(true);
     const presentation = useLayoutPresentationSignal();
+    const focus = usePluginSurfaceFocusEligibilityStore();
+    const navigation = useDestinationNavigation();
+    const mounted = React.useRef(false);
+    React.useLayoutEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
+    // The destination owner can advance before the departing page commits its new focus props.
+    const canPresentConversionDialog = React.useCallback(() =>
+        mounted.current && (navigation?.isFocused() ?? focus.read()?.effective ?? presentation.get()),
+    [focus, navigation, presentation]);
     React.useEffect(() => presentation.subscribe(() => setEncryptionModeOffered(false)), [presentation]);
     const showEncryptionMode = canChangeEncryptionMode || encryptionModeOffered;
     const accountEncryptionRecoveryRequired =
@@ -236,7 +248,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             scopeGuard: { isCurrent: () => !cancelled },
                         });
                     if (!replayed) return;
-                    if (replayed.sharedReadersAwaitingEncryption) {
+                    if (!cancelled && replayed.sharedReadersAwaitingEncryption && canPresentConversionDialog()) {
                         presentConversionNoticeForFocusedAccount(homeAccountCredentialScope(activeServer.serverId, credentials.token), { sharedReadersAwaitingEncryption: true });
                     }
                     if (cancelled) return;
@@ -264,6 +276,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         activeServer.runtimeOrigin,
         activeServer.serverId,
         activeServer.serverUrl,
+        canPresentConversionDialog,
         publishAccountEncryptionPresentation,
     ]);
 
@@ -400,7 +413,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                         let confirmedReview: string | undefined;
                                         const execute = createFrontDoorActionExecute(undefined, {
                                             confirmEncryptionModeConversion: async ({ retained, reason, audience, optOutUnavailable, signal }) => {
-                                                if (!isCurrent()) return false;
+                                                if (!isCurrent() || !canPresentConversionDialog()) return false;
                                                 const review = JSON.stringify([retained, audience]);
                                                 if (reason === 'initial' && confirmedReview === review) return true;
                                                 const question = { actionId: 'settings.invoke', input, context: { ...context, signal },
@@ -425,6 +438,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 outcome = await invoke();
                                                 if (outcome?.status === 'unavailable'
                                                     && outcome.reason === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.home_computers_present) {
+                                                    if (!canPresentConversionDialog()) return;
                                                     const cleared = await cloudComputers.clear();
                                                     if (cleared === 'stopped') return;
                                                     // The person already said yes to the switch and to what had to go first.
@@ -459,6 +473,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             const { sharedReadersAwaitingEncryption } = converted.data;
                                             const presets = enabled ? cloudComputers.cloudRunsPresets.current : [];
                                             if (!sharedReadersAwaitingEncryption && presets.length === 0
+                                                || !canPresentConversionDialog()
                                                 || !presentConversionNoticeForFocusedAccount(settingsScope, { sharedReadersAwaitingEncryption,
                                                     ...(presets.length > 0 ? { cloudRuns: { presets, open: () => router.push(presets.length === 1
                                                         ? machinePresetCollectionHref({ serverId: settingsScope.serverId, presetId: presets[0]!.id }) : MACHINE_PRESETS_ROUTE) } } : {}) })) {
@@ -470,6 +485,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 publishAccountEncryptionPresentation(presentationScope, null, false, true);
                                                 return;
                                             }
+                                            if (!canPresentConversionDialog()) return;
                                             const genericFailure = `${t('settingsAccount.encryptionUpdateFailed')} ${t('errors.tryAgain')}`;
                                             if (e instanceof HappyError) {
                                                 const withRequestId = (message: string) => e.requestId
