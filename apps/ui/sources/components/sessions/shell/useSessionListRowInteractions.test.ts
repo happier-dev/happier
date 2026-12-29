@@ -677,6 +677,51 @@ describe('useSessionListRowInteractions', () => {
         }
     });
 
+    it('settles a refused desktop drop and cancels when the browser ends away from a destination', async () => {
+        const { useSessionInlineDrag } = await import('./useSessionInlineDrag');
+        const input = buildInteractionsInput({ listItems: twoSessionListItems, sessionListLayoutV1: 'recent_activity' });
+        const hook = await renderMutableInteractions(input);
+        const sessionKey = sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: 's2' });
+        const source = document.createElement('div');
+        document.body.append(source);
+        platform.os = 'web';
+        const drag = await renderHook(() => {
+            const row = hook.getCurrent();
+            return useSessionInlineDrag({
+                sessionKey, groupKey: 'project-a', onDragStart: row.handleDragStart,
+                resolveDropResult: row.resolveDropResult, onDropResult: row.handleTreeDropResult, overlayShared: row.dropOverlayShared,
+            });
+        });
+        const dispatch = (type: string, y: number) => source.dispatchEvent(new MouseEvent(type,
+            { bubbles: true, cancelable: true, clientX: 10, clientY: y }));
+        try {
+            await act(async () => {
+                platform.os = 'ios';
+                hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 300) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'),
+                    { measureInWindow: callback => callback(0, 100, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's2'),
+                    { measureInWindow: callback => callback(0, 160, 300, 40) });
+                platform.os = 'web';
+                drag.getCurrent().dragSourceRef(source);
+            });
+            const runtime = hook.getCurrent().entityDragDrop.runtime;
+            await act(async () => { dispatch('dragstart', 165); dispatch('dragover', 105); });
+            expect(runtime.getSnapshot().admission).toMatchObject({ status: 'refused', reason: { code: 'ordering-mode' } });
+            await act(async () => { dispatch('dragend', 105); });
+            expect.soft(runtime.getSnapshot()).toMatchObject({
+                phase: 'settled', outcome: { status: 'refused', reason: { code: 'ordering-mode' } },
+            });
+            await act(async () => { dispatch('dragstart', 165); dispatch('dragover', 400); dispatch('dragend', 400); });
+            expect(runtime.getSnapshot()).toMatchObject({ phase: 'idle', outcome: null });
+            expect(input.setSessionListGroupOrderV1).not.toHaveBeenCalled();
+        } finally {
+            source.remove();
+            await drag.unmount();
+            await hook.unmount();
+        }
+    });
+
     it('releases over the dragged row own position without a refusal outcome or organization write', async () => {
         const initialInput = buildInteractionsInput({ listItems: twoSessionListItems });
         const hook = await renderMutableInteractions(initialInput);
@@ -950,7 +995,14 @@ describe('useSessionListRowInteractions', () => {
                 return Response.json({});
             } });
         const serverId = account.home.id;
-        const sessions = Object.fromEntries(['s1', 's2'].map(id => [id, createSessionFixture({ id, serverId })]));
+        const sessionRecords = Object.fromEntries(['s1', 's2', 'unrelated'].map(id => [id, createSessionFixture({ id, serverId })]));
+        let inventoryReads = 0;
+        const sessions = new Proxy(sessionRecords, {
+            ownKeys(target) {
+                inventoryReads += 1;
+                return Reflect.ownKeys(target);
+            },
+        });
         getStorage().setState({ profileScope: { serverId, accountId: ACTIVE_SCOPE.accountId }, sessions } as never);
         const currentWorkspace = { ...workspace, serverId };
         const folderGroupKey = buildSessionSectionGroupKey({ serverId, sectionId: 'folder-a' });
@@ -989,10 +1041,19 @@ describe('useSessionListRowInteractions', () => {
             offset = 80;
             await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
             let scrolled: UseSessionInlineDragResolvedDrop | undefined;
+            inventoryReads = 0;
             act(() => { scrolled = hook.getCurrent().resolveDropResult({ sessionKey, groupKey, pointer: { x: 10, y: 90 } }); });
             expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
             expect(scrolled!.geometry).toMatchObject({ kind: 'outline', targetId: treeRowId.session(serverId, 's1'),
                 geometry: { top: 20, height: 40 } });
+            expect.soft(inventoryReads).toBe(0);
+            await act(async () => {
+                const state = getStorage().getState();
+                getStorage().setState({ sessions: { ...state.sessions, s1: { ...sessionRecords.s1, archivedAt: 123 } } });
+            });
+            act(() => { hook.getCurrent().resolveDropResult({ sessionKey, groupKey, pointer: { x: 11, y: 90 } }); });
+            expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission)
+                .toMatchObject({ status: 'refused', reason: { code: 'archived' } });
         } finally {
             act(() => hook.getCurrent().handleDragCancel());
             await hook.unmount();
