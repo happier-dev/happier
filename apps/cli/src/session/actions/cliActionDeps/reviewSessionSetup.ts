@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { roleNamesOwnEngineV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -7,7 +8,7 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 import { confirmSessionAgentStartSelectionV1, SessionAgentStartSelectionV1Schema, readRolesOnSessionSetupV1, type SessionAgentStartSelectionV1 } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
-import type { CliSessionActionTransport } from '../../transport/cliActionTransport';
+import { projectSessionResumeActionFailure, type CliSessionActionTransport } from '../../transport/cliActionTransport';
 import { readSessionAgentStartSelection } from '../resolveCliActionCallerSession';
 import type { CliActionDepsParams } from './types';
 
@@ -45,8 +46,9 @@ export function createCliReviewSessionSetupReader(
     const resumed = await resumeInactiveSessionTransport({ transport, localId: `review.start:${randomUUID()}`,
       effectActionId: 'execution.run.start', executionAuthority: context.authority, signal, waitForReady: true });
     if (!resumed.ok) {
-      const failureCause = 'failureCause' in resumed ? resumed.failureCause : undefined;
-      return settle({ status: 'unavailable', ...(failureCause ? { failureCause } : {}) });
+      const failureCause = resumed.failureCause
+        ?? projectActionFailureCauseV1(projectSessionResumeActionFailure(resumed));
+      return settle({ status: 'unavailable', failureCause });
     }
     return settle((await readSessionAgentStartSelection({ transport, turnId: randomUUID(), callSessionRpcForTransport, signal }))?.selection);
   };

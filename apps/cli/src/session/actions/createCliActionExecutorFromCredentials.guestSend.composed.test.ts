@@ -41,6 +41,7 @@ import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
 const network = vi.hoisted(() => ({ connect: undefined as (() => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
@@ -730,6 +731,15 @@ it.each(['account', 'terminal'] as const)(
               .toEqual({ hostUp: false, waiting: [], routed: [] });
           }
         }
+      }
+      if (signIn === 'account') {
+        Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, flavor: 'claude' }) });
+        const deps = createCliActionDeps({ sessionId: 'cli-global', token, credentials, serverId: configuration.activeServerId,
+          serverIdentityId, serverHttpBaseUrl: home });
+        expect.soft(await deps.readReviewSessionSetup!({
+          sessionId, reviewers: [{ agentTargetKey: 'agent:happier.agent.claude/claude' }],
+        }, person)).toMatchObject({ selection: { status: 'unavailable', failureCause: { errorCode: 'machine_offline' } } });
+        expect.soft(session.active).toBe(false);
       }
       // Only a message waits there, the same with this person's own Stop. The Home keeps it once and starts the Session with it
       // later, and its sender reads why nothing answers yet. The computer can also go off between the signed start and its delivery.

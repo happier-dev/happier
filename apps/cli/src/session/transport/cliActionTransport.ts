@@ -40,6 +40,16 @@ import type { InactiveSessionResumeResult } from '@/session/services/requestInac
 import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionTransportContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
+export function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
+  return {
+    ok: false as const, errorCode: failure.code, error: failure.message,
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+    ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+    ...(failure.details !== undefined ? { details: failure.details }
+      : failure.errorDetail ? { details: { errorDetail: failure.errorDetail } } : {}),
+  };
+}
+
 type LifecycleHookSessionContext = Readonly<{
     machineId?: string;
     cwd?: string;

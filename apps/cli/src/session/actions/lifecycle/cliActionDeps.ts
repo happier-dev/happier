@@ -16,27 +16,17 @@ import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/proje
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import type { AdmittedResumeReplacement, InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
+import type { AdmittedResumeReplacement } from '@/session/services/requestInactiveSessionResume';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { isPresentPersonResumeRoot, type CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
-import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
+import { projectSessionResumeActionFailure, type CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
-
-function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
-  return {
-    ok: false as const, errorCode: failure.code, error: failure.message,
-    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
-    ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
-    ...(failure.details !== undefined ? { details: failure.details }
-      : failure.errorDetail ? { details: { errorDetail: failure.errorDetail } } : {}),
-  };
-}
 
 export function createCliSessionLifecycleActionDeps(
   params: CliActionDepsParams,
