@@ -208,7 +208,9 @@ export async function readScmLiveReviewedMarksSource(params: Readonly<{
   const { snapshot, readDiff, repositoryRootPath, source } = params;
   const groups = await Promise.all(snapshot.entries.map(async entry => {
     const whole = source.kind === 'workingTree' ? resolveScmLiveReviewedDiffArea(snapshot, entry) : undefined;
-    const areas = await Promise.all(snapshot.capabilities.supportedDiffAreas.map(async area => {
+    // Changed on one side only, every view of the file shows that side's change: one read has all its keys.
+    const shownAreas = whole && !(entry.hasIncludedDelta && entry.hasPendingDelta) ? [whole] : snapshot.capabilities.supportedDiffAreas;
+    const areas = await Promise.all(shownAreas.map(async area => {
       // One file that can't be read proves nothing about itself and must not refuse a mark in another.
       const diff = await readDiff(entry, area).catch(() => null);
       if (diff === null) return { wholeKeys: [], keys: [] };

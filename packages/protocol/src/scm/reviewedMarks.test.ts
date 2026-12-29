@@ -158,6 +158,21 @@ describe('scope personal marks owner', () => {
     expect(source.changeKeys).toEqual(expect.arrayContaining(shown));
     expect(source.viewedFileKeys?.get('a.ts')).toEqual(buildReviewUnits('a.ts', undefined, diffs.both).map(unit => unit.key));
   });
+  it('reads a file changed on one side once', async () => {
+    const reads: string[] = [];
+    const entry = { kind: 'modified', includeStatus: ' ', pendingStatus: ' ' };
+    await readScmLiveReviewedMarksSource({ repositoryRootPath: '/repo', source: { kind: 'workingTree' },
+      snapshot: ScmWorkingSnapshotSchema.parse({ projectKey: 'repo', fetchedAt: 1,
+        repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+        capabilities: createScmCapabilities({ readDiffFile: true, supportedDiffAreas: ['included', 'pending', 'both'] }),
+        branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false,
+        entries: [{ ...entry, path: 'staged.ts', hasIncludedDelta: true }, { ...entry, path: 'unstaged.ts', hasPendingDelta: true },
+          { ...entry, path: 'new.ts', kind: 'untracked', hasPendingDelta: true },
+          { ...entry, path: 'partly.ts', hasIncludedDelta: true, hasPendingDelta: true }],
+        totals: { includedFiles: 2, pendingFiles: 2, untrackedFiles: 1, includedAdded: 1, includedRemoved: 1, pendingAdded: 1, pendingRemoved: 1 },
+      }), readDiff: async (file, area) => { reads.push(`${file.path} ${area}`); return ''; } });
+    expect(reads.sort()).toEqual(['new.ts pending', 'partly.ts both', 'partly.ts included', 'partly.ts pending', 'staged.ts included', 'unstaged.ts pending']);
+  });
   it('admits an explicit scope reset only through unmark and never mixed with a selection', () => {
     const reset = { v: 2, cwd: '/repo', source: { kind: 'workingTree' }, reset: true };
     const unmark = getActionSpec('scm.diffSummary.reviewed.unmark').inputSchema;

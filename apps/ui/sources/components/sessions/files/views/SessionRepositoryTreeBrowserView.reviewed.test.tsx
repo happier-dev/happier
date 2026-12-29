@@ -211,13 +211,13 @@ it('uses the open comparison on Keep and removes the badge on un-Keep and Reset'
     await screen.pressByTestIdAsync('diff-hunk-keep-0');
     await publishMarks(0);
     expect(badge()).toBeNull();
-    expect(diffAreas.splice(0).sort()).toEqual(['both', 'pending']);
+    expect(diffAreas.splice(0)).toEqual(['pending']);
 
     await screen.pressByTestIdAsync('diff-hunk-keep-1');
     await publishMarks(1);
     await vi.waitFor(() => expect(badge()).toBeTruthy());
-    // Both existing Action validation reads happen. The list shares the open file's cached diff.
-    expect(diffAreas.splice(0).sort()).toEqual(['both', 'pending']);
+    // The Action reads this one-sided file once. The list shares the open file's cached diff.
+    expect(diffAreas.splice(0)).toEqual(['pending']);
 
     await screen.pressByTestIdAsync('diff-hunk-keep-0');
     await publishMarks(2);
