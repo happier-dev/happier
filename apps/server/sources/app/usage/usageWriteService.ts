@@ -64,32 +64,50 @@ type UsageReportWriteMetric = Readonly<{
     result: "created" | "updated" | "unchanged" | "session_not_found";
 }>;
 
-type AccountLegacyUsageWriteLockState = {
+type UsageWriteLockState = {
     readonly lock: AsyncLock;
     refs: number;
 };
 
-const accountLegacyUsageWriteLocks = new Map<string, AccountLegacyUsageWriteLockState>();
+const usageWriteLocks = new Map<string, UsageWriteLockState>();
 
-async function inAccountLegacyUsageWriteLock<T>(
-    params: Readonly<{ accountId: string; key: string }>,
-    run: () => Promise<T>,
-): Promise<T> {
-    const lockKey = `${params.accountId}\0${params.key}`;
-    let state = accountLegacyUsageWriteLocks.get(lockKey);
+async function inUsageWriteLock<T>(key: string, run: () => Promise<T> | T): Promise<T> {
+    let state = usageWriteLocks.get(key);
     if (!state) {
         state = { lock: new AsyncLock(), refs: 0 };
-        accountLegacyUsageWriteLocks.set(lockKey, state);
+        usageWriteLocks.set(key, state);
     }
     state.refs += 1;
     try {
         return await state.lock.inLock(run);
     } finally {
         state.refs -= 1;
-        if (state.refs === 0 && accountLegacyUsageWriteLocks.get(lockKey) === state) {
-            accountLegacyUsageWriteLocks.delete(lockKey);
+        if (state.refs === 0 && usageWriteLocks.get(key) === state) {
+            usageWriteLocks.delete(key);
         }
     }
+}
+
+function inAccountLegacyUsageWriteLock<T>(
+    params: Readonly<{ accountId: string; key: string }>,
+    run: () => Promise<T>,
+): Promise<T> {
+    return inUsageWriteLock(JSON.stringify(['legacy', params.accountId, params.key]), run);
+}
+
+function nativeUsageHistoryLockKey(
+    accountId: string,
+    source: Pick<UsageNativeHistoryDeleteRequest, 'machineId' | 'sourceRootKey'>,
+): string {
+    return JSON.stringify(['native', accountId, source.machineId, source.sourceRootKey]);
+}
+
+function inNativeUsageHistoryLocks<T>(keys: readonly string[], run: () => Promise<T> | T): Promise<T> {
+    // Older clients can send one batch spanning several roots. Take the locks in
+    // a stable order and keep the existing single transaction and prefix result.
+    const acquire = (index: number): Promise<T> => inUsageWriteLock(keys[index]!, () =>
+        index === keys.length - 1 ? run() : Promise.resolve().then(() => acquire(index + 1)));
+    return acquire(0);
 }
 
 export type NewLinkedUsageObservation = Readonly<{ sessionId: string; observedAt: number; turnId?: string }>;
@@ -662,7 +680,7 @@ async function hasNativeSessionLinkWitnessInTx(tx: Tx, accountId: string, subjec
 }
 
 export async function deleteNativeUsageHistory(accountId: string, request: UsageNativeHistoryDeleteRequest): Promise<Readonly<{ ok: true; deletedEventCount: number } | { ok: false; error: 'machine-not-found' }>> {
-    return inTx(async (tx) => {
+    return inUsageWriteLock(nativeUsageHistoryLockKey(accountId, request), () => inTx(async (tx) => {
         if (!(await tx.machine.findFirst({ where: { id: request.machineId, accountId }, select: { id: true } }))) return { ok: false, error: 'machine-not-found' };
         const { startMs, endMs } = request.dateRange ?? {};
         const where: Prisma.UsageEventWhereInput = {
@@ -733,7 +751,7 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             recipientFilter: { type: 'user-scoped-only' },
         }));
         return { ok: true, deletedEventCount: deletedRecordCount };
-    });
+    }));
 }
 
 function readOwnedUsageSessionInTx(
@@ -1105,10 +1123,12 @@ export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
     });
 }
 
-export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
+export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest,
+    isReaderClosed = () => false): Promise<RecordUsageEventResult> {
     if (incoming.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE) return { ok: false, error: 'invalid-params' };
     if (incoming.subject && incoming.externalKey && !incoming.sessionId) {
-        const { event, refusal, writeError, newLinkedUsage } = await recordNativeUsageEventBatch(accountId, [{ ...incoming, subject: incoming.subject }], () => false, 1);
+        const { event, refusal, writeError, newLinkedUsage } = await recordNativeUsageEventBatch(accountId,
+            [{ ...incoming, subject: incoming.subject }], isReaderClosed, 1);
         if (writeError) throw writeError.cause;
         return event ? { ok: true, event, ...(newLinkedUsage && { newLinkedUsage }) }
             : { ok: false, error: refusal ?? 'event-storage-rejected' };
@@ -1191,7 +1211,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
     for (const [key, count] of keyCounts) if (count > 1) duplicatedInBatch.add(key);
     const keys = [...keyCounts.keys()];
 
-    return inTx(async tx => {
+    const settle = () => inTx<NativeUsageBatchResult>(async tx => {
         const provider = getDbProviderFromEnv(process.env, 'postgres');
         const reader = nativeUsageBatchReader(tx, provider, accountId);
         const authority = await readNativeUsageBatchAuthority(reader, events, sourceCoverage);
@@ -1403,6 +1423,10 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             : { acknowledgedCount, ...linked,
                 ...(keyed.length === 1 && settledEvent ? { event: { id: settledEvent.id, createdAt: settledEvent.createdAt } } : {}) };
     });
+
+    const lockKeys = sourceCoverage ? [nativeUsageHistoryLockKey(accountId, sourceCoverage)]
+        : [...new Set(events.map(({ subject }) => nativeUsageHistoryLockKey(accountId, subject)))].sort();
+    return inNativeUsageHistoryLocks(lockKeys, () => isReaderClosed() ? { acknowledgedCount: 0 } : settle());
 }
 
 async function readNativeUsageBatchAuthority(

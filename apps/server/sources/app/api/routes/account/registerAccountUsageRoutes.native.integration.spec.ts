@@ -379,11 +379,8 @@ describe('native usage HTTP admission', () => {
             const newer = { ...event, observedAt: event.observedAt + 1, tokens: { ...event.tokens, input: 2, total: 2 } };
             expect((await post('/v2/usage-events', newer)).statusCode).toBe(200);
             const response = await beforeBatchWrite(async () => {
-                const deletion = await post('/v2/usage-events/delete-native-history', {
-                    machineId: machine.id, sourceRootKey: event.subject.sourceRootKey,
-                });
-                expect(deletion.statusCode).toBe(200);
-                expect(deletion.json()).toMatchObject({ deletedEventCount: 1 });
+                // This Home's own deletion waits for the import. Another Home process on the same database doesn't.
+                expect(await db.usageEvent.deleteMany({ where: { accountId: account.id } })).toEqual({ count: 1 });
             }, () => post('/v2/usage-events/batch', { events: [event] }));
             expect(response.statusCode).toBe(200);
             expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json())).toEqual({ acknowledgedCount: 1 });

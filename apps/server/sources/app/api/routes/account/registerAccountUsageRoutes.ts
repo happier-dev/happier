@@ -275,7 +275,9 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        const outcome = await ingestUsageEvent(request.userId, request.body, app.machineDaemonPresence && { io: app.machineDaemonPresence });
+        const isReaderClosed = () => reply.raw.destroyed;
+        const outcome = await ingestUsageEvent(request.userId, request.body, app.machineDaemonPresence && { io: app.machineDaemonPresence }, isReaderClosed);
+        if (isReaderClosed()) { reply.hijack(); return; }
         return reply.code(outcome.status).send(outcome.body);
     });
 

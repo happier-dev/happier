@@ -4057,7 +4057,11 @@ source roots remain intact; it is not vendor-log cleanup. The 0.3
 selected pending records on the Machine. If Home refuses deletion or its
 acknowledgement is lost, the failure carries that code and the completed local
 effects in `details.consent` and `details.discardedPendingCount` while the
-requester's scope is current.
+requester's scope is current. Within a Home process, deletion waits for an
+import writing to the same Account, Machine and source root. An import that
+disconnects while waiting for that source is discarded before it writes.
+Separate Home processes on the same PostgreSQL database can overlap an insert
+with deletion.
 
 `usage.sources.importCoverage` reads accepted native Usage records through
 `POST /v2/usage/sources/import-coverage` on matching 0.3 Homes. The Account read
