@@ -6,6 +6,11 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { parseConversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
+import { randomUUID } from '@/platform/randomUUID';
 
 import { callWorkflowAction, type WorkflowActionExecute, type WorkflowActionOperation } from './callWorkflowAction';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -277,12 +282,72 @@ function readSavedTriggerSet(automationId: string, scope: ServerAccountScope | n
     return state.workflowTriggerSetsById[automationId];
 }
 
+async function retargetWorkflowTriggerWebhook(
+    trigger: AutomationTriggerDefinitionInput | undefined,
+    options: CallOptions,
+    previousTrigger?: WorkflowTriggerSetV1['triggers'][number],
+): Promise<CallOptions> {
+    if (options.context?.surface !== undefined && options.context.surface !== 'ui') return options;
+    if (trigger?.kind !== 'pluginEvent' || trigger.observationTransport.kind !== 'durablePush') return options;
+    const observation = trigger.observationTransport;
+    if (parseConversationConnectionWebhookSourceInstanceIdV1(observation.webhookRoutingSourceInstanceId) !== null) return options;
+
+    const previous = previousTrigger?.kind === 'pluginEvent' ? previousTrigger.observation : undefined;
+    // Editing a filter on the same target needs only the trigger writer's authority.
+    if (previous?.kind === 'durablePush'
+        && previous.webhookEndpointId === observation.webhookEndpointId
+        && previous.endpointMaterializationRef
+        && arePluginMachineMaterializationRefsEqual(previous.endpointMaterializationRef, observation.endpointMaterializationRef)) {
+        return options;
+    }
+
+    const accountLifetime = options.accountLifetime === undefined
+        ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
+    const { execute, context, signal } = options;
+    const action = { accountLifetime, execute, context, signal };
+    throwIfAborted(signal);
+    const endpoint = await callWorkflowAction({
+        ...action,
+        actionId: 'plugin.webhook.endpoint.read',
+        input: { webhookEndpointId: observation.webhookEndpointId },
+        parseResult: PluginWebhookEndpointReadResultV1Schema.parse,
+    });
+    if (endpoint.targetMaterialization
+        && !arePluginMachineMaterializationRefsEqual(endpoint.targetMaterialization, observation.endpointMaterializationRef)) {
+        throwIfAborted(signal);
+        // The trigger writer checks correspondence, so move the endpoint before writing the trigger.
+        const actionId = 'plugin.webhook.endpoint.retarget';
+        const result = await callWorkflowAction({
+            ...action,
+            actionId,
+            input: {
+                webhookEndpointId: observation.webhookEndpointId,
+                expectedRevision: endpoint.revision,
+                targetMaterialization: observation.endpointMaterializationRef,
+                idempotencyKey: randomUUID(),
+            },
+            parseResult: PluginWebhookEndpointRetargetResultV1Schema.parse,
+        });
+        if (result.kind !== 'retargeted' && result.kind !== 'alreadyRetargeted') {
+            throw new WorkflowActionError({
+                message: result.kind, rawCode: result.kind, rawDetails: result,
+                actionFailure: {
+                    ok: false, error: result.kind, errorCode: result.kind,
+                    failureCause: { phase: actionId, errorClass: 'Error', errorCode: result.kind, httpStatus: null },
+                },
+            });
+        }
+    }
+    return { ...options, accountLifetime };
+}
+
 export async function addWorkflowTrigger(request: z.input<typeof WorkflowTriggerAddRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerAddRequestV1Schema.parse(request);
+    const writeOptions = await retargetWorkflowTriggerWebhook(input.trigger, options);
     return writeTrigger('workflow.trigger.add', input, {
         project: 'project' in input ? input.project : undefined,
         enabled: input.trigger.enabled !== false,
-    }, options);
+    }, writeOptions);
 }
 
 /** Open retained Session ciphertext on this device only; never publish its plaintext into list state. */
@@ -307,14 +372,21 @@ async function readWorkflowTriggerReview(selection: Readonly<{ automationId: str
     return set;
 }
 
-export async function updateWorkflowTrigger(request: z.input<typeof WorkflowTriggerUpdateRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
+export async function updateWorkflowTrigger(
+    request: z.input<typeof WorkflowTriggerUpdateRequestV1Schema>,
+    options: CallOptions & Readonly<{ previousSet?: WorkflowTriggerSetV1 | null }> = {},
+): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerUpdateRequestV1Schema.parse(request);
     const scope = options.accountLifetime === undefined ? getActiveServerAccountScope() : options.accountLifetime?.scope ?? null;
-    const saved = readSavedTriggerSet(input.automationId, scope);
+    const saved = options.previousSet?.automationId === input.automationId
+        ? options.previousSet : readSavedTriggerSet(input.automationId, scope);
+    const previousTrigger = saved?.triggers.find(row => row.id === input.triggerId);
+    const writeOptions = input.triggerId
+        ? await retargetWorkflowTriggerWebhook(input.patch.trigger, options, previousTrigger) : options;
     return writeTrigger('workflow.trigger.update', input, {
         project: input.patch.project ?? saved?.project,
         enabled: input.patch.enabled ?? saved?.enabled ?? true,
-    }, options);
+    }, writeOptions);
 }
 
 /**

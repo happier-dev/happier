@@ -5,6 +5,7 @@ import {
     PluginWebhookEndpointCredentialConfigureInputV1Schema,
     PluginWebhookEndpointConvergeTargetInputV1Schema,
     PluginWebhookEndpointEnsureInputV1Schema,
+    PluginWebhookEndpointRetargetInputV1Schema,
     type PluginWebhookEndpointEnsureInputV1,
 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
@@ -841,6 +842,22 @@ describe("plugin webhook endpoint lifecycle store", () => {
             archiveDigestSha256: releaseFacts.archiveDigestSha256,
             uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: new Date(),
         } });
+        const moveEndpoint = await actions.ensure({
+            accountId: ACCOUNT_ID,
+            input: ensureInput({ sourceInstanceId: "source-retarget", idempotencyKey: "ensure-retarget-endpoint-0001" }),
+        });
+        const move = PluginWebhookEndpointRetargetInputV1Schema.parse({
+            webhookEndpointId: moveEndpoint.webhookEndpointId,
+            expectedRevision: moveEndpoint.revision,
+            targetMaterialization: nextTarget,
+            idempotencyKey: "retarget-endpoint-facade-0001",
+        });
+        await expect(actions.retarget({
+            accountId: ACCOUNT_ID,
+            input: { ...move, targetMaterialization: { ...nextTarget, machineId: "machine-foreign", materializationId: "materialization-foreign" } },
+        })).rejects.toMatchObject({ code: "endpoint_unavailable" });
+        await expect(actions.read({ accountId: ACCOUNT_ID, input: { webhookEndpointId: move.webhookEndpointId } }))
+            .resolves.toMatchObject({ revision: move.expectedRevision, targetMaterialization: TARGET.materialization });
         for (const desiredTargetRouting of [
             { serverIdentityId: "srv_otherHome", machineId: nextTarget.machineId },
             { serverIdentityId: "srv_endpointStoreCurrent1", machineId: "missing-machine" },

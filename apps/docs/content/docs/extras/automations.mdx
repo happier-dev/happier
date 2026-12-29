@@ -1288,8 +1288,13 @@ retained history cannot be recovered.
 
 If the Event offers **Deliver through Home webhook**, a Home with public
 HTTPS can receive signed deliveries while the Machine is offline. When
-History shows a subscription expiry warning, bring the declaring Machine
-online so it can renew with its local credential. In 0.3 development source,
+History shows a subscription expiry warning, bring the watching Machine
+online so it can renew with its local credential. When a saved webhook trigger
+offers **Watch from**, you can choose a different Machine and keep the same
+webhook address. Moving a GitHub App webhook from one trigger also moves it for
+every trigger that uses that webhook. If the subscription ends, History shows
+**Webhook subscription ended**.
+In 0.3 development source,
 resuming a trigger with an expired subscription tries to renew it from the
 saved position. History also shows a provider-reported webhook history gap. If a
 provider ends the subscription, the Automations list and trigger History

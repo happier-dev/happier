@@ -386,7 +386,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                 adding.set(clientId, newTriggerId);
                 return addWorkflowTrigger(request, { ...options, newTriggerId });
             },
-            update: (request) => updateWorkflowTrigger(request, options),
+            update: (request) => updateWorkflowTrigger(request, { ...options, previousSet }),
             remove: (request) => removeWorkflowTrigger(request, options),
         };
         const outcome = await saveWorkflowTriggerDraft({

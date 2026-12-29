@@ -87,6 +87,7 @@ import {
 } from './pluginEventAutomationWebhookEndpoint';
 import { useGithubHomeAppDelivery, type GithubHomeAppApproval } from './githubHomeAppDelivery';
 import { useAutomationEventFilterDraft } from './useAutomationEventFilterDraft';
+import { parseConversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import {
     readPluginEventAutomationFilterClauses,
@@ -341,6 +342,12 @@ const selectAutomationWatcherMachineFacts: MachineInventoryFactsSelector = (mach
     machine.isShared === true,
 ];
 
+export function canMoveSavedPluginEventWebhook(seed: PluginEventAutomationEditSeed | null): boolean {
+    const observation = seed?.observation;
+    return observation?.kind === 'durablePush'
+        && parseConversationConnectionWebhookSourceInstanceIdV1(observation.webhookRoutingSourceInstanceId) === null;
+}
+
 export function usePluginEventAutomationComposer(params: Readonly<{
     machineId: string | null;
     serverId: string | null;
@@ -372,9 +379,27 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const availabilityReader = useActivePluginAccountAvailabilityReader();
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const initialEditSeed = params.initialEditSeed ?? null;
+    const isOrdinaryEdit = params.savedSourceSetup === undefined;
+    const canMoveSavedWebhook = isOrdinaryEdit && canMoveSavedPluginEventWebhook(initialEditSeed);
+    // A durable-push edit re-reads its already-ensured endpoint through the
+    // canonical webhook owner. That owner keeps the endpoint's exact target
+    // materialization and public URL, so the Automation projection never
+    // duplicates them and an ordinary edit never re-ensures a credential.
+    const [seededWebhookRead, setSeededWebhookRead] = React.useState<
+        Readonly<{ binding: PluginEventAutomationWebhookEndpointBinding; accountLifetime: ActiveServerAccountScopeLifetime }> | null
+    >(null);
+    const seedObservation = initialEditSeed?.observation;
+    const seededWebhookBinding = seededWebhookRead !== null && seededWebhookRead.accountLifetime === accountLifetime
+        && accountLifetime?.isCurrent()
+        && seedObservation?.kind === 'durablePush'
+        && seededWebhookRead.binding.endpoint.webhookEndpointId === seedObservation.webhookEndpointId
+        && seededWebhookRead.binding.sourceInstanceId === seedObservation.webhookRoutingSourceInstanceId
+        && seededWebhookRead.binding.targetMaterialization.pluginId === initialEditSeed?.eventRef.pluginId
+        ? seededWebhookRead.binding : null;
     const initialSetupSeed = params.newSourceSetup?.seed ?? params.initialSetupSeed;
     const movingSavedSource = params.savedSourceSetup?.chooseWatcher === true;
-    const canChooseSavedWatcher = initialEditSeed !== null && initialEditSeed.observation.kind !== 'durablePush' && !params.savedSourceSetup;
+    const canChooseSavedWatcher = initialEditSeed !== null && isOrdinaryEdit
+        && (seedObservation?.kind !== 'durablePush' || (canMoveSavedWebhook && seededWebhookBinding !== null));
     const initialEventRef = params.initialEventRef ?? initialSetupSeed?.eventRef
         ?? (movingSavedSource || canChooseSavedWatcher ? initialEditSeed?.eventRef : null) ?? null;
     const [selectedEvent, setSelectedEvent] = React.useState<DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null>(null);
@@ -409,21 +434,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [webhookEndpointRefreshing, setWebhookEndpointRefreshing] = React.useState(false);
     const nextWebhookEndpointRefreshGenerationRef = React.useRef(0);
     const activeWebhookEndpointRefreshRef = React.useRef<WebhookEndpointRefreshRequest | null>(null);
-    // A durable-push edit re-reads its already-ensured endpoint through the
-    // canonical webhook owner. That owner keeps the endpoint's exact target
-    // materialization and public URL, so the Automation projection never
-    // duplicates them and an ordinary edit never re-ensures a credential.
-    const [seededWebhookRead, setSeededWebhookRead] = React.useState<
-        Readonly<{ binding: PluginEventAutomationWebhookEndpointBinding; accountLifetime: ActiveServerAccountScopeLifetime }> | null
-    >(null);
-    const seedObservation = initialEditSeed?.observation;
-    const seededWebhookBinding = seededWebhookRead !== null && seededWebhookRead.accountLifetime === accountLifetime
-        && accountLifetime?.isCurrent()
-        && seedObservation?.kind === 'durablePush'
-        && seededWebhookRead.binding.endpoint.webhookEndpointId === seedObservation.webhookEndpointId
-        && seededWebhookRead.binding.sourceInstanceId === seedObservation.webhookRoutingSourceInstanceId
-        && seededWebhookRead.binding.targetMaterialization.pluginId === initialEditSeed?.eventRef.pluginId
-        ? seededWebhookRead.binding : null;
     // The configured source, its ensured endpoint, and the one-time secret that
     // endpoint disclosed belong to the Account they were ensured for. The
     // composer tree stays mounted across an ordinary Account change, so
@@ -455,7 +465,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     // screen's own target selections, which name neither. Erasing on those
     // would destroy an already-disclosed ONE-TIME secret — and, on an edit,
     // permanently strand the form, because the seed effect latches on
-    // `appliedEditSeedKeyRef` and cannot restore what it erased.
+    // `appliedEditSeed` and cannot restore what it erased.
     const [selectedWatcherOrigin, setSelectedWatcherOrigin] = React.useState<PluginMachineExecutionOriginV1 | null>(null);
     const pendingWatcherCatalogMachineRef = React.useRef<string | null>(null);
     const [nativeSetupResume, setNativeSetupResume] = React.useState<Readonly<{
@@ -899,8 +909,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         if (selectedWatcherOrigin && arePluginMachineExecutionOriginsEqual(selectedWatcherOrigin, origin)) return true;
         setSelectedWatcherOrigin(origin);
         const machineId = getPluginMachineExecutionOriginRef(origin).machineId;
-        if (selected && initialEditSeed && initialEditSeed.observation.kind !== 'durablePush'
-            && !params.savedSourceSetup) {
+        if (selected && canChooseSavedWatcher) {
             pendingWatcherCatalogMachineRef.current = machineId === params.machineId ? null : machineId;
         }
         setConfiguredSetup(null);
@@ -909,8 +918,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setWebhookEndpoint(null);
         advanceRevision();
         return true;
-    }, [accountLifetime, availabilityReader, classifyRelease, initialEditSeed, initialEventLocalId, initialEventPluginId,
-        nativeWatchersById, params.machineId, params.savedSourceSetup, readWatcherFacts, selectableWatchers, selectedWatcherOrigin]);
+    }, [accountLifetime, availabilityReader, canChooseSavedWatcher, classifyRelease, initialEventLocalId, initialEventPluginId,
+        nativeWatchersById, params.machineId, readWatcherFacts, selectableWatchers, selectedWatcherOrigin]);
 
     // Modal props survive the composer render that opened the form. Publish only
     // choice changes so a late origin answer updates the field in place.
@@ -984,7 +993,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }, [availabilityReader, classifyRelease, selectedWatcherOrigin, readWatcherFacts]);
 
     const selectedMoveOrigin = movingSavedSource ? selectedWatcherOrigin : null;
-    const appliedEditSeedKeyRef = React.useRef<string | null>(null);
+    const appliedEditSeed = React.useRef<Readonly<{ key: string; watcher: PluginMachineExecutionOriginV1 }> | null>(null);
     const editSeedKey = initialEditSeed
         ? JSON.stringify([
             initialEditSeed.automationId,
@@ -1034,6 +1043,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 expectedPluginId: seededPushPluginId,
                 expectedSourceInstanceId: seededPushRoutingSourceInstanceId,
                 accountLifetime,
+                allowUnavailableTarget: canMoveSavedWebhook,
                 signal: controller.signal,
                 executeAction: executeWebhookAction,
             });
@@ -1049,21 +1059,20 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }, [
         accountLifetime,
         executeWebhookAction,
+        canMoveSavedWebhook,
         seededPushEndpointId,
         seededPushPluginId,
         seededPushRoutingSourceInstanceId,
     ]);
     React.useEffect(() => {
-        if (
-            !initialEditSeed
-            || !editSeedKey
-            || appliedEditSeedKeyRef.current === editSeedKey
-            || eventCatalogStatus !== 'ready'
-        ) {
-            return;
-        }
+        if (!initialEditSeed || !editSeedKey || eventCatalogStatus !== 'ready') return;
         const event = editSeedEvent;
         const seedObservation = initialEditSeed.observation;
+        const appliedSeed = appliedEditSeed.current;
+        const reusesAppliedSeed = appliedSeed?.key === editSeedKey;
+        const chosenWatcher = canChooseSavedWatcher ? selectedWatcherOrigin : null;
+        if (reusesAppliedSeed && !(seedObservation.kind === 'durablePush' && chosenWatcher
+            && !arePluginMachineExecutionOriginsEqual(chosenWatcher, appliedSeed.watcher))) return;
         // Both arms name one selected plugin materialization: the watcher arms'
         // assigned watcher, and the push arm's endpoint target as the endpoint
         // owner currently holds it.
@@ -1082,10 +1091,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 })()
             )) ?? null
             : null;
-        const chosenWatcher = canChooseSavedWatcher ? selectedWatcherOrigin : null;
         if (chosenWatcher && getPluginMachineExecutionOriginRef(chosenWatcher).machineId !== params.machineId) return;
-        // A chosen replacement must admit the saved Event and run setup on its own Machine.
-        const replacingWatcher = chosenWatcher !== null && watcher === null;
+        const replacingWatcher = chosenWatcher !== null && (!watcher
+            || !arePluginMachineExecutionOriginsEqual(chosenWatcher, getPluginExecutionOriginCandidateOrigin(watcher)));
         const watcherOrigin = movingSavedSource
             ? selectedMoveOrigin : chosenWatcher ?? (watcher ? getPluginExecutionOriginCandidateOrigin(watcher) : null);
         const authoringDraft = event && watcherOrigin
@@ -1123,20 +1131,22 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
         setSelectedEvent(event);
         setSelectedWatcherOrigin(watcherOrigin);
-        setApprovalProfileOverride(null);
-        setFilterClauses(readPluginEventAutomationFilterClauses(initialEditSeed.filter));
-        setMaximumObservationAgeMsText(
-            initialEditSeed.maximumObservationAgeMs === null
-                ? ''
-                : String(initialEditSeed.maximumObservationAgeMs),
-        );
+        if (!reusesAppliedSeed) {
+            setApprovalProfileOverride(null);
+            setFilterClauses(readPluginEventAutomationFilterClauses(initialEditSeed.filter));
+            setMaximumObservationAgeMsText(
+                initialEditSeed.maximumObservationAgeMs === null
+                    ? ''
+                    : String(initialEditSeed.maximumObservationAgeMs),
+            );
+        }
         setObservationTransportState(seedObservation.kind);
         setWebhookEndpoint(seededWebhookBinding?.endpoint ?? null);
-        if (replacingWatcher) {
+        appliedEditSeed.current = { key: editSeedKey, watcher: watcherOrigin };
+        if (replacingWatcher && seedObservation.kind !== 'durablePush') {
             setConfiguredSetup(null);
             setSourceStatus('idle');
             setSourceFailure(null);
-            appliedEditSeedKeyRef.current = editSeedKey;
             advanceRevision();
             return;
         }
@@ -1149,8 +1159,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         }));
         setSourceStatus('configured');
         setSourceFailure(null);
-        appliedEditSeedKeyRef.current = editSeedKey;
-        if (params.onEditSeedApplied) {
+        if (!replacingWatcher && params.onEditSeedApplied) {
             const trigger = buildPluginEventAutomationTriggerInput({ eligibleEvents, draft: authoringDraft, watcherOrigin });
             if (trigger) params.onEditSeedApplied({ ...trigger, enabled: initialEditSeed.enabled }, initialEditSeed);
         }

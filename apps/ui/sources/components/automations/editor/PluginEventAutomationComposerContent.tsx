@@ -54,6 +54,7 @@ type Props = Readonly<{
     watcherOnly?: boolean;
     /** The Workflow draft already names the Folder Watch Event on its trigger. */
     folderSetup?: boolean;
+    movesSavedWebhook?: boolean;
 }>;
 
 function watcherKey(origin: PluginMachineExecutionOriginV1): string {
@@ -211,13 +212,13 @@ export function PluginEventAutomationComposerContent(props: Props) {
         props.model.catalogServerId ? { serverId: props.model.catalogServerId } : {});
     const watcherDisplayLabel = React.useCallback((origin: PluginMachineExecutionOriginV1): string =>
         watcherMachineNames[getPluginMachineExecutionOriginRef(origin).machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
-    // Where it is watched from is a Machine to the person; a webhook is received on one.
+    const showsReceiveOn = !props.movesSavedWebhook && props.model.observationTransport === 'durablePush';
     const observationPlacementTitle = props.watcherOnly ? t('projects.deployments.services.checkFrom')
         : props.folderSetup ? t('newSession.wizardSection.machine')
-        : props.model.observationTransport === 'durablePush'
+        : showsReceiveOn
         ? t('automations.form.trigger.receiveOn')
         : t('automations.form.trigger.watchFrom');
-    const chooseObservationPlacement = props.watcherOnly || props.model.observationTransport !== 'durablePush'
+    const chooseObservationPlacement = props.watcherOnly || !showsReceiveOn
         ? t('projects.open.chooseMachine')
         : t('automations.form.trigger.receiveOn');
     const fieldColors = resolveFieldBoxColors(theme);

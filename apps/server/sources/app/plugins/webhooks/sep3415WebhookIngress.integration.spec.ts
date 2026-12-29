@@ -25,6 +25,7 @@ import {
     buildSep3415EventSourceInstanceIdV1,
     MCP_PROTOCOL_VERSION_2026_07_28,
     MCP_PROTOCOL_VERSION_META_KEY,
+    SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
     McpUntrustedExternalEventEnvelopeV1Schema,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
@@ -50,7 +51,7 @@ import {
     createPluginWebhookProcessAdmissionV1,
 } from "./admission";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
-import { stageManagedSep3415WebhookEndpointTx } from "./endpointStore";
+import { retargetPluginWebhookEndpointV1, stageManagedSep3415WebhookEndpointTx } from "./endpointStore";
 import { readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import * as outboundIdentityFetch from "@/app/net/outboundIdentityFetch";
 import { resolveActivePluginWebhookEndpointV1 } from "./routeStore";
@@ -2007,7 +2008,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         }
     });
 
-    it("hourly maintenance renews through a computer that stays online and warns only when it cannot be reached", async () => {
+    it("hourly maintenance renews through the replacement computer and warns when another target cannot be reached", async () => {
         const online = await seedOfflineAutomationTriggerFixture();
         const offline = await seedOfflineAutomationTriggerFixture();
         const now = new Date();
@@ -2025,6 +2026,23 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         });
         const onlineSub = await setup(online);
         const offlineSub = await setup(offline);
+        const replacement = { machineId: randomUUID(), installationId: "replacement-installation", materializationId: "replacement-materialization" };
+        await db.machine.create({ data: {
+            id: replacement.machineId, accountId: online.account.id, metadata: "{}", installationId: replacement.installationId,
+        } });
+        // The helper stages an unenriched version. Production enrollment records the admitted version.
+        const { revision } = await db.pluginWebhookEndpoint.update({
+            where: { id: onlineSub.endpointId }, data: { targetPluginVersion: "0.3.0" },
+        });
+        const moved = await retargetPluginWebhookEndpointV1({
+            accountId: online.account.id, webhookEndpointId: onlineSub.endpointId, expectedRevision: revision,
+            idempotencyKey: "renew-after-retarget",
+            target: {
+                materialization: { machineId: replacement.machineId, materializationId: replacement.materializationId, pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1 },
+                machineInstallationId: replacement.installationId, pluginVersion: "0.3.0",
+            },
+        });
+        expect(moved.kind).toBe("retargeted");
         const env = {};
         const policy = readRetentionPolicyFromEnv(env);
         const asked: string[] = [];
@@ -2032,9 +2050,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             policy, env, now, scheduled: true,
             forwardManagedPluginWebhook: async ({ target, operation }) => {
                 asked.push(operation.endpointId);
-                return target.machineId === online.machineId
-                    ? { kind: "subscribedSep3415", subscription: { id: online.triggerId, refreshBefore: renewedExpiry }, requiresMachineOnlySecret: true }
-                    : { kind: "unavailable", code: "target_unavailable" };
+                if (target.machineId !== replacement.machineId) return { kind: "unavailable", code: "target_unavailable" };
+                expect(target).toMatchObject({ accountId: online.account.id, installationId: replacement.installationId });
+                expect(operation).toMatchObject({
+                    endpointId: onlineSub.endpointId, publicUrl: onlineSub.callbackUrl, materializationId: replacement.materializationId,
+                });
+                return { kind: "subscribedSep3415", subscription: { id: online.triggerId, refreshBefore: renewedExpiry }, requiresMachineOnlySecret: true };
             },
         });
         await sweep();

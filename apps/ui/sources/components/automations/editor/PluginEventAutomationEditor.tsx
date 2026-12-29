@@ -30,6 +30,7 @@ import {
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import {
     usePluginEventAutomationComposer,
+    canMoveSavedPluginEventWebhook,
     type NewNativeSourceSetup,
     type PluginEventAutomationComposerModel,
 } from './usePluginEventAutomationComposer';
@@ -80,7 +81,7 @@ export function resolvePluginEventEditorProjectionMachineId(params: Readonly<{
         return params.selectedWatcherMachineId ?? params.observation.watcherMaterializationRef.machineId;
     }
     if (params.observation?.kind === 'durablePush') {
-        return params.observation.endpointMaterializationRef?.machineId ?? params.resolvedEndpointMachineId ?? null;
+        return params.selectedWatcherMachineId ?? params.observation.endpointMaterializationRef?.machineId ?? params.resolvedEndpointMachineId ?? null;
     }
     return params.selectedWatcherMachineId ?? params.authoringMachineId;
 }
@@ -145,6 +146,7 @@ export function InlinePluginEventEditor(props: Readonly<{
     maxHeight?: number;
     presentation?: PluginEventEditorPresentation;
     folderSetup?: boolean;
+    movesSavedWebhook?: boolean;
 }>) {
     const insideSheet = React.useContext(FloatingOverlaySheetContext);
     const { model, onComplete } = props;
@@ -178,7 +180,7 @@ export function InlinePluginEventEditor(props: Readonly<{
         {...(inFlow ? { constrainToContentWidth: false, headerStyle: styles.inFlowHeader } : {})}>
         <ListPresentationProvider value="grouped" floating={insideSheet}>
             <View style={styles.sectionContent}>
-                <PluginEventAutomationComposerContent model={model} folderSetup={props.folderSetup} />
+                <PluginEventAutomationComposerContent model={model} folderSetup={props.folderSetup} movesSavedWebhook={props.movesSavedWebhook} />
                 {sampleTrigger && samplePayload !== null ? <TriggerEventDiagnostic testID="automation-plugin-event-test-sample"
                     kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId ?? null} /> : null}
             </View>
@@ -240,6 +242,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     const followsSelectedWatcher = currentObservation?.kind !== 'durablePush';
     const [catalogRefresh, setCatalogRefresh] = React.useState(0);
     const setup = props.savedSourceSetup ?? props.newSourceSetup;
+    const movesSavedWebhook = !setup && canMoveSavedPluginEventWebhook(currentSeed);
     const chooseWatcher = props.savedSourceSetup?.chooseWatcher === true;
     const newSetup = props.newSourceSetup !== undefined && props.savedSourceSetup === undefined;
     const seededSetupMonitoringMachineId = props.initialSetupSeed?.monitoringMachineId
@@ -255,7 +258,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
         observation: currentObservation,
         authoringMachineId,
         resolvedEndpointMachineId: placement,
-        selectedWatcherMachineId: followsSelectedWatcher ? placement : null,
+        selectedWatcherMachineId: followsSelectedWatcher || movesSavedWebhook ? placement : null,
     });
     const setupMachineName = useServerScopedMachineLabel(props.serverId, setup ? machineId : null);
     const projection = useDaemonMergedProjectionInputs({
@@ -281,10 +284,11 @@ export function PluginEventAutomationEditor(props: Readonly<{
         defaultWatcherMachineId: authoringMachineId,
     });
     React.useEffect(() => {
-        // Pull and socket use the selected watcher. Push placement comes from the endpoint owner.
-        const selectedMachineId = followsSelectedWatcher
-            ? model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null
-            : model.seededObservationMachineId;
+        const selectedWatcherMachineId = model.selectedWatcherOrigin
+            ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null;
+        const selectedMachineId = followsSelectedWatcher ? selectedWatcherMachineId
+            : (movesSavedWebhook ? selectedWatcherMachineId ?? currentObservation?.endpointMaterializationRef?.machineId : null)
+                ?? model.seededObservationMachineId;
         setEndpointPlacement((current) => {
             if (!selectedMachineId || !accountLifetime?.isCurrent()) return current === null ? current : null;
             if (current && current.seed === currentSeed && current.lifetime === accountLifetime && current.machineId === selectedMachineId) {
@@ -292,7 +296,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
             }
             return { seed: currentSeed, lifetime: accountLifetime, machineId: selectedMachineId };
         });
-    }, [accountLifetime, currentSeed, followsSelectedWatcher, model.seededObservationMachineId, model.selectedWatcherOrigin]);
+    }, [accountLifetime, currentObservation, currentSeed, followsSelectedWatcher, model.seededObservationMachineId, model.selectedWatcherOrigin, movesSavedWebhook]);
     const nativeSetupStarted = React.useRef<string | null>(null);
     const nativeWatcherId = model.selectedWatcherOrigin
         ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null;
@@ -358,6 +362,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
             maxHeight={props.maxHeight}
             presentation={props.presentation}
             folderSetup={props.folderSetup}
+            movesSavedWebhook={movesSavedWebhook}
         />
     );
 }

@@ -727,7 +727,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(1);
     });
 
-    it('saves and reopens the existing observed webhook source on a disabled Workflow trigger', async () => {
+    it.each(['retained source', 'moved unsaved webhook', 'webhook added by an agent'] as const)('saves and reopens a disabled Workflow trigger with a %s', async (scenario) => {
         const { AUTHORING_MEMORY_ROUTE_V1, buildWorkflowProjectMemoryKeyV1 } = await import('@happier-dev/protocol/account/authoringMemory');
         const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
             await import('@happier-dev/protocol/automations/automationApiV3');
@@ -746,13 +746,45 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the addressed Home');
         const workflowMachineId = 'workflow-machine';
-        harness.answer(serverId, '/v1/machines', { body: [WATCHER_MACHINE_ID, workflowMachineId].map(id =>
+        const moving = scenario === 'moved unsaved webhook';
+        const agent = scenario === 'webhook added by an agent';
+        const secondMachineId = 'watcher-machine-b';
+        const machineIds = moving ? [WATCHER_MACHINE_ID, workflowMachineId, secondMachineId] : [WATCHER_MACHINE_ID, workflowMachineId];
+        harness.answer(serverId, '/v1/machines', { body: machineIds.map(id =>
             createPlainMachineRowFixture({ id, accountId: 'account-a' })) });
         const { sync } = await import('@/sync/sync');
         await sync.refreshMachines({ serverId });
         const automation = createWorkflowAutomationHttpBoundary();
         const memory = createAuthoringMemoryHttpBoundary();
         const event = eligibleEvent();
+        const originalEndpoint = endpointReadResult('ready');
+        let endpoint = originalEndpoint;
+        const secondMaterialization = { ...stableMaterialization, machineId: secondMachineId, materializationId: 'github-materialization-b' };
+        const target = moving ? { machineId: secondMachineId, materializationId: secondMaterialization.materializationId, pluginId: PLUGIN_ID }
+            : originalEndpoint.targetMaterialization;
+        const retargetPath = getActionSpec('plugin.webhook.endpoint.retarget').serverTransport!.path;
+        if (moving) {
+            const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+            const materializations = [stableMaterialization, secondMaterialization];
+            replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                availabilityCursor: 2, intentReads: [{ pluginId: PLUGIN_ID, response: availabilityResponse }], materializations,
+                snapshots: materializations.map(materialization => ({ serverIdentityId: SERVER_IDENTITY_ID,
+                    machineId: materialization.machineId, materializations: [materialization] })),
+            } });
+            const { PluginWebhookEndpointRetargetInputV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
+            harness.answer(serverId, retargetPath, { select: raw => {
+                expect(PluginWebhookEndpointRetargetInputV1Schema.parse(raw)).toMatchObject({
+                    webhookEndpointId: originalEndpoint.webhookEndpointId, targetMaterialization: target, expectedRevision: originalEndpoint.revision,
+                });
+                endpoint = { ...originalEndpoint, revision: originalEndpoint.revision + 1, targetMaterialization: target };
+                return { body: { kind: 'retargeted', webhookEndpointId: endpoint.webhookEndpointId, revision: endpoint.revision,
+                    previousTargetMaterialization: originalEndpoint.targetMaterialization, targetMaterialization: target } };
+            } });
+        }
+        const { AutomationDefinitionCreateRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { arePluginMachineMaterializationRefsEqual } =
+            await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
+        let refusedTarget: { expected: string; received: string | null } | undefined;
         for (const route of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
             harness.answer(serverId, route, { select: async (input, request) => {
                 const declaration = AutomationTriggerEventDeclarationsRequestSchema.safeParse(input);
@@ -762,13 +794,22 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                         event: event.event.identity, payloadSchema: event.event.payloadSchema,
                     }] }) };
                 }
+                if (route === 'POST /v3/automations') {
+                    const { triggers } = AutomationDefinitionCreateRequestSchema.parse(input);
+                    const trigger = triggers[0]?.trigger;
+                    const transport = trigger?.kind === 'pluginEvent' ? trigger.observationTransport : null;
+                    if (transport?.kind !== 'durablePush' || transport.webhookEndpointId !== endpoint.webhookEndpointId
+                        || !arePluginMachineMaterializationRefsEqual(transport.endpointMaterializationRef, endpoint.targetMaterialization)) {
+                        refusedTarget = { expected: endpoint.targetMaterialization.machineId, received: transport?.endpointMaterializationRef.machineId ?? null };
+                        return { status: 409, body: { error: 'webhook_endpoint_mismatch' } };
+                    }
+                }
                 const response = await automation.handle(new URL(request.url), request.init);
                 if (!response) throw new Error('Expected an Automation HTTP request');
                 return { status: response.status, body: await response.json() };
             } });
         }
-        const endpoint = endpointReadResult('ready');
-        harness.answer(serverId, endpointReadPath, { body: endpoint });
+        harness.answer(serverId, endpointReadPath, { select: () => ({ body: endpoint }) });
         const sourceSelectorId = 'c0569064-d4f5-4efb-9fee-8cc23c4036ff';
         const seed = { ...editSeed(event), sourceSelectorId };
         const occurredAt = 1234;
@@ -801,7 +842,19 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         await waitForHomeGovernance(() => expect(screen.findByType(InlinePluginEventEditor).props.model.sourceStatus).toBe('configured'));
         await screen.pressByTestIdAsync('automation-plugin-event-done');
+        if (moving) {
+            await screen.pressByTestIdAsync(sourceDetails.replace('-sentence-trigger:', '-trigger:').replace(/-detail$/, '-configure-event'));
+            const model = () => screen.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
+            const replacement = () => model().watcherCandidates.find(value =>
+                getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(value)).machineId === secondMachineId);
+            await waitForHomeGovernance(() => expect(replacement()).toBeDefined());
+            await act(async () => expect(model().selectWatcher(replacement()!)).toBe(true));
+            await waitForHomeGovernance(() => expect(model()).toMatchObject({ sourceStatus: 'configured',
+                createDraft: { draft: { observation: { kind: 'durablePush' }, observerMaterializationRef: target } } }));
+            await screen.pressByTestIdAsync('automation-plugin-event-done');
+        }
         expect(automation.creates).toHaveLength(0);
+        expect(harness.requestsFor(retargetPath)).toHaveLength(0);
         const stopAddressingProjectMemory = harness.subscribe(() => {
             const artifact = harness.requests.at(-1);
             if (artifact?.method !== 'POST' || artifact.path !== '/v1/artifacts') return;
@@ -815,10 +868,38 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             } });
         });
         try {
-            await screen.pressByTestIdAsync('workflow-editor-save');
+            if (agent) {
+                const { invokeWorkflowAuthoringAction } = await import('@/sync/ops/actions/workflowAuthoringAction');
+                const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+                const execute = createFrontDoorActionExecute();
+                const draft = screen.findByType(WorkflowEditorBody).props.mountedDraftActions.getSnapshot();
+                const readsBeforeSave = endpointReads().length;
+                await act(async () => {
+                    const result = await invokeWorkflowAuthoringAction({
+                        actionId: 'workflow.authoring.draft.save',
+                        input: { scope: draft.scope, draftId: draft.draftId },
+                        context: { surface: 'agent', authority: 'account_automation',
+                            serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+                            executeChildAction: (actionId, input, context) => {
+                                // Stand in for the admitting Machine for the Workflow writes.
+                                // App-owned Actions still go through their real caller-surface policy.
+                                if (actionId === 'workflow.definition.create' || actionId === 'workflow.trigger.add') {
+                                    expect(context).toMatchObject({ surface: 'agent', authority: 'account_automation' });
+                                    return execute(actionId, input, { ...context, surface: 'ui', authority: 'present_user' });
+                                }
+                                return execute(actionId, input, context);
+                            },
+                        },
+                    });
+                    expect(result).toEqual({ status: 'applied' });
+                });
+                expect(endpointReads()).toHaveLength(readsBeforeSave);
+            } else {
+                await screen.pressByTestIdAsync('workflow-editor-save');
+            }
             await waitForHomeGovernance(() => {
                 const status = screen.findByType(WorkflowEditorBody).props.saveStatus;
-                expect(status.kind, JSON.stringify({ status, requests: harness.requests.filter(request => request.method !== 'GET')
+                expect(status.kind, JSON.stringify({ status, refusedTarget, requests: harness.requests.filter(request => request.method !== 'GET')
                     .map(request => `${request.method} ${request.path}`) })).toBe('saved');
             });
         } finally {
@@ -826,17 +907,42 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         }
         expect(harness.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(1);
         expect(automation.creates).toHaveLength(1);
+        expect(harness.requestsFor(retargetPath)).toHaveLength(moving ? 1 : 0);
+        expect(endpoint.publicUrl).toBe(originalEndpoint.publicUrl);
         expect(automation.creates[0]?.triggers).toMatchObject([{ trigger: { kind: 'pluginEvent', enabled: false,
             eventRef: seed.eventRef, sourceConfig: seed.source.sourceConfig,
             observationTransport: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
                 endpointMaterializationRef: endpoint.targetMaterialization } } }]);
         const saved = (await listWorkflowDefinitions({ accountLifetime: lifetime })).definitions.find(row => row.metadata?.title === name);
         if (!saved) throw new Error('Expected the saved Workflow to reopen from Home');
-        expect(await listWorkflowTriggerSets({ workflow: saved.definitionId }, { accountLifetime: lifetime })).toMatchObject([
+        const sets = await listWorkflowTriggerSets({ workflow: saved.definitionId }, { accountLifetime: lifetime });
+        expect(sets).toMatchObject([
             { triggers: [{ kind: 'pluginEvent', enabled: false, eventRef: seed.eventRef,
                 observation: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
                     endpointMaterializationRef: endpoint.targetMaterialization } }] },
         ]);
+        if (scenario === 'retained source') {
+            const set = sets[0]!;
+            const row = automation.creates[0]!.triggers[0]!;
+            if (row.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in row.trigger) {
+                throw new Error('Expected the saved plain Event trigger');
+            }
+            for (const method of ['GET', 'PUT']) {
+                harness.answer(serverId, `${method} /v3/automations/${set.automationId}`, { select: async (_input, request) => {
+                    const response = await automation.handle(new URL(request.url), request.init);
+                    if (!response) throw new Error('Expected an Automation HTTP request');
+                    return { status: response.status, body: await response.json() };
+                } });
+            }
+            const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { enabled: _enabled, ...trigger } = row.trigger;
+            const filter = { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'filtered' }] } satisfies NonNullable<typeof trigger.filter>;
+            const readsBeforeSave = endpointReads().length;
+            await updateWorkflowTrigger({ automationId: set.automationId, triggerId: row.triggerId,
+                expectedRevision: set.revision, patch: { trigger: { ...trigger, filter } } },
+            { accountLifetime: lifetime, context: { surface: 'ui', authority: 'present_user' }, previousSet: set });
+            expect(endpointReads()).toHaveLength(readsBeforeSave);
+        }
         await screen.unmount();
     });
 
@@ -1378,7 +1484,11 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         },
     );
 
-    it.each([[true, false], [false, false], [true, true]] as const)('opens the selected Machine catalog for an ordinary saved Event (compatible=%s, predecessor offline=%s)', async (compatible, predecessorOffline) => {
+    it.each([
+        [true, false, 'pull'], [false, false, 'pull'], [true, true, 'pull'],
+        [true, true, 'webhook'], [true, true, 'channel webhook'],
+    ] as const)('opens the selected Machine catalog for a saved Event (compatible=%s, predecessor offline=%s, transport=%s)', async (compatible, predecessorOffline, transport) => {
+        const webhook = transport !== 'pull';
         const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
         const { sync } = await import('@/sync/sync');
@@ -1429,10 +1539,29 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         if (predecessorOffline) offlineEditorWatchers.add(WATCHER_MACHINE_ID);
         watcherEvents.set(secondMachineId, eventB);
         const seed: PluginEventAutomationEditSeed = {
-            ...editSeed(eventA), observation: { kind: 'checkpointedPull',
+            ...editSeed(eventA), observation: webhook ? {
+                kind: 'durablePush', webhookEndpointId: PluginWebhookEndpointIdV1Schema.parse(WEBHOOK_ENDPOINT_ID),
+                webhookRoutingSourceInstanceId: transport === 'channel webhook' ? 'channels.connection.telegram-integration' : SOURCE_INSTANCE_ID,
+            } : { kind: 'checkpointedPull',
                 watcherMaterializationRef: endpointReadResult().targetMaterialization },
             filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'retained' }] },
         };
+        const channelRoutingId = 'channels.connection.telegram-integration';
+        const oldEndpoint = { ...endpointReadResult('ready'),
+            ...(transport === 'channel webhook' ? { sourceInstanceId: channelRoutingId } : {}) };
+        let endpoint = oldEndpoint;
+        const target = bindingFor(secondMaterialization).materializationRef;
+        const retargetPath = getActionSpec('plugin.webhook.endpoint.retarget').serverTransport!.path;
+        if (webhook) {
+            const { PluginWebhookEndpointRetargetInputV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
+            harness.answer(serverId, endpointReadPath, { select: () => ({ body: endpoint }) });
+            harness.answer(serverId, retargetPath, { select: (input) => {
+                expect(PluginWebhookEndpointRetargetInputV1Schema.parse(input)).toMatchObject({
+                    webhookEndpointId: WEBHOOK_ENDPOINT_ID, expectedRevision: oldEndpoint.revision, targetMaterialization: target,
+                });
+                return { body: { kind: 'incompatible', currentRevision: oldEndpoint.revision } };
+            } });
+        }
         const movedSource = { ...seed.source, sourceConfig: { repositoryId: '84' }, displayLabel: 'acme/moved' };
         const destinations: string[] = [];
         await answerExternalActionAccountForHome(harness, serverId, {
@@ -1455,7 +1584,18 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         </> });
         const model = () => hook.tree.root.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
         if (predecessorOffline) {
-            await waitForHomeGovernance(() => expect(model().eventCatalogStatus).toBe('unavailable'));
+            if (webhook) {
+                await waitForHomeGovernance(() => expect(endpointReads()).toHaveLength(1));
+                await flushHookEffects({ cycles: 8 });
+                if (transport === 'channel webhook') {
+                    expect(model().eventCatalogStatus).toBe('unavailable');
+                    expect(hook.tree.root.findAllByProps({ testID: 'automation-event-watcher-picker' })).toHaveLength(0);
+                    expect(model().createDraft).toBeNull();
+                    return;
+                }
+            } else {
+                await waitForHomeGovernance(() => expect(model().eventCatalogStatus).toBe('unavailable'));
+            }
             expect(hook.tree.root.findAllByProps({ testID: 'automation-event-watcher-picker' }).length).toBeGreaterThan(0);
             expect(model().createDraft).toBeNull();
         } else {
@@ -1472,6 +1612,61 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         await act(async () => expect(model().selectWatcher(candidate!)).toBe(true));
         await flushHookEffects({ cycles: 8 });
         expect(editorProjectionReads).toContain(secondMachineId);
+        if (webhook) {
+            await waitForHomeGovernance(() => expect(model()).toMatchObject({
+                sourceStatus: 'configured', selectedEvent: { event: { occurrenceId: 'github-generation-b' } },
+            }));
+            const { completePluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+            await act(async () => completePluginEventAutomationEditor(model(), hook.tree.root.findByType(InlinePluginEventEditor).props.onComplete));
+            expect(completed).toHaveLength(1);
+            expect(completed[0]).toMatchObject({ observationTransport: {
+                kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID, endpointMaterializationRef: target,
+            }, sourceConfig: seed.source.sourceConfig, filter: seed.filter });
+            expect(destinations).toEqual([]);
+            expect(harness.requestsFor(retargetPath)).toHaveLength(0);
+
+            const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+            const { t } = await import('@/text');
+            const { enabled, ...trigger } = completed[0]!;
+            const { addWorkflowTrigger, removeWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, saveWorkflowTriggerDraft } =
+                await import('@/components/workflows/triggers/workflowTriggerDraft');
+            const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+            const savedSet = WorkflowTriggerSetV1Schema.parse({
+                automationId: seed.automationId, revision: 4, enabled: true, health: 'available', triggers: [],
+            });
+            const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, {
+                kind: 'update', triggerId: seed.triggerId, enabled, trigger,
+            });
+            const save = () => saveWorkflowTriggerDraft({
+                workflow: 'workflow-1', project: null, set: savedSet, draft,
+                writer: { add: request => addWorkflowTrigger(request), remove: removeWorkflowTrigger, update: updateWorkflowTrigger },
+            });
+            const refusedMove = await save();
+            expect(refusedMove).toMatchObject({ kind: 'failed', set: savedSet, remaining: draft, error: { rawCode: 'incompatible' } });
+            if (refusedMove.kind !== 'failed') throw new Error('Expected the Home to refuse the move');
+            expect(formatWorkflowProblemMessage(refusedMove.error)).toBe(t('settingsPlugins.webhookAdministration.targetIncompatible'));
+            const triggerPath = `/v3/automations/${seed.automationId}?hostedWorkflowSite=1`;
+            expect(harness.requestsFor(triggerPath)).toHaveLength(0);
+
+            harness.answer(serverId, retargetPath, { select: () => {
+                endpoint = { ...oldEndpoint, revision: oldEndpoint.revision + 1, targetMaterialization: target };
+                return { body: {
+                    kind: 'retargeted', webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: endpoint.revision,
+                    previousTargetMaterialization: oldEndpoint.targetMaterialization, targetMaterialization: target,
+                } };
+            } });
+            harness.answer(serverId, `GET ${triggerPath}`, { status: 503, body: { error: 'storage_unavailable' } });
+            await expect(save()).resolves.toMatchObject({ kind: 'failed', set: savedSet, remaining: draft, error: { rawCode: 'storage_unavailable' } });
+            expect(harness.requestsFor(triggerPath)).toHaveLength(1);
+            expect(harness.requestsFor(retargetPath)).toHaveLength(2);
+            expect(endpoint.publicUrl).toBe(oldEndpoint.publicUrl);
+            await expect(save()).resolves.toMatchObject({ kind: 'failed', set: savedSet, remaining: draft, error: { rawCode: 'storage_unavailable' } });
+            expect(harness.requestsFor(triggerPath)).toHaveLength(2);
+            expect(harness.requestsFor(retargetPath)).toHaveLength(2);
+            return;
+        }
         await waitForHomeGovernance(() => {
             expect(model().selectedEvent?.event.occurrenceId ?? null).toBe(compatible ? 'github-generation-b' : null);
             expect(model().createDraft).toBeNull();

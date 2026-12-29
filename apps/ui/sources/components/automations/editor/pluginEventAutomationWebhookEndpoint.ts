@@ -225,6 +225,8 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
     expectedSourceInstanceId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
+    /** A saved edit can recover a route whose recorded target is unavailable. */
+    allowUnavailableTarget?: boolean;
     executeAction?: PluginWebhookEndpointUiActionExecutor;
 }>): Promise<PluginEventAutomationWebhookEndpointBindingResult> {
     const aborted = (): boolean => params.signal?.aborted === true;
@@ -250,7 +252,7 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
         aborted()
         || !params.accountLifetime.isCurrent()
         || result.revokedAt !== undefined
-        || result.readiness === 'targetUnavailable'
+        || (result.readiness === 'targetUnavailable' && !params.allowUnavailableTarget)
         || result.readiness === 'routeUnavailable'
         || result.contribution.pluginId !== params.expectedPluginId
         || result.targetMaterialization?.pluginId !== params.expectedPluginId
