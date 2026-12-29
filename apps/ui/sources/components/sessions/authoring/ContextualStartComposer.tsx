@@ -276,6 +276,14 @@ function splitWhoCommands(sections: readonly SelectionListSectionDescriptor[]): 
     return commands.length > 0 ? [...tiles, { kind: 'static', id: 'who:commands', options: commands }] : tiles;
 }
 
+/** The list's own last row: Add an agent. */
+export function whoAddAgentOption({ testID = 'contextual-start-add-agent', color, short, ...option }: Readonly<{
+    testID?: string; color: string; short?: boolean; disabled: boolean; onSelect: () => void }>): SelectionListOption {
+    return { id: 'who:add-agent', testID, command: true, icon: <Icon name="plus" size={ICON_SIZE.md} color={color} />,
+        label: t('session.collaboration.discussion.secondOpinion.addAgent'),
+        subtitle: short ? undefined : t('session.collaboration.discussion.controls.addAgentLine'), ...option };
+}
+
 /**
  * The Who tiles for a host that draws them inside its own list under its one search (a share sheet): each agent
  * section's choices as tiles, and the list's own rows (Add an agent, a Session list's state) as rows after them.
@@ -427,13 +435,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             editModel?.(selection, next => onReplace?.(selection, next)); }} /></View>,
             };
         });
-        const addRow: SelectionListOption | null = addAgent ? {
-            id: 'who:add-agent', testID: hostAddAgent?.testID ?? 'contextual-start-add-agent', command: true,
-            icon: <Icon name="plus" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
-            label: t('session.collaboration.discussion.secondOpinion.addAgent'),
-            subtitle: short ? undefined : t('session.collaboration.discussion.controls.addAgentLine'),
-            disabled: busy || openRecipe !== null, onSelect: startAdd,
-        } : null;
+        const addRow = addAgent ? whoAddAgentOption({ testID: hostAddAgent?.testID, color: theme.colors.text.secondary, short,
+            disabled: busy || openRecipe !== null, onSelect: startAdd }) : null;
         const addSection: SelectionListSectionDescriptor[] = addRow ? [{ kind: 'static', id: 'who:add', options: [addRow] }] : [];
         // The section heading names the kind, so a tile's line is its own fact. A list row keeps its mark inline, its
         // name and that one fact line at its end.

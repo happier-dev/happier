@@ -57,6 +57,7 @@ import {
   resolveSessionSpawnNewResultFailureMessage,
 } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import {
+  DISCUSSION_AGENT_START_AS,
   DiscussionParticipantOperationLine,
   DiscussionParticipantsSheet,
   DiscussionSheetHeader,
@@ -67,7 +68,6 @@ const NO_MACHINES: readonly never[] = [];
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
 const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
 const noAgentChange = () => undefined;
-const AGENTS_TAB_START_AS = { kinds: ['role', 'preset'], answersOnly: true } as const;
 /** The Agents tab adds Sessions, Bots and new agents, saved Roles and Presets included; people join through the participants sheet. */
 const AGENTS_TAB_ADMISSIBLE = {
   who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
@@ -1171,7 +1171,7 @@ function DiscussionAgentsList(
   // Who answers here is the roster; who can be added is chosen in the one shared Who picker under it.
   const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: manager !== null,
     roster: props.roster, busy: manager?.operation.kind === 'working',
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, startAs: AGENTS_TAB_START_AS,
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, startAs: DISCUSSION_AGENT_START_AS,
     selected: NO_AGENT_SELECTIONS, onReplace: noAgentChange, question: '', onQuestionChange: noAgentChange,
     showWhere: false, onProject: noAgentChange });
   const picker = useContextualStartComposer({ ...source, question: undefined }, AGENTS_TAB_ADMISSIBLE);

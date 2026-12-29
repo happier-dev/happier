@@ -14,7 +14,7 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -113,6 +113,7 @@ vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', (
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DiscussionDetailsView } = await import('@/components/discussions/DiscussionDetailsView');
+const { useDraftDiscussionAgents } = await import('./draftDiscussionAgents');
 const { t } = await import('@/text');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
@@ -583,6 +584,37 @@ describe('DiscussionDetailsView visible read', () => {
 
         await vi.waitFor(() => expect(create).toHaveBeenCalled());
         expect(create.mock.calls[0]![0].title).toBe('@Alex2');
+    });
+
+    it('invites the agents chosen before the create once the Discussion exists, and says when one could not be added', async () => {
+        const { create } = installNetwork(() => [message(1, true)]);
+        const client = network.client as unknown as DiscussionRepositoryClient;
+        const invite = vi.mocked(client.inviteExecutableParticipant);
+        create.mockImplementation(async input => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId,
+            discussion: { ...summary(1), creationLocalId: input.creationLocalId }, firstMessage: { ...message(1, true), localId: input.messageLocalId } } }) as never);
+        const preset = (presetId: string) => ({ kind: 'agent' as const, choice: { kind: 'preset' as const, presetId, presetName: presetId },
+            placement: { executionTarget: { serverId: address.serverId, machineId: 'machine-a' }, directory: { kind: 'managed' as const } } });
+        const chosen = await renderHook(() => useDraftDiscussionAgents(exactHomeBinding.scope, undefined));
+        await act(async () => { chosen.getCurrent().toggle(preset('first')); chosen.getCurrent().toggle(preset('second')); });
+        draftState.title = 'Review';
+        const screen = await renderScreen(<DiscussionDetailsView target={{ kind: 'new', address }} active standaloneSurface />);
+        await vi.waitFor(() => expect(composerProps.current).not.toBeNull());
+        expect(invite).not.toHaveBeenCalled();
+        await act(async () => { composerProps.current!.onSend({ v: 1, parts: [{ t: 'text', text: 'Hello' }] }); });
+
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-participants-retry')).not.toBeNull());
+        expect(create.mock.calls[0]![0]).not.toHaveProperty('participants');
+        expect(invite).toHaveBeenCalledOnce();
+        const first = invite.mock.calls[0]![0];
+        expect(first).toMatchObject({ discussionId: 'discussion-a', selection: preset('first') });
+
+        invite.mockResolvedValue({ kind: 'succeeded', value: {} } as never);
+        await screen.pressByTestIdAsync('discussion-participants-retry');
+        await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(3));
+        // Trying again is the same invitation; the next one follows once it is in.
+        expect(invite.mock.calls[1]![0]).toEqual(first);
+        expect(invite.mock.calls[2]![0]).toMatchObject({ selection: preset('second') });
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-draft-agents-invite')).toBeNull());
     });
 
     it.each(['create', 'post'] as const)('admits meaningful flushed %s content while the synchronized draft still reads empty', async (kind) => {

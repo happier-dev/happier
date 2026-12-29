@@ -2,7 +2,7 @@ import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resource
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
@@ -36,7 +36,7 @@ import {
   Popover,
 } from '@/components/ui/popover';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
-import { ContextualStartComposerBody, presentWhoSectionsAsTiles, useContextualStartComposer, useContextualStartParticipantSource,
+import { ContextualStartComposerBody, presentWhoSectionsAsTiles, useContextualStartComposer, useContextualStartParticipantSource, whoAddAgentOption,
   type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
@@ -52,7 +52,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { IconName } from '@/components/ui/icons/Icon';
-import { useExecutableParticipantSections } from './useExecutableParticipantSections';
+import type { DraftDiscussionAgent, useDraftDiscussionAgents } from './draftDiscussionAgents';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
 import { missingParticipantsLabel } from './discussionFailureLabel';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -536,6 +536,11 @@ function DiscussionInviteSheet(
   );
 }
 
+const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
+const noDraftChange = () => undefined;
+/** The saved Roles and Presets a Discussion takes, wherever its agents are chosen. */
+export const DISCUSSION_AGENT_START_AS = { kinds: ['role', 'preset'], answersOnly: true } as const;
+
 type DiscussionShareSheetShared = Readonly<{
   controller: ReturnType<typeof useDiscussionInviteController>;
   discussionTitle: string;
@@ -554,26 +559,34 @@ function DiscussionInviteSheetWithAgents(
   }>,
 ) {
   const { inviteExecutable, operation } = props.management;
-  const [readinessSessionId, setReadinessSessionId] = React.useState<string | null>(null);
+  const { theme } = useUnistyles();
+  const busy = operation.kind === 'working';
   const onChoose = React.useCallback(
-    (selection: ExecutableParticipantSelectionV1) => { void inviteExecutable(selection); },
+    (selection: AuthoredExecutableParticipantSelectionV1) => { void inviteExecutable(selection); },
     [inviteExecutable],
   );
-  const { sections: agentSections, recipeEditor, offersAgents } = useExecutableParticipantSections({
+  const { sections, participants: { who: { addAgent, recipeEditor, offersAgents } } } = useContextualStartParticipantSource({
     accountLifetime: props.accountLifetime,
     roster: props.roster,
-    busy: operation.kind === 'working',
+    busy,
     sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'),
     onChoose,
     enabled: props.controller.model.editable,
-    readinessSessionId,
-    onReadinessSessionChange: setReadinessSessionId,
+    startAs: DISCUSSION_AGENT_START_AS,
     query: props.controller.model.directory.query,
+    selected: NO_AGENT_SELECTIONS, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange,
+    showWhere: false, onProject: noDraftChange,
   });
   // The share sheet's one list draws its agents as the shared picker's tiles, under its one search (F17).
-  const agentTiles = React.useMemo(() => presentWhoSectionsAsTiles(agentSections), [agentSections]);
+  const agentTiles = React.useMemo(() => presentWhoSectionsAsTiles([...sections.map(({ section }) => section),
+    ...(addAgent ? [{ kind: 'static' as const, id: 'who:add', options: [
+      whoAddAgentOption({ color: theme.colors.text.secondary, disabled: busy, onSelect: addAgent })] }] : [])]),
+  [addAgent, busy, sections, theme.colors.text.secondary]);
   const { accountLifetime: _lifetime, management: _management, roster: _roster, ...shared } = props;
-  return recipeEditor ?? <DiscussionInviteShareSheet {...shared} agentSections={agentTiles} offersAgents={offersAgents} />;
+  // The sheet's list owns its scroll, so the editor that takes its place brings its own.
+  return recipeEditor ? <ScrollView style={{ maxHeight: props.maxHeight }} contentContainerStyle={inviteStyles.draftList} keyboardShouldPersistTaps="handled">
+    {recipeEditor}
+  </ScrollView> : <DiscussionInviteShareSheet {...shared} agentSections={agentTiles} offersAgents={offersAgents} />;
 }
 
 function DiscussionInviteShareSheet(
@@ -768,6 +781,8 @@ const inviteStyles = StyleSheet.create((theme) => ({
 export type DiscussionInviteDraft = Readonly<{
   participants: readonly DiscussionInitialParticipantV1[];
   onChange: (participants: readonly DiscussionInitialParticipantV1[]) => void;
+  /** New agents to invite right after the create; until then only this App remembers them. */
+  agents: ReturnType<typeof useDraftDiscussionAgents>;
   /** Names the page already resolved for the chosen people. */
   accounts: ReadonlyMap<string, TranscriptAccountActor>;
 }>;
@@ -792,13 +807,13 @@ function participantKey(participant: DiscussionInitialParticipantV1): string {
   return participant.kind === 'account' ? `account:${participant.accountId}` : `session:${participant.sessionId}`;
 }
 
-/** Before create, the Invite chooses people and the viewer's Sessions; a model starts only once a Discussion exists. */
+/** Before create, the Invite chooses people, the viewer's Sessions and new agents, which are invited once the Discussion exists. */
 const DRAFT_INVITE_ADMISSIBLE = {
-  who: ['session', 'bot', 'person'], machine: 'fixed', folder: 'fixed',
+  who: ['role', 'preset', 'newAgent', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
-const noDraftChange = () => undefined;
+const selectionOf = ({ selection }: DraftDiscussionAgent) => selection;
 
-/** The pre-create body: the one shared Who picker over people, then the viewer's Sessions; each tile toggles. */
+/** The pre-create body: the one shared Who picker over saved Roles and Presets, the viewer's Sessions and people; each tile toggles. */
 function DiscussionDraftInviteList(props: Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
   draft: DiscussionInviteDraft;
@@ -814,7 +829,10 @@ function DiscussionDraftInviteList(props: Readonly<{
       : [...current, participant]);
   }, []);
   const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
-    if (selection.kind !== 'session') return;
+    if (selection.kind !== 'session') {
+      latest.current.agents.toggle(selection);
+      return;
+    }
     const roomBot = latest.current.participants.find(participant => participant.kind === 'session' && participant.answerPolicy);
     const answerPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : 'when_mentioned';
     toggle({ kind: 'session', sessionId: selection.session.sessionId, ...(facts?.bot ? { answerPolicy } : {}) });
@@ -826,12 +844,13 @@ function DiscussionDraftInviteList(props: Readonly<{
     chosen: draft.participants.flatMap(participant => participant.kind === 'account'
       ? [presentSharePrincipal({ ref: participant, profile: draft.accounts.get(participant.accountId)?.profile ?? null, viewerAccountId })] : []),
   }), [draft.accounts, draft.participants, toggle, viewerAccountId]);
-  const selected = React.useMemo(() => draft.participants.flatMap((participant): ExecutableParticipantSelectionV1[] =>
-    participant.kind === 'session' ? [{ kind: 'session', session: { serverId, sessionId: participant.sessionId } }] : []),
-  [draft.participants, serverId]);
+  const { agents, replace } = draft.agents;
+  const selected = React.useMemo(() => [...agents.map(selectionOf), ...draft.participants.flatMap((participant): ExecutableParticipantSelectionV1[] =>
+    participant.kind === 'session' ? [{ kind: 'session', session: { serverId, sessionId: participant.sessionId } }] : [])],
+  [agents, draft.participants, serverId]);
   const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: true,
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people,
-    selected, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people, startAs: DISCUSSION_AGENT_START_AS,
+    selected, onReplace: replace, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
   const model = useContextualStartComposer({ ...source, question: undefined }, DRAFT_INVITE_ADMISSIBLE);
   // The picker stands on the sheet's own content edge, as in the Agents tab (`agentsPicker`).
   return <View testID="discussion-new-invite-list" style={inviteStyles.draftList}><ContextualStartComposerBody model={model} /></View>;

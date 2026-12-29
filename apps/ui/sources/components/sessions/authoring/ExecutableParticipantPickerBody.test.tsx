@@ -24,6 +24,7 @@ const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testk
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { DiscussionParticipantsListResponseV1Schema } = await import('@happier-dev/protocol/discussions/participants');
 const { DiscussionInviteButton } = await import('@/components/discussions/DiscussionInviteSheet');
+const { useDraftDiscussionAgents } = await import('@/components/discussions/draftDiscussionAgents');
 const { DiscussionAgentsPanel } = await import('@/components/discussions/DiscussionParticipantsPopover');
 const { ListOptionPressable } = await import('@/components/ui/lists/listOptionSetPosition');
 const { createSessionListQuerySourceHarness } = await import('@/dev/testkit/harness/sessionListQuerySourceHarness');
@@ -426,8 +427,8 @@ describe('inline executable participant selection', () => {
       discussionId="discussion" discussionTitle="Release review" roster={roster} management={management}
        />);
     await screen.pressByTestIdAsync('session-discussion-invite');
-    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-session-discussion-bot')).not.toBeNull());
-    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-session-unopened-bot')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:discussion-bot')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:unopened-bot')).not.toBeNull());
     // The share sheet's one list draws its agents as the shared picker's tiles, under its one search.
     const { SelectionListTile } = await import('@/components/ui/selectionList/SelectionListTile');
     await vi.waitFor(() => expect(screen.findAllByType(SelectionListTile).length).toBeGreaterThan(0));
@@ -435,10 +436,13 @@ describe('inline executable participant selection', () => {
       expect(screen.getTextContent()).toContain('Display discussion-bot');
       expect(screen.getTextContent()).toContain('Display unopened-bot');
     });
+    // The same saved choices and Add an agent as every other start.
+    expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull();
+    expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull();
     // Measure the additional authoritative read caused by highlighting one row.
     const reads = () => boundary.http.requests.filter(request => /^\/v2\/sessions\/(discussion-bot|unopened-bot)$/.test(request.path.split('?')[0]!));
     const displayReads = reads().length;
-    const row = screen.findAllByTestId('discussion-invite-session-discussion-bot').find(node => typeof node.props.onHoverIn === 'function');
+    const row = screen.findAllByTestId('second-opinion.reviewer:discussion-bot').find(node => typeof node.props.onHoverIn === 'function');
     if (!row) throw new Error('Expected the Discussion option hover boundary');
     await act(async () => row.props.onHoverIn());
     await vi.waitFor(() => expect(reads().slice(displayReads).map(request => request.path.split('?')[0]))
@@ -600,12 +604,16 @@ describe('inline executable participant selection', () => {
   it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
     const accountLifetime = await captureHome();
     boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
+    storage.setState({ machineListByServerId: { [accountLifetime.scope.serverId]: [createMachineFixture({ id: 'draft-host', active: true, activeAt: Date.now() })] } });
     let invited: readonly DiscussionInitialParticipantV1[] = [];
+    let newAgents: readonly unknown[] = [];
     function Host() {
       const [participants, setParticipants] = React.useState(invited);
       invited = participants;
+      const agents = useDraftDiscussionAgents(accountLifetime.scope, 'tiles');
+      newAgents = agents.agents.map(agent => agent.selection);
       return <DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
-        draft={{ participants, onChange: setParticipants, accounts: new Map() }} />;
+        draft={{ participants, onChange: setParticipants, accounts: new Map(), agents }} />;
     }
     const screen = await renderScreen(<Host />);
     await screen.pressByTestIdAsync('session-discussion-invite');
@@ -616,6 +624,13 @@ describe('inline executable participant selection', () => {
     await act(async () => peer()!.props.onPress());
     expect(invited).toEqual([{ kind: 'session', sessionId: 'draft-peer' }]);
     await vi.waitFor(() => expect(peer()!.props.accessibilityState?.checked).toBe(true));
+    // A saved Preset is chosen here too: remembered for after the create, and taken back by choosing it again.
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    expect(newAgents).toEqual([expect.objectContaining({ kind: 'agent', choice: expect.objectContaining({ kind: 'preset', presetId: 'builtin:work' }) })]);
+    expect(invited).toEqual([{ kind: 'session', sessionId: 'draft-peer' }]);
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    expect(newAgents).toEqual([]);
     await screen.unmount();
   });
 

@@ -192,7 +192,9 @@ import { formatDiscussionPresenceLine } from '@/components/discussions/discussio
 import { answerPolicyLabel, DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
 import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { DiscussionInviteButton } from '@/components/discussions/DiscussionInviteSheet';
+import { DiscussionInviteButton, DiscussionParticipantOperationLine } from '@/components/discussions/DiscussionInviteSheet';
+import { carryDraftDiscussionAgents, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
+import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 
@@ -478,6 +480,7 @@ function CreatingDiscussion(props: Omit<DiscussionSurfaceProps, 'draftPresentati
         accountLifetime: props.accountLifetime, draftId: props.draftTarget.draftId, anchor: props.draftTarget.anchor,
         onCreated: (discussion, passageRoot) => {
             carryDraftPane(discussion.id);
+            carryDraftDiscussionAgents(props.scope, props.draftTarget.draftId, discussion.id);
             setCreated(discussion);
             props.onCreated?.(discussion, passageRoot);
         } });
@@ -503,19 +506,22 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
         titleRequired, setTitleRequired, dismissRefusal, submit, retry } = props.create;
     const phone = useSurfaceStateSize() === 'phone';
     const invited = draft.participants;
+    const agents = useDraftDiscussionAgents(props.scope, props.target.draftId);
+    const newAgents = React.useMemo(() => agents.agents.map(({ selection }) => selection), [agents.agents]);
+    const newAgentLabels = useExecutableParticipantLabels(newAgents, props.scope.serverId);
     const roomBot = invited.find(participant => participant.kind === 'session' && participant.answerPolicy !== undefined);
     const roomPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : undefined;
     const invitedFaces = React.useMemo(() => ({
         accountIds: [props.scope.accountId, ...invited.flatMap((participant) => participant.kind === 'account' ? [participant.accountId] : [])],
-        agents: invited.flatMap((participant) => participant.kind === 'session' ? ['session' as const] : []),
-    }), [invited, props.scope.accountId]);
+        agents: [...invited.flatMap((participant) => participant.kind === 'session' ? ['session' as const] : []), ...newAgents.map(() => 'model' as const)],
+    }), [invited, newAgents, props.scope.accountId]);
     const invitedSessionAddresses = React.useMemo(() => invited.flatMap((participant) => participant.kind === 'session'
         ? [{ serverId: props.scope.serverId, sessionId: participant.sessionId }] : []), [invited, props.scope.serverId]);
     const invitedSessionTitles = useSessionDisplayNameProjections(invitedSessionAddresses, useDiscussionSessionLabelProjection());
     const invitedProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
         roster: null, accountIds: invitedFaces.accountIds, enabled: invited.length > 0 });
     // Names, not counts, say who the empty page is waiting for (lab T2-ST "Ana and Checkout UI retry states are invited").
-    const invitedAgentNames = invitedSessionTitles.map((title) => title ?? t('session.collaboration.discussion.participants.session'));
+    const invitedAgentNames = [...invitedSessionTitles, ...newAgentLabels].map((title) => title ?? t('session.collaboration.discussion.participants.session'));
     const invitedPeopleNames = invitedFaces.accountIds.slice(1).map((accountId) => resolveAccountDisplayName({
         profile: invitedProfiles.accounts.get(accountId)?.profile, accountId, viewerAccountId: props.scope.accountId }).name);
     const invitedNames = [...invitedPeopleNames, ...invitedAgentNames];
@@ -552,7 +558,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
             ] }} />}
             actions={<View style={styles.headerActions}>
                 <DiscussionInviteButton scope={props.scope} accountLifetime={props.accountLifetime}
-                    draft={{ participants: invited, onChange: draft.setParticipants, accounts: invitedProfiles.accounts }} />
+                    draft={{ participants: invited, onChange: draft.setParticipants, accounts: invitedProfiles.accounts, agents }} />
             </View>}
             notice={titleRequired ? <Text testID="session-discussion-title-required" accessibilityLiveRegion="polite" style={[styles.fieldHint, styles.newNotice]}>{t('session.collaboration.discussion.titleRequired')}</Text> : undefined}
         />
@@ -838,9 +844,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // A suggested edit is decided through the Doc Actions on this Discussion's own Home.
     const proposalClient = React.useMemo(() => createArtifactActionsClient(props.scope), [props.scope]);
     const participantsReadable = !drafting && props.active && thread?.status !== 'revoked';
-    const participantManagement = useDiscussionParticipantManagement({ accountLifetime: props.accountLifetime,
+    const discussionManagement = useDiscussionParticipantManagement({ accountLifetime: props.accountLifetime,
         discussionId, repository, summary: discussion,
         enabled: participantsReadable });
+    const { management: participantManagement, inviting: invitingDraftAgents } = useInviteDraftDiscussionAgents(props.scope, discussionId,
+        discussionManagement, participantsReadable && discussion?.capabilities.manageAccess === true);
     const refreshRoster = participantManagement.refresh;
     // Somebody who reads this Discussion through a Team is in no roster, but a mention still needs their name.
     const mentionedAccountIdsKey = React.useMemo(() => JSON.stringify([...new Set([
@@ -2027,6 +2035,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 action={{ testID: 'session-discussion-selection-handoff-retry', label: t('common.retry'), onPress: retrySelectionHandoff, disabled: selectionHandoffRetrying, busy: selectionHandoffRetrying }}
             /></View> : null}
             {threadReadFailed ? waitingApprovalCard : null}
+            {/* Agents chosen before the create are invited here: how that goes stays by the composer, with Try again. */}
+            {invitingDraftAgents && participantManagement.operation.kind !== 'idle' && participantManagement.operation.kind !== 'succeeded' ? <View testID="session-discussion-draft-agents-invite" style={[styles.stateLine, threadColumn, styles.threadTextLine]}>
+                <DiscussionParticipantOperationLine management={participantManagement} serverId={props.target.address.serverId} /></View> : null}
             {/* C3 §10 step 5: a participant Session waiting on its owner says so here and leads to the request in
                 that Session; only a viewer who can see that Session gets the line, and nothing here answers it. */}
             {discussion.archivedAt === null ? rosterSessionAddresses.map((address) => <DiscussionParticipantRequestLine
