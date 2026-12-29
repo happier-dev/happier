@@ -24,6 +24,10 @@ describe('Review finding facts', () => {
     // It had been fixed in between, so "Still there" would hide that the fix did not hold.
     expect(reviewFindingFacts({ appearance: 'still_there', reworded: true, reopened: true, scopeAttribution: undefined, roundOrdinal: 2 }))
       .toEqual(['reviewWalkthrough.detail.findingFoundAgain']);
+    // Beside a finding that was already there, a caused one says so; in a list of caused ones only it needs no word.
+    expect(reviewFindingFacts({ appearance: undefined, scopeAttribution: 'in_selected_changes', besidePreExisting: true, roundOrdinal: 1 }))
+      .toEqual(['reviewWalkthrough.detail.causedByChanges']);
+    expect(reviewFindingFacts({ appearance: undefined, scopeAttribution: 'unknown', besidePreExisting: true, roundOrdinal: 1 })).toEqual([]);
     // Unknown stays unknown: no word is drawn for it.
     expect(reviewFindingFacts({ appearance: 'unknown', scopeAttribution: 'in_selected_changes', roundOrdinal: 2 })).toEqual([]);
   });

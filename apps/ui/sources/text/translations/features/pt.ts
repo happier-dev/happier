@@ -16489,6 +16489,7 @@ const pt: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `Não encontrado na rodada ${round}`,
         notRecheckedInRound: ({ round }) => `Não verificado novamente na rodada ${round}`,
         preExisting: 'Já existia antes destas alterações',
+        causedByChanges: 'Causado por estas alterações',
         historyNewSincePrevious: 'Novo desde a última execução',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Aberto em mais 1 revisão' : `Aberto em mais ${count} revisões`,
         earlierOpenTitle: 'Ainda em aberto de execuções anteriores',

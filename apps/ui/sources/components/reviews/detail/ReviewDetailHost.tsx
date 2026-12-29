@@ -344,6 +344,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   divided: boolean;
   roundOrdinal: number;
   scopeAttribution: Parameters<typeof reviewFindingFacts>[0]['scopeAttribution'];
+  besidePreExisting: boolean;
   historyFacts: readonly string[];
   expansion: ReturnType<typeof createFindingExpansion>;
   comment: ReviewCommentV1 | undefined;
@@ -374,8 +375,8 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   [props.reviewId, props.serverId, row.rowId]);
   const fixCheck = React.useMemo(() => reviewFindingFixCheck(props.comment, props.implementationRunIds), [props.comment, props.implementationRunIds]);
   const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed,
-    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, checkerVerdict: props.checkerVerdict, fixCheck }), ...props.historyFacts],
-  [fixCheck, row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.checkerVerdict, props.historyFacts]);
+    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, besidePreExisting: props.besidePreExisting, checkerVerdict: props.checkerVerdict, fixCheck }), ...props.historyFacts],
+  [fixCheck, row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.besidePreExisting, props.checkerVerdict, props.historyFacts]);
   const suggestions = expanded ? reviewFindingSuggestions(props.comment, props.suggestionReviewers) : [];
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
@@ -1035,19 +1036,21 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementationRunIds = record?.implementationRunIds;
   const viewerAccountId = scope?.accountId ?? null;
   const { onAsk, onCreateTask, onDecide, onReopen, pendingQuestionByRowId } = findings;
+  const besidePreExisting = React.useMemo(() => findings.rows.some(row => commentById.get(row.rowId)?.scopeAttribution === 'pre_existing'),
+    [commentById, findings.rows]);
   const renderFindingRow = React.useCallback((rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
     const row = findingById.get(rowId);
     const comment = commentById.get(rowId);
     return row ? <ReviewDetailFindingRow row={row} reviewId={reviewId} serverId={serverIdForRow}
       divided={divided} expansion={expansion} onDecide={onDecide} onReopen={canEdit ? onReopen : undefined} pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
-      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
+      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution} besidePreExisting={besidePreExisting}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
       checkerVerdict={checkerVerdicts.get(rowId)} implementationRunIds={implementationRunIds} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, implementationRunIds, names, onAsk, onCreateTask, onDecide, onReopen,
+  }, [besidePreExisting, canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, implementationRunIds, names, onAsk, onCreateTask, onDecide, onReopen,
     openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
   if (!record) {
@@ -1118,7 +1121,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
-    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, checkerVerdict: checkerVerdicts.get(row.rowId),
+    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, besidePreExisting, checkerVerdict: checkerVerdicts.get(row.rowId),
       fixCheck: reviewFindingFixCheck(comment, implementationRunIds) }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };

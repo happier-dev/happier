@@ -16496,6 +16496,7 @@ const de: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `In Runde ${round} nicht gefunden`,
         notRecheckedInRound: ({ round }) => `Nicht erneut geprüft in Runde ${round}`,
         preExisting: 'War schon vor diesen Änderungen da',
+        causedByChanges: 'Durch diese Änderungen verursacht',
         historyNewSincePrevious: 'Neu seit dem letzten Lauf',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'In 1 weiteren Überprüfung offen' : `In ${count} weiteren Überprüfungen offen`,
         earlierOpenTitle: 'Noch offen aus früheren Läufen',

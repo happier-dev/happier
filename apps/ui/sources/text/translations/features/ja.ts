@@ -16448,6 +16448,7 @@ const ja: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `ラウンド${round}では見つかりません`,
         notRecheckedInRound: ({ round }) => `ラウンド${round}では再確認されていません`,
         preExisting: 'これらの変更の前からありました',
+        causedByChanges: 'これらの変更が原因です',
         historyNewSincePrevious: '前回の実行以降に新規',
         historyOpenElsewhere: ({ count }) => `ほかの${count}件のレビューで未解決`,
         earlierOpenTitle: '以前の実行で未解決のまま',

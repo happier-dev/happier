@@ -16495,6 +16495,7 @@ const ca: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `No trobat a la ronda ${round}`,
         notRecheckedInRound: ({ round }) => `No s’ha tornat a comprovar a la ronda ${round}`,
         preExisting: 'Ja hi era abans d’aquests canvis',
+        causedByChanges: 'Causat per aquests canvis',
         historyNewSincePrevious: 'Nou des de l’última execució',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Obert en 1 revisió més' : `Obert en ${count} revisions més`,
         earlierOpenTitle: 'Encara obertes d’execucions anteriors',

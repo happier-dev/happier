@@ -67,8 +67,8 @@ export function reviewFindingCheckerVerdict(comment: Pick<ReviewCommentV1, 'disp
 
 /**
  * A finding's standing in the opened round and where it came from, as the row's meta words (lab
- * `detail-round2`): New in round N, Still there, Not found in round N, and Was there before these
- * changes. The facts are the round owner's and the captured-scope owner's; unknown stays unsaid.
+ * `detail-round2`): New in round N, Still there, Not found in round N, Was there before these
+ * changes, and Caused by these changes. The facts are the round owner's and the captured-scope owner's; unknown stays unsaid.
  */
 export function reviewFindingFacts(input: Readonly<{
     appearance: ReviewFindingRoundStatusV1 | null | undefined;
@@ -78,6 +78,8 @@ export function reviewFindingFacts(input: Readonly<{
     reopened?: boolean;
     fixCheck?: ReviewFindingFixCheck;
     scopeAttribution: ReviewFindingScopeAttribution | undefined;
+    /** The list also holds a finding that was there before; only then does a caused one need the word. */
+    besidePreExisting?: boolean;
     roundOrdinal: number;
     checkerVerdict?: ReviewFindingCheckerVerdict;
 }>): string[] {
@@ -89,6 +91,7 @@ export function reviewFindingFacts(input: Readonly<{
     if (input.appearance === 'looks_addressed') facts.push(t('reviewWalkthrough.detail.notFoundInRound', { round: input.roundOrdinal }));
     if (input.appearance === 'not_rechecked') facts.push(t('reviewWalkthrough.detail.notRecheckedInRound', { round: input.roundOrdinal }));
     if (input.scopeAttribution === 'pre_existing') facts.push(t('reviewWalkthrough.detail.preExisting'));
+    if (input.scopeAttribution === 'in_selected_changes' && input.besidePreExisting) facts.push(t('reviewWalkthrough.detail.causedByChanges'));
     if (input.checkerVerdict) facts.push(t(`reviewWalkthrough.detail.checkerVerdict.${input.checkerVerdict}`));
     return facts;
 }

@@ -16409,6 +16409,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `第 ${round} 輪未找到`,
         notRecheckedInRound: ({ round }) => `第 ${round} 輪未重新檢查`,
         preExisting: '這些變更之前就已存在',
+        causedByChanges: '由這些變更引起',
         historyNewSincePrevious: '自上次執行後新增',
         historyOpenElsewhere: ({ count }) => `在另外 ${count} 個審查中未解決`,
         earlierOpenTitle: '先前執行中仍未解決',

@@ -16531,6 +16531,7 @@ const fr: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `Introuvable au tour ${round}`,
         notRecheckedInRound: ({ round }) => `Non revérifié au tour ${round}`,
         preExisting: 'Déjà là avant ces modifications',
+        causedByChanges: 'Causé par ces modifications',
         historyNewSincePrevious: 'Nouveau depuis la dernière exécution',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Ouvert dans 1 autre revue' : `Ouvert dans ${count} autres revues`,
         earlierOpenTitle: 'Encore ouverts depuis des exécutions précédentes',

@@ -193,6 +193,7 @@ export type ReviewWalkthroughTranslations = {
         notFoundInRound: (params: Readonly<{ round: number }>) => string;
         notRecheckedInRound: (params: Readonly<{ round: number }>) => string;
         preExisting: string;
+        causedByChanges: string;
         historyNewSincePrevious: string;
         historyOpenElsewhere: (params: Count) => string;
         /** Findings of earlier Hunt runs that still wait for a decision and that this run did not report again. */
@@ -579,6 +580,7 @@ export const en: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `Not found in round ${round}`,
         notRecheckedInRound: ({ round }) => `Not rechecked in round ${round}`,
         preExisting: 'Was there before these changes',
+        causedByChanges: 'Caused by these changes',
         historyNewSincePrevious: 'New since the last run',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Open in 1 other review' : `Open in ${count} other reviews`,
         earlierOpenTitle: 'Still open from earlier runs',

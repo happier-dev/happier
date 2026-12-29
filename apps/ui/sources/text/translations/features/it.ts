@@ -16503,6 +16503,7 @@ const it: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `Non trovato nel round ${round}`,
         notRecheckedInRound: ({ round }) => `Non ricontrollato nel round ${round}`,
         preExisting: 'C’era già prima di queste modifiche',
+        causedByChanges: 'Causato da queste modifiche',
         historyNewSincePrevious: 'Nuovo dall’ultima esecuzione',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Aperto in 1 altra revisione' : `Aperto in altre ${count} revisioni`,
         earlierOpenTitle: 'Ancora aperti da esecuzioni precedenti',

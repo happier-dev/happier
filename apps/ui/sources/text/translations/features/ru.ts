@@ -16538,6 +16538,7 @@ const ru: ReviewWalkthroughTranslations = {
         notFoundInRound: ({ round }) => `Не найдено в раунде ${round}`,
         notRecheckedInRound: ({ round }) => `Не проверено повторно в раунде ${round}`,
         preExisting: 'Было и до этих изменений',
+        causedByChanges: 'Вызвано этими изменениями',
         historyNewSincePrevious: 'Новое с прошлого запуска',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Открыто ещё в 1 обзоре' : `Открыто ещё в обзорах: ${count}`,
         earlierOpenTitle: 'Ещё открыты с прошлых запусков',

@@ -603,7 +603,8 @@ export function ReviewDetailSpecimen(
                 decisionDisabled={false}
                 decisionNote={null}
                 resolution={checkedFix ? t('reviewWalkthrough.detail.fixedChecked') : null}
-                facts={reviewFindingFacts({ appearance: undefined, scopeAttribution: undefined, roundOrdinal: selectedRound, checkerVerdict,
+                facts={reviewFindingFacts({ appearance: undefined, besidePreExisting: true, roundOrdinal: selectedRound, checkerVerdict,
+                  scopeAttribution: scene !== 'attribution' ? undefined : rowId === 'f1' ? 'pre_existing' : 'in_selected_changes',
                   ...(reopenedFix ? { fixCheck: { kind: 'reopened', reason: 'The other settings route still remounts the modal.' } } : {}) })}
                 decisionHistory={<FindingSuggestionReasons findingId={rowId} suggestions={suggestions}
                   showGuidance={(decisions[rowId] ?? 'undecided') === 'undecided'}
