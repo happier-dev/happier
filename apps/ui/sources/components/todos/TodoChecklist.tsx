@@ -25,7 +25,7 @@ export type TodoChecklistItem = Readonly<{
 }>;
 
 function isCompletedStatus(status: TodoChecklistItemStatus): boolean {
-    return status === 'complete' || status === 'completed' || status === 'cancelled';
+    return status === 'complete' || status === 'completed';
 }
 
 function isActiveStatus(status: TodoChecklistItemStatus): boolean {
@@ -58,6 +58,7 @@ export function TodoChecklist(props: Readonly<{
         ]}>
             {shown.map((item, index) => {
                 const completed = isCompletedStatus(item.status);
+                const cancelled = item.status === 'cancelled';
                 const active = item.selected === true || isActiveStatus(item.status);
                 return (
                     <View
@@ -82,7 +83,9 @@ export function TodoChecklist(props: Readonly<{
                                 },
                             ]}
                         >
-                            {`${completed ? '☑' : '☐'} ${item.title}`}
+                            {cancelled
+                                ? `× ${item.title} · ${t('status.canceled')}`
+                                : `${completed ? '☑' : '☐'} ${item.title}`}
                         </Text>
                     </View>
                 );
