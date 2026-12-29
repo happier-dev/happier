@@ -4010,7 +4010,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         permissionIntent: { value: 'default', updatedAtMs: 1 },
         options: {},
       })).resolves.toMatchObject({
-        status: 'rejected', diagnostic: { code: 'claude_live_settings_refused', details: { failureCause } },
+        status: 'rejected', diagnostic: { code: failureCause.code, details: { failureCause } },
       });
     } finally { await runtime.dispose(); }
   });
