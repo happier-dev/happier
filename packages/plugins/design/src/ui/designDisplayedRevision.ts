@@ -65,6 +65,12 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
 
     return {
         readRun,
+        async clear(ref: CanvasNodeRefV1['ref'], options: { signal: AbortSignal }) {
+            const result = await host.deviceState?.({
+                operation: 'write', scope: 'plugin', key: revisionKey(ref), value: null,
+            }, options).catch(() => undefined);
+            return result?.status === 'ready';
+        },
         async writeRound(ref: CanvasNodeRefV1['ref'], runId: string, selectedRound: number, options: { signal: AbortSignal }) {
             await host.deviceState?.({
                 operation: 'update', scope: 'plugin', key: runKey(ref, runId), initial: {}, set: { selectedRound },

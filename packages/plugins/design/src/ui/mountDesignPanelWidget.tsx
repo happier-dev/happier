@@ -60,7 +60,7 @@ type MountInput = Readonly<{
     selfAccountId?: string | null;
     launchInput: unknown;
     executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
-    readCandidate: (ref: DesignPanelVariantRef, options: { signal: AbortSignal }) => Promise<DesignArtifactEditorOpened>;
+    readCandidate: (ref: DesignPanelVariantRef, options: { signal: AbortSignal; latest?: true }) => Promise<DesignArtifactEditorOpened>;
     readInvocations?: (runId: string, options: { signal: AbortSignal }) => Promise<unknown>;
     observeInvocations?: (runId: string, receive: (result: unknown) => void, options: { signal: AbortSignal; onInterrupted: (cause?: unknown) => void }) => Promise<{ dispose: () => void }>;
     onOpenInDetails: OpenCandidates;
@@ -78,7 +78,7 @@ type MountInput = Readonly<{
         refresh: (candidate: DesignPanelCandidateSelection, revision: ArtifactRevisionV1) => Promise<void>;
     }) => Promise<void>;
     readSessionEngine?: ReadDesignSessionEngine;
-    displayedRound?: Pick<ReturnType<typeof import('./designDisplayedRevision.js').designDisplayedRevision>, 'readRun' | 'writeRound' | 'write'>;
+    displayedRound?: Pick<ReturnType<typeof import('./designDisplayedRevision.js').designDisplayedRevision>, 'readRun' | 'writeRound' | 'write' | 'clear'>;
     readDisplayedRevision?: (ref: DesignPanelVariantRef, options: DesignRevisionReadOptions) => Promise<DisplayedDesignRevision>;
     mixDraft?: DesignPanelMixDraft;
     onActivity?: (onActive: () => void) => () => void;
@@ -181,17 +181,24 @@ function candidatePreview(opened: DesignPanelCandidateSelection['opened']): Desi
     return { work, ...(media ? designBrowserMedia(media) : {}) };
 }
 
-type PanelRow = Readonly<{ index: number; variant: DesignPanelVariant; selection?: DesignPanelCandidateSelection }>;
+type PanelRow = Readonly<{
+    index: number;
+    variant: DesignPanelVariant;
+    selection?: DesignPanelCandidateSelection;
+    unavailableRevision?: ArtifactRevisionV1;
+}>;
 
 type OpenedPreview = { opened: DesignPanelCandidateSelection['opened']; preview: DesignPanelPreview };
 
 async function openCandidate(outcome: PanelOutcome, home: string, signal: AbortSignal,
     readPreview: (ref: DesignPanelVariantRef) => Promise<OpenedPreview>,
     readDisplayed: (ref: DesignPanelVariantRef) => Promise<DisplayedDesignRevision>,
-    presentFailure: PresentDesignFailure | undefined): Promise<PanelRow> {
+    presentFailure: PresentDesignFailure | undefined,
+    recover?: (original: DesignPanelVariantRef, displayed: DisplayedDesignRevision) => Promise<OpenedPreview | undefined>): Promise<PanelRow> {
     const { index } = outcome;
     const variant = { id: String(index), index: index + 1, title: say('plugins.design.ui.variant3', 'Variant {value}', { value: index + 1 }) };
-    const failed = (error: string): PanelRow => ({ index, variant: { ...variant, status: 'unopenable', error } });
+    let unavailableRevision: ArtifactRevisionV1 | undefined;
+    const failed = (error: string): PanelRow => ({ index, variant: { ...variant, status: 'unopenable', error }, unavailableRevision });
     if (outcome.status === 'failed') {
         const error = await designFailureWords({ code: outcome.reason }, presentFailure, signal);
         return { index, variant: { ...variant, status: 'failed', ...(error ? { error } : {}) } };
@@ -200,8 +207,23 @@ async function openCandidate(outcome: PanelOutcome, home: string, signal: AbortS
     if (originalRef.serverId !== home) return failed(say('plugins.design.ui.thisVariantBelongsToAnother', 'This variant belongs to another Home.'));
     try {
         signal.throwIfAborted();
-        const { revision, refinement } = await readDisplayed(originalRef);
-        const { opened, preview } = await readPreview({ ...originalRef, revision });
+        const displayed = await readDisplayed(originalRef);
+        let revision = displayed.revision;
+        let read: OpenedPreview;
+        let refinement = displayed.refinement;
+        try {
+            read = await readPreview({ ...originalRef, revision: displayed.revision });
+        } catch (error) {
+            if (!isPluginError(error) || error.code !== 'artifact_revision_unavailable') throw error;
+            signal.throwIfAborted();
+            unavailableRevision = revision;
+            const recovered = await recover?.(originalRef, displayed);
+            if (!recovered) throw error;
+            read = recovered;
+            revision = read.opened.revision;
+            refinement = sameDesignRevision(revision, originalRef.revision) ? undefined : { revision, showing: 'refined' };
+        }
+        const { opened, preview } = read;
         const ref = { ...originalRef, revision };
         signal.throwIfAborted();
         if (!frameId || !Object.hasOwn(opened.work.frames, frameId)) return failed(say('plugins.design.ui.theSavedFrameIsUnavailable', 'The saved frame is unavailable.'));
@@ -1067,11 +1089,32 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const review = previous?.status === 'ready' ? previous.review : undefined;
             rows.set(row.index, review && row.variant.status === 'ready' ? { ...row, variant: { ...row.variant, review } } : row);
         }
+        async function recoverCandidate(original: DesignPanelVariantRef, displayed: DisplayedDesignRevision) {
+            if (!sameDesignRevision(original.revision, displayed.revision)) {
+                try {
+                    return await readPreview(original);
+                } catch (error) {
+                    if (!isPluginError(error) || error.code !== 'artifact_revision_unavailable') throw error;
+                }
+            }
+            const opened = await input.readCandidate(original, { ...options, latest: true });
+            return { opened, preview: candidatePreview(opened) };
+        }
         async function open(outcome: PanelOutcome, displayed?: DisplayedDesignRevision) {
             try {
+                const unavailable = rows.get(outcome.index)?.unavailableRevision;
+                const recover = displayed && unavailable && sameDesignRevision(displayed.revision, unavailable)
+                    ? recoverCandidate : undefined;
                 const row = await openCandidate(outcome, session.serverId, lifetime.signal, readPreview,
-                    displayed ? async () => displayed : readDisplayed, input.presentFailure);
+                    displayed ? async () => displayed : readDisplayed, input.presentFailure, recover);
                 if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
+                const selection = row.selection;
+                if (displayed && selection && !sameDesignRevision(displayed.revision, selection.ref.revision)) {
+                    const { ref, refinement } = selection;
+                    if (refinement) await input.displayedRound?.write(ref, refinement.revision, options);
+                    else await input.displayedRound?.clear(ref, options);
+                    if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
+                }
                 replaceRow(row);
                 render();
             } catch (error) {

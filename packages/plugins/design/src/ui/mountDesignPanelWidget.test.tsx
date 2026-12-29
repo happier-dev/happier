@@ -8,7 +8,7 @@ import {
     designPanelImproveEvaluationProjection,
 } from '../workflows/designPanelResults.js';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
-import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
+import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1, type PluginUiDeviceStateResultV1 } from '@happier-dev/plugin-sdk/ui';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext } from '../artifacts/designExplore.js';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
@@ -1835,6 +1835,82 @@ describe('mounted Design panel result', () => {
             destination: expect.objectContaining({ revision: chosen }),
         }), expect.anything());
     });
+
+    it.each(['original retained', 'original pruned', 'As drawn pruned', 'offline', 'deleted'] as const)('opens a saved exploration again with %s', async state => {
+        const original = { headerVersion: 1, bodyVersion: 1 };
+        const selection = { headerVersion: 2, bodyVersion: 2 };
+        const head = { headerVersion: 3, bodyVersion: 3 };
+        const ref = { serverId: session.serverId, artifactId: centered.artifactId };
+        const home = await createDesignMixFixture({ targetSession: session });
+        onTestFinished(home.dispose);
+        const drawing = (text: string) => {
+            const saved = createPricingHeroResult();
+            saved.frames.f1!.layerTree = importDesignHtml(`<div>${text}</div>`);
+            return saved;
+        };
+        home.rows.set(ref.artifactId, drawing('As drawn'));
+        home.revisions.set(ref.artifactId, original);
+        home.advance(ref.artifactId, drawing('Previous refinement'));
+        home.advance(ref.artifactId, drawing('Latest drawing'));
+        let offline = state === 'offline';
+        const requests: unknown[] = [];
+        const executeAction = async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return get({ finished: true, output: { variants: [candidate(0, { ...ref, revision: original })] } });
+            }
+            if (id === 'artifact.get') {
+                const { revision } = value as { revision?: typeof original };
+                requests.push(revision);
+                if (offline) throw new PluginError({ code: 'network_error', message: 'Offline' });
+                if (state === 'deleted') return { artifact: null };
+                if (state !== 'offline' && (revision?.bodyVersion === selection.bodyVersion ||
+                    ((state === 'original pruned' || state === 'As drawn pruned') && revision?.bodyVersion === original.bodyVersion))) {
+                    throw new PluginError({ code: 'artifact_revision_unavailable', message: 'Revision pruned' });
+                }
+                const result = await home.executeNative(id, value) as { artifact: { revision: typeof head } };
+                return revision ? { artifact: { ...result.artifact, revision } } : result;
+            }
+            if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            return home.executeNative(id, value);
+        };
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const shown = state === 'As drawn pruned' ? original : selection;
+        let current: Extract<PluginUiDeviceStateResultV1, { status: 'ready' }>['value'] = {
+            revision: selection, showing: state === 'As drawn pruned' ? 'drawn' : 'refined',
+        };
+        const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
+            if (request.operation === 'write') current = request.value;
+            return { status: 'ready' as const, value: current };
+        });
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope: { serverId: session.serverId, accountId: 'account-a' } },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, deviceState },
+        }));
+        const button = (label: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === label);
+        const again = [...element.querySelectorAll('button')].find(item => /^Open .+ again$/.test(item.textContent?.trim() ?? ''));
+        expect(again).toBeDefined();
+        offline = false;
+        await act(async () => again!.click());
+        if (state === 'deleted') {
+            expect(requests).toEqual([selection, selection]);
+            return;
+        }
+        expect(requests).toEqual(state === 'original retained' ? [shown, shown, original] :
+            state === 'original pruned' ? [shown, shown, original, undefined] :
+                state === 'As drawn pruned' ? [shown, shown, undefined] : [shown, shown]);
+        const wanted = state === 'original retained' ? original : state === 'offline' ? selection : head;
+        expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain(
+            state === 'original retained' ? 'As drawn' : state === 'offline' ? 'Previous refinement' : 'Latest drawing');
+        await act(async () => button('Implement')!.click());
+        expect(await deliveredFrame(home)).toMatchObject({ destination: { ref, revision: wanted } });
+    });
+
 
     it('keeps the card-refined Work through a head edit, remount, and the real Details launch', async () => {
         const work = createPricingHeroResult();

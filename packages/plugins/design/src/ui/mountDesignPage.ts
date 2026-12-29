@@ -1091,7 +1091,7 @@ export async function mountDesignPage(context: RenderContext) {
                 return observation;
             },
             readCandidate: async (ref, readOptions) => {
-                const basis = await readWork(ref.artifactId, ref.revision, readOptions,
+                const basis = await readWork(ref.artifactId, readOptions.latest ? undefined : ref.revision, readOptions,
                     panelBreakpointReads ??= breakpointReads(readOptions));
                 return openedWork(basis, basis.breakpointProjection
                     ? await untilReadRetires(basis.breakpointProjection, readOptions.signal) : undefined);
