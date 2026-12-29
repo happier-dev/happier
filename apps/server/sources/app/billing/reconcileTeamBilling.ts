@@ -29,7 +29,7 @@ import {
 import { isReversedPolarReferralOrder } from './polarOrderCorrections';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
-import { AUTOMATIC_TEAM_SEAT_PURCHASE, countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";
+import { countActiveTeamSeats, readAutomaticTeamSeatPurchaseSubscriptionId, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
 import {
     endTeamPlanInTx, enqueueEndingTeamBillingInTx, enqueueTeamBillingCancellationInTx, isLivePolarTeamSubscription,
@@ -266,16 +266,14 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const current = { ...subscription, units: subscription.units };
     const buysSeat = current.units < desired;
     const purchaseShown = input.approval ? input.approval.purchaseShown : request.purchaseShown;
-    // Before the upgrade, automatic and manual approvals shared a Boolean. A
-    // retained Boolean alone can buy only under the Team's explicit policy.
-    const automatic = !input.approval && request.purchaseAgreed && (purchaseShown === AUTOMATIC_TEAM_SEAT_PURCHASE
-        || (purchaseShown === null && team.autoApproveSeats));
+    const automaticSubscriptionId = readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown);
+    const automatic = !input.approval && request.purchaseAgreed && automaticSubscriptionId !== null;
     const price = (buysSeat || waitsForPrior) && !automatic ? selectTeamSeatPrice(offer) : null;
     const currentPurchase = price ? readNextTeamSeatQuote(current, { seated, price, now: new Date() })?.nextSeatPurchase : undefined;
     const shownPurchase = coversTeamSeatPurchase(purchaseShown, currentPurchase);
     if (buysSeat) {
         if (!automatic && !shownPurchase) return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
-        if (automatic && subscription.started_at && request.updatedAt < new Date(subscription.started_at)) {
+        if (automatic && automaticSubscriptionId !== subscription.id) {
             return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
         }
     }

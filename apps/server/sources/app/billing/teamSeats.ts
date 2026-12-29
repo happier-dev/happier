@@ -4,8 +4,18 @@ import { SEATED_TEAM_ROLE_WHERE } from "@/app/teams/memberships/effectiveMembers
 
 import { schedulePolarQuantitySyncInTx } from "./polarSubscriptionQuantity";
 
-/** Stored with an approval admitted under the Team's automatic seat policy. */
-export const AUTOMATIC_TEAM_SEAT_PURCHASE = "automatic";
+/** Stored with an approval admitted under the Team's automatic seat policy, for the subscription that pays for it. */
+const AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX = "automatic:";
+
+/** Without a known subscription there is nothing to buy from, so an owner decides. */
+export function writeAutomaticTeamSeatPurchase(subscriptionId: string | null | undefined): string | null {
+    return subscriptionId ? `${AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX}${subscriptionId}` : null;
+}
+
+export function readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown: string | null): string | null {
+    if (!purchaseShown?.startsWith(AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX)) return null;
+    return purchaseShown.slice(AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX.length) || null;
+}
 
 export function countActiveTeamSeats(
     dbReader: Pick<Tx, "teamMembership">, teamId: string, exceptAccountId?: string,
@@ -64,7 +74,8 @@ function schedulePendingTeamSeatConfirmationInTx(
         async ({ env, polar }) => {
             const { confirmPendingTeamSeatRequest } = await import("./reconcileTeamBilling");
             const result = await confirmPendingTeamSeatRequest({ ...input, env, polar });
-            if (!result.ok && result.reason !== "waiting_for_prior_request" && result.reason !== "purchase_not_agreed") {
+            if (!result.ok && result.reason !== "waiting_for_prior_request" && result.reason !== "purchase_not_agreed"
+                && result.reason !== "approved_for_earlier_plan") {
                 throw new Error(`Team seat confirmation remains pending: ${result.reason}`);
             }
         },

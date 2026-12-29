@@ -14,7 +14,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "./teamGrowth";
 import { hasActiveTeamPlan } from "./teamGrowth";
-import { AUTOMATIC_TEAM_SEAT_PURCHASE, scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx, writeAutomaticTeamSeatPurchase } from "@/app/billing/teamSeats";
 import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE } from "./effectiveMembership";
 import { acquireTeamMutationLockInTx } from "../actorContext";
 import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/directoryProjectionRepository";
@@ -110,7 +110,7 @@ export async function approveWaitingTeamSeatRequestInTx(
 export async function queueTeamSeatRequestInTx(
     tx: Tx,
     input: TeamSeatRequestTarget & Readonly<{
-        autoApproveSeats: boolean;
+        team: Readonly<{ autoApproveSeats: boolean; planSubscriptionId?: string | null }>;
         invitationSeatApproval?: TeamMemberAdmissionParams["invitationSeatApproval"];
         seatApproved?: boolean;
         context?: TeamSeatRequestContext;
@@ -152,9 +152,9 @@ export async function queueTeamSeatRequestInTx(
         const replaced = await tx.teamSeatRequest.deleteMany({ where: { id: previous.id, status: previous.status } });
         if (replaced.count === 0) return { ok: false, error: "team_seat_request_conflict" };
     }
-    const confirmInBackground = !seatApproved && (input.autoApproveSeats || input.invitationSeatApproval !== undefined);
-    const purchaseShown = !confirmInBackground ? null : input.autoApproveSeats
-        ? AUTOMATIC_TEAM_SEAT_PURCHASE : input.invitationSeatApproval?.purchaseShown ?? null;
+    const confirmInBackground = !seatApproved && (input.team.autoApproveSeats || input.invitationSeatApproval !== undefined);
+    const purchaseShown = !confirmInBackground ? null : input.team.autoApproveSeats
+        ? writeAutomaticTeamSeatPurchase(input.team.planSubscriptionId) : input.invitationSeatApproval?.purchaseShown ?? null;
     const request = await tx.teamSeatRequest.create({
         data: {
             ...teamSeatRequestData(input, seatApproved || confirmInBackground, context),
@@ -270,7 +270,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
     }
     const team = await tx.team.findUnique({
         where: { id: params.teamId },
-        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true },
+        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true, planSubscriptionId: true },
     });
     if (!team) return { ok: false, error: "team_not_found" };
     // An archived Team accepts no new members; its retained rows exist for restoration.
@@ -306,7 +306,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: params.teamId, accountId: params.accountId, requestedRole: params.role,
                 historyAccess: params.historyAccess,
-                autoApproveSeats: team.autoApproveSeats, invitationSeatApproval: params.invitationSeatApproval,
+                team, invitationSeatApproval: params.invitationSeatApproval,
                 context: params.seatRequestContext, seatApproved: params.seatApproved,
                 publishChange: params.publishSeatRequestChange,
             });

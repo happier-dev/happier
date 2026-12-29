@@ -147,7 +147,7 @@ describe("Team member admission (SQLite integration)", () => {
         });
         const queued = await inTx(tx => queueTeamSeatRequestInTx(tx, {
             teamId: team.id, accountId: guest.id, requestedRole: "member",
-            historyAccess: "from_membership", autoApproveSeats: false,
+            historyAccess: "from_membership", team,
         }));
         expect(queued.ok).toBe(true);
         if (!queued.ok) return;

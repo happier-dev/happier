@@ -730,7 +730,7 @@ export async function setTeamMemberRoleForActorInTx(
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
                 historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
-                autoApproveSeats: context.team.autoApproveSeats,
+                team: context.team,
                 seatApproved: approvesTeamSeat(context, input),
             });
         }
@@ -751,7 +751,7 @@ export async function setTeamMemberRoleForActorInTx(
             const followed = await queueTeamSeatRequestInTx(tx, {
                 teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
                 historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
-                autoApproveSeats: context.team.autoApproveSeats,
+                team: context.team,
             });
             if (!followed.ok) return followed;
         }
@@ -823,7 +823,7 @@ async function setTeamMemberStatusForActorInTx(
                     return await queueTeamSeatRequestInTx(tx, {
                         teamId: input.teamId, accountId: target.accountId, requestedRole: target.role,
                         historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
-                        autoApproveSeats: context.team.autoApproveSeats,
+                        team: context.team,
                         seatApproved: approvesTeamSeat(context, input),
                     });
                 }

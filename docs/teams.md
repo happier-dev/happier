@@ -422,9 +422,11 @@ back to the owner for a new price confirmation. Billing keeps the approved
 subscription, currency, estimated immediate charge and monthly seat price for
 retries. A different subscription, a different currency or a higher price
 requires a new approval before buying. Invitation approval covers up to the
-monthly seat price shown for that subscription. A Team can opt into automatic
-seat purchases. In 0.3
-development, someone joining through a directory or first sign-in sees that
+monthly seat price shown for that subscription. When a Team opts into automatic
+seat purchases, the approval stays with the subscription that funded the Team
+when the request was made. A replacement subscription sends the request back to
+the owner.
+In 0.3 development, someone joining through a directory or first sign-in sees that
 they are waiting for a seat in the Team sign-in page during both stages. The page
 updates when the seat is confirmed and shows sign-in choices again if the request
 is declined. A failed provider update leaves the requested role ungranted. Removal,

@@ -2058,6 +2058,7 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
 
         // Nobody else is added: the Team's own reconcile finishes a seat that is already paid.
         await failOnce("unitAnswersLost", people[2]!);
+        await post("/v1/teams/policy/set", owner, { v: 1, teamId, autoApproveSeats: false });
         await deliver(teamId);
         await vi.waitFor(async () => expect(await members()).toBe(3), { timeout: 10_000 });
         expect(polar.live(teamId).units).toBe(4);
@@ -2753,6 +2754,48 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect((await approve(teamId, owner, request, quote)).json()).toMatchObject({ status: "confirmed" });
             expect([original.cancelAtPeriodEnd, other.cancelAtPeriodEnd]).toEqual([false, true]);
             expect([original.units, other.units]).toEqual([3, 1]);
+        });
+
+        it.each([
+            { optInAfterAdmission: false },
+            { optInAfterAdmission: true },
+        ])("returns an automatic approval to review after the Team changes checkout (opted in: $optInAfterAdmission)", async ({ optInAfterAdmission }) => {
+            const [owner, joining] = await Promise.all([createAccount(), createAccount()]);
+            const teamId = await createTeam("Replacement after auto", owner, []);
+            const originalCheckout = await open(teamId, owner);
+            const otherCheckout = await open(teamId, owner);
+            const original = polar.pay(originalCheckout);
+            const other = polar.pay(otherCheckout);
+            other.end += DAY_MS;
+            await settle(teamId, owner, originalCheckout);
+            const policy = async (value: boolean) => {
+                const response = await post("/v1/teams/policy/set", owner, { v: 1, teamId, autoApproveSeats: value });
+                expect(response.statusCode).toBe(200);
+            };
+            await policy(true);
+            const attempts = polar.unitChangeAttempts();
+            polar.state.unitChangesDown = true;
+            try {
+                await requestSeat(teamId, owner, joining);
+                await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
+                await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+                    .toMatchObject([{ accountId: joining, status: "pending_confirmation" }]));
+                await policy(optInAfterAdmission);
+                original.status = "canceled";
+                original.endedAt = Date.now();
+            } finally {
+                polar.state.unitChangesDown = false;
+            }
+            await settle(teamId, owner, otherCheckout);
+            await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+                .toMatchObject([{ accountId: joining, status: "pending_approval" }]), { timeout: 10_000 });
+            const writes = polar.unitChangeAttempts();
+            await deliver(teamId);
+            await settle(teamId, owner, otherCheckout);
+            expect(polar.unitChangeAttempts()).toBe(writes);
+            expect(other.units).toBe(1);
+            expect(polar.charges(teamId).map(charge => charge.reason)).toEqual(["subscription_create", "subscription_create"]);
+            await expect(db.teamMembership.findUnique({ where: { teamId_accountId: { teamId, accountId: joining } } })).resolves.toBeNull();
         });
 
         it("fits the Team to the replacement checkout without buying seats for it", async () => {
