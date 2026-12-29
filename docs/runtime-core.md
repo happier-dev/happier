@@ -4779,6 +4779,19 @@ activity can also end the wait presentation. A failed reset request releases its
 checking state for retry. This development-source integration
 still requires composed loaded-runtime validation.
 
+For Session recovery, the continuation dispatcher derives a Pending local ID from
+the Session, recovery attempt and interrupted turn. If the runner dies after the
+Agent may have accepted the continuation, Pending preserves
+`delivery_outcome_uncertain` unless the runner left proof that dispatch had not
+started. See [Pending delivery](pending-delivery.md).
+
+On a live Run host, opening the replacement Agent conversation keeps the Run's
+wait visible until the continuation is accepted or the attempt ends. The native
+recovery attempt assigns the continuation input ID and correlates acceptance
+with that ID. If the Run host dies after the scheduler releases the
+continuation, the interrupted Run ends with `execution_run_host_lost` without
+sending the continuation again.
+
 Protocol's `buildUsageLimitIssueFingerprint` owns issue identity across reporting,
 controls, and presentation. Runtime-auth classification captures the accepted
 failure's identity and projects it separately from `runtimeAuthRecoveryAttemptId`.

@@ -1579,22 +1579,20 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 prepare: params.options.prepareRuntimeFailureRecovery!,
                 turnId: interruptedOriginId,
                 attempt,
-                onRecoveryProgress(event) {
-                    for (const listener of runtimeEventListeners) listener(event);
-                },
+                onRecoveryProgress: publishRecoveryProgress,
                 retireNative,
                 resumeNative: environment => resumeNative(nativeIdentity, environment, recoverySignal),
                 async sendContinuation(input) {
-                    recovery = null;
                     admittedInputMeta = {
                         ...admittedInputMeta,
-                        localInputId: `runtime-continuation:${randomUUID()}`,
+                        localInputId: attempt.continuationInputId,
                     };
                     const result = await sendNative(nativeRuntime!, { text: input }, {
                         ...admittedInputMeta,
                         signal: recoverySignal,
                     });
-                    if (result.status !== 'admitted' && !terminal) {
+                    if (recovery === attempt && !recoverySignal.aborted) recovery = null;
+                    if (result.status !== 'admitted' && !terminal && !recoverySignal.aborted) {
                         settleEvent({ ...failure, ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}) });
                     }
                 },
@@ -1612,6 +1610,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 : failure.diagnostic;
             settleEvent({ ...failure, ...(diagnostic ? { diagnostic } : {}) });
         }
+    }
+
+    function publishRecoveryProgress(event: Parameters<NativeRuntimeRecoveryAttempt['beginWaiting']>[0]
+        | Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-wait-ended' }>): void {
+        for (const listener of runtimeEventListeners) listener(event);
     }
 
     /** Stop while nothing runs and the work waits to go on: this input ends as stopped, as if its turn had been running. */
@@ -1684,9 +1687,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && normalizedEvent.diagnostic.code !== 'acp_input_custody_unknown'
             && normalizedEvent.diagnostic.code !== 'acp_input_rejected_before_effect'
             && params.supportsResume && params.options.prepareRuntimeFailureRecovery
-            && !recovery && !refusedTurn) {
+            && (!recovery || (!usesSharedConversation && admittedInputMeta?.localInputId === recovery.continuationInputId))
+            && !refusedTurn) {
+            const previous = recovery;
             const attempt = new NativeRuntimeRecoveryAttempt();
             recovery = attempt;
+            previous?.endWaiting(publishRecoveryProgress);
+            previous?.abort(new Error('Native continuation failed'));
             const recoveryCheckpointId = checkpointId;
             recoverySettled = attempt.start(() => recoverNativeFailure(normalizedEvent, recoveryCheckpointId, attempt, failedTurn));
             return;
@@ -1759,6 +1766,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (event.kind === 'input-accepted' || event.kind === 'input-rejected' || event.kind === 'input-custody-unknown') {
+            if (event.kind === 'input-accepted' && recovery && !recovery.signal.aborted
+                && event.inputIds.length === 1 && event.inputIds[0] === recovery.continuationInputId) {
+                const accepted = recovery;
+                recovery = null;
+                accepted.endWaiting(publishRecoveryProgress);
+            }
             const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
             for (const listener of runtimeEventListeners) listener(evidence);
             if (event.kind === 'input-accepted') return;

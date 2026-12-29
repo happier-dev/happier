@@ -182,8 +182,8 @@ export function isRestingExecutionRunAfterHostLoss(run: ExecutionRunState): bool
 }
 
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
-  const run = record.state;
-  if (run.status !== 'running') return record;
+  if (record.state.status !== 'running') return record;
+  const { usageLimitRecovery: _waitDisplay, ...run } = record.state;
   const current = run.inputTurns?.current;
   const terminalOccurrenceId = `${EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX}${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
   if (run.finishedAtMs !== undefined) {

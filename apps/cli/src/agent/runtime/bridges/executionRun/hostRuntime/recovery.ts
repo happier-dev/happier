@@ -32,6 +32,7 @@ export function projectNativeRecoveryRefusal(error: unknown): FailedTurn['diagno
 }
 
 export class NativeRuntimeRecoveryAttempt extends AbortController {
+    readonly continuationInputId = `runtime-continuation:${randomUUID()}`;
     private waiting: RecoveryWaiting | null = null;
     private settled: Promise<void> = Promise.resolve();
 
@@ -52,10 +53,10 @@ export class NativeRuntimeRecoveryAttempt extends AbortController {
         this.waiting = event;
     }
 
-    endWaiting(): RecoveryWaiting | null {
+    endWaiting(publish?: (event: RecoveryProgress) => void): void {
         const waiting = this.waiting;
         this.waiting = null;
-        return waiting;
+        if (waiting) publish?.({ kind: 'recovery-wait-ended', turnId: waiting.turnId });
     }
 }
 
@@ -71,31 +72,33 @@ export async function continueNativeRuntimeAfterFailure(params: Readonly<{
     sendContinuation(input: string): Promise<void>;
 }>): Promise<boolean> {
     const { signal } = params.input;
-    const result = await params.prepare({
-        ...params.input,
-        onRecoveryWaiting(recovery) {
-            if (signal.aborted) return;
-            const kind = readConnectedServiceRuntimeFailureFromDiagnostic(params.input.diagnostic)?.kind;
-            const reason = kind === 'capacity' || kind === 'rate_limit' || kind === 'usage_limit' || kind === 'temporary_throttle'
-                ? kind : isTemporaryThrottleRecoveryFingerprint(recovery.issueFingerprint) ? 'temporary_throttle' : 'usage_limit';
-            const event = { kind: 'recovery-waiting', turnId: params.turnId, recovery, reason } as const;
-            params.attempt.beginWaiting(event);
-            params.onRecoveryProgress(event);
-        },
-    }).finally(() => {
-        const waiting = params.attempt.endWaiting();
-        if (waiting) params.onRecoveryProgress({ kind: 'recovery-wait-ended', turnId: waiting.turnId });
-    });
-    signal.throwIfAborted();
-    if (result.status !== 'continue') return false;
-    await params.retireNative();
-    signal.throwIfAborted();
-    const environment = await result.prepareResume();
-    await params.resumeNative(environment);
-    signal.throwIfAborted();
-    result.onResumed?.();
-    await params.sendContinuation(result.input);
-    return true;
+    try {
+        const result = await params.prepare({
+            ...params.input,
+            onRecoveryWaiting(recovery) {
+                if (signal.aborted) return;
+                const kind = readConnectedServiceRuntimeFailureFromDiagnostic(params.input.diagnostic)?.kind;
+                const reason = kind === 'capacity' || kind === 'rate_limit' || kind === 'usage_limit' || kind === 'temporary_throttle'
+                    ? kind : isTemporaryThrottleRecoveryFingerprint(recovery.issueFingerprint) ? 'temporary_throttle' : 'usage_limit';
+                const event = { kind: 'recovery-waiting', turnId: params.turnId, recovery, reason } as const;
+                params.attempt.beginWaiting(event);
+                params.onRecoveryProgress(event);
+            },
+        });
+        signal.throwIfAborted();
+        if (result.status !== 'continue') return false;
+        await params.retireNative();
+        signal.throwIfAborted();
+        const environment = await result.prepareResume();
+        signal.throwIfAborted();
+        await params.resumeNative(environment);
+        signal.throwIfAborted();
+        result.onResumed?.();
+        await params.sendContinuation(result.input);
+        return true;
+    } finally {
+        params.attempt.endWaiting(params.onRecoveryProgress);
+    }
 }
 
 /**
@@ -220,17 +223,17 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     if (conflict) throw Object.assign(new Error(conflict.code), { code: conflict.code });
                 },
                 async sendContinuation(input) {
-                    nativeTurnId = `${interrupted.delivery.turnId}:continuation:${randomUUID()}`;
-                    nativeInputIds = [`runtime-continuation:${randomUUID()}`];
+                    nativeTurnId = `${interrupted.delivery.turnId}:${attempt.continuationInputId}`;
+                    nativeInputIds = [attempt.continuationInputId];
                     continuing = true;
-                    recovery = null;
                     const sent = await session.send({
                         input: { text: input },
                         inputIds: [nativeInputIds[0]!],
                         delivery: { kind: 'newTurn', turnId: nativeTurnId },
                         ...(interrupted.causalPermissionAuthority ? { causalPermissionAuthority: interrupted.causalPermissionAuthority } : {}),
-                    }, { signal: params.signal });
-                    if (sent.status !== 'admitted' && activeInput === interrupted && recovery === null) {
+                    }, { signal });
+                    if (recovery === attempt) recovery = null;
+                    if (sent.status !== 'admitted' && !signal.aborted && activeInput === interrupted && recovery === null) {
                         settle({ ...failure, diagnostic: sent.diagnostic });
                     }
                 },
@@ -240,7 +243,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                 settle(failure);
             }
         } catch (error) {
-            if (disposed || (recovery !== null && recovery !== attempt) || activeInput !== interrupted) return;
+            if (disposed || attempt.signal.aborted || (recovery !== null && recovery !== attempt) || activeInput !== interrupted) return;
             recovery = null;
             const diagnostic = projectNativeRecoveryRefusal(error) ?? failure.diagnostic;
             settleRecoveryInterruption({ ...failure, diagnostic });
@@ -281,6 +284,8 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             }
             const correlatedInput = 'inputIds' in event && event.inputIds.length === nativeInputIds.length
                 && event.inputIds.every(id => nativeInputIds.includes(id));
+            if (continuing && recovery && !nativeInputIds.includes(recovery.continuationInputId)
+                && (correlatedInput || ('turnId' in event && event.turnId === nativeTurnId))) return;
             if (correlatedInput && (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed')) {
                 recovery?.abort(new Error('Native input admission failed'));
                 recovery = null;
@@ -297,12 +302,21 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                 }
                 return;
             }
-            if (continuing && event.kind === 'input-accepted' && correlatedInput) return;
+            if (continuing && event.kind === 'input-accepted' && correlatedInput) {
+                const accepted = recovery;
+                recovery = null;
+                accepted?.endWaiting(params.onRecoveryProgress);
+                return;
+            }
             if (continuing && event.kind === 'turn-start' && event.turnId === nativeTurnId) return;
             if (event.kind === 'turn-failed' && !activeInput && event.turnId === nativeTurnId) return;
-            if (event.kind === 'turn-failed' && event.turnId === nativeTurnId && activeInput && providerSessionId && !recovery) {
+            if (event.kind === 'turn-failed' && event.turnId === nativeTurnId && activeInput && providerSessionId) {
+                if (recovery && !nativeInputIds.includes(recovery.continuationInputId)) return;
+                const previous = recovery;
                 const attempt = new NativeRuntimeRecoveryAttempt();
                 recovery = attempt;
+                previous?.endWaiting(params.onRecoveryProgress);
+                previous?.abort(new Error('Native continuation failed'));
                 void attempt.start(() => recover(event, attempt));
                 return;
             }

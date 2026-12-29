@@ -16,7 +16,7 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { listExecutionRunEntries, listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
+import { listExecutionRunEntries, listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -407,6 +407,37 @@ it('continues a waiting Run after its daemon is replaced', () =>
     expect((await readRun(ask, runId)).latestToolResult).toBe('The build is repaired');
     expect(engine.vendor.prompts).toHaveLength(2);
   }, undefined, RUNNER_SESSION)), 60_000);
+
+it('settles a released retry when the replacement Run host is lost', () =>
+  withClaudeEngine(engine => {
+    const releaseSpawn = Promise.withResolvers<void>();
+    const exec = engine.services.exec as ExecService;
+    let spawns = 0;
+    const spawn: ExecService['clients']['spawn'] = async (...input) => {
+      if (++spawns === 2) await releaseSpawn.promise;
+      return await exec.clients.spawn(...input);
+    };
+    const pausedEngine = { ...engine, services: { ...engine.services, exec: { ...exec, clients: { ...exec.clients, spawn } } } };
+    return withComputer(pausedEngine, async computer => {
+      try {
+        const { runId } = await waitForHostedRunRetry(computer, engine);
+        await vi.waitFor(() => expect(spawns).toBe(2), { timeout: 10_000 });
+        expect(computer.daemon.readRetry(OWNER, runId)).toMatchObject({ status: 'awaiting_outcome' });
+        expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+          status: 'running', usageLimitRecovery: { status: 'waiting' },
+        });
+        await reconcileRetainedExecutionRunRecords({ nowMs: Date.now(), isPidAlive: () => false });
+        const record = await readRetainedExecutionRunRecord(runId);
+        expect(record?.state).toMatchObject({
+          status: 'failed', error: { code: 'execution_run_host_lost' },
+        });
+        expect(record?.state).not.toHaveProperty('usageLimitRecovery');
+        expect(engine.vendor.prompts).toHaveLength(1);
+      } finally {
+        releaseSpawn.resolve();
+      }
+    }, undefined, RUNNER_SESSION);
+  }), 60_000);
 
 it('stops a waiting Run during daemon replacement', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
