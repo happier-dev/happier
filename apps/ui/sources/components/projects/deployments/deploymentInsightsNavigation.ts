@@ -1,6 +1,4 @@
-import { resolveDeploymentTelemetryCapabilitiesV1, type DeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-
-import type { TelemetryTab } from './DeploymentTelemetryPanel';
+import type { TelemetryTabEntry } from './DeploymentTelemetryPanel';
 
 export const DEPLOYMENT_INSIGHTS_LENSES = ['product', 'errors', 'traces', 'metrics'] as const;
 type Lens = typeof DEPLOYMENT_INSIGHTS_LENSES[number] | 'enable';
@@ -21,16 +19,13 @@ export function readDeploymentInsightsPath(subPath: string): DeploymentInsightsL
     return knownLens ? { kind: 'environment', projectSourceId, environmentId, lens: knownLens } : { kind: 'index' };
 }
 
-export function telemetryTabForInsights(lens: Lens, configured?: DeploymentTelemetryCapabilitiesV1): TelemetryTab {
+export function telemetryTabForInsights(lens: Lens): TelemetryTabEntry {
     switch (lens) {
         case 'enable':
         case 'product': return 'product';
         // The native Endpoints view owns the Exceptions summary and its triage hand-off.
         case 'errors': return 'endpoints';
         case 'traces': return 'traces';
-        case 'metrics': {
-            const capabilities = resolveDeploymentTelemetryCapabilitiesV1(configured);
-            return capabilities.metrics ? 'metrics' : 'llmCalls';
-        }
+        case 'metrics': return 'metricsOrLlm';
     }
 }

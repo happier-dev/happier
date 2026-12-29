@@ -112,7 +112,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     lifetime: ServerAccountScopeLifetime | null;
     environmentName: string;
     active?: boolean;
-    initialTelemetryTab?: TelemetryTab;
+    initialTelemetryTab?: TelemetryTabEntry;
     openTelemetrySetup?: boolean;
     /** The Machine whose outage the enclosing Environment banner already names. */
     announcedOfflineMachineId?: string;
@@ -348,6 +348,7 @@ function HostedProductAnalyticsPanel(
 }
 /** The capture lists, then a view per enabled capability (P7 J4 LLM calls, J5 Metrics; lab p7Cost-env, p7Flows-metrics). */
 export type TelemetryTab = TelemetryCaptureList | 'llmCalls' | 'metrics' | 'product';
+export type TelemetryTabEntry = TelemetryTab | 'metricsOrLlm';
 const CAPTURE_TAB_IDS: readonly TelemetryCaptureList[] = ['endpoints', 'traces', 'logs', 'queries'];
 const isCaptureTab = (tab: TelemetryTab): tab is TelemetryCaptureList => (CAPTURE_TAB_IDS as readonly string[]).includes(tab);
 const TAB_LABELS: Readonly<Record<TelemetryTab, () => string>> = {
@@ -527,7 +528,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   collectorId: string;
   announcedOfflineMachineId?: string;
   active: boolean;
-  initialTelemetryTab?: TelemetryTab;
+  initialTelemetryTab?: TelemetryTabEntry;
   telemetryApplied?: boolean;
   servingDeploymentId?: string | null;
   hostedDeploymentPluginId?: string;
@@ -574,10 +575,12 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     () => tabIds.map(id => ({ id, label: TAB_LABELS[id]() })),
     [tabIds, locale],
   );
-  const [selection, setSelection] = React.useState<{ entry: TelemetryTab | undefined; tab: TelemetryTab } | null>(null);
+  const [selection, setSelection] = React.useState<{ entry: TelemetryTabEntry | undefined; tab: TelemetryTab } | null>(null);
   const chosenTab = selection && selection.entry === props.initialTelemetryTab ? selection.tab : props.initialTelemetryTab ?? 'endpoints';
-  // A capability turned off in settings takes its view with it; the tab falls back to Endpoints.
-  const tab = tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
+  // The Insights lens prefers Metrics. Only an ordinary tab selection falls back to Endpoints.
+  const tab = chosenTab === 'metricsOrLlm'
+    ? (['metrics', 'llmCalls'] as const).find(id => tabIds.includes(id)) ?? null
+    : tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
   const productTab = tab === 'product';
   const windowTabs = React.useMemo(() => telemetryWindowTabs(productTab), [locale, productTab]);
   const { endpoint, filters: endpointFilter, open: openEndpoint, close: closeEndpoint } = useTelemetryCaptureEndpointSelection(reads, tab === 'endpoints');
@@ -614,7 +617,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   const trace = (tab === 'llmCalls' || tab === 'logs') && openTrace?.reads === reads ? openTrace : null;
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
   const [openQueryId, setOpenQueryId] = React.useState<string | null>(null);
-  const captureTab = isCaptureTab(tab) ? tab : null;
+  const captureTab = tab !== null && isCaptureTab(tab) ? tab : null;
   const logFilters = useTelemetryCaptureLogFilters(reads);
   const llmTab = tab === 'llmCalls' && !!readPrices;
   const llmSelection = llmFilter && llmFilter.reads === reads ? llmFilter.selection : ALL_LLM_CALLS;
@@ -730,7 +733,10 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     }) : keptOn;
   // The Product page draws the range and the menu in its own one line, beside its filters.
   const productPage = tab === 'product' && !trace && reads && props.eventsEndpoint && props.environmentName !== undefined;
-  const body = failed && data === null ? (
+  const body = tab === null ? (
+    <SurfaceStateCard testID="project-deployments.telemetry.metrics.unavailable" kind="unavailable" size="line"
+      title={t('deploymentTelemetry.metrics.unavailable')} />
+  ) : failed && data === null ? (
     <SurfaceStateCard
       testID={offline ? 'project-deployments.telemetry.offline' : 'project-deployments.telemetry.unavailable'}
       kind="unavailable"

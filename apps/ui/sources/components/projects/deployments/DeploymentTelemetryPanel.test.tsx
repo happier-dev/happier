@@ -2300,6 +2300,33 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); account.dispose(); await homes.reset(); }
   });
 
+  it.each([
+    { entry: 'combined lens with LLM only', combined: true, metrics: false, appLlmCost: true,
+      visible: 'project-deployments.telemetry.llm.calls.frame' },
+    { entry: 'combined lens without either capability', combined: true, metrics: false, appLlmCost: false,
+      visible: 'project-deployments.telemetry.metrics.unavailable' },
+    { entry: 'combined lens with both capabilities', combined: true, metrics: true, appLlmCost: true,
+      visible: 'project-deployments.telemetry.metrics.card' },
+    { entry: 'ordinary navigation', combined: false, metrics: false, appLlmCost: false,
+      visible: 'telemetry.capture.endpoint.POST /checkout' },
+  ])('opens the expected view for $entry', async ({ combined, metrics, appLlmCost, visible }) => {
+    const { telemetryTabForInsights } = await import('./deploymentInsightsNavigation');
+    const capabilities = { metrics, appLlmCost, exceptions: false };
+    const { invoke, calls } = collector(capabilityAnswers({ metrics: now, appLlmCost: now, exceptions: null }));
+    const screen = await renderScreen(panel(invoke, detailWith(capabilities),
+      { initialTelemetryTab: combined ? telemetryTabForInsights('metrics') : undefined }));
+    try {
+      await settle();
+      expect(screen.findByTestId(visible)).not.toBeNull();
+      if (combined) {
+        expect(calls.some(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1)).toBe(false);
+        await screen.pressByTestIdAsync('project-deployments.telemetry.tab:endpoints');
+        await settle();
+        expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('refreshes Product on an events status push and follows the live stream only while open', async () => {
     const collectorMachine = createMachineFixture({ id: 'collector', presenceProtocolVersion: 1, activeAt: Date.now() });
     await publishMachineInventoryForTest(lifetime.scope, [collectorMachine]);

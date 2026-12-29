@@ -16,11 +16,10 @@ describe('Insights navigation', () => {
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra')).toEqual({ kind: 'index' });
     });
 
-    it('takes each lens to the existing native Telemetry surface and reaches LLM-only Environments', () => {
+    it('takes each lens to the existing native Telemetry surface and preserves the combined Metrics and LLM destination', () => {
         expect(telemetryTabForInsights('product')).toBe('product');
         expect(telemetryTabForInsights('errors')).toBe('endpoints');
         expect(telemetryTabForInsights('traces')).toBe('traces');
-        expect(telemetryTabForInsights('metrics', { metrics: true, appLlmCost: true })).toBe('metrics');
-        expect(telemetryTabForInsights('metrics', { appLlmCost: true })).toBe('llmCalls');
+        expect(telemetryTabForInsights('metrics')).toBe('metricsOrLlm');
     });
 });

@@ -222,7 +222,7 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
             <LazyDeploymentEnvironmentTelemetry detail={detail} environmentName={detail.content.name} lifetime={lifetime} active={demand.visible}
                 demand={demand}
                 servingReceipt={receipt.snapshot.value}
-                initialTelemetryTab={telemetryTabForInsights(location.lens, detail.content.telemetry)}
+                initialTelemetryTab={telemetryTabForInsights(location.lens)}
                 openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryPlacement}
                 onChanged={onChanged} onApproval={requestApproval} />
         </React.Suspense>
