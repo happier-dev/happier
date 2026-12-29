@@ -1754,11 +1754,6 @@ export type ActionDtoShape_065f13c0aea84d3c = [
 export type ActionDtoShape_066391be1b547070 = [
     undefined | ActionDtoShape_5a1fb99b880558f4
 ][0];
-export type ActionDtoShape_066fbdf66c0e153d = [
-    Record<string, {
-        canEdit: boolean;
-    }> | undefined
-][0];
 export type ActionDtoShape_068b7f84de5ed692 = [
     ActionDtoShape_a0b56e7501295877 | ActionDtoShape_0964ad6f75e375ec | ActionDtoShape_2815b86ae5a715a1 | ActionDtoShape_71ccb10d58b19a5d
 ][0];
@@ -7359,6 +7354,12 @@ export type ActionDtoShape_1cf32f741a8e1a8c = [
 export type ActionDtoShape_1cf7c842fa22fc7c = [
     {
         kind: 'everyMatch';
+    }
+][0];
+export type ActionDtoShape_1cfb4ae12ea8021c = [
+    {
+        canEdit: boolean;
+        historyOnly?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_1d086464f4a6dea7 = [
@@ -19779,6 +19780,9 @@ export type ActionDtoShape_5012f4ab4ef0f96d = [
 ][0];
 export type ActionDtoShape_501ac43d9b755af2 = [
     (ActionDtoShape_969d5701907ea412)[] | undefined
+][0];
+export type ActionDtoShape_50345eeb76658c4b = [
+    Record<string, ActionDtoShape_1cfb4ae12ea8021c> | undefined
 ][0];
 export type ActionDtoShape_503dd047542fb118 = [
     undefined | ActionDtoShape_7b130bec6bee8b1a[]
