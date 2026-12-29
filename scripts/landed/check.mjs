@@ -391,7 +391,7 @@ export async function builds({ entry, sha, tell }) {
   readers.sort(([, a], [, b]) => (entry.builds[a].at ?? 0) - (entry.builds[b].at ?? 0));
   const now = [...own, ...readers.slice(0, READERS)];
   const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${now.map(([name]) => name).join(' ')}`,
-    { minutes: LONGEST, options: '--large --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+    { minutes: LONGEST, options: '--large --queue-first --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
   const said = run.output.split('\n');
   const ends = said.flatMap((line, at) => {
     const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];

@@ -1213,9 +1213,11 @@ test('the types of one package go before the small runs that came earlier', { sk
   await tests.full;
   const types = wait('--dir packages/b typecheck');
   await types.full;
+  const landed = wait('scripts/landed/check.mjs --types packages/a packages/b');
+  await landed.full;
   holder.kill();
-  await Promise.all([tests.ended, types.ended]);
-  assert.deepEqual(order, ['--dir packages/b typecheck', 'x.test.mjs']);
+  await Promise.all([tests.ended, types.ended, landed.ended]);
+  assert.deepEqual(order, ['--dir packages/b typecheck', 'scripts/landed/check.mjs --types packages/a packages/b', 'x.test.mjs']);
 });
 
 test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
