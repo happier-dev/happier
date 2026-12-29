@@ -61,11 +61,11 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.create_contribution": {
-        machineId?: string | undefined;
-        action: 'createContribution';
         displayName: null | string;
-        savedSecretId: null | string;
+        machineId?: string | undefined;
         connectionId: string;
+        action: 'createContribution';
+        savedSecretId: null | string;
         contributionKey: string;
         enable: boolean;
         authoringReview?: undefined | {
@@ -79,12 +79,12 @@ export type ProvidersActionInputById = {
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
-        action: 'createCustom';
-        template: ActionDtoShape_606eac3cdd2b56d4;
-        savedSecretId: null | string;
         connectionId: string;
-        enable: boolean;
+        action: 'createCustom';
+        savedSecretId: null | string;
+        template: ActionDtoShape_606eac3cdd2b56d4;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
+        enable: boolean;
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -102,53 +102,53 @@ export type ProvidersActionInputById = {
         connectionId?: string | undefined;
     };
     readonly "providers.connections.update": {
-        action: 'update';
-        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayName?: string | undefined;
         expectedRevision: number;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         connectionId: string;
+        action: 'update';
+        deployment?: ActionDtoShape_8a38464082810d9b;
+        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         roleModels?: Record<string, string> | null | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
-        endpointTemplateId: string;
-        action: 'setEndpointOverride';
         expectedRevision: number;
-        baseUrl?: null | string | undefined;
+        endpointTemplateId: string;
         connectionId: string;
+        action: 'setEndpointOverride';
+        baseUrl?: null | string | undefined;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
         mode: 'asCustom' | 'sameSource';
-        action: 'duplicate';
         displayName: string;
         connectionId: string;
+        action: 'duplicate';
         newConnectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.delete": {
-        action: 'delete';
         connectionId: string;
+        action: 'delete';
         machineId?: string | undefined;
     };
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
         enabled: boolean;
-        action: 'setEnabled';
         connectionId: string;
+        action: 'setEnabled';
         machineId?: string | undefined;
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
+        connectionId: string;
         action: 'bindSecret';
         savedSecretId: null | string;
-        connectionId: string;
         credentialSlotId: string;
         machineId?: string | undefined;
     };
@@ -158,12 +158,11 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
-        agentTargetKey: string;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_60aff03e69a6ecab;
+        agentTargetKey: string;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        teamCredentialResources?: ActionDtoShape_83ec647b5eea5545;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -172,6 +171,7 @@ export type ProvidersActionInputById = {
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
         directCatalog?: ActionDtoShape_8df3cec293e8fca5;
+        teamCredentialResources?: ActionDtoShape_83ec647b5eea5545;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         favoriteConnectedAccountModels?: ActionDtoShape_030f1639b80cb564;
@@ -215,23 +215,23 @@ export type ProvidersActionInputById = {
         forceRefresh: true;
     };
     readonly "providers.models.manual.add": {
+        connectionId: string;
         action: 'manualAdd';
         models: ActionDtoShape_171788ee781709df[];
-        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
+        connectionId: string;
         action: 'manualRemove';
         modelId: string;
-        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.set": {
         ref: ActionDtoShape_a38ff1c41c256523;
-        action: 'setVisibility';
         hidden: boolean;
+        action: 'setVisibility';
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.reset": {

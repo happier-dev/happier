@@ -95,13 +95,13 @@ export type LocalDaemonServicesActionInputById = {
         mode: 'apply';
         reviewedDigest: string;
         destination: {
-            protection: 'nonProduction' | 'production';
             purpose: 'preview' | 'standard';
+            protection: 'nonProduction' | 'production';
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;
-            buildMachineId?: string | undefined;
             deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+            buildMachineId?: string | undefined;
             newProject?: ActionDtoShape_bfdfac64cb816d2e;
             managedRetention?: 'keep' | 'until-delete' | undefined;
             controllerMachineId?: string | undefined;
