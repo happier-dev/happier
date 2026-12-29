@@ -113,10 +113,12 @@ it('batches human reviewer admission and writes while reusing mutation round fac
                 const body: unknown = await response.json();
                 expect(response.status, JSON.stringify(body)).toBe(200);
                 const result = ReviewHumanStateV1Schema.parse(body);
-                // Admission reads existence + currentRoundOrdinal once; mutations reuse that admitted round.
-                expect(metadataReads).toHaveLength(1);
-                // One read admits the person, one names who hears about the change.
-                expect.soft(artifactReads, label).toBe(2);
+                // Admission reads existence and the current round once. Saving the reviewer list reads the round once more
+                // behind the Review's write lock, so that a new round started meanwhile is not overwritten.
+                expect(metadataReads, label).toHaveLength(tail === 'reviewers' ? 2 : 1);
+                // One read admits the person, one names who hears about the change. The Review's write lock needs three more to
+                // name the same people before and after it is taken; their number does not depend on the reviewers.
+                expect.soft(artifactReads, label).toBe(tail === 'reviewers' ? 5 : 2);
                 costs.push({ operation: label, artifactReads, statements: statements.length });
                 return result;
             } finally { restore(); }
