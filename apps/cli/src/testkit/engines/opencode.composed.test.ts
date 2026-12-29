@@ -17,6 +17,8 @@ import { resolveToolTranscriptSidechainId } from '../../../../ui/sources/compone
 import { describe, expect, it, vi } from 'vitest';
 
 import { describeEngine, describeEngineEffort } from './engineContract';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -331,6 +333,63 @@ it('keeps the answer to a one-task Run when OpenCode rejects a waiting picture b
     await run.dispose();
   }
 }));
+
+it.each([
+  ['attached-stable', 401], ['attached-stable', 403], ['attached-v2', 401], ['attached-v2', 403],
+] as const)('reports %s HTTP %s as an OpenCode server password refusal', (mode, status) =>
+  withOpenCodeEngine(async engine => {
+    const error = await openSession(engine, 'First message').then(async conversation => {
+      await conversation.dispose();
+      return null;
+    }, (failure: unknown) => failure);
+
+    const issue = classifyPrimarySessionRuntimeIssue({
+      error, cause: 'session_error', provider: 'opencode', startupPhase: 'client_start',
+    });
+    expect(issue).toMatchObject({
+      source: 'agent_session_error',
+      failureCause: { code: 'opencode_server_auth_failed', httpStatus: status },
+      sanitizedPreview: expect.stringMatching(/server.*password/i),
+    });
+    expect(engine.vendor.prompts).toHaveLength(0);
+  }, mode, undefined, status));
+
+it('reports connection refusal when the attached Stable server cannot be reached', () =>
+  withOpenCodeEngine(async engine => {
+    const error = await openSession(engine, 'First message').then(async conversation => {
+      await conversation.dispose();
+      return null;
+    }, (failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ cause: { code: 'ECONNREFUSED' } });
+    const issue = classifyPrimarySessionRuntimeIssue({
+      error, cause: 'session_error', provider: 'opencode', startupPhase: 'client_start',
+    });
+    expect(projectRuntimeIssueForServer(issue)).toMatchObject({
+      source: 'agent_session_error', code: 'agent_session_error',
+      failureCause: { code: 'plugin_managed_service_unavailable' },
+    });
+    expect(engine.vendor.prompts).toHaveLength(0);
+  }, 'attached-stable', undefined, 'connection-refused'));
+
+it('answers the first V2 message using the configured attached-server URL and no Agent account', () =>
+  withOpenCodeEngine(async engine => {
+    const conversation = await openSession(engine, 'First message');
+    try {
+      const outcome = conversation.outcome();
+      await Promise.race([
+        outcome.then(value => expect(value).toEqual(COMPLETED)),
+        vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1)),
+      ]);
+      await engine.vendor.say('An answer from attached OpenCode V2.');
+      await engine.vendor.finishTurn();
+      expect(await outcome).toEqual(COMPLETED);
+      expect(conversation.shown()).toContain('An answer from attached OpenCode V2.');
+    } finally {
+      await conversation.dispose();
+    }
+  }, 'attached-v2'));
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('OpenCode as a %s', (surface, start) => {
   it.each(['attached', 'managed'] as const)('answers the first message with %s dual-surface OpenCode 1.19.6', mode => withOpenCodeEngine(async engine => {

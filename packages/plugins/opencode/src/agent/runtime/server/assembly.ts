@@ -123,7 +123,6 @@ async function resolveOpenCodeServer(params: Readonly<{
   workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
   signal?: AbortSignal;
   systemToolId: OpenCodeSystemToolId;
-  requestedDialect: ReturnType<typeof resolveRequestedOpenCodeServerDialect>;
   requestAuthRequested: boolean;
   hasSelectedAccount?: boolean;
 }>): Promise<ResolvedOpenCodeServer> {
@@ -146,7 +145,6 @@ async function resolveOpenCodeServer(params: Readonly<{
     const spec: ManagedServiceSpec = buildOpenCodeManagedServerAttachSpec({
       id: 'opencode-server',
       baseUrl: params.endpoint.baseUrl,
-      requestedDialect: params.requestedDialect,
     });
     const managedService = await params.ctx.managedServices.supervise(
       spec,
@@ -304,7 +302,6 @@ export async function createOpenCodeServerRuntimeAssembly(
       signal: params.signal,
       workspaceWrites: configuration?.workspaceWrites,
       systemToolId,
-      requestedDialect,
       requestAuthRequested,
       hasSelectedAccount: params.hasSelectedAccount,
     });

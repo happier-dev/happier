@@ -60,7 +60,7 @@ export function projectOpenCodeSessionConfiguration(
   changed: readonly string[];
 }> {
   const promptOptions = Object.entries(configuration.options).filter(
-    ([id]) => id !== 'opencodeBackendMode' && id !== 'opencodeCliGeneration',
+    ([id]) => id !== 'opencodeBackendMode' && id !== 'opencodeCliGeneration' && id !== 'opencodeServerBaseUrl',
   );
   const modelId = normalizeString(configuration.model.value);
   const followsAutomaticModel = !modelId || modelId === 'default';

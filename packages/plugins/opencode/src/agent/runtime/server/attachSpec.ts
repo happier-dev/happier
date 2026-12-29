@@ -1,9 +1,5 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from './timeoutPolicy.js';
-import {
-  openCodeServerHealthPath,
-  type OpenCodeRequestedServerDialect,
-} from './dialect.js';
 
 /**
  * The settings field holding the `OPENCODE_SERVER_PASSWORD` of a server the
@@ -45,7 +41,6 @@ export const OPENCODE_SERVER_BASIC_USERNAME = 'opencode';
 export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
   id: string;
   baseUrl: string;
-  requestedDialect: OpenCodeRequestedServerDialect;
 }>): ManagedServiceSpec {
   return {
     id: params.id,
@@ -53,29 +48,9 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
       kind: 'attach',
       baseUrl: params.baseUrl,
     },
-    // Auto determines readiness from the first authenticated dialect probe.
-    // The transport must let that probe see the server's status and body.
-    healthCheck: params.requestedDialect === 'v1'
-      ? {
-          kind: 'http',
-          target: {
-            kind: 'servicePath',
-            path: openCodeServerHealthPath('v1'),
-          },
-          timeoutMs: 5_000,
-        }
-      : { kind: 'none' },
-    healthPolicy: {
-      intervalMs: 10_000,
-      consecutiveFailures: 3,
-    },
-    // An attached server is one Happier never launched, so there is no resolved
-    // executable to read the generation from. Explicit Stable keeps legacy
-    // readiness; Auto probes the reachable server before choosing routes.
-    //
-    // A password-protected OpenCode server answers its health route with 401
-    // exactly like its session routes, so the probe has to carry the credential
-    // too or the service can never become healthy.
+    // The OpenCode request must see the server's refusal, including on Stable.
+    // A generic health probe would turn an HTTP 401/403 into a readiness failure.
+    healthCheck: { kind: 'none' },
     clientAccess: {
       kind: 'declaredSecretBasic',
       username: OPENCODE_SERVER_BASIC_USERNAME,

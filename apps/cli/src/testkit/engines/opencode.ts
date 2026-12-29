@@ -104,14 +104,15 @@ export type OpenCodeQuestion = Readonly<{ header: string; question: string; mult
 /** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
 export const withOpenCodeEngine = (
   run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>,
-  serverMode?: 'attached' | 'managed' | 'attached-healthy' | 'managed-v2',
+  serverMode?: 'attached' | 'managed' | 'attached-healthy' | 'managed-v2' | 'attached-v2' | 'attached-stable',
   startup?: Readonly<{
     executable: 'opencode' | 'opencode2';
     shape: 'release' | 'preview' | 'v1';
     exec?: Pick<ExecService, 'systemTools' | 'run'>;
   }>,
+  attachedResponse?: 401 | 403 | 'connection-refused',
 ) => withTempDir('happier-engine-opencode-', async cwd => {
-  const v2 = serverMode === 'managed-v2';
+  const v2 = serverMode === 'managed-v2' || serverMode === 'attached-v2';
   const v1Mode = v2 ? undefined : serverMode;
   const version = startup?.shape === 'release' ? '2.6.0' : V2_VERSION;
   const baseUrl = 'http://127.0.0.1:4096';
@@ -364,6 +365,12 @@ export const withOpenCodeEngine = (
     const request = async ({ pathAndQuery, method = 'GET', body, signal }: ManagedServiceRequest) => {
       if (!alive) throw new Error('The connection was refused');
       const path = pathAndQuery.split('?')[0]!;
+      if (spec.mode.kind === 'attach' && attachedResponse) {
+        if (attachedResponse === 'connection-refused') {
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+        }
+        return answer(null, attachedResponse);
+      }
       if (v1Mode && path === '/global/health') {
         if (v1Mode === 'attached' && spec.mode.kind === 'attach') throw new DOMException('The operation timed out', 'TimeoutError');
         return answer({ healthy: true, version: '1.19.6' });
@@ -597,7 +604,7 @@ export const withOpenCodeEngine = (
   const hostExec: ExecService = { ...createUnavailablePluginServices().exec, ...engineExec, systemTools };
   const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
     const vendor = await startVendor(spec);
-    if (!startup) return vendor;
+    if (!startup && !attachedResponse) return vendor;
     const processExit: PluginProcessResult = {
       termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
       stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
@@ -618,20 +625,23 @@ export const withOpenCodeEngine = (
     const spawnExec: ExecService = { ...hostExec, async spawn(request) {
       // The recording replaces the vendor server. Resolve and run the installed
       // fixture at this process boundary before it can stand in for that server.
-      if (startup.exec) await startup.exec.run({ executable: request.executable, args: ['--version'] });
+      if (startup?.exec) await startup.exec.run({ executable: request.executable, args: ['--version'] });
       return child;
     } };
+    const fetchVendor: typeof fetch = async input => {
+      const url = new URL(String(input));
+      const response = await vendor.request({ pathAndQuery: url.pathname + url.search });
+      return new Response(response.body as ReadableStream<Uint8Array> | null, { status: response.status, headers: response.headers });
+    };
     const owner = createManagedServicesOwner({
       dependencies: createUnavailableManagedServices().dependencies,
       resolveScope: scope => scope,
       registerRawForRedaction: () => {},
+      resolveDeclaredSecret: async () => ({ value: null, isCurrent: () => true }),
+      fetch: fetchVendor,
       processSupervisorHost: createManagedServiceProcessSupervisorHost({
         reservePort: async host => ({ host, port: 4096, release: async () => {} }),
-        fetch: async input => {
-          const url = new URL(String(input));
-          const response = await vendor.request({ pathAndQuery: url.pathname + url.search });
-          return new Response(response.body as ReadableStream<Uint8Array> | null, { status: response.status, headers: response.headers });
-        },
+        fetch: fetchVendor,
       }),
     });
     try {
@@ -662,6 +672,7 @@ export const withOpenCodeEngine = (
       });
       return {
         ...vendor,
+        ...(attachedResponse ? { request: (request: ManagedServiceRequest) => handle.request(request) } : {}),
         snapshot: () => handle.snapshot(),
         observe: listener => handle.observe(listener),
         waitUntilHealthy: options => handle.waitUntilHealthy(options),
@@ -685,8 +696,11 @@ export const withOpenCodeEngine = (
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec: engineExec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
-    ...(startup?.exec ? { configOptions: { opencodeCliGeneration: 'v2' } } : {}),
-    ...(v1Mode?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
+    configOptions: {
+      ...(startup?.exec || serverMode === 'attached-v2' ? { opencodeCliGeneration: 'v2' } : {}),
+      ...(serverMode === 'attached-stable' ? { opencodeCliGeneration: 'stable' } : {}),
+      ...(serverMode?.startsWith('attached') ? { opencodeServerBaseUrl: baseUrl } : {}),
+    },
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, inventoryRequests, get stops() { return stops; }, get running() { return running; },
       async exitDuringAnswer(order) {

@@ -107,7 +107,6 @@ export async function resolveOpenCodeSessionReadService(
     return { spec: buildOpenCodeManagedServerAttachSpec({
       id: attachServiceId(normalizedBaseUrl),
       baseUrl: normalizedBaseUrl,
-      requestedDialect: 'auto',
     }) };
   }
   const owned = readOwnedBrowseServer(source);

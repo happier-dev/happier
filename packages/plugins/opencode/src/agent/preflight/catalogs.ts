@@ -68,7 +68,7 @@ export async function withOpenCodePreflightServer<T>(
   if (selection.mode === 'external-attach') {
     const requested = selection.requestedDialect;
     const spec = buildOpenCodeManagedServerAttachSpec({
-      id: 'opencode-preflight-catalogs', baseUrl: selection.baseUrl, requestedDialect: requested,
+      id: 'opencode-preflight-catalogs', baseUrl: selection.baseUrl,
     });
     return await context.withDeclaredManagedService(spec, async (service, signal) => {
       const transport = createOpenCodeServerTransport({ managedService: service, signal });

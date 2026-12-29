@@ -3,7 +3,7 @@ import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, 
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
-import { isOpenCodeServerAuthFailure, OpenCodeServerHttpError } from './openCodeServerClient.js';
+import { OpenCodeServerHttpError } from './openCodeServerClient.js';
 import { AgentRuntimeJsonValueSchema, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   OpenCodeRuntimeEvent,
@@ -146,6 +146,15 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   phase?: NonNullable<OpenCodeRuntimeIssue['failureCause']>['phase'];
   providerId?: string | null;
 }>): OpenCodeRuntimeIssue {
+  if (params.error instanceof OpenCodeServerHttpError && params.error.failureCause) {
+    return buildOpenCodeRuntimeIssue({
+      code: params.error.code,
+      source: 'agent_session_error',
+      message: params.error.failureCause.providerErrorMessage,
+      occurredAt: params.occurredAt,
+      failureCause: params.error.failureCause,
+    });
+  }
   const record = asRecord(params.error);
   const nativeType = typeof record?.type === 'string' ? record.type : undefined;
   const data = asRecord(record?.data);
@@ -170,7 +179,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     && nativeMessage ? message.replace(/^error: /iu, '')
     : readOpenCodeRefusalReason(params.error);
   const nativeAuthEvidence = nativeType === 'provider.auth' && httpStatus !== 403
-    || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
+    || record?.name === 'ProviderAuthError'
     ? 'Authentication failed' : '';
   // V2 tags these allowance refusals with the equivalent V1 provider error names.
   const allowanceCode = nativeType === 'provider.go-limit' ? 'GoUsageLimitError'

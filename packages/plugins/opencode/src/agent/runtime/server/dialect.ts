@@ -366,9 +366,9 @@ export async function requireOpenCodeServerDialect(read: ReadOpenCodeHealth): Pr
 /**
  * Decide which dialect this session speaks to its OpenCode server.
  *
- * Explicit Stable and V2 selections are authoritative: readiness already used
- * the matching health route, and re-probing a dual-surface server would undo the
- * user's selection. Auto attach retains the official legacy-first probe order.
+ * Explicit Stable and V2 selections are authoritative on attached servers.
+ * Their first session request can report a server password refusal directly.
+ * Auto attach retains the official legacy-first probe order.
  *
  * An auto session is answered by probing in the official
  * discriminator's order (`packages/app/src/utils/server-protocol.ts`, pinned at

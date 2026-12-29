@@ -5,6 +5,7 @@ import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPr
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
+import type { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { projectAgentSessionRollbackReceipt, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   normalizeOpenCodeV2InstanceEvent,
@@ -256,8 +257,14 @@ export class OpenCodeServerAbortTimeoutError extends Error {
   }
 }
 
+const OPEN_CODE_SERVER_PASSWORD_REFUSAL =
+  'This OpenCode server needs a password. Check the server password in the OpenCode plugin settings.';
+
+type OpenCodeServerFailureCause = NonNullable<ReturnType<typeof projectSessionRuntimeFailureCause>>;
+
 export class OpenCodeServerHttpError extends Error {
   readonly code: 'opencode_server_auth_failed' | 'opencode_server_request_failed';
+  readonly failureCause?: OpenCodeServerFailureCause;
   readonly operation: OpenCodeServerRequestOperation;
   readonly status: number;
   readonly statusText: string;
@@ -274,7 +281,9 @@ export class OpenCodeServerHttpError extends Error {
     missingMessage?: OpenCodeServerHttpError['missingMessage'];
     missingSessionId?: string;
   }>) {
-    super(params.message);
+    const authFailure = params.status === 401 || params.status === 403;
+    const statusLine = authFailure ? `${params.message}. ${OPEN_CODE_SERVER_PASSWORD_REFUSAL}` : params.message;
+    super(params.responseBodyPreview ? `${statusLine}\n${params.responseBodyPreview}` : statusLine);
     this.name = 'OpenCodeServerHttpError';
     this.operation = params.operation;
     this.status = params.status;
@@ -282,9 +291,16 @@ export class OpenCodeServerHttpError extends Error {
     this.responseBodyPreview = params.responseBodyPreview ?? null;
     this.missingMessage = params.missingMessage;
     this.missingSessionId = params.missingSessionId;
-    this.code = isAuthFailureStatus(params.status)
-      ? 'opencode_server_auth_failed'
-      : 'opencode_server_request_failed';
+    this.code = authFailure ? 'opencode_server_auth_failed' : 'opencode_server_request_failed';
+    if (authFailure) {
+      this.failureCause = {
+        code: this.code,
+        phase: 'authentication',
+        failureReason: 'permission_denied',
+        httpStatus: params.status,
+        providerErrorMessage: OPEN_CODE_SERVER_PASSWORD_REFUSAL,
+      };
+    }
   }
 }
 
@@ -333,12 +349,8 @@ export function isOpenCodeServerUnsupportedOperation(
   return operation === undefined || error.operation === operation;
 }
 
-function isAuthFailureStatus(status: number): boolean {
-  return status === 401 || status === 403;
-}
-
-export function isOpenCodeServerAuthFailure(error: unknown): boolean {
-  if (error instanceof OpenCodeServerHttpError) return isAuthFailureStatus(error.status);
+function isOpenCodeServerAuthFailure(error: unknown): boolean {
+  if (error instanceof OpenCodeServerHttpError) return error.failureCause !== undefined;
   if (!error || typeof error !== 'object') return false;
   const record = error as Readonly<Record<string, unknown>>;
   return record.code === 'opencode_server_auth_failed'
@@ -372,9 +384,6 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
   }
   const bodyPreview = body ? formatOpenCodeServerPromptErrorMessage(body) : null;
   const status = `${params.prefix}: ${response.status} ${response.statusText ?? ''}`.trim();
-  const statusLine = response.status === 401
-    ? `${status}. This OpenCode server needs a password, and no matching one is available here.`
-    : status;
   return new OpenCodeServerHttpError({
     operation: params.operation,
     status: response.status,
@@ -382,7 +391,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
     responseBodyPreview: bodyPreview,
     ...(missingMessage ? { missingMessage } : {}),
     ...(missingSessionId ? { missingSessionId } : {}),
-    message: bodyPreview ? `${statusLine}\n${bodyPreview}` : statusLine,
+    message: status,
   });
 }
 
