@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { connectBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
 import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
@@ -38,7 +39,7 @@ it.skipIf(!executable)('moves pointer-driven items, releases canceled input, and
         { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'] });
     const closed = once(child, 'close');
     try {
-        const cdp = await connectBrowserSidecarCdpTransport({ pipe: { writable: child.stdio[3]!, readable: child.stdio[4]! } });
+        const cdp = await connectBrowserSidecarCdpTransport({ pipe: { writable: child.stdio[3] as Writable, readable: child.stdio[4] as Readable } });
         const view = { browserSessionId: 'native-drag', viewId: 'page' };
         const adapter = createBrowserSidecarCdpControlAdapter({ ...view, sidecarId: 'native', transport: cdp });
         try {
