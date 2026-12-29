@@ -74,7 +74,7 @@ export function useTeamSetupBatchProgress(
     const row = batch?.selection.repositories.find(repository => repository.source.id === sourceId);
     const dispatched = !!(batch && row && batch.dispatched.has(row.repositoryId));
     const ownerResult = batch?.settlement?.repositories.find(repository => repository.id === row?.repositoryId)?.result ?? null;
-    const returnedOpenResult = ownerResult?.ok && 'kind' in ownerResult.result ? ownerResult.result : null;
+    const returnedOpenResult = ownerResult?.ok && ownerResult.result.kind !== 'approval_request_created' ? ownerResult.result : null;
     const returnedOpen = returnedOpenResult?.kind === 'opened' ? returnedOpenResult : null;
     const progress = useTeamSetupRepositoryProgress({
         serverId: batch?.selection.target.serverId ?? null,
