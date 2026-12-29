@@ -1825,6 +1825,7 @@ export type ArtifactViewRead = Readonly<{
     binaryBytes?: Uint8Array;
     htmlPreview?: ArtifactHtmlPreview;
 }>;
+export type ArtifactViewRevision = Readonly<{ latest: DecryptedArtifact; savedAt: number }>;
 
 function assertArtifactDocumentReadAllowed(artifact: DecryptedArtifact | null): void {
     if (artifact?.isDecrypted && getArtifactUseTargetV1({ artifactId: artifact.id,
@@ -1898,12 +1899,11 @@ async function openRetainedArtifactBody(params: Readonly<{
 }
 
 /** Select a retained body using the header, access and key envelope of the same captured Artifact read. */
-export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionReadParams, current: DecryptedArtifact | null,
-    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>): Promise<DecryptedArtifact | null> {
-    if (!current) return null;
+export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionReadParams, current: DecryptedArtifact,
+    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>): Promise<Readonly<{ artifact: DecryptedArtifact; savedAt: number }>> {
     const unavailable = () => Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
     if (!isArtifactReadHeaderVersionAvailableV1(current.headerVersion, revision.headerVersion)) throw unavailable();
-    if (current.bodyVersion === revision.bodyVersion) return current;
+    if (current.bodyVersion === revision.bodyVersion) return { artifact: current, savedAt: current.updatedAt };
     assertArtifactDocumentReadAllowed(current);
     const mode = current.storageMode;
     if (!current.isDecrypted || !mode) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
@@ -1918,8 +1918,8 @@ export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionR
         codec: mode === 'e2ee' && key ? new ArtifactEncryption(key.dataKey) : null,
         provenanceDataKey: key?.provenanceDataKey ?? null }, retained);
     throwIfAborted(params.signal);
-    return { ...current, body: selected.body, bodyVersion: selected.bodyVersion,
-        provenance: selected.provenance, bodySavedBy: selected.bodySavedBy };
+    return { artifact: { ...current, body: selected.body, bodyVersion: selected.bodyVersion,
+        provenance: selected.provenance, bodySavedBy: selected.bodySavedBy }, savedAt: selected.createdAt };
 }
 
 async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, artifact: Artifact) {

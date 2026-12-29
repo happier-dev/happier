@@ -36,7 +36,7 @@ import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
-import { createDefaultActionExecutor } from './defaultActionExecutor';
+import { createDefaultActionExecutor, readArtifactViewThroughAction } from './defaultActionExecutor';
 import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
 import { createUiArtifactAction } from './artifactActionDeps';
 import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
@@ -312,7 +312,7 @@ describe('UI mounted and retained Artifact package custody', () => {
         const packages = await Promise.all([2, 3].map(async version => {
             const bytes = Uint8Array.of(version, 28, 255);
             const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
-            const body = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
+            const body = { blobId, mime: 'application/pdf', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
             const storedBody = codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body });
             return { blobId, bytes, body: storedBody, content: await sealArtifactBinaryContent(bytes, mode, codec) };
         }));
@@ -345,6 +345,7 @@ describe('UI mounted and retained Artifact package custody', () => {
                 body: selected.body, bodyVersion: 2, createdAt: 2, sizeBytes: decodeBase64(selected.body).length,
             });
             if (target.pathname === `${pathname}/revisions/1`) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            if (target.pathname === `${pathname}/revisions/4`) return Response.json({ error: 'Not found', method: 'GET' }, { status: 404 });
             for (const candidate of packages) {
                 if (target.pathname === `${pathname}/blobs/${candidate.blobId}`) {
                     return grant ? Response.json({ blobId: candidate.blobId, content: candidate.content })
@@ -407,6 +408,18 @@ describe('UI mounted and retained Artifact package custody', () => {
                     `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
                 ]);
             } finally { revisionAccount.dispose(); }
+            requests.length = 0;
+            const scope = { serverId: home.id, accountId: 'recipient' };
+            const view = await readArtifactViewThroughAction(artifactId, scope, get.signal, { bodyVersion: 2 });
+            expect(view).toMatchObject({ artifact: { bodyVersion: 2, body: { blobId: selected.blobId } },
+                latest: { headerVersion: 3, bodyVersion: 3, body: { blobId: head.blobId } }, savedAt: 2, binaryBytes: selected.bytes });
+            expect(requests).toEqual([
+                pathname, `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+            ]);
+            requests.length = 0;
+            await expect(readArtifactViewThroughAction(artifactId, scope, get.signal, { bodyVersion: 4 }))
+                .rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
+            expect(requests).toEqual([pathname, `${pathname}/revisions/4`]);
         } finally {
             mount.dispose();
             account.dispose();

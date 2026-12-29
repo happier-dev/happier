@@ -515,14 +515,6 @@ export async function fetchArtifactBodyRevision(credentials: AuthCredentials, ar
         }
         if (response.status === 404) {
             deleteConditionalHttpCacheEntry(cacheKey);
-            const refusal: unknown = await response.json().catch(() => null);
-            throwIfAborted(sharedSignal);
-            // A Home without this route returns the global API 404. A typed Artifact 404 is terminal.
-            if (refusal && typeof refusal === 'object' && Reflect.get(refusal, 'error') === 'Not found'
-                && Reflect.get(refusal, 'method') === 'GET') {
-                const inventory = await fetchArtifactRevisions(credentials, artifactId, { ...opts, signal: sharedSignal });
-                return inventory.revisions.find(row => row.bodyVersion === bodyVersion) ?? null;
-            }
             return null;
         }
         if (!response.ok) {

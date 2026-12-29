@@ -151,9 +151,11 @@ export function isDesignWorkArtifactUploadV1(actionId: string, input: unknown): 
 }
 export const ArtifactDeleteInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema }));
 export const ArtifactExportInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), overwrite: z.optional(z.boolean()) }),
+  z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), overwrite: z.optional(z.boolean()),
+    bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
   z.strictObject({ ...subject.shape, destination: z.literal('client'),
-    fileName: z.optional(z.string().check(z.minLength(1))), reference: z.optional(ArtifactBlobReferenceV1Schema) }),
+    fileName: z.optional(z.string().check(z.minLength(1))), reference: z.optional(ArtifactBlobReferenceV1Schema),
+    bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
   z.strictObject({ portable: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('role'), document: RoleArtifactV1Schema }),
     z.strictObject({ kind: z.literal('launch-profile'), document: LaunchProfileArtifactV1Schema }),
@@ -425,9 +427,11 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.create': acknowledgement,
   'artifact.get': z.strictObject({ artifact: z.nullable(ArtifactDocumentV1Schema) }),
   'artifact.export': lazyZodSchema(() => z.union([
-    z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()) }),
+    z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
+      bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
     z.strictObject({ ...subject.shape, destination: z.literal('client'), status: z.enum(['saved', 'canceled']),
-      fileName: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()) }),
+      fileName: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
+      bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
     z.strictObject({ exported: z.literal(true), fileName: z.string().check(z.minLength(1)) }),
   ])),
   // Loading the shared folder contract first reaches this module before that contract exists.

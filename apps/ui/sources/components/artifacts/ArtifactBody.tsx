@@ -47,7 +47,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
     if ((artifact.rawHeader ?? artifact.header)?.kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return <ArtifactWidgetBody
         artifact={artifact} lifetime={props.lifetime} />;
     if (artifact.body !== null && typeof artifact.body === 'object') return <ArtifactBinaryBody
-        artifactId={artifact.id} reference={artifact.body} name={artifact.title || t('artifacts.untitled')} readBytes={sync.fetchArtifactBinary}
+        artifactId={artifact.id} reference={artifact.body} bodyVersion={artifact.bodyVersion} name={artifact.title || t('artifacts.untitled')} readBytes={sync.fetchArtifactBinary}
         initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} />;
     const body = typeof artifact.body === 'string' ? artifact.body : '';
     const text = readArtifactBodyText(artifact, body);

@@ -195,8 +195,15 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
             }],
         }] },
     }, { serverId: scope.serverId })).resolves.toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
-    const artifact = await defaultActions.readArtifactViewThroughAction(story.artifacts[0].id, scope, new AbortController().signal);
+    const artifactId = story.artifacts[0].id;
+    const signal = new AbortController().signal;
+    const artifact = await defaultActions.readArtifactViewThroughAction(artifactId, scope, signal);
     expect(artifact?.artifact.body).toBeTruthy();
+    const bodyVersion = artifact!.artifact.bodyVersion!;
+    await expect(defaultActions.readArtifactViewThroughAction(artifactId, scope, signal, { bodyVersion }))
+        .resolves.toMatchObject({ artifact: artifact!.artifact, latest: artifact!.artifact, savedAt: artifact!.artifact.updatedAt });
+    await expect(defaultActions.readArtifactViewThroughAction(artifactId, scope, signal, { bodyVersion: bodyVersion + 1 }))
+        .rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
     const externalLink = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
     const copy = vi.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
     const tabsOpen = WORKSPACE_ACTION_IDS.find(id => id === 'workspace.tabs.open')!;

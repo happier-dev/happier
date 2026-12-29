@@ -110,7 +110,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const share = (anchor?: ShareSheetAnchor) => {
         if (artifact) shareArtifact(artifact, anchor);
     };
-    const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>) => {
+    const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
         const targetCanRead = target.isDecrypted !== false;
         const targetCanEdit = targetCanRead && readArtifactAccessCapabilities(target).canEdit;
         if (targetCanRead && client) showArtifactHistorySheet({
@@ -121,11 +121,12 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             client,
             currentArtifact: target,
             ...(acceptedVersions ? { acceptedVersions } : {}),
+            ...(compareFromBodyVersion === undefined ? {} : { compareFromBodyVersion }),
         });
     };
     /** `acceptedVersions`: the versions accepted suggestions made, when the caller reads the Doc's threads. */
-    const history = (acceptedVersions?: ReadonlySet<number>) => {
-        if (artifact) openHistory(artifact, acceptedVersions);
+    const history = (acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
+        if (artifact) openHistory(artifact, acceptedVersions, compareFromBodyVersion);
     };
     const readRemovalArtifact = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> => {
         if (!scope) return null;

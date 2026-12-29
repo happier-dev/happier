@@ -33,6 +33,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
 import { sync } from '@/sync/sync';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
+import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 import { ArtifactEditProposal } from './ArtifactEditProposal';
 import { createArtifactActionsClient } from './artifactActionsClient';
@@ -508,6 +509,31 @@ describe('Artifact History continuity', () => {
             expect(screen.findAllByType(HappierArtifactRevisionList).map(list => list.props.selectedVersion)).toEqual(width === 900 ? [1] : []);
             await act(async () => { Modal.hideAll(); await disposeHome?.(); disposeHome = undefined; });
         }
+    });
+
+    it('compares a page with the current one by looking at each in the same place', async () => {
+        const header = { title: 'Notes', kind: 'html' };
+        const pages = { ...revisions, revisions: revisions.revisions.map(revision => ({ ...revision,
+            body: encodePlainArtifactStoredContent({ body: `<h1>Page ${revision.bodyVersion}</h1>` }) })) };
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json(pages)
+            : request.path === '/v1/artifacts/document' ? Response.json({ ...storedHead, header: encodePlainArtifactStoredContent(header) }) : undefined, undefined, 900, 1);
+        await act(async () => getStorage().getState().addArtifact({ ...artifact, header, rawHeader: header, body: '<h1>Page 3</h1>' }));
+        await flushHookEffects();
+        const shown = () => screen.findByType(ArtifactHtmlBody).props.bodyVersion;
+        expect(shown()).toBe(1);
+        expect(screen.findAllByType(ProseDiffViewer)).toHaveLength(0);
+        await screen.pressByTestIdAsync('artifact-history:compare:now');
+        expect(shown()).toBe(3);
+        await screen.pressByTestIdAsync('artifact-history:compare:version');
+        expect(shown()).toBe(1);
+    });
+
+    it('opens the chosen version on its own page, and offers that for no other than an earlier one', async () => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json(revisions) : undefined);
+        await screen.pressByTestIdAsync('artifact-history:version:2');
+        await screen.pressByTestIdAsync('artifact-history:open');
+        expect(navigation.push).toHaveBeenCalledWith(expect.stringMatching(/^\/artifacts\/document\?.*bodyVersion=2/));
+        expect(screen.findByTestId('artifact-history:preview')).toBeNull();
     });
 
     it.each([true, false])('explains when the reviewed version is no longer retained, with other earlier versions: %s', async hasEarlierVersions => {

@@ -7533,7 +7533,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // It needs no recipient key repair, so it stays one exact detail read.
           const retainOpenedArtifact = artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1
             || (artifactActionId === ARTIFACT_EXPORT_ACTION_ID_V1 && 'destination' in artifactInput && artifactInput.destination === 'client');
-          const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
+          const exportBodyVersion = artifactActionId === ARTIFACT_EXPORT_ACTION_ID_V1 && 'destination' in artifactInput && 'bodyVersion' in artifactInput
+            ? artifactInput.bodyVersion : undefined;
+          const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId,
+            ...(exportBodyVersion !== undefined ? { revision: { bodyVersion: exportBodyVersion } } : {}) },
             readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
             ...(retainOpenedArtifact ? { artifactContinuation: {
               actionId: artifactActionId,

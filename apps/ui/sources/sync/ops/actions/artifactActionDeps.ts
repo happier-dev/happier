@@ -47,7 +47,7 @@ import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPu
 import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
-import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
+import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation, type ArtifactViewRevision } from '@/sync/engine/artifacts/syncArtifacts';
 import { createDiscussionStoredContentCodec, openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 import { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, readFrozenDesignForCloud, updateFrozenDesignOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
@@ -59,7 +59,8 @@ import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/acc
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
     artifactId: string;
-    capture: (artifact: DecryptedArtifact | null) => void;
+    revision?: Readonly<{ bodyVersion: number }>;
+    capture: (artifact: DecryptedArtifact | null, revision?: ArtifactViewRevision) => void;
 }>;
 
 export type ArtifactSignedInLinkOpenSink = (opened: ArtifactSignedInLinkOpenedV1,
@@ -511,15 +512,21 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         throw Object.assign(new Error('artifact_revision_unavailable'), { code: 'artifact_revision_unavailable' });
                     }
                     const readOnly = 'readOnly' in invocation && invocation.readOnly === true;
-                    const view = options?.artifactView?.artifactId === args.artifactId ? options.artifactView : undefined;
+                    const requestedView = options?.artifactView;
+                    // A hosted pinned read can select its own header and use scoped binary custody.
+                    const view = requestedView?.artifactId === args.artifactId && args.revision?.headerVersion === undefined
+                        && requestedView.revision?.bodyVersion === args.revision?.bodyVersion ? requestedView : undefined;
                     const capture = options?.hostedArtifactBinary?.captureFor({ ...context, signal }, args);
                     const opened = context.artifactBinaryTransfer?.opened;
+                    let viewRevision: ArtifactViewRevision | undefined;
                     const artifact = await (args.revision || readOnly || view || capture || opened ? account.readArtifact : account.fetchArtifact)(args.artifactId, { signal,
                         projectSourceId: args.projectSourceId, revision: args.revision,
+                        ...(view?.revision ? { captureRevision: (revision: ArtifactViewRevision) => { viewRevision = revision; } } : {}),
                         ...(readOnly || args.revision ? { prepareRecipientKeys: false } : {}) });
-                    if (!args.revision) view?.capture(artifact);
+                    view?.capture(artifact, viewRevision);
                     if (!artifact) {
                         capture?.(null);
+                        if (args.revision) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
                         return { artifact: null };
                     }
                     if (artifact.isDecrypted === false && artifact.bodyVersion !== undefined && artifact.access !== undefined) {

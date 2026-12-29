@@ -355,7 +355,7 @@ import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/se
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
-import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
+import type { ArtifactViewRead, ArtifactViewRevision } from '@/sync/engine/artifacts/syncArtifacts';
 import { createUiArtifactPublicLinkDelivery } from './artifactPublicLinkDelivery';
 import { createUiBotTemplateAction, readUiOwnedSessionForAction } from './botTemplateActionDeps';
 import { createUiProfileActionExecuteV1 } from './profileActionDeps';
@@ -8305,31 +8305,46 @@ export async function withDefaultActionExecuteContext<TResult>(
   }
 }
 
-/** Admit an ordinary detail read before preparing its native preview. */
+/** Admit a detail read before preparing the selected body's native preview. */
+export function readArtifactViewThroughAction(
+  artifactId: string,
+  scope: Readonly<{ serverId: string; accountId: string }>,
+  signal: AbortSignal,
+  revision: Readonly<{ bodyVersion: number }>,
+): Promise<(ArtifactViewRead & ArtifactViewRevision) | null>;
+export function readArtifactViewThroughAction(
+  artifactId: string,
+  scope: Readonly<{ serverId: string; accountId: string }>,
+  signal: AbortSignal,
+  revision?: Readonly<{ bodyVersion: number }>,
+): Promise<(ArtifactViewRead & Partial<ArtifactViewRevision>) | null>;
 export async function readArtifactViewThroughAction(
   artifactId: string,
   scope: Readonly<{ serverId: string; accountId: string }>,
   signal: AbortSignal,
-): Promise<ArtifactViewRead | null> {
+  revision?: Readonly<{ bodyVersion: number }>,
+): Promise<(ArtifactViewRead & Partial<ArtifactViewRevision>) | null> {
   const { serverId, accountId } = scope;
-  const opened: { artifact?: ArtifactViewRead['artifact'] | null } = {};
+  const input = { artifactId, ...(revision ? { revision } : {}) };
+  const context = { surface: 'ui' as const, serverId, runtimeAccountId: accountId, signal };
+  const opened: { artifact?: ArtifactViewRead['artifact'] | null; revision?: ArtifactViewRevision } = {};
   const options: DefaultActionExecutorOptions = {
-    artifactView: { artifactId, capture: artifact => { opened.artifact = artifact; } },
+    artifactView: { artifactId, revision, capture: (artifact, selected) => { opened.artifact = artifact; opened.revision = selected; } },
   };
   const local = readPreCaptureDemoExecutor(options);
   if (local) {
-    const result = await local.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
+    const result = await local.execute('artifact.get', input, context);
     if (!result.ok) {
       if (result.errorCode === 'not_found') return null;
       throw createActionExecuteFailureError(result);
     }
-    return opened.artifact ? { artifact: opened.artifact } : null;
+    return opened.artifact ? { artifact: opened.artifact, ...opened.revision } : null;
   }
   return withDefaultActionExecuteContext(options, { serverId, expectedAccountId: accountId, signal }, async (executor, account) => {
-    const result = await executor.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
+    const result = await executor.execute('artifact.get', input, context);
     const artifact = opened.artifact;
     if (!result.ok) {
-      if (artifact?.isDecrypted === false
+      if (!revision && artifact?.isDecrypted === false
         && (result.errorCode === 'content_unavailable' || result.errorCode === 'recipient_key_unavailable')) return { artifact };
       if (result.errorCode === 'not_found') return null;
       const failure = createActionExecuteFailureError(result);
@@ -8340,7 +8355,7 @@ export async function readArtifactViewThroughAction(
       }
       throw failure;
     }
-    return artifact ? account.prepareArtifactView(artifact, signal) : null;
+    return artifact ? { ...await account.prepareArtifactView(artifact, signal), ...opened.revision } : null;
   }, 'artifact.get');
 }
 

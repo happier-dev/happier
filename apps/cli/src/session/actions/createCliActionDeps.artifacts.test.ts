@@ -2281,7 +2281,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const artifact = { id: artifactId, header: encodePlainArtifactStoredContent({ kind: 'file', title: 'Binary' }),
       body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       ownerAccountId: 'owner', access: 'view', encryptionMode: 'plain',
-      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      headerVersion: 2, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1 };
     const rows = new Map<string, { id: string } & Record<string, unknown>>([[artifactId, artifact]]);
     http.get.mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
@@ -2294,6 +2294,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
       }
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === `/v1/artifacts/${artifactId}/revisions/2`) return { status: 200, data: {
+        bodyVersion: 2, body: artifact.body, createdAt: 1, sizeBytes: bytes.length,
+      } };
+      if (path === `/v1/artifacts/${artifactId}/revisions/1`) return { status: 404, data: { error: 'Not found', method: 'GET' } };
       if (url.includes('/blobs/')) return { status: 200, data: { blobId: body.blobId, content: { t: 'plain', v: bytes.toString('base64') } } };
       const row = rows.get(url.split('/').at(-1)!);
       return { status: row ? 200 : 404, data: row };
@@ -2346,7 +2350,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       defaultSessionMachineId: machineId, actionRequestId: 'export-binary-request', defaultSessionId: sessionId,
       actionCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
       presentUserConfirmation: { actionId: 'artifact.export' as const } };
-    const input = { artifactId, path: 'downloads/binary.pdf' };
+    const input = { artifactId, path: 'downloads/binary.pdf', bodyVersion: 2 };
     expect(ArtifactActionInputSchemasV1['artifact.export'].safeParse(input).success).toBe(true);
     const admission = await executor.execute('artifact.export', input, context);
     // Durable Session input returns its pending Artifact even with a CLI confirmation hint.
@@ -2366,6 +2370,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     };
     expect(readApproval()).toMatchObject({ status: 'open', actionId: 'artifact.export', actionArgs: input,
       executionOriginV1: { surface: 'agent', accountId, serverId, machineId } });
+    rows.set(artifactId, { ...artifact, bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: 'New head' }) });
     const readsBeforeExport = http.get.mock.calls.length;
     // The local person's CLI host derives the deciding Account from its real credentials.
     // The approval envelope still determines which Session may perform the export.
@@ -2379,7 +2384,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       reads: http.get.mock.calls.slice(readsBeforeExport).map(([url]) => new URL(url).pathname) };
     expect(decision, JSON.stringify(observed)).toMatchObject({ ok: true, result: { status: 'executed' } });
     expect(receipt).toMatchObject({ status: 'executed', decision: { kind: 'approve' }, execution: {
-      ok: true, result: { artifactId, path: 'downloads/binary.pdf', sizeBytes: bytes.length },
+      ok: true, result: { artifactId, path: 'downloads/binary.pdf', sizeBytes: bytes.length, bodyVersion: 2 },
     } });
     if (receipt.status === 'executed' && receipt.execution?.ok) {
       expect(ArtifactActionOutputSchemasV1['artifact.export'].safeParse(receipt.execution.result).success).toBe(true);
@@ -2388,7 +2393,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const artifactPath = `/v1/artifacts/${artifactId}`;
     const exportReads = http.get.mock.calls.slice(readsBeforeExport).map(([url]) => new URL(url).pathname);
     expect(exportReads.filter(path => path === artifactPath)).toHaveLength(1);
+    expect(exportReads.filter(path => path === `${artifactPath}/revisions/2`)).toHaveLength(1);
     expect(exportReads.filter(path => path === `${artifactPath}/blobs/${body.blobId}`)).toHaveLength(1);
+    rows.set(artifactId, artifact);
     // What can't be written is refused in a sentence before anyone is asked.
     const textId = '33333333-3333-4333-8333-333333333333';
     const plainText = { ...artifact, id: textId, header: encodePlainArtifactStoredContent({ title: 'Plan' }),
@@ -2397,12 +2404,14 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const rowsBefore = rows.size;
     const blobReads = () => http.get.mock.calls.filter(([url]) => String(url).includes('/blobs/')).length;
     const blobReadsBefore = blobReads();
-    const refusedBeforeAsking = async (exportInput: Readonly<Record<string, unknown>>, errorCode: string, sentence: RegExp) => {
+    const refusedBeforeAsking = async (exportInput: Readonly<Record<string, unknown>>, errorCode: string, sentence?: RegExp) => {
       const refused = await executor.execute('artifact.export', exportInput, { ...context, actionRequestId: `refused-${errorCode}` });
-      expect(refused).toMatchObject({ ok: false, errorCode, error: expect.stringMatching(sentence) });
+      expect(refused).toMatchObject({ ok: false, errorCode, ...(sentence ? { error: expect.stringMatching(sentence) } : {}) });
       expect(rows.size).toBe(rowsBefore);
     };
     await refusedBeforeAsking({ artifactId: '44444444-4444-4444-8444-444444444444', path: 'missing.md' }, 'not_found', /document/);
+    await refusedBeforeAsking({ artifactId, path: 'gone.pdf', bodyVersion: 1 }, 'artifact_revision_unavailable');
+    await expect(readFile(join(root, 'workspace/gone.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
     await refusedBeforeAsking({ artifactId, path: 'downloads/binary.pdf' }, 'EEXIST', /already exists/);
     await refusedBeforeAsking({ artifactId, path: '../private.pdf' }, 'artifact_destination_forbidden', /Session's folder/);
     rows.set(textId, { ...plainText, body: encodePlainArtifactStoredContent({ body: null }) });

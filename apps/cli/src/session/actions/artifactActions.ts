@@ -201,6 +201,7 @@ export function createCliArtifactActions(params: Readonly<{
           if (!caller?.sessionId) throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
           const checkOnly = 'readOnly' in args && args.readOnly === true;
           const opened = await params.store.readRevisionContent(input.artifactId, { signal,
+            ...(input.bodyVersion !== undefined ? { bodyVersion: input.bodyVersion } : {}),
             ...(checkOnly ? { openBinary: false } : {}),
             admitBinary: artifact => {
               if (!getArtifactKindPolicyV1(artifact.header.kind).browserListed) {
@@ -208,7 +209,9 @@ export function createCliArtifactActions(params: Readonly<{
                   error: "Happier keeps this kind of document for its own use, so it can't be saved as a file." });
               }
             } });
-          if (!opened) return { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
+          if (!opened) return input.bodyVersion !== undefined
+            ? { ok: false, errorCode: 'artifact_revision_unavailable', error: 'The exact Artifact revision is unavailable.' }
+            : { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
           const { artifact } = opened;
           const content = await readArtifactExportContentV1({ ...artifact, id: input.artifactId }, signal);
           if (!content.ok) return content;
@@ -220,7 +223,9 @@ export function createCliArtifactActions(params: Readonly<{
           }
           const bytes = 'reference' in content ? opened.bytes : content.bytes;
           if (!bytes) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-          return { artifactId: input.artifactId, ...await writeArtifactWorkspaceFile({ ...destination, bytes,
+          return { artifactId: input.artifactId,
+            ...(input.bodyVersion !== undefined ? { bodyVersion: artifact.revision.bodyVersion } : {}),
+            ...await writeArtifactWorkspaceFile({ ...destination, bytes,
             sha256: 'reference' in content ? content.reference.sha256 : createHash('sha256').update(bytes).digest('hex') }) };
         }
         case 'artifact.list': {

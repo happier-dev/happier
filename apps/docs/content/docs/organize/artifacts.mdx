@@ -323,10 +323,14 @@ recipient to fill in.
 Download supported document files to the device you are using. The
 `artifact.export` Action can also write a document to the invoking Session's
 workspace. In a command that you type yourself, name one of your own Sessions on
-this computer with `--session-id`. Text documents are saved as Markdown, other
-files as they are.
-An existing workspace file is only replaced when the call asks for it with
-`overwrite`.
+this computer with `--session-id`. In 0.3, `--body-version 2` exports saved
+version 2. Omit the flag for the latest version. If that saved version is no
+longer available, the export stops without writing a file.
+
+Client downloads save HTML documents as `.html` and keep recognized source
+code extensions on text documents. Other text downloads use `.md`. Binary
+files retain their original bytes. To replace an existing workspace file, ask
+for `overwrite`.
 
 ## Storage and failed saves
 

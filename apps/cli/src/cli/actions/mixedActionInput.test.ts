@@ -76,6 +76,16 @@ const mixedInputCases: readonly MixedInputCase[] = [
   })),
 ];
 
+it('accepts a positive Artifact export body version from command-line flags', () => {
+  const command = ['artifact', 'export'];
+  const args = ['--artifact-id', 'report', '--path', 'report.md', '--body-version'];
+  expect(compose(command, [...args, '2'])).toMatchObject({
+    ok: true, input: { artifactId: 'report', path: 'report.md', bodyVersion: 2 },
+  });
+  expect(compose(command, [...args, '0'])).toMatchObject({ ok: false });
+  expect(compose(command, [...args, '2.5'])).toMatchObject({ ok: false });
+});
+
 describe.each(mixedInputCases)('$name input', ({ path, overlay, base, friendlyBase, complete, missing, collision, session }) => {
   it('accepts input split between friendly arguments and canonical JSON', () => {
     const composed = compose(path, [...overlay, ...json(base)], session);

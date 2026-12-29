@@ -127,6 +127,12 @@ export type ArtifactsBrowserTranslations = Readonly<{
         current: string;
         now: string;
         restoreNote: string;
+        earlier: string;
+        viewLatest: string;
+        compareLatest: string;
+        retainedUnavailable: string;
+        retainedUnavailableReason: (params: Readonly<{ n: number }>) => string;
+        openVersion: string;
         loadFailed: string;
         empty: string;
         versionsLabel: string;
@@ -579,6 +585,12 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             current: 'Current',
             now: 'Now',
             restoreNote: 'Restoring adds it as a new version. Nothing is lost.',
+            earlier: 'An earlier version',
+            viewLatest: 'View latest',
+            compareLatest: 'Compare with latest',
+            retainedUnavailable: 'Retained version unavailable',
+            retainedUnavailableReason: ({ n }) => `Version ${n} is no longer kept.`,
+            openVersion: 'Open this version',
             loadFailed: 'Couldn’t load the history. Try again.',
             empty: 'No earlier versions yet. Each save keeps one.',
             versionsLabel: 'Versions',

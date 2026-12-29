@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
@@ -18,6 +18,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
@@ -26,7 +27,7 @@ import { useAccountContentRelink } from '@/components/settings/account/useAccoun
 import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { artifactEditRoute } from './artifactViewRoute';
+import { artifactEditRoute, artifactViewRoute } from './artifactViewRoute';
 import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
 import { ArtifactNotFound } from './ArtifactNotFound';
 
@@ -48,6 +49,9 @@ import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
 import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
+import { useArtifactVersion, type ArtifactVersionRead } from './useArtifactVersion';
+import { useArtifactDownload } from './useArtifactDownload';
+import { useArtifactBinaryActions } from './ArtifactBinaryBody';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDocCollaboration, type DocCollaboration } from './useDocCollaboration';
@@ -77,6 +81,8 @@ export function ArtifactView(props: Readonly<{
     /** Opened at this passage thread (`artifactViewRoute(…, { thread })`): its passage is marked and its card brought beside it. */
     focusThreadId?: string;
     pluginPageSelection?: PluginReviewPageSelection | null;
+    /** Opened at exactly this version (`artifactViewRoute(…, { bodyVersion })`); without it, the newest. */
+    bodyVersion?: number;
 }>): React.ReactElement {
     const directReview = Boolean(props.artifact?.isDecrypted && isReviewArtifact(props.artifact));
     // Once an unknown Artifact enters through ArtifactKindView, keep it mounted for this id so
@@ -87,6 +93,10 @@ export function ArtifactView(props: Readonly<{
     });
     if (entryRef.current.artifactId !== props.artifactId) {
         entryRef.current = { artifactId: props.artifactId, kindView: !directReview };
+    }
+    // A Review opens its rounds on its own page. Every other kind can be read at the version its link names.
+    if (props.bodyVersion !== undefined && !directReview) {
+        return <ArtifactVersionView key={`${props.artifactId}:${props.bodyVersion}`} {...props} bodyVersion={props.bodyVersion} />;
     }
     // Retained browser selections can bypass the click-time destination check.
     // Delegate before mounting any Document reader, including for a cached body.
@@ -154,18 +164,63 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
     return <ArtifactDocumentView {...props} body={body} />;
 }
 
+/** Exactly the version a link names. While it is the newest it is the ordinary page; a later save leaves it open. */
+function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & Readonly<{ bodyVersion: number }>): React.ReactElement {
+    const read = useArtifactVersion(props.artifactId, props.bodyVersion, props.lifetime);
+    const router = useRouter();
+    const latestHref = artifactViewRoute(props.artifactId, { serverId: read.lifetime?.scope.serverId });
+    const opened = read.latest?.isDecrypted ? read.latest : null;
+    // A kind the document reader refuses, and a Review, open where they live.
+    const refused = readArtifactKindRefusalHeader(read);
+    const elsewhere = refused ? { id: props.artifactId, header: refused } : opened && isReviewArtifact(opened) ? opened : null;
+    if (elsewhere) return <Redirect href={resolveArtifactOpenRoute(elsewhere, read.lifetime?.scope.serverId) as Href} />;
+    const signInTeamId = read.state === 'failed' ? readArtifactSignInTeamId(read.failure) : null;
+    if (signInTeamId) return <TeamSignInRequiredCard testID="artifact:teamSignInRequired" teamId={signInTeamId}
+        serverId={read.lifetime?.scope.serverId ?? null} />;
+    if (read.unavailable) {
+        const card = <SurfaceStateCard testID="artifact:versionUnavailable" kind="unavailable"
+            title={t('artifacts.browser.history.retainedUnavailable')}
+            reason={t('artifacts.browser.history.retainedUnavailableReason', { n: props.bodyVersion })}
+            action={{ label: t('artifacts.browser.history.viewLatest'), testID: 'artifact:viewLatest', onPress: () => router.push(latestHref as never) }}
+            accessibilitySemantics="status" />;
+        return props.presentation === 'page'
+            ? <><NavigationChromeTitle title={props.artifact?.title || t('artifacts.kind')} />{card}</> : card;
+    }
+    return <ArtifactDocumentView {...props} artifact={null} body={read}
+        earlier={read.latest?.bodyVersion !== undefined && read.latest.bodyVersion > props.bodyVersion
+            ? { latest: read.latest, bodyVersion: props.bodyVersion, onViewLatest: () => router.push(latestHref as never) } : null} />;
+}
+
+/** A newer version exists: which one is open is said by the facts line, this says that it isn't the newest. */
+type EarlierVersion = Readonly<{ latest: DecryptedArtifact; bodyVersion: number; onViewLatest: () => void }>;
+
+function EarlierVersionLine(props: Readonly<{ earlier: EarlierVersion; onCompare: () => void }>) {
+    return <View style={stylesheet.unreachable}><SurfaceFreshnessLine
+        testID="artifact:earlierVersion"
+        glyph="clock-counter-clockwise"
+        reason={t('artifacts.browser.history.earlier')}
+        actions={[
+            { label: t('artifacts.browser.history.compareLatest'), testID: 'artifact:compareLatest', onPress: props.onCompare },
+            { label: t('artifacts.browser.history.viewLatest'), testID: 'artifact:viewLatest', emphasis: 'primary', onPress: props.earlier.onViewLatest },
+        ]}
+    /></View>;
+}
+
 function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> & Readonly<{
-    body: ReturnType<typeof useArtifactBody>;
+    body: ReturnType<typeof useArtifactBody> | ArtifactVersionRead;
+    earlier?: EarlierVersion | null;
 }>): React.ReactElement {
     const { body } = props;
+    const earlier = props.earlier ?? null;
     const artifact = isArtifactKindRefused(body) ? null : body.result?.artifact ?? props.artifact;
     const [bodyActions, publishBodyActions] = useArtifactBodyActionsHost();
     // Deleting the row retires its toolbar, not this destination's pending operation.
     const addressedScope = props.lifetime?.scope;
-    const operations = useArtifactOperations(artifact, props.onDeleted, addressedScope);
+    // History, and what may be done, belong to the document as it stands now; the page shows the version that was opened.
+    const operations = useArtifactOperations(earlier?.latest ?? artifact, props.onDeleted, addressedScope);
     // Membership is an independent authenticated read: the known Artifact identity starts it
     // beside the body read, while prose-dependent thread placement waits for opened content.
-    const collaboration = useDocCollaboration(artifact, operations.canEdit, addressedScope, body.state === 'loading');
+    const collaboration = useDocCollaboration(earlier ? null : artifact, operations.canEdit, addressedScope, body.state === 'loading');
     const activeScope = useActiveServerAccountScope();
     const scope = addressedScope ?? activeScope;
     // The full page is the foreground reader. The collection owns context while its preview sits beside the list.
@@ -281,13 +336,16 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         activeScope: useActiveFileSource ? activeFileSourceScope : null,
         lifetime: fileSourceLifetime,
     };
-    const unreachable = <DocHomeUnreachable serverId={addressedScope?.serverId} />;
+    const unreachable = <>
+        <DocHomeUnreachable serverId={addressedScope?.serverId} />
+        {earlier ? <EarlierVersionLine earlier={earlier} onCompare={() => operations.history(undefined, earlier.bodyVersion)} /> : null}
+    </>;
     if (props.presentation === 'pane') {
         return (
             <ItemList testID="artifact:pane">
                 <View style={styles.paneColumn}>
-                    <ArtifactFacts artifact={artifact} collaboration={collaboration} provenanceAddress={provenanceAddress} />
-                    <ArtifactActions artifact={artifact} presentation="pane" operations={operations} collaboration={collaboration}
+                    <ArtifactFacts artifact={artifact} versioned={props.bodyVersion !== undefined} collaboration={collaboration} provenanceAddress={provenanceAddress} />
+                    <ArtifactActions artifact={artifact} earlier={earlier !== null} presentation="pane" operations={operations} collaboration={collaboration}
                         threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
                         addressedScope={addressedScope} bodyActions={bodyActions} />
                     <View style={styles.paneRule} />
@@ -300,10 +358,10 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     return (
         <ItemList testID="artifact:page" ref={scroller} pageColumn={docColumn ? 'wide' : 'reading'}
             onScroll={onScroll} scrollEventThrottle={64} onContentSizeChange={onContentSizeChange}>
-            <ArtifactPageHeader artifact={artifact} collaboration={collaboration} openThreadList={openThreadList} provenanceAddress={provenanceAddress} />
+            <ArtifactPageHeader artifact={artifact} versioned={props.bodyVersion !== undefined} collaboration={collaboration} openThreadList={openThreadList} provenanceAddress={provenanceAddress} />
             <ItemGroup surface="none">
                 {/* The title keeps the whole column; the artifact's operations sit under its facts, as in the pane. */}
-                <ArtifactActions artifact={artifact} presentation="page" operations={operations} collaboration={collaboration}
+                <ArtifactActions artifact={artifact} earlier={earlier !== null} presentation="page" operations={operations} collaboration={collaboration}
                     threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
                         addressedScope={addressedScope} bodyActions={bodyActions} />
                 <View style={styles.paneRule} />
@@ -314,7 +372,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     );
 }
 
-function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null,
+function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, versioned: boolean,
     openThreadList?: () => void): readonly PageHeaderMetaFact[] {
     const kind = artifactKindFact(classifyArtifactViewKind(artifact), readArtifactCodeLanguage(artifact));
     const audience = collaboration?.audience ?? null;
@@ -322,7 +380,9 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
     // a fact that is not known yet is left out rather than guessed.
     const lead: PageHeaderMetaFact = collaboration && collaboration.version !== null
         ? { key: 'version', text: t('artifacts.browser.facts.version', { n: collaboration.version }), icon: kind.icon }
-        : { key: 'kind', text: kind.label, icon: kind.icon };
+        : versioned && artifact.bodyVersion !== undefined
+            ? { key: 'version', text: t('artifacts.browser.facts.version', { n: artifact.bodyVersion }), icon: kind.icon }
+            : { key: 'kind', text: kind.label, icon: kind.icon };
     // Open suggestions on the version being read, beside it (lab K1-A "Revision 14 · 1 suggestion"). Pressing it
     // shows the suggestion with Accept and Decline: beside its passage, or on a phone, its thread.
     const suggestions = collaboration?.suggestionCount ?? 0;
@@ -352,6 +412,8 @@ type ArtifactFactsProps = Readonly<{
     artifact: DecryptedArtifact;
     collaboration: DocCollaboration | null;
     provenanceAddress: ArtifactFileProvenanceAddress;
+    /** Opened at a version its link names: the facts lead with it. */
+    versioned: boolean;
 }>;
 
 function ArtifactProvenanceChip(props: ArtifactFactsProps) {
@@ -377,7 +439,7 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps) {
 /** The pane's identity line: where it came from, then its kind and age (the pane band holds the title). */
 function ArtifactFacts(props: ArtifactFactsProps) {
     const styles = stylesheet;
-    const facts = readFacts(props.artifact, props.collaboration);
+    const facts = readFacts(props.artifact, props.collaboration, props.versioned);
     return (
         <View style={styles.facts}>
             <ArtifactProvenanceChip {...props} />
@@ -392,7 +454,7 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
             testID="artifact:header"
             title={props.artifact.title || t('artifacts.untitled')}
             alwaysShowTitle
-            meta={readFacts(props.artifact, props.collaboration, props.openThreadList)}
+            meta={readFacts(props.artifact, props.collaboration, props.versioned, props.openThreadList)}
             details={!showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (
                 <View style={stylesheet.headerDetails}>
                     <ArtifactProvenanceChip {...props} />
@@ -403,7 +465,9 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
 }
 
 /** Edit and History quiet, Share bordered, rare operations (Delete) behind ⋯ — in the pane and on the page. */
-function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presentation: 'pane' | 'page'; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
+function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
+    /** An earlier version is read, compared and downloaded; changing the document starts from the newest one. */
+    earlier: boolean; presentation: 'pane' | 'page'; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
     threadMenuOpen: boolean; onThreadMenuOpenChange: (open: boolean) => void;
     /** A file body's View full screen and Download, quiet beside History. */
     bodyActions: ArtifactBodyActions | null; addressedScope?: ServerAccountScope }>) {
@@ -411,7 +475,17 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
     const router = useRouter();
     const styles = stylesheet;
     const { artifact } = props;
-    const { canEdit, canManage, canShare, deleting, remove, history, share } = props.operations;
+    const { deleting, remove, history, share } = props.operations;
+    const canEdit = props.operations.canEdit && !props.earlier;
+    const canManage = props.operations.canManage && !props.earlier;
+    const canShare = props.operations.canShare && !props.earlier;
+    // A file body publishes its own Download. Text and pages are saved from here: beside History on an earlier version,
+    // which people open to keep, and behind ⋯ on the newest, where Edit and Share lead.
+    const saves = props.bodyActions === null && typeof artifact.body === 'string'
+        && (isArtifactTextDocument(artifact) || isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header));
+    const textDownload = useArtifactDownload({ actions: useArtifactBinaryActions(undefined, props.addressedScope).actions,
+        artifactId: artifact.id, bodyVersion: artifact.bodyVersion, fileName: artifact.title || t('artifacts.untitled') });
+    const downloads = props.bodyActions ?? (saves && props.earlier ? textDownload : null);
     const anchorRef = React.useRef<View>(null);
     const network = useArtifactNetworkEditor(artifact, canEdit, anchorRef, props.addressedScope);
     const activeScope = useActiveServerAccountScope();
@@ -428,6 +502,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
         // What a saved HTML page may reach is changed here, as on its Board card (UD1028-03).
         ...(network.available ? [{ id: 'network', title: t('sessionBoard.item.actions.network'), loading: network.opening,
             testID: 'artifact:networkAction', onSelect: network.open }] : []),
+        ...(saves && !props.earlier ? [{ id: 'download', title: t('files.repositoryTree.actions.download'), loading: textDownload.downloading,
+            testID: 'artifact:download', onSelect: textDownload.download }] : []),
         ...(canManage ? [{ id: 'delete', title: t('artifacts.delete'), destructive: true, loading: deleting, testID: 'artifact:delete',
             onSelect: async () => { await remove(); } }] : []),
     ];
@@ -466,7 +542,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
                     onPress={props.bodyActions.openFullScreen}
                 />
             ) : null}
-            {props.bodyActions ? (
+            {downloads ? (
                 <RoundButton
                     testID="artifact:download"
                     size="small"
@@ -474,8 +550,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
                     title={t('files.repositoryTree.actions.download')}
                     leading={<Icon name="download" size={14} color={theme.colors.text.secondary} />}
                     textStyle={{ color: theme.colors.text.secondary }}
-                    loading={props.bodyActions.downloading}
-                    onPress={props.bodyActions.download}
+                    loading={downloads.downloading}
+                    onPress={downloads.download}
                 />
             ) : null}
             {canShare ? (

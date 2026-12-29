@@ -37,9 +37,11 @@ import type { MemoryChangeV1 } from '@happier-dev/protocol/prompts/library/memor
 import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
-import { ArtifactBinaryBody } from './ArtifactBinaryBody';
-import { ArtifactProseBody } from './ArtifactProseBody';
-import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
+import { ArtifactVersionBody } from './ArtifactVersionBody';
+import { artifactViewRoute } from './artifactViewRoute';
+import { opensInArtifactView } from './artifactBrowserModel';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
@@ -207,6 +209,8 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const [state, setState] = React.useState<HistoryState | null>(null);
     const [selection, setSelection] = React.useState<HistorySelection | null>(null);
     const [restoring, setRestoring] = React.useState(false);
+    /** Comparing pages and files: which of the two is on screen, in the same place. */
+    const [comparedSide, setComparedSide] = React.useState<'version' | 'now'>('version');
     const [restoreFailure, setRestoreFailure] = React.useState<ArtifactActionFailure | null>(null);
     // A version whose bytes can no longer be read (the document is gone) has nothing to restore.
     const [unreadableBodyVersion, setUnreadableBodyVersion] = React.useState<number | null>(null);
@@ -354,6 +358,15 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             : !derivedHistory.hasCompareFrom
                 ? 'artifacts.browser.history.compareReviewedUnavailable' : null;
 
+    // Words are compared as words; a page, a picture or a file is looked at in turn, in the same place.
+    const compares = compareFrom !== undefined && !compareUnavailableReason && chosen !== null && chosen.body !== null && currentBody !== null;
+    const comparesText = compares && typeof chosen.body === 'string' && typeof currentBody === 'string'
+        && !isArtifactHtmlHeaderV1(artifact?.rawHeader ?? artifact?.header);
+    // Only a document has a page for one version; a memory or a prompt is read where it lives.
+    const opensElsewhere = !artifact || !opensInArtifactView(artifact);
+    const comparesBySide = compares && !comparesText && current !== undefined;
+    const showsNow = comparesBySide && comparedSide === 'now';
+    const shownBody = showsNow ? currentBody : chosen?.body ?? null;
     const list = (
         <HappierArtifactRevisionList
             sideBySide={sideBySide}
@@ -385,20 +398,39 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                     onPress={() => setSelection(null)}
                 />
             ) : null}
-            <Text style={styles.caption}>
-                {`${t('artifacts.browser.history.version', { n: versionNumber(chosen) })} · ${formatRelativeTimeShort(chosen.createdAt, Date.now())}`}
-            </Text>
+            <View style={styles.previewHead}>
+                {comparesBySide ? <SegmentedTabBar
+                    testIDPrefix="artifact-history:compare"
+                    accessibilityLabel={t('artifacts.browser.history.compareLatest')}
+                    tabs={[{ id: 'version', label: t('artifacts.browser.history.version', { n: versionNumber(chosen) }) },
+                        { id: 'now', label: t('artifacts.browser.history.now') }]}
+                    activeTabId={comparedSide}
+                    onSelectTab={setComparedSide}
+                /> : <Text style={[styles.caption, styles.previewCaption]}>
+                    {`${t('artifacts.browser.history.version', { n: versionNumber(chosen) })} · ${formatRelativeTimeShort(chosen.createdAt, Date.now())}`}
+                </Text>}
+                {/* Its own page: a link to exactly this version, with its Download. */}
+                {scope && chosen.bodyVersion !== compareFrom && !opensElsewhere ? <RoundButton
+                    testID="artifact-history:open"
+                    size="small"
+                    display="inverted"
+                    title={t('artifacts.browser.history.openVersion')}
+                    textStyle={{ color: theme.colors.text.secondary }}
+                    onPress={() => {
+                        props.onClose();
+                        router.push(artifactViewRoute(artifactId, { serverId: scope.serverId, bodyVersion: chosen.bodyVersion }) as never);
+                    }}
+                /> : null}
+            </View>
             <ScrollView style={styles.previewScroll} contentContainerStyle={styles.previewScrollContent}>
-                {compareFrom !== undefined && !compareUnavailableReason && typeof chosen.body === 'string' && typeof currentBody === 'string'
-                    ? <ProseDiffViewer mode="text" testID="artifact-history:changes" oldText={chosen.body} newText={currentBody}
+                {comparesText
+                    ? <ProseDiffViewer mode="text" testID="artifact-history:changes" oldText={chosen.body as string} newText={currentBody as string}
                         prose={{ oldLabel: t('artifacts.browser.history.version', { n: versionNumber(chosen) }), newLabel: t('artifacts.browser.history.now') }} />
-                    : typeof chosen.body === 'string' ? <ArtifactReadOnlyPreview artifact={{ id: artifactId, title: artifact?.title ?? null,
-                        headerVersion: artifact?.headerVersion ?? 0, bodyVersion: chosen.bodyVersion, header: artifact?.header, rawHeader: artifact?.rawHeader, body: chosen.body }}>
-                        <ArtifactProseBody markdown={chosen.body} />
-                    </ArtifactReadOnlyPreview>
-                    : chosen.body ? <ArtifactBinaryBody artifactId={props.artifactId} reference={chosen.body} name={artifact?.title || t('artifacts.untitled')} readBytes={readBinary} scope={client.scope}
-                        onReadFailedForGood={() => setUnreadableBodyVersion(chosen.bodyVersion)} />
-                        : <Text style={styles.caption}>{t('artifacts.noContent')}</Text>}
+                    : shownBody === null ? <Text style={styles.caption}>{t('artifacts.noContent')}</Text>
+                        : <ArtifactVersionBody artifact={{ id: artifactId, title: artifact?.title ?? null, headerVersion: artifact?.headerVersion ?? 0,
+                            header: artifact?.header, rawHeader: artifact?.rawHeader }}
+                            bodyVersion={showsNow ? current : chosen.bodyVersion} body={shownBody} readBytes={readBinary} scope={client.scope}
+                            onReadFailedForGood={showsNow ? undefined : () => setUnreadableBodyVersion(chosen.bodyVersion)} />}
             </ScrollView>
         </View>
     ) : null;
@@ -582,6 +614,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s10,
         gap: theme.space.s10,
+    },
+    previewHead: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: theme.space.s6,
+    },
+    previewCaption: {
+        flexShrink: 1,
     },
     caption: {
         fontSize: 12.5,
