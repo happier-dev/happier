@@ -11,8 +11,7 @@ import {
     type ReportsBoardDigestInputV1,
 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowActionFieldBindingV1';
-import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveMetricSeriesRange, metricPeriodAlignment } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { listWorkflowMetricSeriesSeasonalities, readWorkflowPaidWorkAction } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -79,25 +78,25 @@ function formatEstimate(estimate: ScheduledEstimate): string {
 }
 const subscribeToNoDefinition = () => () => {};
 
-/** The value a step already has before it runs; undefined when only the run can tell. */
-function readKnownValue(binding: WorkflowActionFieldBindingV1, seasonalities: () => ReturnType<typeof listWorkflowMetricSeriesSeasonalities>): unknown {
-    if (binding.kind === 'literal') return binding.value;
-    if (binding.kind === 'metric_series_range') return deriveMetricSeriesRange(Date.now(), binding.granularity, binding.seasonality, ...seasonalities());
-    return undefined;
-}
-
 type EstimateDefinition = Parameters<typeof workflowDefinitionInvocationBlocksV1>[0];
 
 function readScheduledQueryEstimates(definition: EstimateDefinition, sourceKey: string | null, machineId: string | null) {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);
     return walkWorkflowBlocks(blocks).flatMap(block => {
         if (block.kind !== 'action') return [];
-        const fields = Object.entries(block.input).map(([field, binding]) => [field, readKnownValue(binding, () =>
-            listWorkflowMetricSeriesSeasonalities(blocks, block.id))] as const);
+        const metricSeriesLookbackMs: number[] = [];
+        const fields = Object.entries(block.input).map(([field, binding]) => {
+            if (binding.kind !== 'metric_series_range') return [field, binding.kind === 'literal' ? binding.value : undefined] as const;
+            const range = deriveMetricSeriesRange(Date.now(), binding.granularity, binding.seasonality,
+                ...listWorkflowMetricSeriesSeasonalities(blocks, block.id));
+            const { floor } = metricPeriodAlignment(binding.granularity);
+            metricSeriesLookbackMs.push(floor(range.to) - range.from);
+            return [field, range] as const;
+        });
         const paid = readWorkflowPaidWorkAction(block.actionId, Object.fromEntries(fields));
         if (!paid || paid.kind === 'unresolved') return [];
         const row = { id: sourceKey === null ? block.id : JSON.stringify([sourceKey, block.id]),
-            authored: block.input, actionId: block.actionId, name: block.name };
+            authored: block.input, actionId: block.actionId, name: block.name, metricSeriesLookbackMs };
         if (!isRecord(paid.input)) return [{ ...row, estimate: undefined }];
         if (paid.kind === 'board') {
             const { boardId, widgets } = paid.input;
@@ -148,7 +147,7 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
     if (rows.length === 0 && problem === null) return null;
     return (
         <ItemGroup header="none" surface="none">
-            {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, row.actionId, props.machineId, row.authored])}
+            {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, row.actionId, props.machineId, row.authored, row.metricSeriesLookbackMs])}
                 testID={`${props.testIDPrefix}-trigger-query-estimate${rows.length === 1 ? '' : ':' + row.id}`}
                 name={row.name} accountLifetime={accountLifetime} estimate={row.estimate} />)}
             {problem === null ? null : <Item

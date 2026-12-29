@@ -4413,20 +4413,34 @@ describe('Board digest sheet over the Account trigger owner', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['body', 'alwaysAtEnd', 'onRunFailure', 'child', 'runtime input', 'child first read failure', 'child refresh failure'] as const)(
+    it.each(['body', 'alwaysAtEnd', 'onRunFailure', 'child', 'runtime input', 'child first read failure', 'child refresh failure', 'downstream anomaly seasonality'] as const)(
         'estimates a saved query from an ordinary Workflow schedule (%s)', async location => {
             const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-            const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+            const { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
             const { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
-            const { parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { formatQualifiedPluginActionId, parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
             const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
             const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
             const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
             const { formatUsageCost } = await import('@/utils/format/usageNumbers');
             const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
-            const { DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
-            const execute = vi.fn((raw: unknown) => {
+            const { AnalyticsViewSeriesInputV1Schema, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+            const isSeries = location === 'downstream anomaly seasonality';
+            const seriesReads: Array<ReturnType<typeof AnalyticsViewSeriesInputV1Schema.parse>> = [];
+            const pendingQuote = createDeferred<void>();
+            const execute = vi.fn(async (raw: unknown) => {
                 const { input } = ActionInvokeInputSchema.parse(raw);
+                if (isSeries) {
+                    const series = AnalyticsViewSeriesInputV1Schema.parse(input);
+                    expect(series.pricing).toEqual({ kind: 'estimate' });
+                    seriesReads.push(series);
+                    const requestNo = seriesReads.length;
+                    if (requestNo === 2) await pendingQuote.promise;
+                    return { kind: 'source-estimate', cost: {
+                        estimatedUsd: requestNo === 1 ? 0.75 : requestNo === 2 ? 1.25 : 2,
+                        estimatedBytesAccuracy: 'upper_bound',
+                    } };
+                }
                 const query = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
                 expect(query.pricing).toEqual({ kind: 'estimate' });
                 return { ok: true, operation: 'statement.run', results: [],
@@ -4438,7 +4452,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
             const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
             const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
             const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-            const identity = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+            const identity = isSeries ? WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 : parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
             const sourceCustody = { kind: 'bundled_first_party' as const,
                 packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'database-build' } };
             const executionOrigin = { serverIdentityId: homeServerIdentityId!, sourceRef: {
@@ -4503,16 +4517,16 @@ describe('Board digest sheet over the Account trigger owner', () => {
                     ] : [],
                 ...(location === 'alwaysAtEnd' || location === 'onRunFailure' ? { [location]: [query(1)] } : {}),
             };
-            function Editor() {
+            function Editor({ published = definition }: Readonly<{ published?: Definition }>) {
                 const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>(
                     { adds: [], updates: {}, removes: [] });
                 return <WorkflowTriggerSection testIDPrefix="query-workflow" set={null} presentation="sentence"
                     draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
-                    whereTarget={project} whereSummary={null} inputs={[]} definition={definition} />;
+                    whereTarget={project} whereSummary={null} inputs={[]} definition={published} />;
             }
             const row = 'query-workflow-trigger-query-estimate';
-            const open = async () => {
-                const screen = await renderAccountScreen(<Editor />);
+            const open = async (published?: Definition) => {
+                const screen = await renderAccountScreen(<Editor published={published} />);
                 const menu = () => screen.findAllByType(DropdownMenu)
                     .find(node => node.props.testID === 'query-workflow-sentence-add-trigger-menu')!;
                 await act(async () => menu().props.onOpenChange(true));
@@ -4538,6 +4552,50 @@ describe('Board digest sheet over the Account trigger owner', () => {
                     expect(rows).toHaveLength(0);
                 } finally { await screen.unmount(); }
             };
+            if (isSeries) {
+                const series: Definition['blocks'][number] = {
+                    kind: 'action', id: 'query', actionId: formatQualifiedPluginActionId(identity),
+                    input: {
+                        viewRef: { kind: 'literal', value: { artifactId: 'series-view', revision: { headerVersion: 1, bodyVersion: 1 } } },
+                        range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 },
+                    },
+                };
+                const withSeasonality = (seasonality: 'none' | 'weekday'): Definition => ({
+                    defaults: {}, blocks: [series, {
+                        kind: 'group', id: 'alert', body: [], onlyWhen: {
+                            kind: 'anomaly', seasonality, cooldownMs: 0, minAbsoluteChange: 1, minPercentChange: 0, robustScoreThreshold: 3,
+                            series: { kind: 'result', producer: { blockId: series.id, scope: { kind: 'current' } }, path: [] },
+                        },
+                    }],
+                });
+                const original = withSeasonality('none');
+                const screen = await open(original);
+                const price = (amount: number) => t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(amount, 'USD') });
+                try {
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(row)?.props.disabled).toBe(false));
+                    await screen.pressByTestIdAsync(row);
+                    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price(0.75)));
+
+                    await screen.update(<Editor published={withSeasonality('weekday')} />);
+                    expect.soft(screen.getTextContent()).not.toContain(price(0.75));
+                    expect(seriesReads).toHaveLength(1);
+                    await screen.pressByTestIdAsync(row);
+                    await waitForHomeGovernance(() => expect(seriesReads).toHaveLength(2));
+                    expect(screen.findByTestId(row)?.props.disabled).toBe(true);
+                    expect(seriesReads[1]!.range.from).toBeLessThan(seriesReads[0]!.range.from);
+
+                    await screen.update(<Editor published={original} />);
+                    expect.soft(screen.findByTestId(row)?.props.disabled).toBe(false);
+                    await act(async () => { pendingQuote.resolve(); });
+                    expect.soft(screen.getTextContent()).not.toContain(price(1.25));
+                    await screen.pressByTestIdAsync(row);
+                    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price(2)));
+                } finally {
+                    pendingQuote.resolve();
+                    await screen.unmount();
+                }
+                return;
+            }
             if (location === 'runtime input') {
                 const screen = await open();
                 try {
