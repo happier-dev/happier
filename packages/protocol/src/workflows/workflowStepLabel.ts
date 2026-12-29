@@ -68,6 +68,16 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
   }
 }
 
+/** Header facts derived when a key-holding writer already has the definition. */
+export function projectWorkflowDefinitionPreviewV1(definition: WorkflowDefinitionV1) {
+  return {
+    ...(definition.purpose === undefined ? {} : { purpose: definition.purpose }),
+    previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks),
+    previewAgents: workflowDefinitionPreviewAgentsV1(definition),
+    previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(definition.blocks),
+  };
+}
+
 /** Authored labels for a static Artifact preview; containers and runtime occurrences are omitted. */
 export function workflowDefinitionPreviewStepsV1(blocks: readonly WorkflowBlock[]): readonly string[] {
   return walkWorkflowBlocks(blocks).flatMap((block) => {

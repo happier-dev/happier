@@ -38,7 +38,8 @@ describe('workflow definition library summary read', () => {
       ] });
     const changes = review({ kind: 'literal', value: 'changes' });
     const ids = [1, 2, 3, 4].map(index => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`);
-    const definitions = [REPOSITORY_REVIEW_WORKFLOW_V1, changes,
+    const definitions = [WorkflowDefinitionV1Schema.parse({ ...REPOSITORY_REVIEW_WORKFLOW_V1, purpose: 'suite' }),
+      WorkflowDefinitionV1Schema.parse({ ...changes, purpose: 'test' }),
       WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
         { kind: 'wait', id: 'plain', document: { text: 'Hunt the repository', references: [], attachments: [] } },
       ] }), review({ kind: 'input', name: 'scope' })];
@@ -47,6 +48,7 @@ describe('workflow definition library summary read', () => {
     }
     reads = 0;
     const listed = WorkflowDefinitionListResultV1Schema.parse(await owner.list({}));
+    expect(listed.definitions.map(row => Reflect.get(row, 'purpose'))).toEqual(['suite', 'test', undefined, undefined]);
     expect(listed.definitions).toMatchObject([
       { definitionId: ids[0], previewReviewScopes: ['repository'] },
       { definitionId: ids[1], previewReviewScopes: ['changes'] },
@@ -61,6 +63,7 @@ describe('workflow definition library summary read', () => {
     reads = 0;
     expect(WorkflowDefinitionListResultV1Schema.parse(await owner.list({})).definitions[0])
       .toMatchObject({ previewReviewScopes: ['changes'], metadata: { title: 'Renamed' } });
+    expect(WorkflowDefinitionListResultV1Schema.parse(await owner.list({})).definitions[0]).not.toHaveProperty('purpose');
     expect(reads).toBe(0);
     // Headers from before this optional fact remain readable without a body-read backfill.
     const legacy = rows.get(ids[0]!)!;

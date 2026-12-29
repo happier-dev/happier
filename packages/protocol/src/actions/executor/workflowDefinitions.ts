@@ -17,7 +17,7 @@ import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResult
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
   readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
 import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
-import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewReviewScopesV1, workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLabel.js';
+import { projectWorkflowDefinitionPreviewV1 } from '../../workflows/workflowStepLabel.js';
 import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugins/contributions/strictJsonValue.js';
@@ -126,8 +126,7 @@ function savedBy(caller?: DefinitionCaller): WorkflowDefinitionSavedByV1 | undef
 
 function header(definitionId: string, revision: WorkflowArtifactRevisionV1, metadata: Metadata, definition: WorkflowDefinitionV1) {
   return WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: 'workflow-definition.v1', definitionId, revision, metadata,
-    previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks), previewAgents: workflowDefinitionPreviewAgentsV1(definition),
-    previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(definition.blocks) });
+    ...projectWorkflowDefinitionPreviewV1(definition) });
 }
 
 export function assertRevisionMatches(actual: WorkflowArtifactRevisionV1, expected: WorkflowArtifactRevisionV1) {
@@ -525,6 +524,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           const identity = WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId);
           if (!identity.success) continue;
           let stepCount: number | null = null;
+          let purpose = readableHeader?.purpose;
           let reason: WorkflowDefinitionContentUnavailableReasonV1 = readableHeader ? 'missing_body'
             : parsed.success ? 'revision_mismatch' : 'invalid_header';
           if (readableHeader && artifact.bodyVersion !== undefined) {
@@ -538,6 +538,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
                   return legacy.definition;
                 })();
                 stepCount = countWorkflowStepsV1(opened.blocks);
+                purpose = opened.purpose;
               } catch (error) {
                 // Only this record's validated content failure is isolated. Transport,
                 // authorization, currentness and Account-mode errors stay at their owners.
@@ -568,7 +569,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           const displayMetadata = WorkflowDefinitionArtifactHeaderV1ReadSchema.shape.metadata.safeParse(artifact.header.metadata);
           // Destinations and the body are a definition's detail: `get` resolves them when it is opened.
           const definition: WorkflowDefinitionListResultV1['definitions'][number] = stepCount !== null && readableHeader
-            ? { ...readableHeader, ...facts, contentStatus: 'available', stepCount }
+            ? { ...readableHeader, ...facts, ...(purpose === undefined ? {} : { purpose }), contentStatus: 'available', stepCount }
             : { kind: 'workflow-definition.v1', definitionId: identity.data,
               revision: readableHeader?.revision ?? (physicalRevision.success ? physicalRevision.data : null),
               metadata: displayMetadata.success ? displayMetadata.data : null, ...facts,

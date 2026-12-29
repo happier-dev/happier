@@ -70,6 +70,7 @@ import {
 } from './workflowDefinitionV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowRunsOnTargetV1Schema } from './workflowWorkspaceV1.js';
 import {
+  WorkflowDefinitionPurposeV1Schema,
   WorkflowDefinitionV1Schema,
   WorkflowIngressSchema,
   WorkflowValidationIssueV1Schema,
@@ -932,7 +933,7 @@ const workflowRepositoryIdentityFields = () => ({ workflow: WorkflowRepositoryRe
 const workflowRepositoryReceiptFields = () => ({ ...workflowRepositoryIdentityFields(), digest: WorkflowRepositoryDigestV1Schema,
   consent: WorkflowRepositoryConsentV1Schema });
 export const WorkflowRepositoryDefinitionSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ ...workflowRepositoryReceiptFields(), status: z.literal('available') }),
+  z.strictObject({ ...workflowRepositoryReceiptFields(), status: z.literal('available'), purpose: z.optional(WorkflowDefinitionPurposeV1Schema) }),
   z.strictObject({ ...workflowRepositoryIdentityFields(), status: z.literal('invalid'), failure: WorkflowDocumentParseFailureV1Schema }),
   z.strictObject({ ...workflowRepositoryIdentityFields(), status: z.literal('unavailable'), errorCode: z.string() }),
 ]));
