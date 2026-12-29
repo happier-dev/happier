@@ -74,6 +74,8 @@ export const OPENCODE_PLUGIN = definePlugin({
         ],
         envKeys: [
           ...OPENCODE_CHILD_LAUNCH_ENV_KEYS,
+          'HOME',
+          'USERPROFILE',
           'XDG_DATA_HOME',
           'OPENCODE_PERMISSION',
           'OPENCODE_DISABLE_PRUNE',
