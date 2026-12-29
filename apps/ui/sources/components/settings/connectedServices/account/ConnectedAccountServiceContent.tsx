@@ -71,8 +71,10 @@ const EMPTY_GROUPS: UseQualifiedConnectedAccountGroupsResult = {
     source: null,
     groups: [],
     error: null,
+    observationError: null,
     mutating: false,
     refresh: async () => {},
+    refreshObservedGroup: async () => {},
     create: async () => null,
     patch: async () => null,
     delete: async () => false,
@@ -421,6 +423,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 // Mutations here report failure by returning null and setting this;
                 // without it a rejected change just reconciles away silently.
                 error={groups.error}
+                observationError={groups.observationError}
+                onRetryObservation={groups.refreshObservedGroup}
                 {...(shareServerId && props.teamCredentialResourcesEnabled === true ? {
                     shareSource: {
                         kind: 'connected_pool',

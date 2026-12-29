@@ -6116,6 +6116,7 @@ const zhHans: ConnectedServicesPoolCopy = {
     emptyTitle: '添加要切换的账户',
     emptyReason: ({ service }) => `池会在会话开始时选择一个账户，用完后切换。请至少添加两个 ${service} 账户。`,
     usageNotAnswering: ({ service }) => `${service} 没有响应`,
+    refreshStale: "当前显示的是上次加载的池，之后可能已有更改。",
     newPoolTitle: '新建池',
     newPoolDescription: ({ service }) => `智能体在其间切换的 ${service} 账户。`,
     nameTitle: '名称',

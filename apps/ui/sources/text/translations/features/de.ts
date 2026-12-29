@@ -6229,6 +6229,7 @@ const de: ConnectedServicesPoolCopy = {
     emptyTitle: 'Füge die Konten hinzu, zwischen denen gewechselt wird',
     emptyReason: ({ service }) => `Ein Pool wählt ein Konto, wenn eine Session startet, und wechselt, wenn es aufgebraucht ist. Füge mindestens zwei ${service}-Konten hinzu.`,
     usageNotAnswering: ({ service }) => `${service} hat nicht geantwortet`,
+    refreshStale: "Der Pool wird so angezeigt, wie er zuletzt geladen wurde. Er kann sich seitdem geändert haben.",
     newPoolTitle: 'Neuer Pool',
     newPoolDescription: ({ service }) => `${service}-Konten, zwischen denen ein Agent wechselt.`,
     nameTitle: 'Name',

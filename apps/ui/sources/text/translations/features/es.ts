@@ -6112,6 +6112,7 @@ const es: ConnectedServicesPoolCopy = {
     emptyTitle: 'Añade las cuentas entre las que cambiar',
     emptyReason: ({ service }) => `Un grupo elige una cuenta cuando empieza una sesión y cambia cuando se agota. Añade al menos dos cuentas de ${service}.`,
     usageNotAnswering: ({ service }) => `${service} no respondió`,
+    refreshStale: "Se muestra el grupo tal como se cargó la última vez. Puede haber cambiado desde entonces.",
     newPoolTitle: 'Grupo nuevo',
     newPoolDescription: ({ service }) => `Cuentas de ${service} entre las que cambia un agente.`,
     nameTitle: 'Nombre',

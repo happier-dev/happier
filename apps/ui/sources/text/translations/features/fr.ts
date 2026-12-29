@@ -6252,6 +6252,7 @@ const fr: ConnectedServicesPoolCopy = {
     emptyTitle: 'Ajoute les comptes entre lesquels basculer',
     emptyReason: ({ service }) => `Un groupe choisit un compte au démarrage d’une session et bascule quand il est épuisé. Ajoute au moins deux comptes ${service}.`,
     usageNotAnswering: ({ service }) => `${service} n’a pas répondu`,
+    refreshStale: "Ce groupe s’affiche tel qu’il a été chargé la dernière fois. Il a peut-être changé depuis.",
     newPoolTitle: 'Nouveau groupe',
     newPoolDescription: ({ service }) => `Comptes ${service} entre lesquels un agent bascule.`,
     nameTitle: 'Nom',

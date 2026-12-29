@@ -6176,6 +6176,7 @@ const ja: ConnectedServicesPoolCopy = {
     emptyTitle: '切り替えるアカウントを追加',
     emptyReason: ({ service }) => `プールはセッション開始時にアカウントを 1 つ選び、上限に達すると次に移ります。${service} のアカウントを 2 つ以上追加してください。`,
     usageNotAnswering: ({ service }) => `${service} が応答しませんでした`,
+    refreshStale: "最後に読み込んだときのプールを表示しています。その後変更されている可能性があります。",
     newPoolTitle: '新しいプール',
     newPoolDescription: ({ service }) => `エージェントが切り替える ${service} のアカウント。`,
     nameTitle: '名前',

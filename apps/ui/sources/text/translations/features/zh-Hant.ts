@@ -6137,6 +6137,7 @@ const zhHant: ConnectedServicesPoolCopy = {
     emptyTitle: '新增要切換的帳戶',
     emptyReason: ({ service }) => `池會在工作階段開始時選擇一個帳戶，用完後切換。請至少新增兩個 ${service} 帳戶。`,
     usageNotAnswering: ({ service }) => `${service} 沒有回應`,
+    refreshStale: "目前顯示的是上次載入的池，之後可能已有變更。",
     newPoolTitle: '新增池',
     newPoolDescription: ({ service }) => `代理在其間切換的 ${service} 帳戶。`,
     nameTitle: '名稱',

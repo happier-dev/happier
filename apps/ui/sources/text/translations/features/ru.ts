@@ -6251,6 +6251,7 @@ const ru: ConnectedServicesPoolCopy = {
     emptyTitle: 'Добавьте аккаунты для переключения',
     emptyReason: ({ service }) => `Пул выбирает аккаунт при запуске сессии и переключается, когда он исчерпан. Добавьте хотя бы два аккаунта ${service}.`,
     usageNotAnswering: ({ service }) => `${service} не ответил`,
+    refreshStale: "Пул показан таким, каким он был при последней загрузке. С тех пор он мог измениться.",
     newPoolTitle: 'Новый пул',
     newPoolDescription: ({ service }) => `Аккаунты ${service}, между которыми переключается агент.`,
     nameTitle: 'Название',

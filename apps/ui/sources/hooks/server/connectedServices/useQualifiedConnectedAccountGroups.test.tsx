@@ -578,19 +578,100 @@ describe('useQualifiedConnectedAccountGroups', () => {
         await hook.unmount();
     });
 
-    it('does not let a late active-account result replace a newer pool revision', async () => {
+    it('settles an applied pool switch when the follow-up read fails and recovers on reopening', async () => {
         const fixture = await poolHome();
-        const hook = await mountedPools(fixture);
+        const original = { ...wireGroup(), activeConnectedAccountId: 'account-a',
+            members: ['account-a', 'account-b'].map((connectedAccountId, index) => ({
+                v: 1 as const, connectedAccountId, priority: (index + 1) * 100,
+                enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+            })) };
+        fixture.publishGroups([original]);
+        const path = '/v4/connect/qualified/group?group=' + encodeURIComponent(
+            encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, original.ref));
+        const activePath = '/v4/connect/qualified/group/active-account';
+        const switched = { ...original, activeConnectedAccountId: 'account-b', runtimeStateRevision: 2 };
+        let stored = original;
+        let failGet = false;
+        fixture.home.answer(fixture.serverId, path, { select: () => failGet
+            ? { status: 503, body: { error: 'service_unavailable' } }
+            : { body: { group: stored } } });
+        fixture.home.answer(fixture.serverId, 'POST ' + activePath, { select: () => {
+            stored = switched;
+            failGet = true;
+            return { body: { group: stored } };
+        } });
+        const mount = () => renderHook(() => fixture.useQualifiedConnectedAccountGroups({
+            serverId: fixture.serverId, service, selectedGroupId: original.ref.groupId,
+        }));
+        const hook = await mount();
+        await waitForHomeGovernance(() => {
+            expect(fixture.home.requestsFor(path)).toHaveLength(1);
+            expect(hook.getCurrent().groups[0]?.activeAccountId).toBe('account-a');
+        });
+        expect(hook.getCurrent().error).toBeNull();
+        let receipt: unknown;
+        let refusal: unknown;
+        await act(async () => {
+            try {
+                receipt = await hook.getCurrent().setActiveAccount({
+                    group: hook.getCurrent().groups[0]!, account: { service, accountId: 'account-b' },
+                });
+            } catch (error) {
+                refusal = error;
+            }
+        });
+        expect(stored.activeConnectedAccountId).toBe('account-b');
+        expect(fixture.home.requestsFor(activePath)).toHaveLength(1);
+        expect(refusal).toBeUndefined();
+        expect(receipt).toEqual({ applied: true });
+        await waitForHomeGovernance(() => {
+            expect(fixture.home.requestsFor(path)).toHaveLength(2);
+            expect(hook.getCurrent().status).toBe('error');
+            expect(hook.getCurrent().observationError).not.toBeNull();
+        });
+        expect(hook.getCurrent()).toMatchObject({
+            error: null, mutating: false, groups: [expect.objectContaining({ activeAccountId: 'account-a' })],
+        });
+        failGet = false;
+        await act(async () => { await hook.getCurrent().refreshObservedGroup(); });
+        expect(hook.getCurrent()).toMatchObject({
+            status: 'loaded', error: null, observationError: null, groups: [expect.objectContaining({ activeAccountId: 'account-b' })],
+        });
+        await hook.unmount();
+        const reopened = await mount();
+        await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({
+            status: 'loaded', error: null, observationError: null, groups: [expect.objectContaining({ activeAccountId: 'account-b' })],
+        }));
+        expect(fixture.home.requestsFor(activePath)).toHaveLength(1);
+        await reopened.unmount();
+    });
+
+    it('keeps the active-account receipt and drops a late observation after a newer Pool push', async () => {
+        const fixture = await poolHome();
+        const path = '/v4/connect/qualified/group?group=' + encodeURIComponent(
+            encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, wireGroup().ref));
+        const hook = await renderHook(() => fixture.useQualifiedConnectedAccountGroups({
+            serverId: fixture.serverId, service, selectedGroupId: wireGroup().ref.groupId,
+        }));
         const original = hook.getCurrent().groups[0]!;
         const newer = { ...wireGroup(), activeConnectedAccountId: 'account-b', generation: 3, runtimeStateRevision: 2 };
-        const switched = createDeferred<void>();
-        fixture.home.answer(fixture.serverId, 'POST /v4/connect/qualified/group/active-account', { respondAfter: switched.promise,
-            body: { group: { ...wireGroup(), activeConnectedAccountId: 'account-a', generation: 2 } } });
-        let pending: Promise<QualifiedConnectedAccountUiGroup | null> | undefined;
-        await act(async () => { pending = hook.getCurrent().setActiveAccount({ group: original, account: { service, accountId: 'account-a' } }); });
-        await waitForHomeGovernance(() => expect(fixture.home.requestsFor('/v4/connect/qualified/group/active-account').some(request => request.input !== null)).toBe(true));
+        await waitForHomeGovernance(() => expect(fixture.home.requestsFor(path)).toHaveLength(1));
+        const switched = { ...wireGroup(), activeConnectedAccountId: 'account-a', generation: 2 };
+        const pendingObservation = createDeferred<void>();
+        fixture.home.answer(fixture.serverId, 'POST /v4/connect/qualified/group/active-account', { body: { group: switched } });
+        fixture.home.answer(fixture.serverId, path, { respondAfter: pendingObservation.promise, body: { group: switched } });
+        let receipt: unknown;
+        let pending: ReturnType<UseQualifiedConnectedAccountGroupsResult['setActiveAccount']> | undefined;
+        await act(async () => {
+            pending = hook.getCurrent().setActiveAccount({ group: original, account: { service, accountId: 'account-a' } });
+            void pending.then(result => { receipt = result; });
+        });
+        await waitForHomeGovernance(() => expect(fixture.home.requestsFor(path)).toHaveLength(2));
+        const receiptBeforeObservation = receipt;
         await act(async () => { fixture.publishGroups([newer]); });
-        await act(async () => { switched.resolve(); expect(await pending).toMatchObject({ revision: { generation: 3 } }); });
+        await act(async () => { pendingObservation.resolve(); await pending; });
+        expect(receiptBeforeObservation).toEqual({ applied: true });
+        expect(hook.getCurrent().observationError).toBeNull();
         expect(hook.getCurrent().groups[0]).toMatchObject({ activeAccountId: 'account-b', revision: { generation: 3, runtimeStateRevision: 2 } });
         await hook.unmount();
     });

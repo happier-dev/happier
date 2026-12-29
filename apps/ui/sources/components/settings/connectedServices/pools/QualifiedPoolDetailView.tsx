@@ -169,6 +169,10 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     onOpenSharedAccount?: (teamCredential: QualifiedConnectedAccountPoolCredentialRef) => void;
     /** Latest failure reported by the mutation owner; a rejected change must not fail silently. */
     error?: string | null;
+    /** Why the last read of this pool failed; the pool shown is then the last one loaded. */
+    observationError?: string | null;
+    /** Reads the pool again without repeating any change. */
+    onRetryObservation?: () => Promise<void>;
     /** Where this pool is shared from: the Share action opens the one credential share sheet. */
     shareSource?: TeamCredentialSourceHint;
     /** Clears this pool's personal label (`connectedServices.labels.reset`), shown only while one is set. */
@@ -338,6 +342,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
     const [advancedExpanded, setAdvancedExpanded] = React.useState(props.initialAdvancedExpanded === true);
     const [membersMenuOpen, setMembersMenuOpen] = React.useState(props.initialManageMembersOpen === true);
     const [recoveryOpen, setRecoveryOpen] = React.useState(false);
+    const [observationRetrying, setObservationRetrying] = React.useState(false);
     const [compact, setCompact] = React.useState(false);
     /** The pool meter shows the reset clock ("· 14:20") only where the row has room for it. */
     const [leftWide, setLeftWide] = React.useState(true);
@@ -780,6 +785,22 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             ) : null}
             {props.error ? (
                 <AttentionBanner testID={`${TEST_ID}:error`} title={t('common.error')} description={props.error} />
+            ) : null}
+            {props.observationError ? (
+                <AttentionBanner
+                    testID={`${TEST_ID}:stale`}
+                    title={t('homeWidgets.refreshFailed')}
+                    description={`${props.observationError} ${t('connectedServicesPool.refreshStale')}`}
+                    action={props.onRetryObservation ? {
+                        testID: `${TEST_ID}:stale-retry`,
+                        label: t('common.retry'),
+                        loading: observationRetrying,
+                        onPress: () => {
+                            setObservationRetrying(true);
+                            void props.onRetryObservation?.().finally(() => setObservationRetrying(false));
+                        },
+                    } : null}
+                />
             ) : null}
 
             {memberCount > 0 && waiting ? (

@@ -6241,6 +6241,7 @@ const pl: ConnectedServicesPoolCopy = {
     emptyTitle: 'Dodaj konta, między którymi przełączać',
     emptyReason: ({ service }) => `Pula wybiera konto, gdy zaczyna się sesja, i przełącza, gdy się wyczerpie. Dodaj co najmniej dwa konta ${service}.`,
     usageNotAnswering: ({ service }) => `${service} nie odpowiedział`,
+    refreshStale: "Pula jest pokazana w stanie z ostatniego wczytania. Od tego czasu mogła się zmienić.",
     newPoolTitle: 'Nowa pula',
     newPoolDescription: ({ service }) => `Konta ${service}, między którymi przełącza agent.`,
     nameTitle: 'Nazwa',

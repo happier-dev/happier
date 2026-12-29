@@ -6225,6 +6225,7 @@ const it: ConnectedServicesPoolCopy = {
     emptyTitle: 'Aggiungi gli account tra cui passare',
     emptyReason: ({ service }) => `Un gruppo sceglie un account quando inizia una sessione e cambia quando si esaurisce. Aggiungi almeno due account ${service}.`,
     usageNotAnswering: ({ service }) => `${service} non ha risposto`,
+    refreshStale: "Il gruppo è mostrato com’era all’ultimo caricamento. Potrebbe essere cambiato da allora.",
     newPoolTitle: 'Nuovo gruppo',
     newPoolDescription: ({ service }) => `Account ${service} tra cui un agente passa.`,
     nameTitle: 'Nome',

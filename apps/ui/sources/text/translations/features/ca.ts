@@ -6217,6 +6217,7 @@ const ca: ConnectedServicesPoolCopy = {
     emptyTitle: 'Afegeix els comptes entre els quals canviar',
     emptyReason: ({ service }) => `Un grup tria un compte quan comença una sessió i en canvia quan s'esgota. Afegeix almenys dos comptes de ${service}.`,
     usageNotAnswering: ({ service }) => `${service} no ha respost`,
+    refreshStale: "Es mostra el grup tal com es va carregar l’última vegada. Pot haver canviat des d’aleshores.",
     newPoolTitle: 'Grup nou',
     newPoolDescription: ({ service }) => `Comptes de ${service} entre els quals canvia un agent.`,
     nameTitle: 'Nom',
