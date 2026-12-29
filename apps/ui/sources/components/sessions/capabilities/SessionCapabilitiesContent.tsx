@@ -173,7 +173,7 @@ export function SessionCapabilitiesContent(
   const machinePreviewReason = machineError
     ? resolveMachineAvailabilityReasonCopy(machineError, props.machineName)
       ?? resolveActionExecutionErrorMessage({ code: machineError }, '', { closedCodesOnly: true })
-    : model.accountPreview?.machineSelected === false ? t('newSession.noMachineSelected') : undefined;
+    : model.accountPreview?.machineSelected === false ? t('settings.mcpServersNoMachineSelected') : undefined;
 
   const body = (
     <View testID={`${props.testID}:lists`}>
