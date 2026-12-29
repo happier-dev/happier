@@ -159,6 +159,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
   includeTools?: boolean;
   includeToolOutput?: true;
   includeReasoning?: boolean;
+  includeDecryptedMessage?: (decrypted: unknown) => boolean;
   includeEvents?: boolean;
   includeRaw?: boolean;
   includeStructuredPayload?: boolean;
@@ -233,6 +234,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
       const rowSeq = typeof row.seq === 'number' && Number.isFinite(row.seq) ? Math.floor(row.seq) : null;
       if (params.rollbackRanges && findSessionRollbackRange(rowSeq, params.rollbackRanges)) continue;
       const shell = openSessionMessageContent({ ...params.contentContext, content: row.content });
+      if (params.includeDecryptedMessage && !params.includeDecryptedMessage(shell)) continue;
       const extracted = extractSemanticTranscriptItemFromDecryptedPayload({
         decrypted: params.includeToolOutput
           ? openDetachedSessionToolOutput({ sessionId: params.sessionId, row, shell, crypto: params.contentContext })

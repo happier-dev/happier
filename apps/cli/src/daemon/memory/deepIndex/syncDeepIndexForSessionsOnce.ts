@@ -6,6 +6,7 @@ import { logger } from '@/ui/logger';
 import type { SummaryShardIndexDbHandle } from '../summaryShardIndexDb';
 import type { DeepIndexDbHandle } from './deepIndexDb';
 import { chunkTranscriptRows } from './chunkTranscriptRows';
+import { shouldSkipAssistantAcpPayload } from '../transcript/contentPolicy';
 import type { MemoryIndexableTranscriptItem } from '../transcript/indexableItem';
 import type { MemoryDocumentEmbeddingsProvider } from './embeddings/embeddingsProviderTypes';
 import {
@@ -42,21 +43,6 @@ export type DeepTranscriptPage = Readonly<{
   exhausted: boolean;
   rollbackRanges?: readonly SessionRollbackRangeV1[];
 }>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function shouldSkipAssistantAcpPayload(
-  content: unknown,
-  includeAssistantAcpMessage: boolean,
-): boolean {
-  if (includeAssistantAcpMessage) return false;
-  if (!isRecord(content)) return false;
-  if (content.type !== 'acp' && content.type !== 'codex') return false;
-  const data = isRecord(content.data) ? content.data : null;
-  return data?.type === 'message' || data?.type === 'reasoning';
-}
 
 function resolveTranscriptPageLimit(): number {
   return Math.max(1, Math.min(500, Math.trunc(configuration.memoryMaxTranscriptWindowMessages)));

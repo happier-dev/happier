@@ -679,6 +679,7 @@ export async function createMemoryIndexer(params: Readonly<{
     signal?: AbortSignal,
     afterSeq?: number,
     contentPolicy = settings.contentPolicy,
+    includeAssistantAcpMessage = true,
   ): Promise<MemoryIndexableTranscriptItem[]> => {
     const cryptoContext = await resolveSessionCryptoContext(sessionId, signal);
     const rawPageLimit = Math.max(1, Math.trunc(configuration.memoryMaxTranscriptWindowMessages));
@@ -702,6 +703,7 @@ export async function createMemoryIndexer(params: Readonly<{
         direction,
         ...(direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
         contentPolicy,
+        includeAssistantAcpMessage,
       } as const;
       const page = await (cryptoContext
         ? fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext: cryptoContext, rollbackRanges: cryptoContext.rollbackRanges, signal })
@@ -850,7 +852,7 @@ export async function createMemoryIndexer(params: Readonly<{
           ...(contentPolicy.includeToolOutputs ? { includeToolOutput: true } : {}) });
       },
       fetchRecentIndexableItems: (sessionId, signal) =>
-        fetchRecentIndexableItems(sessionId, signal, undefined, contentPolicy),
+        fetchRecentIndexableItems(sessionId, signal, undefined, contentPolicy, settings.deep.includeAssistantAcpMessage),
       observedSnapshotSeqBySessionId,
       ...(embeddings ? { embeddings } : {}),
       ...(signal ? { signal } : {}),

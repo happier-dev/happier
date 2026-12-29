@@ -2106,6 +2106,57 @@ describe('memoryWorker', () => {
     await worker.stop();
   });
 
+  it('excludes ACP and Codex assistant text from Deep snapshots without dropping normal transcript text', async () => {
+    const sessionId = 'deep-snapshot-policy';
+    const session = { id: sessionId, machineId: 'machine_1', seq: 4, createdAt: 1_000,
+      updatedAt: 2_000, active: false, activeAt: 0, archivedAt: null, encryptionMode: 'plain' };
+    vi.doMock('@/session/transport/http/sessionsHttp', () => ({
+      fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
+      fetchSessionsPage: async ({ archivedOnly }: { archivedOnly?: boolean }) => ({
+        sessions: archivedOnly ? [] : [session], nextCursor: null, hasNext: false,
+      }),
+      fetchSessionById: async () => session,
+    }));
+    const rows = [
+      { role: 'user', content: { type: 'text', text: 'alder user control' } },
+      { role: 'agent', content: { type: 'acp', agentId: 'acp', data: { type: 'message', message: 'quartz assistant text' } } },
+      { role: 'agent', content: { type: 'codex', provider: 'codex', data: { type: 'message', message: 'garnet assistant text' } } },
+      { role: 'agent', content: { type: 'acp', agentId: 'acp', data: { type: 'reasoning', message: 'zirconium reasoning trace' } } },
+    ];
+    vi.doMock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({
+      fetchEncryptedTranscriptMessagesPage: async () => ({
+        messages: rows.map((row, i) => ({
+          id: `snapshot-row-${i + 1}`, seq: i + 1, createdAt: 1_000 + i,
+          messageRole: row.role, content: { t: 'plain', v: row },
+        })).reverse(),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      }),
+    }));
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    await writeMemorySettingsToDisk({
+      v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'latest_messages', maxSemanticMessagesPerSession: 2 },
+      contentPolicy: { includeReasoning: true }, deep: { includeAssistantAcpMessage: false },
+      embeddings: { mode: 'disabled' },
+    });
+    const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const worker = await startMemoryWorker({ credentials: { token: 't', encryption: null }, machineId: 'machine_1' });
+    try {
+      await worker.ensureUpToDate(sessionId);
+      const db = openDeepIndexReader({ dbPath: worker.getDeepDbPath()! });
+      try {
+        const search = (query: string) => db.search({ query, scope: { type: 'session', sessionId }, maxResults: 5 });
+        expect({
+          acpText: search('quartz'), codexText: search('garnet'),
+          acpReasoning: search('zirconium'), userText: search('alder'),
+        }).toMatchObject({
+          acpText: [], codexText: [], acpReasoning: [], userText: [{ seqFrom: 1, seqTo: 1 }],
+        });
+      } finally { db.close(); }
+    } finally { await worker.stop(); }
+  });
+
   it('uses the role-filtered transcript message API for default deep indexing', async () => {
     let transcriptText = 'role filtered deep memory row';
     let afterTranscriptRead: (() => Promise<void>) | undefined;
