@@ -26,6 +26,21 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
 
+it('names candidate tool servers when the Agent times out opening its conversation', async () => {
+    await useLanguage('en');
+    const cause = { phase: 'thread_open', failureReason: 'unclassified_provider_error', providerErrorCode: 'acp_mcp_startup_timeout',
+        providerErrorMessage: 'reports, search' } as const;
+    const failure = issue({ code: 'agent_session_error', source: 'agent_session_error', agentId: 'gemini',
+        failureCause: cause });
+    const copy = 'Gemini didn’t start in time while connecting to its tool servers: reports, search. Turn off the one that doesn’t answer, or try again.';
+    expect(presentSessionStartupFailureCause(failure.code, failure)).toBe(copy);
+    expect(presentSessionRuntimeIssue(failure).transcriptSummary).toBe(copy);
+    expect(t('status.waitingForMcpServers', { names: 'reports, search' })).toBe('Waiting for tool servers: reports, search');
+    expect(presentSessionStartupFailureCause(failure.code, failure, cause)).toBe(copy);
+    const publicIssue = { ...failure, failureCause: { ...cause, providerErrorMessage: undefined } };
+    expect(presentSessionStartupFailureCause(publicIssue.code, publicIssue)).toBeNull();
+});
+
 it('explains an unconfirmed Codex Cloud Stop in Session history', async () => {
     await useLanguage('en');
     const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed',

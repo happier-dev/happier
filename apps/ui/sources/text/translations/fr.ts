@@ -4177,6 +4177,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     updatedAtTime: ({ time }: { time: string }) => `Mis à jour à ${time}`,
     tryingAgain: 'Nouvelle tentative',
     cantReachAgent: ({ agent }: { agent: string }) => `Impossible de joindre ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `En attente des serveurs d’outils : ${names}`,
     waitingForStartupLock: 'En attente du démarrage d’une autre session sur cette Machine…',
     queuedInput: "Saisie en attente",
     unread: "Non lu",
@@ -10095,6 +10096,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       inputStopped: "Non envoyé : le tour a été arrêté",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent} n’a pas démarré à temps en se connectant aux serveurs d’outils : ${names}. Désactive celui qui ne répond pas ou réessaie.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex n’a pas pu se connecter ${server === "happier" ? "aux outils de Happier" : server ? `au serveur d’outils ${server}` : "à un serveur d’outils requis"} et n’a pas démarré. Réessaie.`,
       editAndResend: 'Modifier et renvoyer',

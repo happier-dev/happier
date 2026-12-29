@@ -4,8 +4,10 @@ import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/ste
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { withAntigravityEngine, withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withQuietAntigravityEngine } from './acp';
+import { withAntigravityEngine, withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withMutedGeminiSessionOpen, withQuietAntigravityEngine } from './acp';
 import { expect, it, vi } from 'vitest';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { presentExecutionRunFailure } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { describeEngine } from './engineContract';
 import { openSession, startRun, withRuntimeObserver } from './host';
@@ -39,6 +41,40 @@ it('keeps the environment guidance at the native Gemini launch boundary', () => 
     code: 'gemini_acp_credentials_unavailable',
     message: expect.stringMatching(/GEMINI_API_KEY.*GOOGLE_API_KEY.*GOOGLE_GENAI_USE_VERTEXAI.*GOOGLE_CLOUD_PROJECT.*GOOGLE_CLOUD_LOCATION/),
   });
+}));
+
+it('names the selected tool servers while Gemini opens and after its existing startup deadline', () => withMutedGeminiSessionOpen(async engine => {
+  const mcpServers = { reports: { command: 'reports-fixture' }, search: { command: 'search-fixture' } };
+  const sessionRuntime = engine.runtime.sessions;
+  const runtime = { ...engine.runtime, sessions: { ...sessionRuntime, open: (request, context) =>
+    sessionRuntime.open({ ...request, mcpServers, mcpToolPolicy: {
+      reports: { unlisted: 'ask', tools: {} }, search: { unlisted: 'ask', tools: {} },
+    } }, context) } } satisfies typeof engine.runtime;
+  const workStatuses: unknown[] = [];
+  // The recorded peer answers initialize and leaves session/new unanswered. Shorten only the
+  // existing Gemini startup deadline so this fixture does not need to wait two minutes.
+  const setTimeoutBoundary = globalThis.setTimeout;
+  const clock = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) =>
+    setTimeoutBoundary(callback, ms === 120_000 ? 650 : ms, ...args));
+  try {
+    const error = await openSession({ ...engine, runtime, onAgentState: state => {
+      if (state.workStatus !== undefined && state.workStatus !== workStatuses.at(-1)) workStatuses.push(state.workStatus);
+    } }, 'First message').then(async conversation => {
+      await conversation.dispose();
+      throw new Error('Gemini unexpectedly opened the Session');
+    }, (failure: unknown) => failure);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error,
+      provider: 'gemini', startupPhase: 'client_start' });
+    expect(issue.failureCause, String(error)).toMatchObject({
+      phase: 'thread_open', providerErrorCode: 'acp_mcp_startup_timeout', providerErrorMessage: 'reports, search',
+    });
+    expect(engine.readOpenMcpNames()).toEqual([['reports', 'search']]);
+    expect(engine.vendor.prompts).toEqual([]);
+    expect.soft(workStatuses).toEqual([{ kind: 'waiting_for_mcp_servers', serverNames: ['reports', 'search'] }, null]);
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published.failureCause).toMatchObject({ phase: 'thread_open', providerErrorCode: 'acp_mcp_startup_timeout' });
+    expect(published.failureCause).not.toHaveProperty('providerErrorMessage');
+  } finally { clock.mockRestore(); }
 }));
 
 it('explains missing Gemini credentials in a Run and its Workflow step', () => withGeminiEngine(async engine => {

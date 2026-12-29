@@ -4005,6 +4005,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         updatedAtTime: ({ time }: { time: string }) => `Stand ${time}`,
         tryingAgain: 'Neuer Versuch',
         cantReachAgent: ({ agent }: { agent: string }) => `${agent} ist nicht erreichbar`,
+        waitingForMcpServers: ({ names }: { names: string }) => `Warten auf Werkzeugserver: ${names}`,
         waitingForStartupLock: 'Warten, bis eine andere Session auf diesem Rechner gestartet ist…',
         queuedInput: "Eingabe in Warteschlange",
         unread: "Ungelesen",
@@ -10297,6 +10298,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
+          mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+            `${agent} ist beim Verbinden mit den Werkzeugservern nicht rechtzeitig gestartet: ${names}. Schalte den aus, der nicht antwortet, oder versuche es erneut.`,
           codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
             `Codex konnte keine Verbindung zu ${server === "happier" ? "den Werkzeugen von Happier" : server ? `dem Werkzeugserver ${server}` : "einem erforderlichen Werkzeugserver"} herstellen und wurde deshalb nicht gestartet. Versuche es erneut.`,
           editAndResend: 'Bearbeiten und erneut senden',

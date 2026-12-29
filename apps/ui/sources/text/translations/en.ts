@@ -3613,6 +3613,7 @@ encryptedUnavailable: 'Encrypted details unavailable',
   updatedAtTime: ({ time }: { time: string }) => `Updated ${time}`,
   tryingAgain: 'Trying again',
   cantReachAgent: ({ agent }: { agent: string }) => `Can’t reach ${agent}`,
+  waitingForMcpServers: ({ names }: { names: string }) => `Waiting for tool servers: ${names}`,
   waitingForStartupLock: 'Waiting for another session to finish starting on this Machine…',
   queuedInput: 'Queued input',
   unread: 'Unread',
@@ -10936,6 +10937,8 @@ const enSession = {
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+      `${agent} didn’t start in time while connecting to its tool servers: ${names}. Turn off the one that doesn’t answer, or try again.`,
     codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
       `Codex couldn't connect to ${server === "happier" ? "Happier's tools" : server ? `the ${server} tool server` : "a required tool server"}, so it didn't start. Try again.`,
     editAndResend: 'Edit and resend',

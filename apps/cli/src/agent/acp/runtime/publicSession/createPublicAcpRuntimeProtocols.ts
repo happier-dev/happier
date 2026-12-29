@@ -82,6 +82,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   executionRunInputFiles?: PublicAcpComposerDependencies['inputFiles'];
   models?: AgentSessionHostServices['models'];
   modes?: AgentSessionHostServices['modes'];
+  publishWorkStatus?: AgentSessionHostServices['publishWorkStatus'];
   transcripts?: PublicAcpComposerDependencies['transcripts'];
   resolveMemberTranscriptFilesystem?: PublicAcpComposerDependencies['resolveMemberTranscriptFilesystem'];
   planWorkState?: () => NonNullable<PublicAcpComposerDependencies['planWorkState']>;
@@ -127,6 +128,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     ...(scope === 'execution_run' && params.executionRunInputFiles ? { inputFiles: params.executionRunInputFiles } : {}),
     models: scope === 'session' ? params.models ?? UNBOUND_MODELS : UNBOUND_MODELS,
     modes: scope === 'session' ? params.modes ?? UNBOUND_MODES : UNBOUND_MODES,
+    ...(scope === 'session' && params.publishWorkStatus ? { publishWorkStatus: params.publishWorkStatus } : {}),
     ...(scope === 'session' && params.transcripts ? { transcripts: params.transcripts } : {}),
     ...(params.resolveMemberTranscriptFilesystem ? { resolveMemberTranscriptFilesystem: params.resolveMemberTranscriptFilesystem } : {}),
     ...(scope === 'session' && params.planWorkState ? { planWorkState: params.planWorkState() } : {}),

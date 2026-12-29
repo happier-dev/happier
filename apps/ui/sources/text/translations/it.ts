@@ -4544,6 +4544,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     updatedAtTime: ({ time }: { time: string }) => `Aggiornato alle ${time}`,
     tryingAgain: 'Nuovo tentativo',
     cantReachAgent: ({ agent }: { agent: string }) => `Impossibile raggiungere ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `In attesa dei server di strumenti: ${names}`,
     waitingForStartupLock: 'In attesa che un’altra sessione finisca di avviarsi su questa Macchina…',
     queuedInput: "Input in coda",
     unread: "Non letto",
@@ -10484,6 +10485,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent} non si è avviato in tempo durante la connessione ai server di strumenti: ${names}. Disattiva quello che non risponde o riprova.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex non è riuscito a connettersi ${server === "happier" ? "agli strumenti di Happier" : server ? `al server di strumenti ${server}` : "a un server di strumenti obbligatorio"} e non si è avviato. Riprova.`,
       editAndResend: 'Modifica e invia di nuovo',

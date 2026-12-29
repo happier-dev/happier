@@ -369,6 +369,7 @@ export function presentSessionAwarenessV1(
         workingLabel?: string;
         /** Observation uncertainty changes the wording without settling reported work. */
         freshness?: UiSessionAwareness['freshness'];
+        toolServersStarting?: UiSessionAwareness['toolServersStarting'];
         turnRetry?: UiSessionAwareness['turnRetry'];
         turnRetryServiceLabel?: UiSessionAwareness['turnRetryServiceLabel'];
         quietManualStanding?: true;
@@ -383,6 +384,7 @@ export function presentSessionAwarenessV1(
     const presented = presentSessionAwarenessStateV1(status.state, {
         ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry, turnRetryServiceLabel: awareness.turnRetryServiceLabel,
         contentReadFailure: awareness.contentReadFailure,
+        toolServersStarting: awareness.toolServersStarting,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
@@ -473,6 +475,9 @@ export function presentSessionAwarenessStateV1(
         case 'background_active': return { state, quiet: false,
             statusText: options?.freshness === 'stale' ? formatStaleSessionStatus(options.staleSinceObservationAtMs) : t('status.backgroundActive') };
         case 'waiting':
+            if (options?.toolServersStarting?.length) return {
+                state, statusText: t('status.waitingForMcpServers', { names: options.toolServersStarting.join(', ') }), quiet: false,
+            };
             // An idle, reachable Session is not news: the canonical presenter has always kept
             // this one quiet rather than labelling it.
             return options?.quietManualStanding
@@ -516,6 +521,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         freshness: awareness.freshness,
         turnRetry: awareness.turnRetry, turnRetryServiceLabel: awareness.turnRetryServiceLabel,
         contentReadFailure: awareness.contentReadFailure,
+        toolServersStarting: awareness.toolServersStarting,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,

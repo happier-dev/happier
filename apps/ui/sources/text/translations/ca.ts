@@ -4180,6 +4180,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         updatedAtTime: ({ time }: { time: string }) => `Actualitzat a les ${time}`,
         tryingAgain: 'Nou intent',
         cantReachAgent: ({ agent }: { agent: string }) => `No es pot contactar amb ${agent}`,
+        waitingForMcpServers: ({ names }: { names: string }) => `Esperant servidors d’eines: ${names}`,
         waitingForStartupLock: 'Esperant que una altra sessió acabi d’iniciar-se en aquesta Màquina…',
         queuedInput: "Entrada en cua",
         unread: "No llegit",
@@ -9571,6 +9572,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
+          mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+            `${agent} no s’ha iniciat a temps mentre es connectava als servidors d’eines: ${names}. Desactiva el que no respongui o torna-ho a provar.`,
           codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
             `Codex no s’ha pogut connectar ${server === "happier" ? "a les eines de Happier" : server ? `al servidor d’eines ${server}` : "a un servidor d’eines obligatori"} i no s’ha iniciat. Torna-ho a provar.`,
           editAndResend: 'Edita i torna a enviar',

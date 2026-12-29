@@ -168,6 +168,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   inputFiles?: AgentSessionInputFilesService;
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
+  publishWorkStatus?: AgentSessionHostServices['publishWorkStatus'];
   transcripts?: AcpSessionDiagnosticPublisher;
   resolveMemberTranscriptFilesystem?: () => Promise<MemberTranscriptFilesystemWithNativeHome | undefined>;
   planWorkState?: WorkStatePublisher;
@@ -1390,6 +1391,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               providerTurnSource: undefined,
               providerTurnLifecycle: undefined,
               createExtensionContext: undefined,
+              publishWorkStatus: undefined,
               onProcessExit: undefined,
               onConnectionLost: undefined,
               observePlan: undefined,
@@ -2165,6 +2167,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const childObservationCodec = executionRunRequest ? undefined : options.definition?.sessionUpdates?.projectToolChildObservations;
   const backendOptions: CreateAcpBackendOptions = {
     executionRun: executionRunRequest !== null,
+    ...(dependencies.publishWorkStatus ? { publishWorkStatus: dependencies.publishWorkStatus } : {}),
     ...(options.definition?.history?.projectAssistantMessageProviderCheckpoint ? { observeAssistantHistory: true } : {}),
     ...(childObservationCodec ? {
       projectToolChildObservations: (update, tool) => projectAcpToolChildObservations(childObservationCodec, update, tool),

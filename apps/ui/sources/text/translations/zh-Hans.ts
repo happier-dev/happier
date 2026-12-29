@@ -4154,6 +4154,7 @@ export const zhHans: TranslationStructure = {
     updatedAtTime: ({ time }: { time: string }) => `更新于 ${time}`,
     tryingAgain: '正在重试',
     cantReachAgent: ({ agent }: { agent: string }) => `无法连接到 ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `正在等待工具服务器：${names}`,
     waitingForStartupLock: '正在等待此机器上的另一个会话完成启动…',
     queuedInput: "排队中的输入",
     unread: "未读",
@@ -9943,6 +9944,8 @@ export const zhHans: TranslationStructure = {
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent} 在连接工具服务器时未能及时启动：${names}。请关闭没有响应的服务器，或重试。`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex 无法连接到${server === "happier" ? " Happier 的工具" : server ? `工具服务器“${server}”` : "必需的工具服务器"}，因此未能启动。请重试。`,
       editAndResend: '编辑并重新发送',

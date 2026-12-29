@@ -4354,6 +4354,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     updatedAtTime: ({ time }: { time: string }) => `Actualizado ${time}`,
     tryingAgain: 'Reintentando',
     cantReachAgent: ({ agent }: { agent: string }) => `No se puede contactar con ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `Esperando a los servidores de herramientas: ${names}`,
     waitingForStartupLock: 'Esperando a que otra sesión termine de iniciarse en esta Máquina…',
     queuedInput: "Entrada en cola",
     unread: "Sin leer",
@@ -10252,6 +10253,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent} no se inició a tiempo mientras se conectaba a los servidores de herramientas: ${names}. Desactiva el que no responda o inténtalo de nuevo.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex no pudo conectarse ${server === "happier" ? "a las herramientas de Happier" : server ? `al servidor de herramientas ${server}` : "a un servidor de herramientas obligatorio"} y no pudo iniciarse. Inténtalo de nuevo.`,
       editAndResend: 'Editar y reenviar',

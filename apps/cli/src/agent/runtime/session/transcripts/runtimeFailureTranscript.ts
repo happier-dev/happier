@@ -1,7 +1,7 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { AGENT_TURN_OUTPUT_LIMIT, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ACP_MCP_STARTUP_TIMEOUT, AGENT_TURN_OUTPUT_LIMIT, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExecutionRunRefusedToolSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -106,9 +106,10 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
       const native = readNativeFailureReason(failure, issue);
       const cause = issue.failureCause;
-      // The private turn transcript can carry the same redacted sentence in both its body and its issue.
-      const runtimeIssue = native && !refusedTool && !inputRejected
-        && cause?.phase === 'turn' && cause.failureReason === 'unclassified_provider_error'
+      // A private diagnostic can carry its redacted reason in both the body and the typed issue.
+      const nativeTurnFailure = !inputRejected && cause?.phase === 'turn' && cause.failureReason === 'unclassified_provider_error';
+      const runtimeIssue = native && !refusedTool && cause
+        && (nativeTurnFailure || cause.providerErrorCode === ACP_MCP_STARTUP_TIMEOUT)
         ? { ...issue, failureCause: { ...cause, providerErrorMessage: native.reason } } : issue;
       const meta = {
         source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,

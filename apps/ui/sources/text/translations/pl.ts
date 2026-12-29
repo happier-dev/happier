@@ -4192,6 +4192,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     updatedAtTime: ({ time }: { time: string }) => `Aktualizacja ${time}`,
     tryingAgain: 'Ponawianie',
     cantReachAgent: ({ agent }: { agent: string }) => `Nie można połączyć się z ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `Oczekiwanie na serwery narzędzi: ${names}`,
     waitingForStartupLock: 'Oczekiwanie na zakończenie uruchamiania innej sesji na tej Maszynie…',
     queuedInput: "Dane w kolejce",
     unread: "Nieprzeczytane",
@@ -10090,6 +10091,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent}: przekroczono czas uruchamiania podczas łączenia z serwerami narzędzi: ${names}. Wyłącz ten, który nie odpowiada, lub spróbuj ponownie.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex nie mógł połączyć się z ${server === "happier" ? "narzędziami Happier" : server ? `serwerem narzędzi ${server}` : "wymaganym serwerem narzędzi"} i nie został uruchomiony. Spróbuj ponownie.`,
       editAndResend: 'Edytuj i wyślij ponownie',

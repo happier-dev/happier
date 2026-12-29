@@ -25,6 +25,9 @@ import { TeamCredentialUsageLimitDenialV1Schema } from '../../teams/credentials/
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { LocalServiceEstablishmentFailureV1Schema } from '../../local/services/launcher/establishmentFailureV1.js';
 
+/** ACP session open expired with these candidates in its private provider diagnostic. */
+export const ACP_MCP_STARTUP_TIMEOUT = 'acp_mcp_startup_timeout';
+
 export const AGENT_TURN_OUTPUT_LIMIT = 'agent_turn_output_limit';
 export const AGENT_TURN_OUTPUT_LIMIT_PREVIEW = 'The agent stopped at its output limit.';
 

@@ -1,4 +1,5 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ACP_MCP_STARTUP_TIMEOUT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 /**
  * AcpBackend - Agent Client Protocol backend using official SDK
@@ -58,7 +59,7 @@ import type {
   SessionId,
   StartSessionResult,
 } from '../core';
-import type { AgentAcpCompletionEvidenceOutcome, AgentSessionMcpLaunchConfig } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpCompletionEvidenceOutcome, AgentSessionHostServices, AgentSessionMcpLaunchConfig } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type {
   AcpPromptSubmissionResult,
@@ -380,6 +381,8 @@ export interface AcpBackendOptions {
 
   /** MCP servers to make available to the agent */
   mcpServers?: Readonly<Record<string, AgentSessionMcpLaunchConfig>>;
+
+  publishWorkStatus?: AgentSessionHostServices['publishWorkStatus'];
 
   /** Optional permission handler for tool approval */
   permissionHandler?: AcpPermissionHandler;
@@ -929,7 +932,7 @@ export class AcpBackend implements CatalogAcpBackend {
     });
   }
 
-  private createStartupTimeoutError(operation: string, timeoutMs: number): Error {
+  private createStartupTimeoutError(operation: string, timeoutMs: number, mcpNames?: string[]): Error {
     const error = new AcpStartupTimeoutError(
       `${operation} timeout after ${timeoutMs}ms - ${this.transport.agentName} did not respond${this.buildStartupFailureDiagnosticSuffix()}`,
     );
@@ -939,8 +942,23 @@ export class AcpBackend implements CatalogAcpBackend {
       phase: operation === 'Authenticate' ? 'authentication' : operation === 'Initialize' ? 'client_start' : 'thread_open',
       failureReason: 'unclassified_provider_error',
       ...readNativeStartupFailureDetail(error),
-      providerErrorCode: `acp_${operation.toLowerCase().replaceAll(' ', '_')}_timeout`,
+      providerErrorCode: mcpNames?.length ? ACP_MCP_STARTUP_TIMEOUT : `acp_${operation.toLowerCase().replaceAll(' ', '_')}_timeout`,
+      ...(mcpNames?.length ? { providerErrorMessage: mcpNames.join(', ') } : {}),
     } });
+  }
+
+  private async withMcpStartupStatus<T>(
+    mcpServers: NewSessionRequest['mcpServers'],
+    start: (serverNames: string[]) => Promise<T>,
+  ): Promise<T> {
+    const serverNames = mcpServers.map(({ name }) => redactBugReportSensitiveText(name));
+    if (serverNames.length === 0) return await start(serverNames);
+    this.options.publishWorkStatus?.({ kind: 'waiting_for_mcp_servers', serverNames });
+    try {
+      return await start(serverNames);
+    } finally {
+      this.options.publishWorkStatus?.(null);
+    }
   }
 
   private buildAcpMcpServersForSessionRequest(): McpServerStdio[] {
@@ -1765,26 +1783,20 @@ export class AcpBackend implements CatalogAcpBackend {
 
       logger.debug(`[AcpBackend] Creating new session...`);
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       const sessionResponse = await recoverMcpSessionStart({
         operation: 'NewSession',
         mcpServers: newSessionRequest.mcpServers,
         continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
-        start: mcpServers => Promise.race([
-          this.connection!.peer.newSession({ ...newSessionRequest, mcpServers }).then((res) => {
-            if (timeoutHandle) {
-              clearTimeout(timeoutHandle);
-              timeoutHandle = null;
-            }
-            return res;
-          }),
-          new Promise<never>((_, reject) => {
-            timeoutHandle = setTimeout(() => {
-              reject(this.createStartupTimeoutError('New session', initTimeout));
-            }, initTimeout);
-          }),
-        ]).finally(() => {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
+        start: mcpServers => this.withMcpStartupStatus(mcpServers, async serverNames => {
+          const timeout = Promise.withResolvers<never>();
+          const timer = setTimeout(() => {
+            timeout.reject(this.createStartupTimeoutError('New session', initTimeout, serverNames));
+          }, initTimeout);
+          try {
+            return await Promise.race([this.connection!.peer.newSession({ ...newSessionRequest, mcpServers }), timeout.promise]);
+          } finally {
+            clearTimeout(timer);
+          }
         }),
       });
       const sessionId = readNonBlankOpaqueIdentifier(sessionResponse.sessionId);
@@ -2235,11 +2247,11 @@ export class AcpBackend implements CatalogAcpBackend {
       operation: 'LoadSession',
       mcpServers: request.mcpServers,
       continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
-      start: async mcpServers => {
+      start: mcpServers => this.withMcpStartupStatus(reentersHeldSession ? [] : mcpServers, async serverNames => {
         // Only a native session/load replays history. A held Agent answers from its stored handshake.
         if (replay && !reentersHeldSession) this.replayCapture = { sessionId, capture: replay };
         const timeout = Promise.withResolvers<never>();
-        const timer = setTimeout(() => timeout.reject(this.createStartupTimeoutError('Load session', timeoutMs)), timeoutMs);
+        const timer = setTimeout(() => timeout.reject(this.createStartupTimeoutError('Load session', timeoutMs, serverNames)), timeoutMs);
         if (!resume && !reentersHeldSession) this.loadReplayTimeout = { sessionId, timer };
         try {
           return await Promise.race([
@@ -2252,7 +2264,7 @@ export class AcpBackend implements CatalogAcpBackend {
           if (this.loadReplayTimeout?.timer === timer) this.loadReplayTimeout = null;
           this.replayCapture = null;
         }
-      },
+      }),
     });
   }
 

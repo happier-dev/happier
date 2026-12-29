@@ -10334,6 +10334,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     updatedAtTime: ({ time }: { time: string }) => `Обновлено в ${time}`,
     tryingAgain: 'Пробуем снова',
     cantReachAgent: ({ agent }: { agent: string }) => `Не удаётся связаться с ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `Ожидание серверов инструментов: ${names}`,
     waitingForStartupLock: 'Ожидание завершения запуска другого сеанса на этой Машине…',
     queuedInput: "Ввод в очереди",
     unread: "Непрочитано",
@@ -10801,6 +10802,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       inputStopped: "Не отправлено: ход был остановлен",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent}: время запуска истекло при подключении к серверам инструментов: ${names}. Отключите тот, который не отвечает, или попробуйте ещё раз.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex не смог подключиться к ${server === "happier" ? "инструментам Happier" : server ? `серверу инструментов ${server}` : "обязательному серверу инструментов"} и не запустился. Попробуйте ещё раз.`,
       editAndResend: 'Изменить и отправить снова',

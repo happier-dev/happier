@@ -6,6 +6,7 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
+    ACP_MCP_STARTUP_TIMEOUT,
     CLOUD_MESSAGE_REFUSED,
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
     AGENT_STARTUP_FAILURE_PREVIEWS,
@@ -379,11 +380,22 @@ function presentMachineTargetNotCurrentReason(reason: string | undefined): strin
     }
 }
 
-function presentRequiredCodexMcpStartupFailure(failureCause: SessionRuntimeIssueV1['failureCause']): string | null {
+function presentMcpStartupFailure(
+    failureCause: SessionRuntimeIssueV1['failureCause'],
+    agentId?: string,
+): string | null {
     const cause = failureCause?.actionCause;
-    if (cause?.phase !== 'codex.required_mcp_server_startup') return null;
-    const server = 'nativeErrorReason' in cause ? cause.nativeErrorReason ?? null : null;
-    return t('session.startFailure.codexRequiredMcpUnavailable', { server });
+    if (cause?.phase === 'codex.required_mcp_server_startup') {
+        const server = 'nativeErrorReason' in cause ? cause.nativeErrorReason ?? null : null;
+        return t('session.startFailure.codexRequiredMcpUnavailable', { server });
+    }
+    if (failureCause?.providerErrorCode !== ACP_MCP_STARTUP_TIMEOUT) return null;
+    const names = failureCause.providerErrorMessage?.trim();
+    if (!names) return null;
+    return t('session.startFailure.mcpStartupTimeout', {
+        agent: agentId ? resolveAgentCatalogTitle(agentId) : t('newSession.wizardSection.agent'),
+        names,
+    });
 }
 
 export function presentSessionStartupFailureCauseFromRedactedText(
@@ -396,8 +408,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
     if (setupFailure) return setupFailure;
-    const requiredMcpFailure = presentRequiredCodexMcpStartupFailure(failureCause);
-    if (requiredMcpFailure) return requiredMcpFailure;
+    const mcpStartupFailure = presentMcpStartupFailure(failureCause, startupAgentId ?? issue?.agentId);
+    if (mcpStartupFailure) return mcpStartupFailure;
     const configurationRefusal = readSessionStartupConfigurationRefusalPreview(code, failureCause);
     if (configurationRefusal) return configurationRefusal;
     // A refused start carries the typed cause and the launcher already knows the selected Agent.
@@ -1035,9 +1047,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         describeAgentReadinessCause({ title: agentName, state: 'notInstalled' }),
         agentName ? t('settingsAgents.detailPage.installTitle', { agent: agentName }) : null,
     ]) : null;
-    const requiredMcpFailure = presentRequiredCodexMcpStartupFailure(issue?.failureCause);
+    const mcpStartupFailure = presentMcpStartupFailure(issue?.failureCause, issue?.agentId);
     const managedStartupExit = readManagedStartupExit(issue?.failureCause);
-    const localized = requiredMcpFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -1072,7 +1084,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText
-        ?? (rejectedTurnModel || requiredMcpFailure || managedStartupExit ? issue?.failureCause?.providerErrorMessage : undefined)
+        ?? (rejectedTurnModel || mcpStartupFailure || managedStartupExit ? issue?.failureCause?.providerErrorMessage : undefined)
         ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
@@ -1087,8 +1099,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(providerFailure ? { providerFailure } : {}),
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
-        ...(requiredMcpFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
-        transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
+        ...(mcpStartupFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
+        transcriptSummary: teamAccountNotRestored ? null : mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
             // The stored line carries the bare code; these say which switch or access to look at.
             ?? (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection' ? localized : null)),
         transcriptRecovery: context?.sessionRestart === 'unavailable'

@@ -141,6 +141,31 @@ describe('nullable static session presentation', () => {
         expect(getSessionStatus(running, 1_001).state).toBe('thinking');
         expect(presentLine(running)?.text).not.toContain('status.waitingForStartupLock');
     });
+    it('keeps waiting for tool servers visible before the first turn and while input is queued', async () => {
+        const { getSessionStatus } = await import('./sessionUtils');
+        const { projectProtocolSessionAwareness } = await import('@/sync/domains/session/awareness/sessionAwareness');
+        const { SessionAwarenessProjectionV1Schema } = await import('@happier-dev/protocol/sessions/awareness/projectionV1');
+        const serverNames = ['reports', 'search'];
+        const waiting = createSessionFixture({ encryptionMode: 'plain', active: true,
+            presence: 'online', activeAt: 1_000, thinking: false, pendingCount: 1,
+            agentState: { workStatus: { kind: 'waiting_for_mcp_servers', serverNames } } });
+        const status = getSessionStatus(waiting, 1_001);
+        expect(status).toMatchObject({ state: 'waiting', bucket: 'working', shouldShowStatus: true, statusText: 'status.waitingForMcpServers' });
+        const published = SessionAwarenessProjectionV1Schema.parse(projectProtocolSessionAwareness(waiting, 1_001));
+        expect(published.runtime).toBe('waiting');
+        expect(published).not.toHaveProperty('workStatus');
+        expect(JSON.stringify(published)).not.toContain('reports');
+        expect(resolveSessionViewConnectionStatus({
+            connectedServicesRestartState: null, restartingText: 'Restarting', switchFailedText: 'Switch failed',
+            inactiveStatusText: null, inactiveResumeAvailable: true, sessionStatusResuming: false,
+            sessionStatusState: status.state, sessionStatusText: status.statusText,
+            sessionStatusColor: status.statusColor, sessionStatusDotColor: status.statusDotColor,
+            sessionStatusPulsing: status.isPulsing === true, pendingQueue: { line: null, countText: '1 queued' },
+        })?.text).toBe('status.waitingForMcpServers · 1 queued');
+        expect(getSessionStatus({ ...waiting, agentState: { workStatus: null } }, 1_001).statusText)
+            .not.toBe('status.waitingForMcpServers');
+    });
+
     it('carries canonical blocked-input recovery through localized Session presentation', async () => {
         const { getSessionStatus, presentSessionAwarenessV1 } = await import('./sessionUtils');
         const blocked = createSessionListRenderableSessionFixture({ encryptionMode: 'plain', active: true,

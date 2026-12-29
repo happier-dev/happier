@@ -1,7 +1,7 @@
 import type { UiSessionManagedWakeFacts } from '../attention/runtimePresentation';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
-import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
+import { projectSessionAwarenessForPresentationV1, projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { readSessionTerminalControlServiceabilityStateV1 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -166,16 +166,8 @@ export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSess
         /** A request waits that only the Session's owner (or an approver) may answer, not this person. */
         waitsForOwner?: true;
         /** Display identity of the service involved in the turn retry. */
-        turnRetryServiceLabel?: string }>;
-
-function projectSessionAwarenessWithInput(
-    session: Session | SessionListRenderableSession,
-    nowMs: number,
-    options?: UiSessionAwarenessOptions,
-) {
-    const input = createUiSessionAwarenessInput(session, nowMs, options);
-    return { input, awareness: projectSessionAwarenessV1(input) };
-}
+        turnRetryServiceLabel?: string;
+        toolServersStarting?: readonly string[] }>;
 
 /**
  * The awareness an Action result publishes: the Protocol projection with every UI-only key excluded,
@@ -193,7 +185,7 @@ export function projectProtocolSessionAwareness(
     nowMs: number,
     options?: UiSessionAwarenessOptions,
 ): ProtocolSessionAwarenessResult {
-    return projectSessionAwarenessWithInput(session, nowMs, options).awareness;
+    return projectSessionAwarenessV1(createUiSessionAwarenessInput(session, nowMs, options));
 }
 
 export function projectUiSessionAwareness(
@@ -201,7 +193,8 @@ export function projectUiSessionAwareness(
     nowMs: number,
     options?: UiSessionAwarenessOptions,
 ): UiSessionAwarenessProjection {
-    const { input, awareness } = projectSessionAwarenessWithInput(session, nowMs, options);
+    const input = createUiSessionAwarenessInput(session, nowMs, options);
+    const { awareness, toolServersStarting } = projectSessionAwarenessForPresentationV1(input);
     if (awareness.progress?.complete && !session.viewer?.attention.reasons.includes('unread')) {
         delete awareness.progress;
     }
@@ -226,13 +219,14 @@ export function projectUiSessionAwareness(
             if (agentId) turnRetryServiceLabel = resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title;
         }
     }
-    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !turnRetryServiceLabel && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !turnRetryServiceLabel && !toolServersStarting && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
         ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
         ...(othersMessageWaiting ? { othersMessageWaiting } : {}),
         ...(waitsForOwner ? { waitsForOwner } : {}),
         ...(turnRetryServiceLabel ? { turnRetryServiceLabel } : {}),
+        ...(toolServersStarting ? { toolServersStarting } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
         } : {}),

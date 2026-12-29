@@ -416,7 +416,7 @@ type EngineSessionConversation = EngineConversation & {
 
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(
-  engine: SimulatedEngine,
+  engine: SimulatedEngine & { onAgentState?(state: AgentState): void },
   text: string | null,
   stored?: Metadata,
   authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
@@ -508,6 +508,14 @@ export async function openSession(
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
       }),
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
+  if (engine.onAgentState) {
+    const updateAgentState = session.updateAgentState.bind(session);
+    vi.spyOn(session, 'updateAgentState').mockImplementation(updater => updateAgentState(state => {
+      const updated = updater(state);
+      engine.onAgentState?.(updated);
+      return updated;
+    }));
+  }
   const metadataWrites: (Metadata | null)[] = [];
   if (!homeSession) {
     const updateMetadata = session.updateMetadataAsCurrentPublisher.bind(session);

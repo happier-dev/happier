@@ -47,6 +47,14 @@ import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.
 export function projectSessionAwarenessV1(
   input: ProjectSessionAwarenessV1Input,
 ): SessionAwarenessProjectionV1 {
+  return projectSessionAwarenessForPresentationV1(input).awareness;
+}
+
+/** A local presenter can add private work detail to the otherwise wire-safe projection. */
+export function projectSessionAwarenessForPresentationV1(input: ProjectSessionAwarenessV1Input): Readonly<{
+  awareness: SessionAwarenessProjectionV1;
+  toolServersStarting: readonly string[] | null;
+}> {
   const lifecycleUnavailable = input.currentness.lifecycle === 'unavailable';
   const runtimeUnavailable = input.currentness.runtime === 'unavailable';
   const pendingUnavailable = input.currentness.pending === 'unavailable';
@@ -126,7 +134,7 @@ export function projectSessionAwarenessV1(
   const retry = showStatus && operational.primary === 'working' && input.turnRetry != null
     ? SessionTurnProgressV1Schema.safeParse(input.turnRetry) : null;
 
-  return {
+  const awareness: SessionAwarenessProjectionV1 = {
     v: SESSION_AWARENESS_PROJECTION_VERSION_V1,
     sessionId: input.sessionId,
     ...(input.origin ? { origin: input.origin } : {}),
@@ -146,7 +154,7 @@ export function projectSessionAwarenessV1(
     ...(contentReadable && processTerminalState ? { processTerminalState } : {}),
     ...(contentReadable && runtimeFacts.scheduledWakeOutcome ? { scheduledWakeOutcome: runtimeFacts.scheduledWakeOutcome } : {}),
     runtime: workStatus ? 'waiting' : runtimeFacts.runtime,
-    ...(workStatus ? { workStatus } : {}),
+    ...(workStatus === 'waiting_for_startup_lock' ? { workStatus } : {}),
     freshness: runtimeFacts.freshness,
     operational,
     ...(currentWork ? { currentWork } : {}),
@@ -157,6 +165,7 @@ export function projectSessionAwarenessV1(
     encryption,
     availability,
   };
+  return { awareness, toolServersStarting: workStatus && typeof workStatus === 'object' ? workStatus.serverNames : null };
 }
 
 function normalizeAwarenessWorkspaceV1(

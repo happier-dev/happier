@@ -194,7 +194,8 @@ import {
     type RunnerManagedServicesCustodyPortV1,
 } from '@/agent/runtime/session/process/runnerManagedServicesCustody';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { ACP_MCP_STARTUP_TIMEOUT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectNativeStartupFailureCauseMessage, readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -3600,6 +3601,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     media: currentSessionHandle.media,
                     models: publications.services.models,
                     modes: publications.services.modes,
+                    publishWorkStatus: publications.services.publishWorkStatus,
                     ...(transformAgentChildLaunchEnvironment
                         ? { transformAgentChildLaunchEnvironment }
                         : {}),
@@ -4553,7 +4555,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             ...projectedCause, ...issue.failureCause,
                             // Launch owners can supply a bounded process diagnostic as a typed cause.
                             providerErrorMessage: refusalReason ?? exceptionDiagnostic ?? (nativeProcessFailure
-                                ? issue.failureCause.providerErrorMessage : undefined),
+                                ? issue.failureCause.providerErrorMessage : issue.failureCause.providerErrorCode === ACP_MCP_STARTUP_TIMEOUT
+                                    ? projectNativeStartupFailureCauseMessage(issue.failureCause) : undefined),
                             ...(internalException ? { actionCause: {
                                 ...internalException, phase: 'session.launch.client_start', errorCode: issue.code,
                             } } : actionCause && 'reasoningEffort' in actionCause && actionCause.reasoningEffort ? { actionCause } : {}),

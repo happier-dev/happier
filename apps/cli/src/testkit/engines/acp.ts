@@ -73,6 +73,7 @@ type AcpWire = Readonly<{
   emptyReplyFails?: true;
   /** Takes the first message without any sign of it. */
   quietStart?: true;
+  muteSessionOpen?: true;
   systemCodexAcp?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
@@ -98,6 +99,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   run: (engine: SimulatedEngine & {
     readLaunchEnvironment(): Readonly<Record<string, string>>;
     readLaunchArguments(): readonly string[][];
+    readOpenMcpNames(): readonly string[][];
     vendor: {
       emitStdout(line: string): void;
       loseConversation(): void;
@@ -112,6 +114,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   withTempDir(`happier-engine-${agentId}-`, async cwd => {
     const prompts: VendorPrompt[] = [];
     const steers: string[] = [];
+    const openMcpNames: string[][] = [];
     const effortOption = wire.effortOption ?? 'effort';
     const promptText = (blocks: readonly { type: string; text?: string }[]) =>
       blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
@@ -282,6 +285,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           else if (method === 'fixture/gemini_home' && wire.journal === 'gemini') {
             geminiLaunchHome = typeof params.home === 'string' ? params.home : undefined;
           } else if (method === 'session/new') {
+            if (wire.muteSessionOpen) {
+              openMcpNames.push(params.mcpServers.map((server: { name: string }) => server.name));
+              continue;
+            }
             const sessionId = newSession(params.cwd);
             const file = geminiChat(sessionId);
             if (file) {
@@ -529,6 +536,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         readLaunchEnvironment() {
           return JSON.parse(readFileSync(launchEnvironmentPath, 'utf8')) as Record<string, string>;
         },
+        readOpenMcpNames: () => openMcpNames,
         readLaunchArguments() {
           if (!existsSync(launchArgumentsPath)) return [];
           return readFileSync(launchArgumentsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
@@ -666,6 +674,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   });
 
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
+export const withMutedGeminiSessionOpen = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini', muteSessionOpen: true });
 const kiloModes = ['code', 'ask', 'debug', 'orchestrator', 'plan'] as const;
 export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes });
 export const withRecordedKiloEngine = (

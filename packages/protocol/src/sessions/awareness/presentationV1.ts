@@ -8,6 +8,7 @@ import type { SessionPersonalAttentionReasonV1 } from '../personal/attention.js'
 export type SessionAwarenessPresentationFactsV1 = Readonly<{
   runtime: SessionAwarenessProjectionV1['runtime'];
   workStatus?: SessionAwarenessProjectionV1['workStatus'];
+  toolServersStarting?: readonly string[];
   turnRetry?: SessionAwarenessProjectionV1['turnRetry'];
   staleSinceObservationAtMs?: SessionAwarenessProjectionV1['staleSinceObservationAtMs'];
   encryption?: SessionAwarenessProjectionV1['encryption'];
@@ -88,6 +89,7 @@ function classifySessionAwarenessPresentationV1(
   if (primary === 'usage_limited') return 'usage_limited';
   if (awareness.operational.reasons?.includes('runtime_unservable')) return 'recoverable_unservable';
   if (awareness.workStatus === 'waiting_for_startup_lock') return 'waiting_for_startup_lock';
+  if (awareness.toolServersStarting?.length) return 'waiting';
   if (awareness.operational.reasons?.includes('resuming')) return 'resuming';
   // A completed turn is settled evidence even after its publisher detaches. Process stop,
   // presence loss and observation expiry describe runtime reachability; none reopens that work.
@@ -134,6 +136,7 @@ export function readSessionAwarenessWorkStatusV1(input: Readonly<{
 }> {
   const state = classifySessionAwarenessPresentationV1(input.awareness);
   if (state === 'quiet_manual_standing') return { state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true };
+  if (state === 'waiting' && input.awareness.toolServersStarting?.length) return { state, bucket: 'working', tone: 'neutral' };
   const status = readSessionPresentationStateWorkStatusV1(state, input.settled);
   if (status.state !== 'action_required') return status;
   const reasons = input.awareness.operational.reasons;

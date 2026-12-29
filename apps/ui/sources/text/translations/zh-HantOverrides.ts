@@ -4623,6 +4623,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         updatedAtTime: ({ time }: { time: string }) => `更新於 ${time}`,
         tryingAgain: '正在重試',
         cantReachAgent: ({ agent }: { agent: string }) => `無法連線到 ${agent}`,
+        waitingForMcpServers: ({ names }: { names: string }) => `正在等待工具伺服器：${names}`,
         waitingForStartupLock: '正在等待此機器上的另一個工作階段完成啟動…',
         queuedInput: "佇列中的輸入",
         unread: "未讀",
@@ -8675,6 +8676,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             inputStopped: "未傳送：目前輪次已停止",
           },
           startFailure: {
+            mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+              `${agent} 在連線工具伺服器時未能及時啟動：${names}。請關閉沒有回應的伺服器，或再試一次。`,
             codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
               `Codex 無法連線到${server === "happier" ? " Happier 的工具" : server ? `工具伺服器「${server}」` : "必要的工具伺服器"}，因此未能啟動。請再試一次。`,
             editAndResend: '編輯並重新傳送',

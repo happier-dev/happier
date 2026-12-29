@@ -4387,6 +4387,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     updatedAtTime: ({ time }: { time: string }) => `Atualizado às ${time}`,
     tryingAgain: 'A tentar novamente',
     cantReachAgent: ({ agent }: { agent: string }) => `Não é possível contactar ${agent}`,
+    waitingForMcpServers: ({ names }: { names: string }) => `Aguardando os servidores de ferramentas: ${names}`,
     waitingForStartupLock: 'Aguardando outra sessão terminar de iniciar nesta Máquina…',
     queuedInput: "Entrada em fila",
     unread: "Não lido",
@@ -10350,6 +10351,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       inputStopped: "Não enviada: o turno foi interrompido",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent} não iniciou a tempo ao se conectar aos servidores de ferramentas: ${names}. Desative o que não responde ou tente novamente.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `O Codex não conseguiu se conectar ${server === "happier" ? "às ferramentas do Happier" : server ? `ao servidor de ferramentas ${server}` : "a um servidor de ferramentas obrigatório"} e não foi iniciado. Tente novamente.`,
       editAndResend: 'Editar e reenviar',

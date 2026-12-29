@@ -4705,6 +4705,7 @@ export const ja: TranslationStructure = {
     updatedAtTime: ({ time }: { time: string }) => `更新 ${time}`,
     tryingAgain: '再試行中',
     cantReachAgent: ({ agent }: { agent: string }) => `${agent} に接続できません`,
+    waitingForMcpServers: ({ names }: { names: string }) => `ツールサーバーを待っています: ${names}`,
     waitingForStartupLock: 'このマシンで別のセッションの起動が完了するのを待っています…',
     queuedInput: "入力待ち",
     unread: "未読",
@@ -10563,6 +10564,8 @@ localTailscale: {
       inputStopped: "未送信：ターンが停止されました",
     },
     startFailure: {
+      mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+        `${agent} はツールサーバーへの接続中に時間内に起動できませんでした: ${names}。応答しないサーバーをオフにするか、もう一度お試しください。`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
         `Codex は${server === "happier" ? " Happier のツール" : server ? `ツールサーバー「${server}」` : "必要なツールサーバー"}に接続できず、起動しませんでした。もう一度お試しください。`,
       editAndResend: '編集して再送信',
