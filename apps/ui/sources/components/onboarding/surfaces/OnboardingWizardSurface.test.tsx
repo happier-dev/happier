@@ -734,6 +734,7 @@ describe('OnboardingWizardSurface', () => {
             await props.onCompleted?.({
                 machineId: 'remote-machine',
                 home,
+                savedHostNotice: null,
                 relayAccessTarget: { kind: 'ssh', ssh: { target: 'root@remote.example.test', auth: 'agent' } },
                 runWithRelayAccessTarget,
                 mode: 'remoteRelayHost',
