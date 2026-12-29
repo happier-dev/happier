@@ -52,6 +52,8 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   hasObservedRequest(requestKey: string): boolean;
   heardOnlyAnother(requestKey: string, family: string): boolean;
   canAnswerPresentedRequest: (personTurnSeq: number | undefined) => boolean;
+  /** A bare answer can be routed directly only to the sole question heard on the preceding turn. */
+  canAnswerOnlyQuestionJustHeard(requestKey: string, personTurnSeq: number): boolean;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
   consumeDecision(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
 }>;
@@ -195,6 +197,9 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       }
       return false;
     },
+    canAnswerOnlyQuestionJustHeard: (requestKey, personTurnSeq) => presentedAtTurn.size === 1
+      && presentedAtTurn.get(requestKey)?.turn === personTurnSeq - 1
+      && canDecide(requestKey, 'person', personTurnSeq),
     canDecide,
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
       if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {

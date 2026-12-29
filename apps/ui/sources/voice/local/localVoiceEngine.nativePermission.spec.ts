@@ -79,6 +79,7 @@ describe('native Voice permission input', () => {
       finishAfterSpeech?: boolean;
       early?: boolean;
       interim?: boolean;
+      cough?: boolean;
       timings?: Readonly<{ audioStartMs: number; speechStartMs: number; finalMs: number }>;
     };
   }>([
@@ -108,6 +109,7 @@ describe('native Voice permission input', () => {
       interruptions: true, during: true, finishAfterSpeech: true } },
     { answer: 'Yes', browser: { label: 'duplex early speech finalized after the question', assets: true,
       interruptions: true, early: true } },
+    { answer: 'Yes', choiceId: 'accept', browser: { label: 'after a cough', assets: true, cough: true } },
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'hands-free without VAD assets' } },
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'tap to talk with VAD assets', assets: true, manual: true, end: true } },
   ])('handles device recognition of $answer ($retainedAgent, lasting offer: $offeredRule, $browser.label)', async ({
@@ -224,6 +226,11 @@ describe('native Voice permission input', () => {
         if (!browser.interruptions) expect(speechRecStart.mock.calls.length).toBeGreaterThan(recognitionStartsAtPlayback);
         expect(createMicVad).toHaveBeenCalled();
         if (timings) await new Promise(resolve => setTimeout(resolve, timings.speechStartMs));
+        if (browser.cough) {
+          emitSpeechRecEvent('speechstart');
+          emitSpeechRecEvent('nomatch');
+          await listening();
+        }
         if (!browser.early) emitSpeechRecEvent('speechstart');
         if (browser.interim) emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: 'Yes', confidence: 0.9 }] });
         if (timings) await new Promise(resolve => setTimeout(resolve, timings.finalMs));

@@ -6,7 +6,7 @@ const negatedGrant = String.raw`(?:don't|do not)(?: (?:${grant}|(?:do|run)(?: ${
 
 // Both polarities consume the same request reference grammar. Unrecognized or
 // contradictory trailing instructions remain an undecided answer.
-const affirmative = new RegExp(String.raw`^(?:${yes}(?: please)?(?: (?:${grant}|go ahead|do it))?|(?:please )?(?:${grant}|go ahead|do it))(?: please)?$`, 'u');
+const affirmative = new RegExp(String.raw`^(?:(?:and )?${yes}(?: please)?(?: (?:${grant}|go ahead|do it))?|(?:please )?(?:${grant}|go ahead|do it))(?: please)?$`, 'u');
 const spokenGrantStart = String.raw`(?:(?:please )?${yes}(?: please)? )?(?:please )?`;
 const once = new RegExp(String.raw`^${spokenGrantStart}(?:${grant} )?(?:(?:just )?this )?once(?: please)?$`, 'u');
 const session = new RegExp(String.raw`^${spokenGrantStart}(?:${grant} )?for this session(?: please)?$`, 'u');

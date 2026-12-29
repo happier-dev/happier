@@ -16,7 +16,7 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { VoiceWaitingApprovals } from '@/components/voice/presence/VoiceWaitingApproval';
 import { createSessionFixture, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -2244,6 +2244,61 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(home.artifacts(draft.serverId).list()).toEqual([]);
         expect(await send()).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
         expect(draft.sent).toEqual([]);
+    });
+
+    it.each([
+        { words: 'And yes please', spoken: true, question: 'just heard', grants: true },
+        { words: 'Oui', language: 'fr', spoken: true, question: 'just heard', grants: true },
+        { words: 'Ja', language: 'de', spoken: true, question: 'just heard', grants: true },
+        { words: 'Yes', spoken: true, question: 'unheard', grants: false },
+        { words: 'Yes', spoken: false, question: 'just heard', grants: false },
+        { words: 'S grant is for this shared tably', spoken: true, question: 'just heard', grants: false },
+        { words: 'Yes', spoken: true, question: 'followed by a different question', grants: false },
+        { words: 'Yes', spoken: true, question: 'heard alongside another request', grants: false },
+    ] as const)('routes Local Voice’s "$words" with a Use question that was $question (spoken=$spoken)', async (scenario) => {
+        const { words, spoken, question, grants } = scenario;
+        if ('language' in scenario) {
+            const previousLanguage = getPreferredLanguage();
+            await preloadTranslations(scenario.language);
+            setPreferredLanguageFromSettings(scenario.language);
+            onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+            expect(t('common.yes')).toBe(words);
+        }
+        allowSpokenApproval(true);
+        expect(draft.shareAgain('see')).toBe(true);
+        const local = beginLocalVoiceSpokenDecisionLedger();
+        onTestFinished(local.dispose);
+        const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+        const caseId = JSON.stringify([words, spoken, question]);
+        sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+            t: 'action_execute', args: { actionId: 'browser.automation.setValue', input: { payload: { locator: '#to', value: 'nora@example.test' } } },
+        }, `offer-use-from-local-voice:${caseId}`)] }).mockResolvedValue({ assistantText: '' });
+        const personSays = (userText: string, durableLocalId: string, speechTurnSeq?: number) => runVoiceAgentTurnWithTools({
+            sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText, durableLocalId, speechTurnSeq,
+            voiceAgentSessions: { sendTurn },
+        });
+        await personSays('Fill in the recipient after you ask me', 'ask-for-use');
+        expect(draft.feature.waitingRequests.read()).toMatchObject([{ guidance: 'spoken_decision' }]);
+        if (question === 'heard alongside another request') {
+            local.ledger.recordRequestObserved('user_action:another-session:another-question', { created: true, requiresCompletion: true });
+        }
+        const readout = local.ledger.snapshotPendingReadout();
+        local.ledger.markReadoutBegun(readout);
+        if (question !== 'unheard') local.ledger.markReadoutFinished(readout);
+        if (question === 'followed by a different question') {
+            sendTurn.mockResolvedValueOnce({ assistantText: 'The subject is empty. Shall I read you the whole page?' });
+            expect(await personSays('What does the subject say?', 'ask-about-subject', local.ledger.beginPersonTurn())).toMatchObject({
+                assistantTurns: ['The subject is empty. Shall I read you the whole page?'],
+            });
+        }
+        sendTurn.mockClear();
+        await personSays(words, `answer-use-question:${caseId}`, spoken ? local.ledger.beginPersonTurn() : undefined);
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe(grants ? 'use' : 'see');
+        expect(draft.feature.waitingRequests.read()).toHaveLength(grants ? 0 : 1);
+        const modelPrompts = sendTurn.mock.calls.map(([, prompt]) => prompt);
+        if (grants) expect(modelPrompts).not.toContain(words);
+        else expect(modelPrompts).toContain(words);
+        expect(value('#to')).toBe('');
     });
 
     it.each(['declines', 'taps'] as const)('repeats the open Use offer when asked again before the person %s', async (answer) => {
