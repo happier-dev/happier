@@ -8281,11 +8281,12 @@ export async function startDaemonSessionControlRuntime(
         const agentCliLaunch = tracked.runnerAgentInvocationContext?.agentCliLaunch;
         const catalogEntry = await lease.registry.acquireAgentCatalogEntry?.(agentId);
         const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
-        const target = registry.getBySessionId(sessionId);
+        const target = registry.getSessionTarget(tracked.pid, sessionId, tracked.trackingKey);
         const memberLaunch = (target?.agentLaunchTarget?.memberIdentity ?? target?.agentLaunchMaterials?.memberIdentity) !== undefined;
-        // An isolated requester's native home is selected by its Connected Account
-        // owner at Start; this transition has no admitted source, so staging is refused.
-        const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials ? null : undefined;
+        // Connected Services registers the launch's private home on the requester's Session target.
+        const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials
+          ? target?.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY] ?? null
+          : undefined;
         const activatePurposeBindings = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
         return await prepareRunnerProviderTransition({
           admittedAgentCliLaunch: { ok: true, ...(agentCliLaunch ? { launchSpec: agentCliLaunch.spec } : {}) },
