@@ -153,30 +153,20 @@ describe('AnnotatorCanvas (web)', () => {
     if (tool === 'highlighter') expect((path as SVGElement).style.mixBlendMode).toBe('multiply');
   });
 
-  it('draws a finished drawing in along its own line, not a stamp, a moved mark or an undo', () => {
+  it.each(['arrow', 'rectangle', 'freehand'] as const)('leaves a released %s as the hand drew it, with nothing replayed', (tool) => {
     const { annotator, svg } = mounted;
-    const drawn: Array<{ id: string | null | undefined; frames: PropertyIndexedKeyframes }> = [];
+    const animated: Element[] = [];
     // jsdom has neither Web Animations nor path measuring.
     const element = SVGElement.prototype as Partial<SVGElement> & { getTotalLength?: () => number };
-    element.animate = function (this: SVGElement, frames: PropertyIndexedKeyframes) {
-      if (frames.strokeDashoffset) drawn.push({ id: this.closest('[data-mark-id]')?.getAttribute('data-mark-id'), frames });
-      return { onfinish: null, cancel() {} } as unknown as Animation;
-    } as unknown as SVGElement['animate'];
+    element.animate = function (this: SVGElement) { animated.push(this); return { onfinish: null, cancel() {} } as unknown as Animation; } as unknown as SVGElement['animate'];
     element.getTotalLength = () => 240;
     try {
-      act(() => annotator.setTool('rectangle'));
+      act(() => annotator.setTool(tool));
       act(() => { svg.dispatchEvent(pointer('pointerdown', 100, 100)); });
+      act(() => { svg.dispatchEvent(pointer('pointermove', 160, 130)); });
       act(() => { svg.dispatchEvent(pointer('pointerup', 200, 150)); });
       const mark = annotator.store.getState().document.marks[0]!;
-      expect(drawn).toEqual([{ id: mark.id, frames: { strokeDasharray: ['240 240', '240 240'], strokeDashoffset: [240, 0] } }]);
-      drawn.length = 0;
-      act(() => annotator.setTool('step'));
-      act(() => { svg.dispatchEvent(pointer('pointerdown', 300, 200)); });
-      act(() => { svg.dispatchEvent(pointer('pointerup', 300, 200)); });
-      act(() => annotator.apply([{ kind: 'mark.remove', id: mark.id }]));
-      act(() => annotator.undo());
-      expect(annotator.store.getState().document.marks).toHaveLength(2);
-      expect(drawn).toEqual([]);
+      expect(animated.filter(node => node.closest(`[data-mark-id="${mark.id}"]`))).toEqual([]);
     } finally {
       delete element.animate;
       delete element.getTotalLength;

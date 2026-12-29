@@ -1,14 +1,11 @@
 import * as React from 'react';
-import { Group, Path, Picture, Skia, createPicture, type SkImage } from '@shopify/react-native-skia';
-import { runOnJS, useDerivedValue, useSharedValue, withTiming } from 'react-native-reanimated';
+import { Group, Picture, Skia, createPicture, type SkImage } from '@shopify/react-native-skia';
 import type { ImageMarkV1, ImageRectV1 } from '@happier-dev/protocol';
 import { stepNumbers, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
-
 import { drawMarkGeometry } from './drawMarkSkia.native';
 import * as flattenImageNative from './flattenImage.native';
-import { cropOverlayPaths, getMarkGeometry, isDrawnMark, type MarkGeometry } from './markGeometry';
+import { cropOverlayPaths, getMarkGeometry } from './markGeometry';
 import { measureMarkText } from './markTextFont.native';
 import type { ImageAnnotationSource } from './types';
 
@@ -81,34 +78,15 @@ const BlurPicture = React.memo(function BlurPicture(props: Readonly<{
   return picture ? <Group transform={props.movingTransform}><Picture picture={picture} /></Group> : null;
 });
 
-/** A finished drawing runs along its own line; an arrow's head, which is filled, follows its shaft. */
-function DrawnInMark(props: Readonly<{ paths: MarkGeometry['paths']; onDrawn: () => void }>) {
-  const { onDrawn } = props;
-  const end = useSharedValue(0);
-  const headOpacity = useDerivedValue(() => Math.max(0, end.value * 2 - 1));
-  React.useEffect(() => {
-    end.value = withTiming(1, { duration: reanimatedMotionTokens.durationMs.base, easing: reanimatedMotionTokens.easing.standard },
-      finished => { if (finished) runOnJS(onDrawn)(); });
-  }, [end, onDrawn]);
-  return <>{props.paths.map((path, index) => path.stroke
-    ? <Path key={index} path={path.d} end={end} style="stroke" strokeWidth={path.strokeWidth ?? 1} strokeCap="round" strokeJoin="round"
-      color={path.stroke} opacity={path.opacity ?? 1} blendMode={path.blendMode === 'multiply' ? 'multiply' : 'srcOver'} />
-    : <Path key={index} path={path.d} color={path.fill ?? 'transparent'} opacity={headOpacity} />)}</>;
-}
-
 const VectorPicture = React.memo(function VectorPicture(props: Readonly<{
   mark: Exclude<ImageMarkV1, BlurMark>; source: ImageAnnotationSource; stepNumber?: number; movingTransform?: MovingTransform;
-  /** Read once, when the mark arrives. */
-  drawIn?: boolean;
 }>) {
   const { mark, source, stepNumber } = props;
-  const [drawing, setDrawing] = React.useState(props.drawIn === true);
-  const finishDrawing = React.useCallback(() => setDrawing(false), []);
-  const geometry = React.useMemo(() => getMarkGeometry(mark, source.scale, stepNumber, measureMarkText, source.height), [mark, source, stepNumber]);
-  const picture = React.useMemo(() => createPicture(canvas => { drawMarkGeometry(canvas, geometry); }, source), [geometry, source]);
+  const picture = React.useMemo(() => createPicture(canvas => {
+    drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, stepNumber, measureMarkText, source.height));
+  }, source), [mark, source, stepNumber]);
   React.useEffect(() => () => { picture.dispose?.(); }, [picture]);
-  return <Group transform={props.movingTransform}>{drawing ? <DrawnInMark paths={geometry.paths} onDrawn={finishDrawing} />
-    : <Picture picture={picture} />}</Group>;
+  return <Group transform={props.movingTransform}><Picture picture={picture} /></Group>;
 });
 
 const CropCover = React.memo(function CropCover(props: Readonly<{ crop: ImageRectV1; source: ImageAnnotationSource; color: string }>) {
@@ -139,16 +117,11 @@ const CropCover = React.memo(function CropCover(props: Readonly<{ crop: ImageRec
 export const NativeAnnotationScene = React.memo(function NativeAnnotationScene(props: Readonly<{
   image: SkImage; source: ImageAnnotationSource; marks: readonly ImageMarkV1[];
   fit: number; fontReady: boolean; numbers: Readonly<Record<string, number>>;
-  /** The latest change added what is new in `marks`, so a new drawing draws itself in. */
-  drawIn?: boolean;
   movingId: string | null; movingTransform: MovingTransform; textEditId?: string;
   crop: ImageRectV1 | null; guidance?: ImageMarksDocumentV1; backgroundColor: string;
 }>) {
   const transform = React.useMemo(() => [{ scale: props.fit }], [props.fit]);
-  const { guidance, marks } = props;
-  // Marks already in the picture never draw in: the document it opened with, or a label back from its editor.
-  const shownIds = React.useRef<ReadonlySet<string> | null>(null);
-  React.useEffect(() => { shownIds.current = new Set(marks.map(mark => mark.id)); }, [marks]);
+  const { guidance } = props;
   const guidanceNumbers = React.useMemo(() => guidance ? stepNumbers(guidance) : null, [guidance]);
   return <Group transform={transform}>
     <SourcePicture image={props.image} source={props.source} />
@@ -156,7 +129,6 @@ export const NativeAnnotationScene = React.memo(function NativeAnnotationScene(p
       movingTransform={mark.id === props.movingId ? props.movingTransform : undefined} /> : null)}
     {props.fontReady ? props.marks.map(mark => mark.kind !== 'blur' && mark.id !== props.textEditId
       ? <VectorPicture key={mark.id} mark={mark} source={props.source} stepNumber={props.numbers[mark.id]}
-        drawIn={props.drawIn === true && isDrawnMark(mark) && shownIds.current?.has(mark.id) === false}
         movingTransform={mark.id === props.movingId ? props.movingTransform : undefined} /> : null) : null}
     {guidance ? <Group>
       {guidance.marks.map(mark => mark.kind === 'blur'
