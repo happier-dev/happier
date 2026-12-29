@@ -1,7 +1,7 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -158,7 +158,7 @@ vi.mock('./createExecutionRunBridgeRuntime', async (importOriginal) => {
         // launch owner, including model/configuration and credential assembly.
         // This synthetic registry has no catalog. Service bindings are checked against the real Agent.
         const catalogEntry = options.connectedServices
-          ? (await resolveMergedContributionRegistry({ happyHomeDir: directory })).catalogEntriesById[options.backendId] : undefined;
+          ? (await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir })).catalogEntriesById[options.backendId] : undefined;
         const agent: EngineAdapterResolution['agent'] = {
           id: options.backendId, provenance: 'external', source: { kind: 'path' },
           definition: { kindVersion: 1, id: options.backendId, ownedBackendIds: [] },
@@ -198,6 +198,7 @@ vi.mock('./createExecutionRunBridgeRuntime', async (importOriginal) => {
 });
 
 const TEST_BACKEND_ID = `${'test'}.${'agent'}` as never;
+let fixtureRoot: string;
 let directory: string;
 const bridges: ExecutionRunHostBridge[] = [];
 let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -214,8 +215,11 @@ beforeEach(() => {
   nativeComposedSession = undefined;
   retainedReadFailure.armed = false;
   retainedReadFailure.failed = false;
-  directory = mkdtempSync(join(tmpdir(), 'happier-pending-target-'));
-  vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  fixtureRoot = mkdtempSync(join(tmpdir(), 'happier-pending-target-'));
+  directory = join(fixtureRoot, 'workspace');
+  mkdirSync(directory);
+  // Keep the Run's changing state outside the Git working tree under review.
+  vi.stubEnv('HAPPIER_HOME_DIR', join(fixtureRoot, 'home'));
   // Native startup is the mocked boundary; model admission uses the real offered catalog.
   vi.stubEnv('HAPPIER_CLAUDE_PATH', process.execPath);
   vi.stubEnv('HAPPIER_CLAUDE_DYNAMIC_MODEL_PROBE_ENABLED', '0');
@@ -225,7 +229,7 @@ afterEach(async () => {
   await Promise.all(bridges.splice(0).map((manager) => manager.dispose()));
   vi.unstubAllEnvs();
   reloadConfiguration();
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
 
@@ -392,7 +396,7 @@ async function createNarrationHarness(detached: boolean, sendAcp?: ExecutionRunT
   const narrator = 'claude';
   const modelId = getAgentStaticModels(narrator, { catalogOnly: true })[0]!.id;
   const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: runtimeFixture.registry });
-  const nativeModelRegistry = await resolveMergedContributionRegistry({ happyHomeDir: directory });
+  const nativeModelRegistry = await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir });
   const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: agentId => {
     const contribution = nativeModelRegistry.agentDefinitionsById.get(agentId);
     return contribution?.pluginId ? { pluginId: contribution.pluginId, localId: contribution.definition.id } : null;
@@ -1149,7 +1153,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         // A replaced host recovers the sealed attempt identity; reconnecting
         // the parent source cannot publish another row or consume its wake.
         const replayed = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID,
-          cwd: directory, happyHomeDir: directory, sendAcp: async () => {} });
+          cwd: directory, happyHomeDir: configuration.happyHomeDir, sendAcp: async () => {} });
         session.setExecutionRunWorkerUpdateSource(replayed);
         expect((await replayed.prepareWorkerUpdates(sessionId, { signal: parentNotificationAbort.signal }))
           .map(item => item.localId)).toEqual([completionIds[1]]);
