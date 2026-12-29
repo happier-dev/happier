@@ -13909,6 +13909,7 @@ const enFiles = {
       uncommittedBody: "Not committed yet. No turn of this session wrote these lines as they are now.",
       uncommittedNoSession: "Not committed yet.",
       newFileByTurn: ({ agent, turn }: { agent: string; turn: string }) => `Not committed yet. Every line is new; ${agent} wrote it in ${turn}.`,
+      newFileByTurns: ({ agent, count }: { agent: string; count: number }) => `Not committed yet. Every line is new; ${agent} wrote them in ${count} turns.`,
       noHistory: "No history yet. This file isn’t committed.",
       failed: "Couldn’t read this file’s history.",
       previousRun: "Previous run",

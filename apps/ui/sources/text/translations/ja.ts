@@ -13278,6 +13278,7 @@ localTailscale: {
                 uncommittedBody: "まだコミットされていません。このセッションのどのターンも、今の形ではこれらの行を書いていません。",
                 uncommittedNoSession: "まだコミットされていません。",
                 newFileByTurn: ({ agent, turn }: { agent: string; turn: string }) => `まだコミットされていません。すべての行が新しく、${agent} が ${turn} で書きました。`,
+                newFileByTurns: ({ agent, count }: { agent: string; count: number }) => `まだコミットされていません。すべての行が新しく、${agent} が ${count} 回のターンで書きました。`,
                 noHistory: "まだ履歴がありません。このファイルはコミットされていません。",
                 failed: "このファイルの履歴を読み込めませんでした。",
                 previousRun: "前のまとまり",

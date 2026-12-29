@@ -12828,6 +12828,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
                 uncommittedBody: "Ещё не в коммите. Ни один ход этой сессии не писал эти строки в нынешнем виде.",
                 uncommittedNoSession: "Ещё не в коммите.",
                 newFileByTurn: ({ agent, turn }: { agent: string; turn: string }) => `Ещё не в коммите. Все строки новые; ${agent} написал их: ${turn}.`,
+                newFileByTurns: ({ agent, count }: { agent: string; count: number }) => `Ещё не в коммите. Все строки новые; ${agent} написал их за ${count} ${count % 10 === 1 && count % 100 !== 11 ? 'ход' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'хода' : 'ходов'}.`,
                 noHistory: "Истории пока нет. Этот файл не в коммите.",
                 failed: "Не удалось прочитать историю этого файла.",
                 previousRun: "Предыдущий блок",

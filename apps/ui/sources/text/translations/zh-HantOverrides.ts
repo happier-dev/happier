@@ -10750,6 +10750,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 uncommittedBody: "尚未提交。本工作階段中沒有哪一輪寫出這些行的目前內容。",
                 uncommittedNoSession: "尚未提交。",
                 newFileByTurn: ({ agent, turn }: { agent: string; turn: string }) => `尚未提交。每一行都是新的；${agent} 在${turn}寫下。`,
+                newFileByTurns: ({ agent, count }: { agent: string; count: number }) => `尚未提交。每一行都是新的；${agent} 在 ${count} 個回合中寫下。`,
                 noHistory: "還沒有歷史。此檔案尚未提交。",
                 failed: "無法讀取此檔案的歷史。",
                 previousRun: "上一段",

@@ -12630,6 +12630,7 @@ export const zhHans: TranslationStructure = {
                 uncommittedBody: "尚未提交。本会话中没有哪一轮写出了这些行的当前内容。",
                 uncommittedNoSession: "尚未提交。",
                 newFileByTurn: ({ agent, turn }: { agent: string; turn: string }) => `尚未提交。每一行都是新的；${agent} 在${turn}写下。`,
+                newFileByTurns: ({ agent, count }: { agent: string; count: number }) => `尚未提交。每一行都是新的；${agent} 在 ${count} 个回合中写下。`,
                 noHistory: "还没有历史。此文件尚未提交。",
                 failed: "无法读取此文件的历史。",
                 previousRun: "上一段",

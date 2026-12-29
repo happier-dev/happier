@@ -822,6 +822,7 @@ export function useFileBlameRegion(
     </Popover>
   ) : null;
   const sessionRuns = blame.runs.filter((run) => run.kind === 'session');
+  const turnCount = new Set(sessionRuns.map((run) => run.turn.turnId)).size;
   const note: FileBlameRegion['note'] =
     !input.enabled || !input.readBlame
       ? null
@@ -830,10 +831,12 @@ export function useFileBlameRegion(
             tone: 'info',
             text:
               sessionRuns.length === blame.runs.length && sessionRuns[0]
-                ? t('files.blame.newFileByTurn', {
-                    agent: sessionRuns[0].turn.agentLabel,
-                    turn: sessionRuns[0].turn.label,
-                  })
+                ? turnCount > 1
+                  ? t('files.blame.newFileByTurns', { agent: sessionRuns[0].turn.agentLabel, count: turnCount })
+                  : t('files.blame.newFileByTurn', {
+                      agent: sessionRuns[0].turn.agentLabel,
+                      turn: sessionRuns[0].turn.label,
+                    })
                 : t('files.blame.noHistory'),
           }
         : blame.error
