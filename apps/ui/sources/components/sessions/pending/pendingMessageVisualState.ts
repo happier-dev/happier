@@ -22,7 +22,7 @@ import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/c
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
-import { readReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
+import { readPendingReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
@@ -188,7 +188,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const approvalResult = contentOpen
         && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     const reactionWake = contentOpen ? message.admittedReactionWake : undefined;
-    const answer = contentOpen ? readReturnedAnswerInputMeta(message.rawRecord?.meta) : null;
+    const answer = readPendingReturnedAnswer(message);
     const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
     const quotedAnswer = answer && (answer.senderSessionId || answer.sourceMessageRef) ? answer : null;
     return {

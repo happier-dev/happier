@@ -44,7 +44,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { selectReviewFollowUps, type ReviewFollowUpEntry } from './reviewFollowUps';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
-import type { ReturnedAnswerEntry } from './sessionReturnedAnswers';
+import { readQueuedSessionReturnedAnswers, type ReturnedAnswerEntry } from './sessionReturnedAnswers';
 import { EMPTY_SESSION_USER_MESSAGE_HISTORY, EMPTY_USER_MESSAGE_HISTORY, type SessionUserMessageHistory } from './sessionUserMessageHistory';
 import { hasExecutionRunSignals } from '../domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { shallow } from 'zustand/shallow';
@@ -2505,9 +2505,11 @@ export function useSessionTailContiguousBoundary(sessionId: string): SessionMess
 export function useSessionReturnedAnswers(sessionId: string, requestKeys: readonly string[]): readonly ReturnedAnswerEntry[] {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(useShallow((state) => {
-    const index = state.sessionMessages[normalizedSessionId]?.returnedAnswersByRequest;
-    return requestKeys.flatMap(key => index?.[key] ?? []);
-  }), { sessionMessages: [normalizedSessionId] });
+    if (!requestKeys.length) return [];
+    const committed = state.sessionMessages[normalizedSessionId]?.returnedAnswersByRequest;
+    const queued = readQueuedSessionReturnedAnswers(state.sessionPending[normalizedSessionId]?.messages);
+    return requestKeys.flatMap(key => committed?.[key] ?? queued[key] ?? []);
+  }), { sessionMessages: [normalizedSessionId], sessionPending: [normalizedSessionId] });
 }
 
 /** Shell support is one fact, not a subscription to the transcript's token-wide snapshot. */

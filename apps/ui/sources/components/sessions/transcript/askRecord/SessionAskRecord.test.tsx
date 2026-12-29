@@ -12,6 +12,11 @@ import { SessionMessageReplyReadBatchRequestV1Schema } from '@happier-dev/protoc
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import {
+    buildProtectedSessionInputTextRecordV1,
+    buildTrustedHostSessionInputAdmissionV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -202,7 +207,7 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
-    it('shows where a waiting answer will appear until it reaches the asking Session', async () => {
+    it('clears the delivery hint when the asking Session receives the queued answer', async () => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
         answerReplies(serverId, { a: 'answer' }, 'return_pending');
@@ -215,6 +220,24 @@ describe('Ask record row', () => {
         expect(screen.findHostByTestId(hint)).not.toBeNull();
 
         const { storage } = await import('@/sync/domains/state/storage');
+        const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+        const pending = (requestSessionId: string, localId: string) => createPendingMessageFixture({
+            id: localId, localId, source: 'server_pending', text: 'Here is the answer.',
+            rawRecord: buildProtectedSessionInputTextRecordV1({
+                text: 'Here is the answer.',
+                admission: { ...admission, request: { ...admission.request, returnedAnswer: {
+                    requestSessionId, requestLocalId: 'attempt', outcome: 'answer', delivery: 'wake',
+                    senderSessionId: requestSessionId,
+                } } },
+            }),
+        });
+        await act(async () => { storage.getState().applyPendingMessages('source', [pending('b', 'returned-b')]); });
+        expect(screen.findHostByTestId(hint)).not.toBeNull();
+        await act(async () => {
+            storage.getState().applyPendingMessages('source', [pending('b', 'returned-b'), pending('a', 'returned-a')]);
+        });
+        expect(screen.findHostByTestId(hint)).toBeNull();
+
         await act(async () => { storage.getState().applyMessages('source', [{
             id: 'returned-a', localId: 'returned-a', seq: 2, createdAt: 20, role: 'user', isSidechain: false,
             content: { type: 'text', text: 'Here is the answer.' },

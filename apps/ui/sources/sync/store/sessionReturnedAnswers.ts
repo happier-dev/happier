@@ -1,7 +1,9 @@
 import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionMessageReplyKey } from '@/sync/domains/session/input/sessionMessageReplyKey';
-import { readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
+import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
+import { readPendingReturnedAnswer, readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
+import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { areSessionValuesDeepEqual } from './domains/areStoredSessionsEqual';
 import type { SessionMessageChange } from './sessionMessageChanges';
 
@@ -65,5 +67,24 @@ export function applySessionReturnedAnswerChanges(input: Readonly<{
         else updated[index] = next;
         projected = { ...projected, [nextKey]: updated };
     }
+    return projected;
+}
+
+const queuedAnswersByQueue = new WeakMap<readonly PendingMessage[], SessionReturnedAnswersByRequest>();
+
+/** One projection per queue snapshot, shared across every Ask in the transcript. */
+export function readQueuedSessionReturnedAnswers(messages: readonly PendingMessage[] | undefined): SessionReturnedAnswersByRequest {
+    if (!messages?.length) return EMPTY_SESSION_RETURNED_ANSWERS;
+    const cached = queuedAnswersByQueue.get(messages);
+    if (cached) return cached;
+    const projected: Record<string, ReturnedAnswerEntry[]> = {};
+    for (const message of messages) {
+        if (message.source !== 'server_pending' || !isPendingMessageForRecipient(message, undefined)) continue;
+        const answer = readPendingReturnedAnswer(message);
+        if (answer?.outcome !== 'answer') continue;
+        const entry = { messageId: message.id, answer, snippet: '' };
+        (projected[entryKey(entry)] ??= []).push(entry);
+    }
+    queuedAnswersByQueue.set(messages, projected);
     return projected;
 }
