@@ -1,4 +1,5 @@
 import React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '../agentInputTestHelpers';
@@ -107,6 +108,20 @@ describe('AgentInputChipPickerPanel', () => {
         expect(screen.findByTestId('agent-input-chip-picker.option:one')).toBeTruthy();
         expect(screen.findByTestId('agent-input-chip-picker.option:two')).toBeTruthy();
         expect(screen.findAllByType('ScrollView')).toHaveLength(0);
+    });
+
+    it('keeps the picker open when a choice is refused', async () => {
+        const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
+        const onSelect = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+        const onRequestClose = vi.fn();
+        const screen = await renderScreen(<AgentInputChipPickerPanel title="Pick"
+            options={[{ id: 'pick', label: 'Pick' }]} onSelect={onSelect} onRequestClose={onRequestClose} />);
+        await screen.pressByTestIdAsync('agent-input-chip-picker.option:pick');
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        expect(onRequestClose).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('agent-input-chip-picker.option:pick');
+        await vi.waitFor(() => expect(onRequestClose).toHaveBeenCalled());
+        expect(onRequestClose).toHaveBeenCalledOnce();
     });
 
     it('keeps split detailed selector rows reachable through a scrollable rail', async () => {

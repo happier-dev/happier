@@ -206,7 +206,7 @@ export function AgentInputChipPickerPanel(
                     showDivider={index < section.options.length - 1}
                     onPress={() => {
                       if (option.disabled) return;
-                      props.onSelect(option.id);
+                      if (props.onSelect(option.id) === false) return;
                       deferAgentInputPopoverClose(props.onRequestClose);
                     }}
                   />
@@ -307,17 +307,13 @@ export function AgentInputChipPickerPanel(
                     option={focusedOption}
                     onApply={() => {
                       if (focusedOption.disabled) return;
-                    if (focusedOption.onApply) {
-                      focusedOption.onApply();
-                    } else {
-                      props.onSelect(focusedOption.id);
-                    }
-                    deferAgentInputPopoverClose(props.onRequestClose);
-                  }}
-                  applyLabel={focusedOption.applyLabel ?? props.applyLabel ?? t("common.use")}
-                  onSelectDetailOption={(id) => {
-                    props.onSelect(id);
-                  }}
+                      const result = focusedOption.onApply
+                        ? focusedOption.onApply()
+                        : props.onSelect(focusedOption.id);
+                      if (result !== false) deferAgentInputPopoverClose(props.onRequestClose);
+                    }}
+                    applyLabel={focusedOption.applyLabel ?? props.applyLabel ?? t("common.use")}
+                    onSelectDetailOption={props.onSelect}
                     onRequestClose={props.onRequestClose}
                   />
                 </View>

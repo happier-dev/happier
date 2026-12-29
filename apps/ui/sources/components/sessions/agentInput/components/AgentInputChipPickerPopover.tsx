@@ -7,6 +7,7 @@ import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayout
 import { t } from '@/text';
 
 import { AgentInputChipPickerSurface } from './AgentInputChipPickerSurface';
+import type { AgentInputChipPickerSelectionHandler } from './AgentInputChipPickerTypes';
 import type { AgentInputChipPickerOption } from './AgentInputChipPickerPanel';
 
 export type AgentInputChipPickerPopoverProps = Readonly<{
@@ -18,7 +19,7 @@ export type AgentInputChipPickerPopoverProps = Readonly<{
     showCloseButton?: boolean;
     options: ReadonlyArray<AgentInputChipPickerOption>;
     selectedOptionId?: string | null;
-    onSelect: (id: string) => void;
+    onSelect: AgentInputChipPickerSelectionHandler;
     onRequestClose: () => void;
     applyLabel?: string;
     railWidth?: number;

@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { AgentInputPopoverSurface } from '@/components/sessions/agentInput/components/AgentInputPopoverSurface';
+import type { AgentInputChipPickerSelectionHandler } from './AgentInputChipPickerTypes';
 import { PopoverScope } from '@/components/ui/popover';
 
 import {
@@ -13,7 +14,7 @@ export type AgentInputChipPickerSurfaceProps = Readonly<{
     showCloseButton?: boolean;
     options: ReadonlyArray<AgentInputChipPickerOption>;
     selectedOptionId?: string | null;
-    onSelect: (id: string) => void;
+    onSelect: AgentInputChipPickerSelectionHandler;
     onRequestClose: () => void;
     applyLabel?: string;
     railWidth?: number;

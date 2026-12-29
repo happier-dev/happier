@@ -30,7 +30,7 @@ export type AgentInputSelectionListPopoverProps = Readonly<{
     selectedOptionId?: string | null;
     /** Several choices at once (`kind: 'multiple'`): rows toggle and the popover stays open. */
     selection?: SelectionListSelection;
-    onSelect: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    onSelect: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void | boolean;
     onRequestClose: (context?: ActionExecutorContext) => void;
     maxHeightCap?: number;
     maxWidthCap?: number;
@@ -100,8 +100,8 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                             // The caller's onSelect runs synchronously so any
                             // per-row mutation/state update is committed against
                             // the still-valid synthetic event.
-                            if (context || invocation) props.onSelect(id, context, invocation);
-                            else props.onSelect(id);
+                            const result = context || invocation ? props.onSelect(id, context, invocation) : props.onSelect(id);
+                            if (result === false) return;
                             // A multiple choice toggles in place; only a single choice is terminal.
                             if (props.selection?.kind === 'multiple') return;
                             // FR3-B (FR3-3): on web, closing a portaled popover

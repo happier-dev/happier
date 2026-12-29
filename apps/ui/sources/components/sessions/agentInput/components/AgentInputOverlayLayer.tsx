@@ -580,16 +580,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                         applyLabel={popover.applyLabel}
                         railWidth={popover.railWidth}
                         railMaxWidth={popover.railMaxWidth}
-                        onSelect={(selectedId) => {
-                            // A chip that reports its selection was refused —
-                            // a Composer transaction conflict or a non-editable
-                            // draft — keeps its overflow open instead of
-                            // dismissing as if the choice had applied.
-                            const applied = props.activeExtraCollapsedPopoverChip
-                                ?.collapsedOptionsPopover?.onSelect(selectedId);
-                            if (applied === false) return;
-                            props.onActiveExtraCollapsedPopoverChipClose();
-                        }}
+                        onSelect={selectedId => popover.onSelect(selectedId)}
                         onRequestClose={props.onActiveExtraCollapsedPopoverChipClose}
                         maxHeightCap={popover.maxHeightCap ?? 420}
                         maxWidthCap={popover.maxWidthCap ?? 360}

@@ -3,6 +3,8 @@ import { t } from '@/text';
 
 export const AgentInputChipPickerCloseContext = createContext<(() => void) | undefined>(undefined);
 
+export type AgentInputChipPickerSelectionHandler = ((id: string) => void) | ((id: string) => boolean);
+
 export type AgentInputChipPickerDetailSelectOption = Readonly<{
     id: string;
     label: string;
@@ -101,7 +103,7 @@ export type AgentInputChipPickerOption = Readonly<{
      */
     statusAction?: Readonly<{ accessibilityLabel: string; testID?: string; onPress: () => void }>;
     railAction?: AgentInputChipPickerOptionRailAction;
-    onApply?: () => void;
+    onApply?: (() => void) | (() => boolean);
     disabled?: boolean;
 }>;
 
@@ -109,7 +111,7 @@ export type AgentInputChipPickerPanelProps = Readonly<{
     title: string;
     options: ReadonlyArray<AgentInputChipPickerOption>;
     selectedOptionId?: string | null;
-    onSelect: (id: string) => void;
+    onSelect: AgentInputChipPickerSelectionHandler;
     onRequestClose: () => void;
     applyLabel?: string;
     showCloseButton?: boolean;
