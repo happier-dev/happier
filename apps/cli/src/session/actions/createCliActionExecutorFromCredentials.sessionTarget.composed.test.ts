@@ -600,9 +600,8 @@ describe('original CLI Session Action delivery', () => {
                     requestedAction: { v: 1, kind: replyWait ? 'steer_if_active' : 'enqueue' } });
                 if (replyWait) expect(body).toHaveProperty('reply.mode', 'wait');
                 expect(body).not.toHaveProperty('e2eeTag');
-                // The owner's own sign-in names the Machine that runs the Session; a shared member can't choose one.
-                if (owner) expect(body).toHaveProperty('targetMachineId', 'alice-machine');
-                else expect(body).not.toHaveProperty('targetMachineId');
+                // Home picks the computer the Session runs on at the write; it can move after our read.
+                expect(body).not.toHaveProperty('targetMachineId');
                 const opened = decryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
                     ciphertextBase64: body.ciphertext });
                 expect(opened).toMatchObject({ content: { text: input.message } });
