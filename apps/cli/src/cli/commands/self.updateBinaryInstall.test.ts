@@ -325,6 +325,24 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     expect(result.logs).toContain('Updated hdev to 9.9.10-dev.2');
   });
 
+  it.each([
+    ['9.9.10-dev.2', 'Up to date.'],
+    ['9.9.9-dev.1', 'Update available: 9.9.9-dev.1 → 9.9.10-dev.2'],
+    [null, 'The dev CLI is not installed.'],
+  ])('checks the requested dev installation from the stable CLI (%s)', async (installed, expected) => {
+    await installInitial('9.9.9');
+    if (installed) await installInitial(installed, 'publicdev');
+    releaseState.version = '9.9.10-dev.2';
+
+    const result = await runSelf({
+      invokedPath: '/opt/happier/bin/happier',
+      rawArgv: ['happier', 'self', 'check', '--dev'],
+    });
+
+    expect(result.exitCode, result.errors).toBeNull();
+    expect(result.logs).toContain(expected);
+  });
+
   it('does not mark a stable self check as updateable from a preview binary candidate', async () => {
     releaseState.version = '9.9.10-preview.3';
     await runSelf({ invokedPath: '/opt/happier/bin/happier', rawArgv: ['happier', 'self', 'check', '--quiet'] });

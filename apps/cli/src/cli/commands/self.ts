@@ -195,9 +195,15 @@ async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.arg
   const installSource = detectInstallSource(process.argv[1] ?? '');
 
   if (installSource === 'binary') {
-    const current = configuration.currentCliVersion || null;
+    const { currentVersionId: current } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout({
+      componentId: 'happier-cli', channel, processEnv: process.env,
+    }));
     await recordBinaryUpdateCheck(happierHomeDir, channel, current);
     if (quiet) return;
+    if (!current) {
+      console.log(chalk.gray('The ' + resolvePublicReleaseRingLabelForId(channel) + ' CLI is not installed.'));
+      return;
+    }
     printCheckResult({ happierHomeDir, channel, current });
     return;
   }
