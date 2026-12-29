@@ -73,7 +73,9 @@ export function mapRemoteSshTaskToChecklistExecution(params: Readonly<{
         if (snapshot.result?.ok) {
             status = 'done';
         } else if (snapshot.result && !snapshot.result.ok) {
-            if (item.id === currentItemId) {
+            if (item.id === currentItemId && snapshot.status === 'canceled') {
+                status = 'idle';
+            } else if (item.id === currentItemId) {
                 status = 'error';
                 error = {
                     title: params.errorTitle,

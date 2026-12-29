@@ -1035,6 +1035,9 @@ describe('RemoteSshChecklistStep', () => {
             else await act(async () => { setup.sheets.at(-1)!.props?.onResolve?.(false); });
             expect(setup.manual.bridge.cancel).toHaveBeenCalledTimes(1);
             await setup.fail('cancelled');
+            const { t } = await import('@/text');
+            expect(setup.screen.getTextContent()).toContain(t('status.canceled'));
+            expect(setup.screen.findAllByProps({ children: t('common.error') })).toHaveLength(0);
             expect(setup.chrome.primary).toMatchObject({ label: 'Retry', disabled: false });
             const before = setup.starts();
             await setup.press('primary');
