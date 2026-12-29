@@ -20,6 +20,7 @@ type Checked = ReadonlyMap<string, Results | null>;
 
 const NOT_CHECKED: Readonly<{ checking: boolean; checked: Checked | null }> = Object.freeze({ checking: false, checked: null });
 const NO_COPIES: readonly HeldCopy[] = Object.freeze([]);
+const NO_COPY_INVENTORY: readonly string[] = Object.freeze([]);
 const pointerKey = ({ kind, source }: HeldCopy) => JSON.stringify([kind, source.sourceId, source.itemId, source.version]);
 
 /** Newer versions of the documents a person copied from the Store, asked for only when they press Check now. */
@@ -27,7 +28,10 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
     const artifacts = useStorage(state => presented ? state.artifacts : null, presented ? heldCopyScope : noSubscription);
     const loaded = useStorage(state => presented && isArtifactInventoryReady(state, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1),
         presented ? heldCopyScope : noSubscription);
-    useArtifactInventoryRead(presented && !loaded, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1);
+    const { failed, retry } = useArtifactInventoryRead(presented && !loaded,
+        presented ? STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 : NO_COPY_INVENTORY);
+    const inventoryFailed = presented && failed;
+    const inventoryLoading = presented && !loaded && !failed;
     const copies = React.useMemo(() => artifacts ? Object.values(artifacts).flatMap((artifact): HeldCopy[] => {
         const kind = getArtifactKindPolicyV1(artifact.rawHeader?.kind).registryKind;
         if (!kind || !isWave2CommunityArtifactKindV1(kind) || !readArtifactAccessCapabilities(artifact).isOwner
@@ -68,6 +72,6 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
             else if (upstream.state === 'update_available' && upstream.latest?.kind === 'version') entries.push({ ...copy, latest: upstream.latest.version });
         }
         return { tracked: copies.length, answered: checked ? copies.filter(copy => checked.has(pointerKey(copy))).length - unchecked : 0,
-            entries, unchecked, results, checking, loaded, checkNow };
-    }, [copies, checked, checking, loaded, checkNow]);
+            entries, unchecked, results, checking, loaded, checkNow, inventoryFailed, inventoryLoading, retryInventory: retry };
+    }, [copies, checked, checking, loaded, checkNow, inventoryFailed, inventoryLoading, retry]);
 }

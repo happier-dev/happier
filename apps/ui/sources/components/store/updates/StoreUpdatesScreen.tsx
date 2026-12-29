@@ -79,12 +79,17 @@ export function StoreUpdatesScreen(): React.ReactNode {
   const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), homePresented && scope !== null);
   const checking = check.checking || copies.checking;
   const copyCount = !homeScope ? 0
-    : copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
+    : copies.loaded && !copies.inventoryFailed && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
   usePublishStoreUpdatesCount(homePresented, check.checking ? null : view.count, copyCount);
   const unchecked = view.unchecked + copies.unchecked;
-  const failed = check.failed || unchecked > 0;
+  const checkFailed = check.failed || unchecked > 0;
+  const failed = checkFailed || copies.inventoryFailed;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
   const checkAll = React.useCallback(() => { void checkNow(); void copies.checkNow(); }, [checkNow, copies.checkNow]);
+  const retryFailed = React.useCallback(() => {
+    if (copies.inventoryFailed) copies.retryInventory();
+    if (checkFailed) checkAll();
+  }, [checkAll, checkFailed, copies.inventoryFailed, copies.retryInventory]);
   const refreshBrowserExtensions = browserExtension.continuation;
   const families = {
     app: { kind: 'app', result: app }, mcpServer: { kind: 'mcpServer', result: mcpServer },
@@ -98,7 +103,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
 
   const loading =
     nothingWaiting &&
-    [app, mcpServer, skill, agent, browserExtension, plugin, theme].some((family) => family.coverage === 'loading');
+    (copies.inventoryLoading || [app, mcpServer, skill, agent, browserExtension, plugin, theme].some((family) => family.coverage === 'loading'));
   const coverageKinds = STORE_UPDATE_KINDS.filter((kind): kind is keyof typeof families => kind in families);
   const coverageFamilies = coverageKinds.map(kind => families[kind]);
   const unresolved = coverageKinds.flatMap(kind => {
@@ -180,7 +185,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                     `${machineId} · ${kind} · ${errorCode}`).join('\n') || (unchecked > 0 ? undefined : (check.code ?? undefined))}
                   action={{
                     label: t('capabilities.store.retry'),
-                    onPress: checkAll,
+                    onPress: retryFailed,
                     testID: 'store.updates.checkFailed.retry',
                   }}
                 />

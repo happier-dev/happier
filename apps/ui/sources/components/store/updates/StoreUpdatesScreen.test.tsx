@@ -139,7 +139,7 @@ it.each(['none', 'only', 'sibling'] as const)('keeps theme updates visible with 
     await screen.unmount();
 });
 
-it('shows a copied item’s typed source refusal on the Updates warning', async () => {
+it('waits for the Home copy inventory and recovers it before checking a copied item', async () => {
     const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_copy_failure',
         machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now() })] });
     const scope = storage.getState().settingsScope!;
@@ -153,23 +153,44 @@ it('shows a copied item’s typed source refusal on the Updates warning', async 
         body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }),
     }, scope.accountId);
     account.home.artifacts(home.serverId).replaceStoredRow(row);
-    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
-        await createArtifactListHttpResponse(new URL(request.url), [row]).json(),
-    }) });
+    const stalled = createDeferred<void>();
+    let copyReads = 0;
+    let recovered = false;
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get('kind') === 'prompt_doc.v2' || url.searchParams.get('kinds')?.includes('prompt_doc.v2')) {
+            copyReads += 1;
+            await stalled.promise;
+            if (!recovered) return { status: 503, body: { error: 'unavailable' } };
+        }
+        return { body: await createArtifactListHttpResponse(url, [row]).json() };
+    } });
     // A Home that cannot read its source catalog yields an Action-level typed refusal.
     account.home.answer(home.serverId, 'GET /v1/account/entity-rows/prompt-library/registry-sources',
         { body: { status: 'unavailable' } });
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
         <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
-    await vi.waitFor(() => {
-        expect(storage.getState().artifacts[row.id]).toBeDefined();
-        expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
-    });
-    await screen.pressByTestIdAsync('store.updates.checkNow');
-    await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
-    expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`);
-    await screen.unmount();
+    try {
+        await vi.waitFor(() => expect(copyReads).toBeGreaterThan(0));
+        expect.soft(screen.findByTestId('store.updates.loading')).not.toBeNull();
+        expect.soft(screen.findByTestId('store.updates.noSources')).toBeNull();
+        await act(async () => { stalled.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed.retry')).not.toBeNull());
+        expect(screen.findByTestId('store.updates.noSources')).toBeNull();
+        recovered = true;
+        await screen.pressByTestIdAsync('store.updates.checkFailed.retry');
+        await vi.waitFor(() => {
+            expect(storage.getState().artifacts[row.id]).toBeDefined();
+            expect(screen.findByTestId('store.updates.checkFailed')).toBeNull();
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`));
+    } finally {
+        stalled.resolve();
+        await screen.unmount();
+    }
 });
 
 async function renderExtensionUpdate(partial = false, selectedMachine = false) {
