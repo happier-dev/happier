@@ -42,7 +42,7 @@ function commitReplayMaxSeedCharsDraft(draft: string, stored: unknown, write: (v
 
 export const SessionResumeSettingsView = React.memo(function SessionResumeSettingsView() {
     const router = useRouter();
-    const executionRunsEnabled = useFeatureEnabled('execution.runs');
+    const executionRunsEnabled = useFeatureEnabled(SESSION_RESUME_SETTINGS.sections.sideQuestions.featureId ?? null);
     const [sessionReplayEnabled, setSessionReplayEnabled] = useSettingMutable('sessionReplayEnabled');
     const [sessionReplayStrategy, setSessionReplayStrategy] = useSettingMutable('sessionReplayStrategy');
     const [sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars] = useSettingMutable('sessionReplayMaxSeedChars');

@@ -119,23 +119,27 @@ export function collectionSpaceSettingRefs(entityKind: CollectionEntityKindV1): 
         enabled: ref('spacesEnabled', {}), masterEnabled: { ...builtInSettingUiDeclaration('spaces.enabled'),
             anchor: 'spaces.enabled', sectionId: readBuiltInSettingDeclarationV1('spaces.enabled')!.sectionId } };
 }
-export const COLLECTION_SPACE_SETTINGS: readonly SettingsPageDeclaration[] = COLLECTION_ENTITY_KINDS_V1.flatMap((entityKind): SettingsPageDeclaration[] => {
+export function collectionSpaceManagementSection(entityKind: CollectionEntityKindV1) {
     const settings = collectionSpaceSettingRefs(entityKind);
-    const pageSettings: Record<string, SettingRef> = { spaces: settings.spaces, enabled: settings.enabled,
+    const pageSettings = { spaces: settings.spaces, enabled: settings.enabled,
         ...(entityKind === 'sessionWork' ? { masterEnabled: settings.masterEnabled } : {}) };
-    const sectionId = settings.spaces.sectionId;
+    const section = { id: settings.spaces.sectionId, settingAnchors: Object.values(pageSettings).map(setting => setting.anchor) };
+    return { settings, pageSettings, section };
+}
+
+export const COLLECTION_SPACE_SETTINGS: readonly SettingsPageDeclaration[] = COLLECTION_ENTITY_KINDS_V1.flatMap((entityKind): SettingsPageDeclaration[] => {
+    const { settings, pageSettings, section } = collectionSpaceManagementSection(entityKind);
     // Manage spaces is the rows' home: search and the title menu open that entity's page at the same anchors.
     const presentation = COLLECTION_SPACE_KIND_PRESENTATION[entityKind];
     const subpage = { id: 'spaces', route: collectionSpacesManageHref(entityKind), anchors: 'page' as const, titleKey: presentation.manageTitleKey };
     const pageId = presentation.settingsPageId;
     return [{ pageId, subpage, sections: {
         list: { titleKey: 'sessionsList.spacesTitle', settings: pageSettings },
-    }, sectionRefs: { list: { id: sectionId, settingAnchors: [settings.spaces.anchor,
-        settings.enabled.anchor, ...(entityKind === 'sessionWork' ? [settings.masterEnabled.anchor] : [])] } },
+    }, sectionRefs: { list: section },
         settings: { ...pageSettings, selectedSpace: settings.selectedSpace } },
     { pageId, subpage: { id: 'filters', route: presentation.listRoute, titleKey: presentation.listTitleKey, anchors: 'page' },
         sections: { list: { settings: { filters: settings.filters } } },
-        sectionRefs: { list: { id: sectionId, settingAnchors: [settings.filters.anchor] } }, settings: { filters: settings.filters } }];
+        sectionRefs: { list: { id: settings.filters.sectionId, settingAnchors: [settings.filters.anchor] } }, settings: { filters: settings.filters } }];
 });
 
 /** Manage spaces for one entity (Settings → Sessions → Spaces); every list's title menu opens it. */
