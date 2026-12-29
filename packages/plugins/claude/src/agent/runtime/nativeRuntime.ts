@@ -1287,11 +1287,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ),
         };
       }
-      if (
-        nextProviderBinding
-        && currentProviderBinding
-        && !isDeepStrictEqual(nextProviderBinding.model, currentProviderBinding.model)
-      ) {
+      const providerModelDescriptorChanged = nextProviderBinding !== undefined
+        && !isDeepStrictEqual(nextProviderBinding.model, currentProviderBinding?.model);
+      if (providerModelDescriptorChanged) {
         const configuredEffort = configuration.options.reasoning_effort?.value;
         const configuredUltracode = configuration.options.ultracode?.value;
         const reasoningSupported = configuredEffort === null
@@ -1351,16 +1349,23 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         || (configuration.mode.value !== null && configuration.mode.updatedAtMs !== appliedConfiguration?.mode.updatedAtMs);
       const permissionChanged = configuration.permissionIntent.value !== appliedConfiguration?.permissionIntent.value
         || configuration.permissionIntent.updatedAtMs !== appliedConfiguration?.permissionIntent.updatedAtMs;
-      const result = await operations.updateProviderConfiguration({
+      const modelChanged = configuration.model.value !== (appliedConfiguration?.model.value ?? null)
+        || configuration.model.updatedAtMs !== (appliedConfiguration?.model.updatedAtMs ?? 0);
+      const providerUpdate = {
         ...(modeChanged ? { modeId: configuration.mode.value } : {}),
         ...(configuration.workspaceWrites !== undefined ? { workspaceWrites: configuration.workspaceWrites } : {}),
         ...(!permissionChanged || configuration.permissionIntent.value === null
           ? {}
           : { permissionMode: configuration.permissionIntent.value }),
-        modelId: configuration.model.value,
-        ...(nextProviderBinding ? { providerBinding: nextProviderBinding } : {}),
+        ...(modelChanged || providerModelDescriptorChanged ? { modelId: configuration.model.value } : {}),
+        ...(nextProviderBinding && (providerModelDescriptorChanged || effectiveConfigOption)
+          ? { providerBinding: nextProviderBinding }
+          : {}),
         ...(effectiveConfigOption ? { configOption: effectiveConfigOption } : {}),
-      });
+      };
+      const result = Object.keys(providerUpdate).length === 0
+        ? undefined
+        : await operations.updateProviderConfiguration(providerUpdate);
       const deferred = isRuntimeConfigUpdateOutcomeDeferred(result);
       if (isRuntimeConfigUpdateOutcomeApplied(result) || deferred) {
         if (nextProviderBinding) {

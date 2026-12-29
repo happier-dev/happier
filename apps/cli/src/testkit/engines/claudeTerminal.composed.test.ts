@@ -1480,6 +1480,60 @@ it('applies the effort deferred by a draft before sending the next App prompt', 
     } finally { await session.dispose(); }
   }, true));
 
+it('accepts the admitted workspace policy while terminal permission is pending', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, model: 'default' }, 'Start the session');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      expect(vendor.readPermissionMode()).toBe('acceptEdits');
+      vendor.writeDraft('A terminal draft');
+      await expect(session.updateConfiguration({ permissionMode: 'default' })).resolves.toMatchObject({
+        status: 'applied',
+        timing: 'before_next_prompt',
+      });
+
+      await expect(session.updateConfiguration({ workspaceWrites: 'allow' })).resolves.toMatchObject({
+        status: 'applied',
+        timing: 'current_window',
+      });
+      expect(vendor.readDraft()).toBe('A terminal draft');
+
+      vendor.writeDraft('');
+      await session.send('Continue from the App');
+      await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({ terminalMode: 'default' }));
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it.each(['launched', 'pending'] as const)('does not claim Default was applied with an explicit Claude model %s', modelState =>
+  withTerminal(async engine => {
+    const opus = 'claude-opus-5-5';
+    const session = await openSession({ ...engine, model: modelState === 'launched' ? opus : 'default' }, 'Start the session');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      await session.outcome();
+      if (modelState === 'launched') {
+        const createHost = vi.mocked(engine.sessionOwners!.terminalHost!.createOrAttachHost);
+        const args = createHost.mock.calls[0]?.[0].launch?.args ?? [];
+        expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', opus]);
+      }
+      if (modelState === 'pending') {
+        engine.vendor.writeDraft('A terminal draft');
+        await expect(session.updateConfiguration({ modelId: opus })).resolves.toMatchObject({
+          status: 'applied', timing: 'before_next_prompt',
+        });
+      }
+      await expect(session.updateConfiguration({ modelId: 'default' })).resolves.toMatchObject({
+        status: 'failed',
+        diagnostic: { code: 'model_default_reset_not_controllable' },
+      });
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
 it.each([
   { name: 'an unrecorded effort command', draft: '/effort low' },
   { name: 'a different paste with the same line count', draft: '[Pasted text #2 +12 lines]' },
