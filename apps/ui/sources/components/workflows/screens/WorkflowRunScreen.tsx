@@ -134,6 +134,7 @@ import {
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
 import { projectAcceptedWorkflowRunTarget } from '../run/projectAcceptedWorkflowRunTarget';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
@@ -2392,17 +2393,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
 
     // The Run root records settlement. Only an authored occurrence can be a Debug cut.
     const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
-    const canOpenDebugEditor = props.workflowsEnabled && summary !== null && summary.sourceArtifactId !== null
+    const canOpenDebugEditor = props.workflowsEnabled && summary !== null
+        && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
         && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext?.workspaceTarget != null && visibleDefinition !== null;
     const debugEditorHref = React.useCallback((invocationId: string, progress: WorkflowProgressEnvelopeV1) => {
-        if (!canOpenDebugEditor || summary?.sourceArtifactId == null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
+        if (!canOpenDebugEditor || summary === null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
             || progress.blockKind === 'root' || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return null;
-        const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
+        const project = projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project);
+        const occurrence = { fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId };
         const childContext = resolveWorkflowInvocationBlockContext({
             definition: visibleDefinition,
             frozenChildren: visibleAcceptedContext.frozenChildren,
             invocationPath: progress.invocationPath,
         });
+        const stepLabel = childContext ? workflowBlockReferenceLabel(childContext.block) : progress.invocationPath.blockId;
+        if (acceptedSource?.kind === 'repo') return createRepositoryWorkflowEditorRoute({
+            project, workflow: acceptedSource.workflow, debugRun: { runId: summary.id, stepLabel, ...occurrence },
+        }, accountLifetime);
+        if (summary.sourceArtifactId === null) return null;
+        const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
         return { pathname: '/workflows/[id]', params: {
             id: summary.sourceArtifactId,
             debugRunSeedId: storeWorkflowDebugRunSeed({
@@ -2411,17 +2420,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     definition: detail?.authoredDefinition ?? visibleDefinition,
                     frozenChildren: visibleAcceptedContext.frozenChildren,
                 },
-                fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId,
-                stepLabel: childContext ? workflowBlockReferenceLabel(childContext.block) : progress.invocationPath.blockId,
+                ...occurrence,
+                stepLabel,
                 ...(childContext?.sourceRef ? { childSourceRef: childContext.sourceRef } : {}),
                 inputs: prepared.inputs ?? {},
-                project: projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
+                project,
                 executionTarget: visibleAcceptedContext.executionTarget,
                 ...(visibleTestStep === undefined ? {} : { testStep: visibleTestStep }),
             }, exactServerId ? accountLifetime : undefined),
             ...(exactServerId ? { serverId: exactServerId } : {}),
         } } as const;
-    }, [accountLifetime, canOpenDebugEditor, contentIdentity, detail?.authoredDefinition, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition, visibleTestStep]);
+    }, [acceptedSource, accountLifetime, canOpenDebugEditor, contentIdentity, detail?.authoredDefinition, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition, visibleTestStep]);
     const debugInEditor = React.useCallback(() => {
         if (selectedInvocationId === null || debugProgress === null) return;
         const href = debugEditorHref(selectedInvocationId, debugProgress);

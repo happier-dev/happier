@@ -1080,6 +1080,35 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('says when Debug opens a repository Workflow whose step was removed at 390 px', async () => {
+        viewport.width = 390;
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const path = '.happier/workflows/debug.yaml';
+        const workflow = `repo:${path}`;
+        const document = { kind: 'happier.workflow', version: 1, definition: createWorkflowDefinitionFixture() };
+        const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest: 'a'.repeat(64), consent: 'trusted', document, yaml: 'kind: happier.workflow' }),
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, read);
+        const debugRun = { runId: 'original-run', sourceAttemptId: 'failed-attempt',
+            fromOccurrencePath: { blockId: 'deleted-step', scope: [] }, stepLabel: 'Original step title' };
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project, debugRun }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-repository-editor-debug-removed')).not.toBeNull());
+            expect(screen.findByTestId('workflow-repository-editor-step-io-close')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['start the unsaved draft', 'report an incomplete draft'] as const)('repository Test run can %s', async scenario => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');

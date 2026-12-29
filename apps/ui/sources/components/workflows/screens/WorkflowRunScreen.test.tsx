@@ -2289,6 +2289,39 @@ describe('WorkflowRunScreen', () => {
         });
         await screen.unmount();
     });
+    it('opens Debug for a failed repository Workflow in its own project and file', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', sourceArtifactId: null });
+        const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '1' });
+        const fromOccurrencePath = { blockId: 'analyze', scope: [] };
+        const workflow = 'repo:.happier/workflows/review.yaml';
+        const project = { machineId: 'repository-machine', directory: '/repository', workspaceRefId: 'repository-workspace' };
+        routeState.invocationId = failed.id;
+        const stepLabel = 'Analyze the repository';
+        const definition = { ...DEFINITION, blocks: DEFINITION.blocks.map((block) => ({ ...block, name: stepLabel })) };
+        const screen = await renderRunScreen({ run, definition, invocations: [failed], failedInvocation: failed,
+            acceptedContext: { ...ACCEPTED_CONTEXT, machineId: project.machineId,
+                source: { kind: 'repo', workflow, digest: 'c'.repeat(64) },
+                workspaceTarget: { project: { ...project, checkoutRootPath: '/repository' } } },
+            failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
+                logicalInvocationRecordId: failed.id, invocationPath: fromOccurrencePath,
+                reason: { code: 'session_input_failed', message: 'Turn failed' },
+            }) }] });
+        try {
+            await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
+            await screen.pressByTestIdAsync('workflow-run-recovery-debug-in-editor');
+            expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/new',
+                params: expect.objectContaining({ repositoryEditorSeedId: expect.any(String) }) }));
+            const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { repositoryEditorSeedId: string } };
+            const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+            expect(readRepositoryWorkflowEditorSeed(route.params.repositoryEditorSeedId, storeState.state.profileScope)).toMatchObject({
+                workflow, project, debugRun: { runId: run.id, sourceAttemptId: failed.id, fromOccurrencePath, stepLabel },
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { width: 390, workflowsOn: true },
         { width: 1440, workflowsOn: true },

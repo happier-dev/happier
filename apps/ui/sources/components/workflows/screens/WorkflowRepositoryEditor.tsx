@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -39,7 +40,8 @@ import { repositoryWorkflowTitle, resolveRepositoryWorkflowProblem } from '../pr
 import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
 import { useWorkflowComposerStart } from '../run/useWorkflowComposerStart';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
-import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
+import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
+import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { readWorkflowDocumentClipboard, reviewImportedWorkflowDocument, useCopyWorkflowDocument, workflowClipboardMenuActions } from '../editor/workflowEditorInterchange';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -332,6 +334,9 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         onTestPreparationError={error => { if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error)); }}
         onShowYaml={showYaml}
         onRun={() => { if (isCurrent()) setRun(true); }}
+        onBackToRun={seed.debugRun === undefined ? undefined : () => {
+            if (isCurrent() && seed.debugRun) router.pushRetainingCurrent(createWorkflowRunRoute(seed.debugRun.runId, scope.serverId) as never);
+        }}
         menuActions={[
             ...(canOpenFile ? [{ id: 'diff', title: t('workflows.destination.repository.fileDiff'), disabled: !authorized, onSelect: () => openFile('changes') }] : []),
             { id: 'commit', title: t('workflows.destination.repository.commit'), disabled: !authorized, onSelect: openCommit },
@@ -392,6 +397,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     onTestPreparationError: (error: unknown) => void;
     onShowYaml: (readDraft: () => Promise<string | null>) => Promise<void>;
     onRun: () => void;
+    onBackToRun?: () => void;
     readFile: ReadComparisonFile;
     menuActions: WorkflowEditorBodyProps['menuActions'];
 }>) {
@@ -545,6 +551,10 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         startTest.start({ name: draftStore.get().name, description: authored.description ?? '', definition,
             source: { kind: 'inline', definition } });
     });
+    const debugRun = props.seed.debugRun;
+    const debugBlockId = debugRun === undefined ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
+    const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
+        debugBlockId !== null && findWorkflowBlock(draft, debugBlockId) === null);
     return <RepositoryWorkflowSaveBuffers.Provider value={buffers}><WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
         commandsRef={commands} documentPresentation={{ editable }}
         description={authored.description}
@@ -564,7 +574,12 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onTestRun={editable ? onTestRun : undefined} testRunPending={startTest.composerProps !== null}
         testRunAnchorRef={testRunAnchorRef} testRunId={testRun?.runId} testRunDefinition={testRun?.definition}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
-        savePending={props.pending} menuActions={menuActions} reviewNotice={props.notice}
+        savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && debugBlockRemoved ? <>
+            {props.notice}
+            <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-editor-debug-removed"
+                title={t('workflows.editor.removedBlock', { block: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })} />
+        </> : props.notice}
+        debugRun={debugRun} onBackToRun={props.onBackToRun}
         testIDPrefix="workflow-repository-editor" /></RepositoryWorkflowSaveBuffers.Provider>;
 }
 
