@@ -887,24 +887,12 @@ function captureStockListenerSnapshot(): StockListenerSnapshot {
       { cause: observed.error ?? observed.stderr },
     );
   }
-  const normalized = observed.stdout
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => (
-      line.length > 0
-      && (
-        process.platform !== 'win32'
-        || (
-          /\sLISTENING\s/iu.test(` ${line} `)
-          && new RegExp(
-            String.raw`(?:^|\s)(?:\[[^\]]+\]|[^:\s]+):${STOCK_CLIPROXYAPI_PORT}(?:\s|$)`,
-            'u',
-          ).test(line)
-        )
-      )
-    ))
-    .sort()
-    .join('\n');
+  const listenerLines = process.platform === 'win32'
+    ? parseWindowsNetstatTcpRows(observed.stdout)
+      .filter(({ local, state }) => state === 'LISTENING' && local.endsWith(`:${STOCK_CLIPROXYAPI_PORT}`))
+      .map(({ line }) => line)
+    : observed.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  const normalized = listenerLines.sort().join('\n');
   return {
     port: STOCK_CLIPROXYAPI_PORT,
     identity: fingerprintSecret(normalized || 'absent'),
@@ -916,6 +904,17 @@ type ObservedTcpConnection = Readonly<{
   endpoint: string;
   state: string;
 }>;
+
+function parseWindowsNetstatTcpRows(stdout: string) {
+  return stdout.split(/\r?\n/u).flatMap((rawLine) => {
+    const line = rawLine.trim();
+    const [protocol, local, remote, state, pidText] = line.split(/\s+/u);
+    if (protocol?.toUpperCase() !== 'TCP' || !local || !remote || !state || !pidText) return [];
+    const pid = Number(pidText);
+    if (!Number.isInteger(pid) || pid <= 0) return [];
+    return [{ line, local, remote, state: state.toUpperCase(), pid }];
+  });
+}
 
 async function runPassiveNetworkCommand(
   command: string,
@@ -1000,7 +999,7 @@ function parseLsofTcpConnections(
   return connections;
 }
 
-function parseNetstatTcpConnections(
+function parseDarwinNetstatTcpConnections(
   stdout: string,
   port: number,
 ): readonly ObservedTcpConnection[] {
@@ -1065,7 +1064,10 @@ async function captureStockTcpConnections(
       observed.status === 0,
       'packed_managed_provider_stock_network_observer_failed',
     );
-    return parseNetstatTcpConnections(observed.stdout, port);
+    const suffix = `:${port}`;
+    return parseWindowsNetstatTcpRows(observed.stdout)
+      .filter(({ local, remote, state }) => state !== 'LISTENING' && (local.endsWith(suffix) || remote.endsWith(suffix)))
+      .map(({ local, remote, pid, state }) => ({ pid, endpoint: `${local}->${remote}`, state }));
   }
 
   const lsof = [
@@ -1095,7 +1097,7 @@ async function captureStockTcpConnections(
       'packed_managed_provider_stock_network_observer_failed',
     );
     connections.push(
-      ...parseNetstatTcpConnections(netstat.stdout, port),
+      ...parseDarwinNetstatTcpConnections(netstat.stdout, port),
     );
   }
   return connections;
