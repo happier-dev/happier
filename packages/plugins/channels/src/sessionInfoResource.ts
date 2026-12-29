@@ -19,9 +19,9 @@ export const SESSION_INFO_RESOURCE_RUNTIME: PluginDynamicResourceRuntime = {
         // One plain row per fact, its count at the end like the rows of the sections around it.
         kind: 'list',
         children: [
-          { kind: 'item', title: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, detail: String(conversationCount) },
+          { kind: 'item' as const, title: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, detail: String(conversationCount) },
           ...(attentionCount === 0 ? [] : [
-            { kind: 'item', title: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, detail: String(attentionCount) },
+            { kind: 'item' as const, title: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, detail: String(attentionCount) },
           ]),
         ],
       },
