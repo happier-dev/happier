@@ -5,7 +5,7 @@ import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import type { OnOpenedToolOutput } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
-import { admitSessionMessageReactionPage, publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
+import { registerSessionMessageReactionPage, publishSessionMessagePageReactions, type SessionMessageReactionPage, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
@@ -424,7 +424,7 @@ function skippedSupersededResult(direction: MessagePageDirection): SessionMessag
     return { ...skippedMissingSessionResult(direction), skippedMissingSession: false, skippedSuperseded: true };
 }
 
-export async function runSessionMessagesPagePipeline(params: {
+type SessionMessagesPagePipelineParams = {
     sessionId: string;
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
@@ -447,7 +447,23 @@ export async function runSessionMessagesPagePipeline(params: {
     onMessagesPage?: (page: SessionMessagesPageV1) => void;
     onNormalizedMessages?: (messages: NormalizedMessage[]) => void;
     log: { log: (message: string) => void };
-} & SessionMessagesPageOptions): Promise<SessionMessagesPagePipelineResult> {
+} & SessionMessagesPageOptions;
+
+export async function runSessionMessagesPagePipeline(params: SessionMessagesPagePipelineParams): Promise<SessionMessagesPagePipelineResult> {
+    const reactionPage = params.reactionLifetime
+        ? registerSessionMessageReactionPage(params.reactionLifetime, params.sessionId, params.prefetchedReactionOrder)
+        : undefined;
+    try {
+        return await applySessionMessagesPage(params, reactionPage);
+    } finally {
+        reactionPage?.release();
+    }
+}
+
+async function applySessionMessagesPage(
+    params: SessionMessagesPagePipelineParams,
+    reactionPage: SessionMessageReactionPage | undefined,
+): Promise<SessionMessagesPagePipelineResult> {
     if (params.isSessionKnown?.(params.sessionId) === false) {
         writeSyncDebugLog(params.log, `💬 session message page: Session ${params.sessionId} is not known on this server; skipping page fetch`);
         return skippedMissingSessionResult(params.page.direction);
@@ -464,7 +480,6 @@ export async function runSessionMessagesPagePipeline(params: {
         && resolveSessionMessagesEncryption(params) === encryption;
     if (params.shouldStartPage?.(isCurrent) === false) return skippedSupersededResult(params.page.direction);
 
-    const reactionOrder = params.prefetchedReactionOrder ?? admitSessionMessageReactionPage();
     const data = params.prefetchedPage ?? await fetchSessionMessagesPageWithTelemetry({
         sessionId: params.sessionId,
         purpose: params.purpose,
@@ -717,7 +732,7 @@ export async function runSessionMessagesPagePipeline(params: {
         const reactionEncryption = encryption && typeof (encryption as Partial<SessionReactionEncryption>).openMessageReaction === 'function'
             ? (encryption as unknown as SessionReactionEncryption)
             : null;
-        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption, reactionOrder);
+        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption, reactionPage);
     }
 
     const appliedMessageIds: string[] = new Array(normalizedMessages.length);

@@ -48,8 +48,41 @@ const listenersByKey = new Map<string, Set<Listener>>();
 const pendingOpenings = new Map<string, number>();
 let reactionOrder = 0;
 
+export type SessionMessageReactionPage = Readonly<{
+    order: number;
+    lifetime: ServerAccountScopeLifetime;
+    emptyTargets: Set<string>;
+    release: () => void;
+}>;
+const activePages = new Map<string, Set<SessionMessageReactionPage>>();
+
+function sessionReactionPageKey(lifetime: ServerAccountScopeLifetime, sessionId: string): string {
+    return serverAccountScopedResourceKey(lifetime.scope, sessionId);
+}
+
 export function admitSessionMessageReactionPage(): number {
     return ++reactionOrder;
+}
+
+export function registerSessionMessageReactionPage(
+    lifetime: ServerAccountScopeLifetime,
+    sessionId: string,
+    order = admitSessionMessageReactionPage(),
+): SessionMessageReactionPage {
+    const key = sessionReactionPageKey(lifetime, sessionId);
+    let pages = activePages.get(key);
+    if (!pages) activePages.set(key, pages = new Set());
+    const ownedPages = pages;
+    const page = {
+        order,
+        lifetime,
+        emptyTargets: new Set<string>(),
+        release: () => {
+            if (ownedPages.delete(page) && ownedPages.size === 0) activePages.delete(key);
+        },
+    };
+    pages.add(page);
+    return page;
 }
 
 type OrderedReactionState = Readonly<{ order: number; state: SessionMessageReactionState }>;
@@ -143,6 +176,8 @@ export function clearSessionMessageReactions(): void {
     for (const entry of reactionsByScope.values()) entry.dispose();
     reactionsByScope.clear();
     pendingOpenings.clear();
+    for (const pages of activePages.values()) pages.clear();
+    activePages.clear();
     for (const key of listenersByKey.keys()) notifyKey(key);
 }
 
@@ -206,6 +241,7 @@ async function openAndPublishSessionFacts(
     encryption: SessionReactionEncryption | null,
     source: 'page' | 'mutation',
     order: number,
+    olderPages: readonly SessionMessageReactionPage[] = [],
 ): Promise<readonly OpenedMessageReactionV1[]> {
     const key = lifetime?.isCurrent() ? serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId) : null;
     if (key !== null && lifetime && source === 'page') {
@@ -214,6 +250,9 @@ async function openAndPublishSessionFacts(
     }
     if (facts.length === 0) {
         if (key !== null && lifetime) {
+            // Earlier HTTP reads have no pending opening yet. Keep the empty
+            // decision with those reads so it retires with them.
+            for (const page of olderPages) page.emptyTargets.add(messageId);
             commitSessionMessageReactions(lifetime, key, EMPTY_REACTIONS, 'ready', order, source === 'mutation');
         }
         return EMPTY_REACTIONS;
@@ -242,11 +281,18 @@ export async function publishSessionMessagePageReactions(
     sessionId: string,
     messages: readonly Readonly<{ id: string; reactions?: readonly ReactionFactV1[] }>[],
     encryption: SessionReactionEncryption | null,
-    order = admitSessionMessageReactionPage(),
+    admission?: SessionMessageReactionPage,
 ): Promise<void> {
-    await Promise.all(messages.map((message) =>
-        openAndPublishSessionFacts(lifetime, sessionId, message.id, message.reactions ?? [], encryption, 'page', order),
-    ));
+    const page = admission ?? registerSessionMessageReactionPage(lifetime, sessionId);
+    const olderPages = [...activePages.get(sessionReactionPageKey(lifetime, sessionId)) ?? []]
+        .filter(older => older.lifetime === lifetime && older.order < page.order);
+    try {
+        await Promise.all(messages.map(message => page.emptyTargets.has(message.id) ? undefined :
+            openAndPublishSessionFacts(lifetime, sessionId, message.id, message.reactions ?? [], encryption, 'page', page.order, olderPages),
+        ));
+    } finally {
+        if (!admission) page.release();
+    }
 }
 
 export type SessionReactionRequest = (path: string, init: RequestInit) => Promise<Response>;
@@ -337,26 +383,30 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             ? reactionsByScope.get(serverAccountScopeKeySuffix(accountLifetime.scope))?.values.get(key)
             : undefined;
         const overlapped = key !== null && Math.max(committed?.order ?? 0, pendingOpenings.get(key) ?? 0) > orderAtWriteStart;
-        let opened: readonly OpenedMessageReactionV1[];
-        if (overlapped && accountLifetime) {
+        const pages = key !== null && accountLifetime
+            ? activePages.get(sessionReactionPageKey(accountLifetime, sessionId)) : undefined;
+        const readInFlight = pages && [...pages].some(page => page.lifetime === accountLifetime && page.order > orderAtWriteStart);
+        let opened = overlapped ? readOwnedSessionMessageReactions(accountLifetime, sessionId, messageId)
+            : await openAndPublishSessionFacts(
+                accountLifetime, sessionId, messageId, parsed.data.facts, contentEncryption, 'mutation', ++reactionOrder,
+            );
+        if ((overlapped || readInFlight) && accountLifetime) {
             // The overlapping read and write may have snapshotted in either order.
             // Keep the published facts visible while the exact page settles.
-            const order = admitSessionMessageReactionPage();
+            const page = registerSessionMessageReactionPage(accountLifetime, sessionId);
             try {
                 const exact = await request(buildSessionMessagesPath({ sessionId, messageId, scope: 'all' }), { method: 'GET', signal });
                 if (exact.ok) {
-                    const page = SessionMessagesPageV1Schema.safeParse(await exact.json());
-                    const row = page.success ? page.data.messages.find(message => message.id === messageId) : undefined;
-                    if (row) await publishSessionMessagePageReactions(accountLifetime, sessionId, [row], contentEncryption, order);
+                    const responsePage = SessionMessagesPageV1Schema.safeParse(await exact.json());
+                    const row = responsePage.success ? responsePage.data.messages.find(message => message.id === messageId) : undefined;
+                    if (row) await publishSessionMessagePageReactions(accountLifetime, sessionId, [row], contentEncryption, page);
                 }
             } catch {
                 // A failed refresh leaves the last projection and the accepted write intact.
+            } finally {
+                page.release();
             }
             opened = readOwnedSessionMessageReactions(accountLifetime, sessionId, messageId);
-        } else {
-            opened = await openAndPublishSessionFacts(
-                accountLifetime, sessionId, messageId, parsed.data.facts, contentEncryption, 'mutation', ++reactionOrder,
-            );
         }
         return {
             kind: 'succeeded',
