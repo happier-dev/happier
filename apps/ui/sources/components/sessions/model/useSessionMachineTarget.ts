@@ -30,7 +30,7 @@ import type { StorageState } from '@/sync/store/types';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { isSessionMachineNotSharedWithViewer, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
+import { isSessionMachineNotSharedWithViewer, readSharedSessionMachineId, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 const EMPTY_KEYS: readonly string[] = Object.freeze([]);
@@ -157,6 +157,14 @@ export function useSessionMachineTarget(target: SessionMachineTargetIdentity | n
                 resolvedTarget,
             ), [resolvedTarget]);
     return useSessionTargetSnapshot(resolvedTarget, read);
+}
+
+/** A Session's computer for presentation, including Home's binding for a recipient without folder access. */
+export function useSessionMachinePresenceId(sessionId: string, serverId: string | null): string | null {
+    const shared = useSessionSelector(sessionId, serverId, readSharedSessionMachineId);
+    const reachable = useSessionMachineTarget(sessionId, serverId)?.machineId;
+    const display = useSessionMachineDisplayIdentity(sessionId, serverId).machineId;
+    return shared ?? reachable ?? (display || null);
 }
 
 export function useSessionWorkspacePreviewTarget(sessionId: string | null, serverId?: string | null) {

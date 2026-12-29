@@ -10,7 +10,7 @@ import { resolveBrowserViewTargetReplacementTab } from '@/components/browser/sur
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
 import { SessionStoredImageThumbnail } from '@/components/sessions/media/SessionStoredImageThumbnail';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
-import { useSessionViewerMachineId } from '@/components/sessions/viewer/useSessionViewerMachine';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -204,7 +204,7 @@ function BrowserScreenshotThumbnail(props: Readonly<{
     const daemonStored = props.storage === 'daemon';
     const serverId = usePreferredServerIdForSession({ sessionId: props.sessionId, serverId: props.serverId });
     // The managed browser's daemon is the Session's own machine, for somebody it is shared with too.
-    const machineId = useSessionViewerMachineId(daemonStored ? props.sessionId : '', serverId);
+    const machineId = useSessionMachinePresenceId(daemonStored ? props.sessionId : '', serverId);
     return (
         <SessionStoredImageThumbnail
             sessionId={props.sessionId}

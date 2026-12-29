@@ -17,7 +17,7 @@ import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpi
 import { SessionViewerControllerProvider } from './SessionViewerControllerProvider';
 import type { SessionViewerSource } from './sessionViewerPresentation';
 import { useBrowserSurfaceFeatureEnabled } from '@/components/browser/surfaces/browserSurfaceAvailability';
-import { useSessionViewerMachineId } from './useSessionViewerMachine';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 
 /**
  * Mounts the Session's one viewer presentation owner around its panes and main column. Both
@@ -49,7 +49,7 @@ export function SessionViewerScope(
   const getReadState = useAppPaneContext(selectAppPaneReadState);
   const paneRef = React.useRef({ pane, getReadState, scopeId });
   paneRef.current = { pane, getReadState, scopeId };
-  const computerMachineId = useSessionViewerMachineId(props.sessionId, serverId);
+  const computerMachineId = useSessionMachinePresenceId(props.sessionId, serverId);
   const browserEnabled = useBrowserSurfaceFeatureEnabled(serverId);
   const canPresentSource = React.useCallback(
     (source: SessionViewerSource) =>

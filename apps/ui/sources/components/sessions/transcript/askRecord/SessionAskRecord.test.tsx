@@ -493,4 +493,43 @@ describe('Ask record row', () => {
         expect(label(screen, 'session-ask-record-target-state:c')).toBe('Passed');
         await screen.unmount();
     });
+
+    it('explains an offline shared computer only once Home names it for that Session', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture, createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit');
+        const shared = (id: string) => createSessionFixture({
+            id, serverId, ownerAccountId: 'bob', access: createSessionAccessFixture('edit'),
+            metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null,
+        });
+        const applyPresence = (active: boolean) => act(async () => {
+            storage.getState().applyMachines([createMachineFixture({
+                id: 'shared-computer', active, activeAt: Date.now(), presenceProtocolVersion: 1,
+                metadata: { displayName: 'Shared desk' } as never,
+            })], true, { sourceServerId: serverId, sourceAccountId: 'alice' });
+        });
+        const target = shared('a');
+        storage.getState().applySessions([target, { ...shared('b'), computerMachineBinding: null }]);
+        await applyPresence(false);
+        answerReplies(serverId, {});
+        const message = composerEntry(serverId, { selector: 'siblings' }, [['a', accepted], ['b', accepted]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        await flushHookEffects({ cycles: 20 });
+        expect(screen.findHostByTestId('session-ask-record-computer-off:a')).toBeNull();
+        expect(label(screen, 'session-ask-record-target-state:b')).toBe(t('session.askRecord.noAnswerYet'));
+
+        // Only the recipient-authorized detail names this Session's computer.
+        await act(async () => { storage.getState().applySessions([{
+            ...target, computerMachineBinding: { homeId: serverId, machineId: 'shared-computer' },
+        }]); });
+        expect(screen.findHostByTestId('session-ask-record-computer-off:a')).not.toBeNull();
+        expect(screen.findHostByTestId('session-ask-record-computer-off:b')).toBeNull();
+
+        await applyPresence(true);
+        expect(screen.findHostByTestId('session-ask-record-computer-off:a')).toBeNull();
+        await screen.unmount();
+    });
 });

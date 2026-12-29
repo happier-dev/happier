@@ -6,7 +6,7 @@ import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserP
 import { useBrowserSessionAgentIdentity } from '@/components/browser/copresence/BrowserShellPresence';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { layout } from '@/components/ui/layout/layout';
-import { useSessionViewerMachineId } from '@/components/sessions/viewer/useSessionViewerMachine';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionComputerMachine } from '@/sync/domains/computer/sessionComputerMachines';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -105,7 +105,7 @@ export function SessionComputerPresenceLine(props: Readonly<{
     // While the viewer presents the window, its own footer says who is acting: one fact, one line.
     const viewerPresenting = isSessionViewerPresenting(useOptionalSessionViewerController(), 'computer');
     // The share lives on the Session's own machine (computer use never targets another one).
-    const sessionMachineId = useSessionViewerMachineId(seenComputerUse && accountLifetime ? props.sessionId : '', serverId);
+    const sessionMachineId = useSessionMachinePresenceId(seenComputerUse && accountLifetime ? props.sessionId : '', serverId);
     if (viewerPresenting || !seenComputerUse || !sessionMachineId || seenComputerUse.machineId !== sessionMachineId) return null;
     return (
         <MountedSessionComputerPresenceLine

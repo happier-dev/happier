@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useOptionalSessionViewerController } from '@/components/sessions/viewer/SessionViewerController';
-import { useSessionViewerMachineId } from '@/components/sessions/viewer/useSessionViewerMachine';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { describeCheckoutUnreachable, useCheckoutReachabilityPresentation } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
@@ -28,7 +28,7 @@ export function useOpenSessionComputerScreen(
   });
   const viewer = useOptionalSessionViewerController();
   // Computer use targets the Session's own machine: a request naming another machine has no viewer.
-  const sessionMachineId = useSessionViewerMachineId(input.sessionId, serverId);
+  const sessionMachineId = useSessionMachinePresenceId(input.sessionId, serverId);
   const machineId =
     sessionMachineId &&
     (!input.machineId || input.machineId === sessionMachineId)

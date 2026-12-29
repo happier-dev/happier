@@ -19,7 +19,9 @@ import {
 import { presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
-import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { describeMachinePresenceSummary } from '@/utils/sessions/machinePresenceLine';
 import { useSessionReturnedAnswers, useSessionSelector } from '@/sync/store/hooks';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -421,9 +423,10 @@ function WaitingComputerLine(props: Readonly<{ target: SessionMessageInvocationT
   const { sessionId } = props.target.target;
   const serverId = props.target.target.serverId ?? props.serverId;
   const machine = useSessionMachineName(sessionId, serverId);
-  const { machineReachability, machinePower } = useSessionMachineReachability(sessionId, serverId);
+  const machineId = useSessionMachinePresenceId(sessionId, serverId);
+  const presence = useMachinePresenceSummary(serverId, machineId);
   // A created computer that sleeps or starts is not off: the message itself wakes it.
-  if (machineReachability !== 'unreachable' || machinePower) return null;
+  if (presence.reachability !== 'unreachable' || describeMachinePresenceSummary(presence).nativeWord) return null;
   return (
     <Text
       variant="meta"

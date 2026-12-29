@@ -109,7 +109,7 @@ import { CodeIntelligencePaneTab } from '@/components/workspaces/files/intellige
 import { useCodeIntelligencePaneProducer } from '@/components/workspaces/files/intelligence/codeIntelligencePaneStore';
 import { useRightSidebarContentFacts } from '@/components/appShell/rightSidebar/useRightSidebarContentFacts';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
-import { useSessionViewerMachineId } from '@/components/sessions/viewer/useSessionViewerMachine';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import { useLocalServiceInventoryHasRunningServices } from '@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount';
 import { useSessionBoardHasItems } from '@/sync/domains/sessionSystemRecords/useSessionSystemRecordBinding';
 import { usePluginSessionSurfaceTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
@@ -286,7 +286,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
     const { sessionAddress, pluginRuntime } = props;
     const resourcesTarget = useSessionMachineControlTargetState(props.sessionId, sessionAddress?.serverId);
     const resourcesMachineId = sessionAddress && resourcesTarget.status === 'ready' ? resourcesTarget.machineId : null;
-    const countMachineId = useSessionViewerMachineId(props.sessionId, sessionAddress?.serverId ?? null);
+    const countMachineId = useSessionMachinePresenceId(props.sessionId, sessionAddress?.serverId ?? null);
     const sessionWorkspaceNotShared = useSessionWorkspaceNotShared(props.sessionId, sessionAddress?.serverId);
     const hasRunningServices = useLocalServiceInventoryHasRunningServices({
         sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? '', machineId: countMachineId,
