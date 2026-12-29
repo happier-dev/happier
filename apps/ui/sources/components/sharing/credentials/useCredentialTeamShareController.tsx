@@ -24,7 +24,7 @@ import {
     offeredDeliveryModes,
 } from '@/components/settings/teams/credentials/teamCredentialEditorDraft';
 import { onlyTeamCredentialBrokerPlacement } from '@/components/settings/teams/credentials/teamCredentialBrokerMachineSelection';
-import { submitTeamCredentialOffer } from '@/components/settings/teams/credentials/teamCredentialOfferSubmit';
+import { submitTeamCredentialOffer, type TeamCredentialOfferAttempt } from '@/components/settings/teams/credentials/teamCredentialOfferSubmit';
 import {
     findTeamCredentialResourceOfferingHint,
     findTeamCredentialSourceCandidateForHint,
@@ -126,7 +126,7 @@ type TeamShareRow = Readonly<{
     held: HeldOffer | null;
     principal: SharePrincipalPresentation;
     /** The create's retry identity: retrying the same offer never offers this credential twice. */
-    requestId: string;
+    attempt: TeamCredentialOfferAttempt;
     phase: Phase;
     /** Null selects the whole Team. An empty selection waits for a member or an explicit switch back. */
     members: readonly SelectedMember[] | null;
@@ -336,7 +336,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                             if (next.has(principal.key)) continue;
                             const held: HeldOffer = { resourceId: resource.id };
                             next.set(principal.key, {
-                                held, principal, requestId: randomUUID(),
+                                held, principal, attempt: { resourceId: randomUUID() },
                                 phase: resource.enabled ? { kind: 'resolving' } : heldRefusal(team.id, held, {
                                     code: 'credential_turned_off', message: resourceStateLabel('resource_unavailable'),
                                 }),
@@ -353,7 +353,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                             }), resource.id);
                             if (next.has(principal.key)) continue;
                             next.set(principal.key, {
-                                held: { resourceId: resource.id }, principal, requestId: randomUUID(),
+                                held: { resourceId: resource.id }, principal, attempt: { resourceId: randomUUID() },
                                 phase: accountSharedPhase(resource, accountShare, allowedRoutes),
                                 members: null, confirmingRemove: false,
                             });
@@ -442,7 +442,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         };
         const refused = (code: string | null, message: string | null) => {
             if (code === 'share_again_required' && address) {
-                setPhase(key, heldRefusal(address.teamId, { resourceId: row.requestId }, {
+                setPhase(key, heldRefusal(address.teamId, { resourceId: row.attempt.resourceId }, {
                     code, message: t('teams.credentials.share.againCause') }));
                 return;
             }
@@ -455,7 +455,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                 ...(deliveryRoutes.includes('direct') ? { confirmedByPresentUser: true as const } : {}),
                 scope,
                 address,
-                resourceId: row.requestId,
+                attempt: row.attempt,
                 name: offer.candidate.candidate.label,
                 source: offer.candidate.candidate.source,
                 share: { ...(poolAccountIds.length ? { poolAccountIds } : {}), unencryptedRecipients },
@@ -703,7 +703,7 @@ export function useCredentialTeamShareController(input: Readonly<{
             let unencryptedRecipients = false;
             if (level === 'edit') {
                 if (row.principal.ref.kind === 'account') {
-                    const confirmed = await confirmAccountDisclosure(row, row.requestId);
+                    const confirmed = await confirmAccountDisclosure(row, row.attempt.resourceId);
                     if (confirmed === null) return;
                     unencryptedRecipients = confirmed;
                 } else {
@@ -806,12 +806,12 @@ export function useCredentialTeamShareController(input: Readonly<{
 
     const add = React.useCallback((principal: SharePrincipalPresentation) => {
         if (principal.ref.kind === 'group') return;
-        const requestId = randomUUID();
-        const draft = accountGrantPrincipal(principal, requestId);
+        const attempt = { resourceId: randomUUID() };
+        const draft = accountGrantPrincipal(principal, attempt.resourceId);
         setRows((current) => {
             if ([...current.values()].some(({ principal: existing }) => (existing.directoryKey ?? existing.key) === principal.key)) return current;
             return new Map(current).set(draft.key, {
-                held: null, principal: draft, requestId, phase: { kind: 'resolving' }, members: null, confirmingRemove: false,
+                held: null, principal: draft, attempt, phase: { kind: 'resolving' }, members: null, confirmingRemove: false,
             });
         });
     }, []);
@@ -829,7 +829,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                 && accounts.every(id => accountDisclosure.poolAccountIds.includes(id));
         };
         if (!accountDisclosure || !samePool()) { setPhase(key, { kind: 'level', offer }); return; }
-        const confirmed = await confirmAccountDisclosure(row, row.requestId, [], accountDisclosure.unencryptedRecipients);
+        const confirmed = await confirmAccountDisclosure(row, row.attempt.resourceId, [], accountDisclosure.unencryptedRecipients);
         if (confirmed === null || !mounted.current || rowsRef.current.get(key) !== row) return;
         if (!samePool()) { setPhase(key, { kind: 'level', offer }); return; }
         await create(row, offer, placement, routes, confirmed);

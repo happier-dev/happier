@@ -341,7 +341,7 @@ describe('Credential Share sheet', () => {
         await vi.waitFor(() => expect(rows()).toHaveLength(0));
     });
 
-    it('names the friend before giving a readable copy and retries the same consent', async () => {
+    it.each(['refused', 'lost reply'] as const)('names the friend before giving a readable copy and retries the same consent (%s)', async (firstReply) => {
         const store = await useEncryptedShareRecord();
         const credentials = { token: createAccountTokenForTests(HOME_A.accountId, { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(52), 'base64url') };
@@ -378,9 +378,18 @@ describe('Credential Share sheet', () => {
             }),
         });
         let fail = true;
+        let committed: ReturnType<typeof TeamCredentialResourceCreateInputV1Schema.parse> | null = null;
         harness.answer(serverId, CREATE_PATH, { select: input => {
-            if (fail) return { status: 400, body: { error: 'invalid_resource_input' } };
             const created = TeamCredentialResourceCreateInputV1Schema.parse(input);
+            if (fail) {
+                if (firstReply === 'refused') return { status: 400, body: { error: 'invalid_resource_input' } };
+                committed = created;
+                return { dispatchThenFail: true };
+            }
+            if (committed && (created.resourceId !== committed.resourceId
+                || JSON.stringify(created.displayName) !== JSON.stringify(committed.displayName))) {
+                return { status: 409, body: { error: 'resource_changed' } };
+            }
             return { body: TeamCredentialResourceSummaryV1Schema.parse({
                 ...teamCredentialResourceFixture(),
                 id: created.resourceId, teamId: null, revision: 1, custodianAccountId: HOME_A.accountId,

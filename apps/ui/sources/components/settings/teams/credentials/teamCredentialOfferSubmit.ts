@@ -12,11 +12,16 @@ import {
 } from '@/sync/ops/teams/teamCredentialOperations';
 import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
 
+export type TeamCredentialOfferAttempt = {
+    readonly resourceId: string;
+    preparedName?: Readonly<{ binding: string; label: TeamCredentialResourceCreateInputV1['displayName'] }>;
+};
+
 export type TeamCredentialOfferInput = Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress | null;
     /** The caller's retry identity: a repeated offer with identical content returns the same resource. */
-    resourceId: string;
+    attempt: TeamCredentialOfferAttempt;
     /** The name is sealed to the selected audience before it leaves this device. */
     name: string;
     confirmedByPresentUser?: true;
@@ -35,24 +40,35 @@ export type TeamCredentialOfferOutcome =
  * The caller owns where any pending approval is shown.
  */
 export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput): Promise<TeamCredentialOfferOutcome> {
-    const displayName = await createPrivateLabelClient(input.scope).sealWithRefusal({
-        owner: input.address ? { kind: 'team', teamId: input.address.teamId } : {
-            kind: 'account_audience', resourceId: input.resourceId,
-            accountIds: (input.accountGrants ?? []).map(({ accountId }) => accountId),
-        },
-        binding: teamCredentialDisplayNameBinding(input.resourceId),
-        value: input.name.trim(),
-    });
-    if (displayName === null) return { kind: 'name_unsealed' };
-    if ('error' in displayName) {
-        return { kind: 'failed', failure: { kind: 'conflict', code: displayName.error, retryable: false } };
+    const { attempt } = input;
+    const { resourceId } = attempt;
+    const owner = input.address ? { kind: 'team' as const, teamId: input.address.teamId } : {
+        kind: 'account_audience' as const, resourceId,
+        accountIds: (input.accountGrants ?? []).map(({ accountId }) => accountId).sort(),
+    };
+    const name = input.name.trim();
+    const binding = JSON.stringify([input.scope.serverId, input.scope.accountId, owner, name]);
+    let prepared = attempt.preparedName;
+    if (prepared?.binding !== binding) {
+        const label = await createPrivateLabelClient(input.scope).sealWithRefusal({
+            owner,
+            binding: teamCredentialDisplayNameBinding(resourceId),
+            value: name,
+        });
+        if (label === null) return { kind: 'name_unsealed' };
+        if ('error' in label) {
+            return { kind: 'failed', failure: { kind: 'conflict', code: label.error, retryable: false } };
+        }
+        // The Home compares the sealed name as part of the existing attempt's input.
+        prepared = { binding, label };
+        attempt.preparedName = prepared;
     }
-    return await createTeamCredentialResource({
+    const outcome = await createTeamCredentialResource({
         ...(input.confirmedByPresentUser ? { confirmedByPresentUser: true } : {}),
         scope: input.scope,
         address: input.address,
-        resourceId: input.resourceId,
-        displayName,
+        resourceId,
+        displayName: prepared.label,
         source: input.source,
         deliveryPolicy: input.deliveryPolicy,
         sessionUsePolicy: input.sessionUsePolicy,
@@ -66,4 +82,9 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
         ...(input.share ? { share: input.share } : {}),
         ...(input.handlers ? { handlers: input.handlers } : {}),
     });
+    // Once the Home has answered definitively, a new submission can seal to the current audience.
+    if (outcome.kind === 'succeeded' || (outcome.failure.kind !== 'outcome_unknown' && !outcome.failure.retryable)) {
+        delete attempt.preparedName;
+    }
+    return outcome;
 }

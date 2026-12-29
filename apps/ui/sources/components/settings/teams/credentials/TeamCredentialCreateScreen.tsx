@@ -38,7 +38,7 @@ import { TeamCredentialSharingTermsNote } from './TeamCredentialSharingTermsNote
 import { useOpenedTeamCredentialBrokerPoolNames } from './teamCredentialPrivateLabels';
 import { onlyTeamCredentialBrokerPlacement } from './teamCredentialBrokerMachineSelection';
 import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
-import { submitTeamCredentialOffer } from './teamCredentialOfferSubmit';
+import { submitTeamCredentialOffer, type TeamCredentialOfferAttempt } from './teamCredentialOfferSubmit';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
 import { teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, TeamCredentialReadableCopiesSection, TeamCredentialShareKeyRequired } from './TeamCredentialShareReview';
 import { confirmTeamCredentialDisclosure, needsTeamCredentialDisclosureConfirmation, teamCredentialDisclosureRecipients, EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT, EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, narrowTeamCredentialResourceDraftToBrokeredOnly, offeredDeliveryModes, reconcileTeamCredentialPolicyDraftForModelCatalog, selectTeamCredentialDraftSource, TEAM_CREDENTIAL_LIMIT_PERIODS, TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS, TeamCredentialBrokerPlacementSection, teamCredentialBrokerPlacementDraftLabel, TeamCredentialDeliveryModeChooser, teamCredentialLimitMaximumValid, teamCredentialLimitSubjectSelected, teamCredentialPolicyFromDraft, teamCredentialResourceDraftFingerprint, useTeamCredentialResourceDraft, withAudienceEntry, type TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
@@ -161,7 +161,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         }));
     }, [resourceDraft]);
     const currentTargetKey = React.useRef(targetKey); currentTargetKey.current = targetKey;
-    const requestId = React.useRef(randomUUID());
+    const offerAttempt = React.useRef<TeamCredentialOfferAttempt>({ resourceId: randomUUID() });
     const selected = React.useMemo(() => sources.candidates.find(candidate => candidate.selectionId === candidateId) ?? null, [candidateId, sources.candidates]);
     const selectedSource = selected?.candidate.source ?? null;
     const nameOf = useTeamCredentialSourceNames(context.scope.serverId, sources.candidates);
@@ -201,14 +201,14 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
 
     React.useEffect(() => {
         setCandidateId(null); resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT); setNameEdited(false); setPlacementAnswered(false); setPoolChanged(false);
-        setLimitSubjectName(null); setLimitSubjectMembershipId(null); setSubmitting(false); setNotice(null); setPickedNames(new Map()); requestId.current = randomUUID();
+        setLimitSubjectName(null); setLimitSubjectMembershipId(null); setSubmitting(false); setNotice(null); setPickedNames(new Map()); offerAttempt.current = { resourceId: randomUUID() };
     }, [targetKey]);
     React.useEffect(() => {
         currentTargetKey.current = targetKey;
         return () => { if (currentTargetKey.current === targetKey) currentTargetKey.current = ''; };
     }, [targetKey]);
     const retryPayloadKey = teamCredentialResourceDraftFingerprint({ ...resourceDraft.draft, brokerPlacement: placement });
-    React.useEffect(() => { requestId.current = randomUUID(); }, [retryPayloadKey]);
+    React.useEffect(() => { offerAttempt.current = { resourceId: randomUUID() }; }, [retryPayloadKey]);
     React.useEffect(() => {
         if (requestPolicySupportResult?.status !== 'available') return;
         const catalogKey = JSON.stringify(requestPolicySupportResult.models.map((model) => [
@@ -363,7 +363,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         // The Home already holds this share: its own page says what is left to do and does it.
         if (code === 'share_again_required') {
             allowSavedNavigation();
-            router.replace(teamCredentialDetailPath(context.address, requestId.current));
+            router.replace(teamCredentialDetailPath(context.address, offerAttempt.current.resourceId));
             return;
         }
         if (code === 'share_pool_accounts_required') {
@@ -500,7 +500,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                             teamCredentialDisclosureRecipients(resourceDraft.draft, audienceNameOf),
                         )) return;
                         if (currentTargetKey.current !== requestedTargetKey) return;
-                        const outcome = await submitTeamCredentialOffer({ ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, resourceId: requestId.current, name, source: selected.candidate.source, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: placement, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code, placement)); } } });
+                        const outcome = await submitTeamCredentialOffer({ ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, attempt: offerAttempt.current, name, source: selected.candidate.source, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: placement, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code, placement)); } } });
                         if (currentTargetKey.current !== requestedTargetKey) return; if (outcome.kind === 'name_unsealed') { setNotice(t('teams.errors.generic')); return; } if (outcome.kind === 'succeeded') { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, outcome.value.id)); } else refused(outcome.failure.code, credentialFailureMessage(outcome.failure, placement));
                     } catch (cause) { if (currentTargetKey.current !== requestedTargetKey) return; if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration); else setNotice(t('teams.errors.generic')); } finally { if (currentTargetKey.current === requestedTargetKey) setSubmitting(false); }
                 }} />
