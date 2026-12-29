@@ -15,6 +15,9 @@ import { t } from '@/text';
 import { createDocumentShareAdapter, documentShareAccessLabel } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
+import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
+import { Item } from '@/components/ui/lists/Item';
+import { Text } from '@/components/ui/text/Text';
 import type { DocumentShareSheetProps } from './DocumentShareSheet';
 
 export type DocumentShareSelection = Readonly<{ recipients: readonly PrincipalRefV1[]; signedInLink: boolean }>;
@@ -47,6 +50,12 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const unreleased = audience.issue?.code === 'artifact_not_found';
     // Only the owner releases, so only the owner sees who has it.
     const owned = audience.model.owner !== null;
+    const canReadLink = owned && audience.canLoadPublicLink;
+    const link = useDocumentPublicLinkController({ artifactId: props.artifactId, kind: props.kind, scope: props.scope,
+        audience: 'signed_in', enabled: canReadLink, canManage: false });
+    const existingLink = link.publication !== null;
+    const linkOn = existingLink || signedInLink;
+    const linkState = link.error ? 'common.error' : canReadLink && !link.loaded ? 'common.loading' : linkOn ? 'common.on' : 'common.off';
     const present = owned ? audience.model.grants : EMPTY_GRANTS;
     const editable = !pending && !shared && (owned || unreleased);
     const firstDirectory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
@@ -87,9 +96,13 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
             admin: { label: documentShareAccessLabel(props.artifactId, props.kind, 'admin') } },
         showsLevelLock: () => true,
         publicLink: {
-            label: t('botTemplates.signedInLink'), stateLabel: t(signedInLink ? 'common.on' : 'common.off'),
-            renderContent: context => <DocumentSignedInLinkSection value={signedInLink} onChange={setSignedInLink}
-                disabled={!editable} shareUrl={shareUrl} scope={props.scope} idPrefix={context.idPrefix} />,
+            label: t('botTemplates.signedInLink'), stateLabel: t(linkState),
+            renderContent: context => link.error
+                ? <Item title={link.issue?.message ?? t('common.error')} subtitle={t('common.retry')} onPress={() => void link.reload()} />
+                : canReadLink && !link.loaded
+                    ? <Text variant="meta">{t('common.loading')}</Text>
+                    : <DocumentSignedInLinkSection value={linkOn} onChange={setSignedInLink}
+                        disabled={!editable || existingLink} shareUrl={shareUrl} scope={props.scope} idPrefix={context.idPrefix} />,
         },
     };
     // This sheet shares a version; levels are changed on the template's page.

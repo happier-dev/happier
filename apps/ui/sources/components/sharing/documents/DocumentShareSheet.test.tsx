@@ -1984,16 +1984,42 @@ describe('DocumentShareSheet', () => {
             reviewedSelection={{ onSubmit: submit }} />);
         await settle();
         expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
-        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests].filter(request => request.method !== 'GET')).toEqual([]);
         await screen.pressByTestIdAsync('document-share-public-link');
         const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
         await act(async () => { toggle.props.onValueChange(true); });
         expect(submit).not.toHaveBeenCalled();
-        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests].filter(request => request.method !== 'GET')).toEqual([]);
         await screen.pressByTestIdAsync('document-share-submit');
         expect(submit).toHaveBeenCalledWith({ recipients: [], signedInLink: true });
         expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
-        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests].filter(request => request.method !== 'GET')).toEqual([]);
+    });
+
+    it('shows the signed-in link an owner already has while reviewing a new version', async () => {
+        host.signedInShare = {
+            id: 'existing-link', subject: { kind: 'artifact', id: 'wf-1' }, audience: 'signed_in',
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1',
+        };
+        const submit = vi.fn(async () => {});
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1"
+            reviewedSelection={{ onSubmit: submit }} />);
+        try {
+            await settle();
+            expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel)
+                .toBe(`${t('botTemplates.signedInLink')}, ${t('common.on')}`);
+            await screen.pressByTestIdAsync('document-share-public-link');
+            const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link'
+                && typeof node.props.onValueChange === 'function');
+            expect(toggle.props).toMatchObject({ value: true, disabled: true });
+            await screen.pressByTestIdAsync('document-share-submit');
+            expect(submit).toHaveBeenCalledWith({ recipients: [], signedInLink: false });
+            expect(host.signedInShare.id).toBe('existing-link');
+            expect(host.signedInRequests.every(request => request.method === 'GET')).toBe(true);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('says in the sheet why a level is held while a template version is shared', async () => {
