@@ -39,6 +39,7 @@ export const DesignRepoManifestSchema = z.strictObject({
 export type DesignRepoManifest = z.infer<typeof DesignRepoManifestSchema>;
 type FrameEntry = z.infer<typeof frameEntrySchema>;
 type Eol = '\n' | '\r\n';
+type AuthoredText = ReadonlyMap<string, { text: string; source: string }>;
 
 function invalidRepoFile(file: string, message: string): never {
     throw new PluginError({ code: 'design_repo_file_invalid', message, details: { file } });
@@ -104,10 +105,17 @@ function escapeRepoText(text: string): string {
     return escapeDesignMarkupText(text).replaceAll('\r', '&#13;').replaceAll('\n', '&#10;');
 }
 
-export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html?: Eol; css?: Eol }> = {}) {
+export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html?: Eol; css?: Eol }> = {}, authoredText?: AuthoredText) {
     const { repoFrameAttribute, repoTextPrefix, layerIdAttribute, assetBindingAttribute, layerMetadataAttribute } = designRepoMarkup;
     const attributes = { [repoFrameAttribute]: '', ...(Object.keys(frame.styles).length ? { style: serializeDesignInlineStyles(frame.styles) } : {}) };
     const lines = [`<div${serializeDesignAttributes(attributes, escapeRepoText)}>`];
+    let followsCompactText = false;
+    const appendLine = (line: string, compactText = false) => {
+        // Keep authored whitespace directly between its neighboring tags.
+        if (followsCompactText || compactText) lines[lines.length - 1] += line.trimStart();
+        else lines.push(line);
+        followsCompactText = compactText;
+    };
     const pending = frame.layerTree.roots.slice().reverse().map(id => ({ id, depth: 1, close: false, parentNamespace: 'html' as 'html' | 'svg' }));
     while (pending.length) {
         const { id, depth, close, parentNamespace } = pending.pop()!;
@@ -115,9 +123,12 @@ export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html
         const indent = '  '.repeat(depth);
         if (node.kind === 'text') {
             const identity = JSON.stringify(id).replaceAll('-', '\\u002d').replaceAll('>', '\\u003e');
-            lines.push(`${indent}<!--${repoTextPrefix}${identity}-->${escapeRepoText(node.text)}`);
+            const original = authoredText?.get(id);
+            const source = original?.text === node.text ? original.source : undefined;
+            const content = source === undefined ? escapeRepoText(node.text) : source.replaceAll('<', '&lt;');
+            appendLine(`${indent}<!--${repoTextPrefix}${identity}-->${content}`, source !== undefined && /^[\r\n\t ]+$/u.test(source));
         } else if (close) {
-            lines.push(`${indent}</${node.tag}>`);
+            appendLine(`${indent}</${node.tag}>`);
         } else {
             const { [layerIdAttribute]: originalId, [assetBindingAttribute]: originalBinding, [layerMetadataAttribute]: originalMetadata, ...visible } = node.attributes;
             const namespace = node.tag === 'svg' ? 'svg' : parentNamespace;
@@ -130,9 +141,9 @@ export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html
                 ...(metadata === undefined ? {} : { [layerMetadataAttribute]: JSON.stringify(metadata) }),
                 ...(Object.keys(node.styles).length ? { style: serializeDesignInlineStyles(node.styles) } : {}) };
             const start = `${indent}<${node.tag}${serializeDesignAttributes(attrs, escapeRepoText)}`;
-            if (node.children.length === 0) lines.push(`${start} />`);
+            if (node.children.length === 0) appendLine(`${start} />`);
             else {
-                lines.push(`${start}>`);
+                appendLine(`${start}>`);
                 pending.push({ id, depth, close: true, parentNamespace });
                 for (const child of node.children.slice().reverse()) {
                     pending.push({ id: child, depth: depth + 1, close: false, parentNamespace: node.namespace });
@@ -140,7 +151,8 @@ export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html
             }
         }
     }
-    lines.push('</div>', '');
+    appendLine('</div>');
+    lines.push('');
     return {
         html: utf8.encode(lines.join(eol.html ?? '\n')),
         css: frame.stylesheet ? utf8.encode(frame.stylesheet.replace(/\r?\n/gu, eol.css ?? '\n')) : undefined,
@@ -162,9 +174,10 @@ function sourceLineAt(source: string): (offset: number) => number {
     };
 }
 
-export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?: Uint8Array) {
+export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?: Uint8Array, preserveAuthoredText = false) {
     const markup = readText(entry.file, html);
     const diagnostics: Required<DesignRepoMarkupDiagnostic>[] = [];
+    const authoredText = preserveAuthoredText ? new Map<string, { text: string; source: string }>() : undefined;
     let styles: DesignStylesV1 = {};
     let sourceLine: ReturnType<typeof sourceLineAt> | undefined;
     const layerTree = importDesignHtml(markup.source, { repo: {
@@ -173,6 +186,7 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
             diagnostics.push({ code: 'unsupported_markup', file: entry.file, frameId: entry.id, line: sourceLine(offset), message });
         },
         frameStyles(value) { styles = value; },
+        ...(authoredText && { authoredText(id, text, source) { authoredText.set(id, { text, source }); } }),
     } });
     const cssPath = entry.stylesheetFile;
     const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
@@ -182,7 +196,7 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
     const frame: DesignFrameV1 = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
         ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
         ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }), layerTree, styles, stylesheet };
-    return { frame, diagnostics, eol: { html: markup.eol, ...(stylesheetFile ? { css: stylesheetFile.eol } : {}) } };
+    return { frame, diagnostics, authoredText, eol: { html: markup.eol, ...(stylesheetFile ? { css: stylesheetFile.eol } : {}) } };
 }
 
 export function decodeDesignRepoWork(manifest: DesignRepoManifest, files: ReadonlyMap<string, Uint8Array>) {

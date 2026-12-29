@@ -599,8 +599,8 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
                 if (!bytes || pathsToGuard[folder + file] !== hash) conflict(file);
             }
         }
-        const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss) : undefined;
-        const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol });
+        const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss, html) : undefined;
+        const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol }, decoded?.authoredText);
         if (html && !sameBytes(oldHtml, encoded.html)) {
             writes.push({ frame, field: 'file', bytes: encoded.html, replace: entry !== undefined });
         }

@@ -472,15 +472,64 @@ it('opens hand-authored HTML without node IDs, saves an edit, and reopens withou
 });
 
 it.each([
-    { gap: '&#10;  ', expected: '\n  ' },
-    { gap: '<!--design-text:"gap"-->&#10;  ', expected: '\n  ' },
-    { gap: '\r\n  ', expected: '\r\n  ' },
-])('keeps an authored gap $gap inside preformatted content after an unrelated edit', async ({ gap, expected }) => {
+    ['LF', '\n', 2], ['LF', '\n', 3], ['CRLF', '\r\n', 2], ['CRLF', '\r\n', 3],
+] as const)('opens ordinary nested layout without whitespace layers (%s %j, depth %i)', async (_, eol, depth) => {
     const { port } = await checkout();
     const manifest = await seed(port);
     const framePath = join(root, folder + manifest.frames.Frame!.file);
-    await writeFile(framePath, '<div data-design-repo-frame="">\r\n  <pre data-node-id="code"><span>A</span>'
-        + gap + '<span>B</span></pre>\r\n  <p><!--design-text:"title"-->hello</p>\r\n</div>\r\n');
+    const siblingPath = join(root, folder + manifest.frames.frame!.file);
+    const siblingBytes = await readFile(siblingPath);
+    const section = [
+        '<section>',
+        '  <h1>Title</h1>',
+        '  <p>Text</p>',
+        '  <div><p>One</p>',
+        '  </div>',
+        '</section>',
+    ];
+    const nested = depth === 2 ? section : ['<article>', ...section.map(line => '  ' + line), '</article>'];
+    const source = ['<div data-design-repo-frame="">', ...nested.map(line => '  ' + line),
+        '  <p><!--design-text:"title"-->hello</p>', '</div>', ''].join(eol);
+    await writeFile(framePath, source);
+
+    const opened = await openDesignRepoWork(port, ref);
+    const contents = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
+        const { roots, nodes } = work.frames.Frame!.layerTree;
+        const describe = (id: string): unknown => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? node.text : [node.tag, ...node.children.map(describe)];
+        };
+        return roots.map(describe);
+    };
+    const expected = ['section', ['h1', 'Title'], ['p', 'Text'], ['div', ['p', 'One']]];
+    const content = depth === 2 ? expected : ['article', expected];
+    expect(opened.diagnostics).toEqual([]);
+    expect(contents(opened)).toEqual([content, ['p', 'hello']]);
+    await expect(readFile(framePath, 'utf8')).resolves.toBe(source);
+
+    await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+        frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Changed only the title' }],
+    } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(reopened.diagnostics).toEqual([]);
+    expect(contents(reopened)).toEqual([content, ['p', 'Changed only the title']]);
+    await expect(readFile(siblingPath)).resolves.toEqual(siblingBytes);
+});
+
+it.each([
+    { tag: 'pre', attributes: '', gap: '&#10;  ', expected: '\n  ' },
+    { tag: 'pre', attributes: '', gap: '<!--design-text:"gap"-->&#10;  ', expected: '\n  ' },
+    { tag: 'pre', attributes: '', gap: '\r\n  ', expected: '\r\n  ' },
+    { tag: 'div', attributes: ' style="white-space:pre"', gap: '\r\n  ', expected: '\r\n  ', literal: true },
+    { tag: 'div', attributes: ' style="white-space:pre"', gap: '<!--design-text:"gap"-->\n  ', expected: '\n  ', literal: true },
+    { tag: 'p', attributes: '', gap: '\n\t ', expected: '\n\t ', literal: true },
+])('keeps an authored gap $gap in <$tag> after an unrelated edit', async ({ tag, attributes, gap, expected, literal }) => {
+    const { port } = await checkout();
+    const manifest = await seed(port);
+    const framePath = join(root, folder + manifest.frames.Frame!.file);
+    await writeFile(framePath, `<div data-design-repo-frame="">\r\n  <${tag}${attributes} data-node-id="code"><span>A</span>`
+        + gap + `<span>B</span></${tag}>\r\n  <p><!--design-text:"title"-->hello</p>\r\n</div>\r\n`);
 
     const readCode = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
         const { nodes } = work.frames.Frame!.layerTree;
@@ -492,13 +541,19 @@ it.each([
     };
     const opened = await openDesignRepoWork(port, ref);
     expect(opened.diagnostics).toEqual([]);
-    expect(readCode(opened)).toBe('A' + expected + 'B');
-    await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
-        work: edit(opened.work, 'Changed only the title') });
+    expect.soft(readCode(opened)).toBe('A' + expected + 'B');
+    await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+        frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Changed only the title' }],
+    } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const saved = await readFile(framePath, 'utf8');
+    expect(saved).toContain('Changed only the title');
+    if (literal) expect.soft(saved).toMatch(new RegExp(`</span><!--design-text:"[^"]+"-->${expected}<span\\b`, 'u'));
     const reopened = await openDesignRepoWork(port, ref);
     expect(readCode(reopened)).toBe('A' + expected + 'B');
     expect(reopened.diagnostics).toEqual([]);
-    expect(reopened.work.frames.Frame?.layerTree.roots).toHaveLength(2);
+    expect(reopened.work.frames.Frame?.layerTree.roots).toEqual(['code', opened.work.frames.Frame!.layerTree.roots[1]]);
+    expect(Object.keys(reopened.work.frames.Frame!.layerTree.nodes)).toHaveLength(8);
 });
 
 it.each([false, true])('reports disagreeing picture bindings before replacing the file (src first: %s)', async srcFirst => {

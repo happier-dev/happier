@@ -20,6 +20,7 @@ const isDesignTargetId = (value: string) => /^[\w.-]+$/u.test(value) && designId
 const words = (value: string) => new Set(value.split(' '));
 
 const htmlTags = words('article aside b blockquote br button caption code dd details div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img label li main nav ol p pre section small span strong sub summary sup table tbody td th thead tr u ul');
+const inlineHtmlTags = words('b button code em i img label small span strong sub sup svg u');
 export const designHtmlVoidTags: ReadonlySet<string> = words('br hr img');
 // SEC D16: filter primitives are admitted without `feImage`, and no tag admits `href`/`xlink:href`.
 const svgTags = words('svg g path circle ellipse line polyline polygon rect text tspan defs symbol use clipPath mask linearGradient radialGradient stop title desc filter feBlend feColorMatrix feComponentTransfer feComposite feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feMerge feMergeNode feOffset');
@@ -399,6 +400,7 @@ type RepoImport = Readonly<{
     issue: (offset: number, message: string) => void;
     frameStyles: (styles: DesignStylesV1) => void;
     automaticLayerIds?: 'fresh';
+    authoredText?: (id: string, text: string, source: string) => void;
 }>;
 
 /** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
@@ -447,6 +449,17 @@ type MarkupImport = Readonly<{
     svgIssue?: (offset: number, message: string) => void;
 }>;
 
+function repoCssKeyword(value: string): string {
+    return (FAST_CSS_IMPORTANT_PATTERN.exec(value)?.[1]?.trim() ?? value).toLowerCase();
+}
+
+function repoPreservesBreaks(value: string | undefined, inherited: boolean, pre = false): boolean {
+    const whiteSpace = value === undefined ? undefined : repoCssKeyword(value);
+    if (whiteSpace === 'inherit' || whiteSpace === 'unset') return inherited;
+    if (whiteSpace === undefined || whiteSpace === 'revert' || whiteSpace === 'revert-layer') return pre || inherited;
+    return /(?:^|\s)(?:pre|pre-wrap|pre-line|break-spaces|preserve|preserve-breaks)(?:\s|$)/u.test(whiteSpace);
+}
+
 export function importDesignHtml(html: string, options?: MarkupImport): DesignLayerTreeV1 {
     const refuse = () => { throw new Error('Paste or import requires safe HTML or SVG.'); };
     const repo = options?.repo;
@@ -469,6 +482,7 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
         return candidate;
     };
     let roots = svgIssue ? [readDesignSvgRoot(document)] : document.children;
+    let framePreservesBreaks = false;
     if (repoDocument && repo) {
         const ordinaryComment = (node: (typeof roots)[number]) => node.type === 'comment' && !node.data.startsWith(repoTextPrefix);
         const meaningful = roots.filter(node => !ordinaryComment(node) && (node.type !== 'text' || node.data.trim() !== ''));
@@ -478,16 +492,29 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             for (const name of Object.keys(wrapper.attribs)) {
                 if (name !== repoFrameAttribute && name !== 'style') report(wrapper, `Unsupported frame attribute ${name}.`);
             }
-            repo.frameStyles(readDesignCssDeclarations(wrapper.attribs.style ?? '', () => report(wrapper, 'Unsupported frame styles.')) ?? {});
+            const styles = readDesignCssDeclarations(wrapper.attribs.style ?? '', () => report(wrapper, 'Unsupported frame styles.')) ?? {};
+            repo.frameStyles(styles);
+            framePreservesBreaks = repoPreservesBreaks(styles['white-space'], false);
             roots = wrapper.children;
         }
     }
     const repoSourceText = (node: { startIndex: number | null; endIndex: number | null }) =>
         html.slice(node.startIndex!, node.endIndex! + 1);
     const repoLinePrefix = (offset: number | null) => html.slice(html.lastIndexOf('\n', offset! - 1) + 1, offset!);
-    const pending = [{ siblings: roots, output: tree.roots, namespace: 'html' as 'html' | 'svg', preformatted: false }];
+    const recordAuthoredText = (id: string, text: string, source: string) => {
+        if (repo?.authoredText && /[\r\n]/u.test(source)) repo.authoredText(id, text, source);
+    };
+    const isInlineNeighbor = (node: (typeof roots)[number] | null): boolean => {
+        if (node?.type === 'comment' && node.data.startsWith(repoTextPrefix)) node = node.next;
+        if (node?.type === 'text') return /[^\t\n\f\r ]/u.test(node.data);
+        if (node?.type !== 'tag') return false;
+        const inlineStyle = node.attribs.style;
+        const display = inlineStyle && readDesignCssDeclarations(inlineStyle)?.display;
+        return display ? /^inline(?:$|[-\t ])/u.test(repoCssKeyword(display)) : inlineHtmlTags.has(node.name);
+    };
+    const pending = [{ siblings: roots, output: tree.roots, namespace: 'html' as 'html' | 'svg', preservesBreaks: framePreservesBreaks }];
     while (pending.length) {
-        const { siblings, output, namespace, preformatted } = pending.pop()!;
+        const { siblings, output, namespace, preservesBreaks } = pending.pop()!;
         const remaining = [...siblings].reverse();
         while (remaining.length) {
             const node = remaining.pop()!;
@@ -498,13 +525,16 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 catch { report(node, 'Invalid text layer identity.'); }
                 const id = reserveId(node, requested);
                 const next = remaining.at(-1);
-                let text = next?.type === 'text' ? next.data : '';
-                if (next?.type === 'text' && (!preformatted || /^ +$/u.test(repoLinePrefix(node.startIndex)))) {
-                    // Stored content breaks are entities. Only remove the serializer's literal line ending.
-                    const layout = /\r?\n[\t ]*$/u.exec(repoSourceText(next))?.[0];
-                    if (layout) text = text.slice(0, -layout.length);
+                let text = '';
+                if (next?.type === 'text') {
+                    const source = repoSourceText(next);
+                    // The serializer's marker starts on its own indented line.
+                    const layout = /^ +$/u.test(repoLinePrefix(node.startIndex))
+                        ? /\r?\n[\t ]*$/u.exec(source)?.[0].length ?? 0 : 0;
+                    text = layout ? next.data.slice(0, -layout) : next.data;
+                    recordAuthoredText(id, text, layout ? source.slice(0, -layout) : source);
+                    remaining.pop();
                 }
-                if (next?.type === 'text') remaining.pop();
                 tree.nodes[id] = { kind: 'text', text };
                 output.push(id);
                 continue;
@@ -522,16 +552,15 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 continue;
             }
             if (node.type === 'text') {
-                if (repoDocument && node.data.trim() === '') {
-                    const raw = repoSourceText(node);
-                    if (raw.trim() === '' && /\r?\n/u.test(raw)) {
-                        // Inside pre, the formatter writes each tag or marked text node on its own indented line.
-                        const layout = /^\r?\n +$/u.test(raw)
-                            && /^ +(?:<!--design-text:.*|<[^<>]+>)$/u.test(repoLinePrefix(node.startIndex));
-                        if (!preformatted || layout) continue;
-                    }
+                const source = repo ? repoSourceText(node) : '';
+                if (repoDocument && /^[\t \r\n\f]+$/u.test(source) && /[\r\n]/u.test(source)) {
+                    // The serializer puts standalone tags on their own indented lines, even in pre.
+                    if (/^\r?\n[\t ]*$/u.test(source)
+                        && /^[\t ]+<[^<>]+>$/u.test(repoLinePrefix(node.startIndex))) continue;
+                    if (!preservesBreaks && (namespace !== 'html' || !isInlineNeighbor(node.prev) || !isInlineNeighbor(node.next))) continue;
                 }
                 const id = reserveId(node);
+                recordAuthoredText(id, node.data, source);
                 tree.nodes[id] = { kind: 'text', text: node.data };
                 output.push(id);
             } else {
@@ -592,7 +621,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 tree.nodes[id] = { kind: 'element', namespace: childNamespace, tag, attributes, styles, children,
                     ...(assetId === undefined ? {} : { assetId }) };
                 pending.push({ siblings: node.children, output: children, namespace: childNamespace,
-                    preformatted: preformatted || (childNamespace === 'html' && tag === 'pre') });
+                    preservesBreaks: Boolean(repoDocument) && repoPreservesBreaks(styles['white-space'], preservesBreaks,
+                        childNamespace === 'html' && tag === 'pre') });
                 output.push(id);
             }
         }
