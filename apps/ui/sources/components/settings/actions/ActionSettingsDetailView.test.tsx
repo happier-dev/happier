@@ -802,6 +802,8 @@ describe('ActionSettingsDetailView', () => {
             { machineId: 'shop-prod', displayName: 'shop-prod' },
             { machineId: 'vps-1', displayName: 'vps-1' },
         ]);
+        const isolationRow = { actionId: 'machines.agentIsolation.set', scope: { kind: 'machine', machineId: 'shop-prod' } as const,
+            approvalRequiredSurfaces: ['agent' as const], approvalWaivedSurfaces: [] };
         const shopProd = { actionId, scope: { kind: 'machine', machineId: 'shop-prod' } as const,
             approvalRequiredSurfaces: ['agent' as const], approvalWaivedSurfaces: [] };
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
@@ -810,7 +812,20 @@ describe('ActionSettingsDetailView', () => {
                 approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] }],
         } }));
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
-        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="machines.agentIsolation.set" />);
+        const isolation = 'settings-actions:action:machines.agentIsolation.set:machines';
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            scopedApprovalPreferences: [...scopedRows(), isolationRow],
+        } }));
+        await screen.update(<ActionSettingsDetailContent key="isolated" actionId="machines.agentIsolation.set" />);
+        expect(screen.findByTestId(`${isolation}:machine:shop-prod:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.findByTestId(`${isolation}:machine:shop-prod:mode:allowed`)).toBeNull();
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            scopedApprovalPreferences: scopedRows().filter(row => row.actionId !== isolationRow.actionId),
+        } }));
+        await screen.update(<ActionSettingsDetailContent key="create" actionId={actionId} />);
 
         expect(screen.findByTestId(`${prefix}:machine:shop-prod:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
         // A Machine no longer on the Account keeps only an explicit removal.
