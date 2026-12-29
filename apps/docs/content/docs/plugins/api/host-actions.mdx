@@ -10794,10 +10794,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `changes` (json, required): Changed limits
+- `effectiveAt` (text): Starts on
 - `resetAll` (boolean): Put every plan limit back to its default
 - `expectedRevision` (integer, required): Expected revision
-- `changes` (json, required): Changes
-- `effectiveAt` (text): Effective at
 
 ## `home.plans.editor.preview`
 
@@ -10811,9 +10811,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `changes` (json, required): Changed limits
+- `effectiveAt` (text): Starts on
 - `resetAll` (boolean): Put every plan limit back to its default
-- `changes` (json, required): Changes
-- `effectiveAt` (text): Effective at
 
 ## `home.plans.editor.read`
 
@@ -23242,12 +23242,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `resourceId` (text, required): Saved Secret
 - `onlyIfUnshared` (boolean): Leave it when it is still shared
-- `resourceId` (text, required): Resource id
+- `managedResourceDispositions` (json): What happens to the hosted resources that use it
 - `expectedRevision` (integer, required): Expected revision
 - `expectedSettingsVersion` (integer, required): Expected settings version
 - `referenceCensus` (json, required): Reference census
-- `managedResourceDispositions` (json): Managed resource dispositions
 
 ## `secrets.shared.disclosures.list`
 
