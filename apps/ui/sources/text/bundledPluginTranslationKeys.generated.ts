@@ -3619,6 +3619,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.checkWhetherThisDesign'
     | 'plugins.design.ui.checkingFrame'
     | 'plugins.design.ui.checkout'
+    | 'plugins.design.ui.checkoutMachineOffline'
+    | 'plugins.design.ui.checkoutMachineOfflineNamed'
     | 'plugins.design.ui.checkoutUploadsCouldNotBe'
     | 'plugins.design.ui.checksComplete'
     | 'plugins.design.ui.choice'
@@ -15532,6 +15534,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.checkWhetherThisDesign",
   "plugins.design.ui.checkingFrame",
   "plugins.design.ui.checkout",
+  "plugins.design.ui.checkoutMachineOffline",
+  "plugins.design.ui.checkoutMachineOfflineNamed",
   "plugins.design.ui.checkoutUploadsCouldNotBe",
   "plugins.design.ui.checksComplete",
   "plugins.design.ui.choice",

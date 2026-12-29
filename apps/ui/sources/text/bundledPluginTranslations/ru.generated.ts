@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "Прежде чем повторить попытку, проверьте, был ли создан этот дизайн.",
   "plugins.design.ui.checkingFrame": "Проверка фрейма…",
   "plugins.design.ui.checkout": "рабочая копия {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "Эта машина не в сети.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} не в сети.",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "Не удалось открыть загрузки рабочей копии.",
   "plugins.design.ui.checksComplete": "Проверки завершены.",
   "plugins.design.ui.choice": "Выбор",

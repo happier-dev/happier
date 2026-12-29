@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "Vérifie si ce design a été créé avant de réessayer.",
   "plugins.design.ui.checkingFrame": "Vérification du cadre…",
   "plugins.design.ui.checkout": "copie locale {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "Cette machine est hors ligne.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} est hors ligne.",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "Impossible d’ouvrir les fichiers importés de la copie locale.",
   "plugins.design.ui.checksComplete": "Vérifications terminées.",
   "plugins.design.ui.choice": "Choix",

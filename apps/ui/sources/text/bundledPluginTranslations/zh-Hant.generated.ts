@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "重試前，請確認此設計是否已建立。",
   "plugins.design.ui.checkingFrame": "正在檢查畫框…",
   "plugins.design.ui.checkout": "簽出目錄 {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "此機器已離線。",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} 已離線。",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "無法開啟簽出目錄的上傳內容。",
   "plugins.design.ui.checksComplete": "檢查完成。",
   "plugins.design.ui.choice": "選項",
