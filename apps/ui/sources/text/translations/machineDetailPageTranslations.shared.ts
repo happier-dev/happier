@@ -1641,6 +1641,7 @@ export const english = {
             incompletePermissionRemedy: 'Grant administrator access or run Happier as the Machine owner, then try again.',
             openAdminAccess: 'Set up admin access',
             permissionDeniedReason: 'Happier does not have permission to read a storage folder.',
+            machineAccessDenied: "This request did not have permission to read storage on this machine.",
             permissionDeniedRemedy: 'Check this machine’s folder permissions, then try again.',
             offlineTitle: ({ machine }: { machine: string }) => `${machine} is offline`,
             offlineReason: 'Its storage shows here when it’s back.',

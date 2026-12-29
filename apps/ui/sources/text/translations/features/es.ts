@@ -13307,6 +13307,7 @@ const machineDetailPageTranslations = { es: translated({
                 incompletePermissionRemedy: "Concede acceso de administrador o ejecuta Happier como propietario de esta máquina y vuelve a intentarlo.",
                 openAdminAccess: "Configurar el acceso de administrador",
                 permissionDeniedReason: "Happier no tiene permiso para leer una carpeta de almacenamiento.",
+                machineAccessDenied: "Esta solicitud no tenía permiso para leer el almacenamiento de este equipo.",
                 permissionDeniedRemedy: "Comprueba los permisos de las carpetas de esta máquina y vuelve a intentarlo.",
                 offlineTitle: ({ machine }) => `${machine} está sin conexión`,
                 offlineReason: 'Su almacenamiento se mostrará aquí cuando vuelva.',

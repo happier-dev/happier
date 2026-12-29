@@ -13420,6 +13420,7 @@ const machineDetailPageTranslations = { it: translated({
                 incompletePermissionRemedy: "Concedi l’accesso amministratore o esegui Happier come proprietario di questa macchina, poi riprova.",
                 openAdminAccess: "Configura l’accesso amministratore",
                 permissionDeniedReason: "Happier non ha il permesso di leggere una cartella di archiviazione.",
+                machineAccessDenied: "Questa richiesta non aveva il permesso di leggere lo spazio di archiviazione di questo computer.",
                 permissionDeniedRemedy: "Controlla i permessi delle cartelle su questa macchina, poi riprova.",
                 offlineTitle: ({ machine }) => `${machine} è offline`,
                 offlineReason: 'La sua archiviazione comparirà qui al suo ritorno.',

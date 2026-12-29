@@ -965,6 +965,31 @@ describe('MachineStorageTab', () => {
         });
     });
 
+    it.each([RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, RPC_METHODS.DAEMON_STORAGE_WATCH])
+        ('ends first sizing when %s refuses Machine access, and reads again on Try again', async refusedMethod => {
+            let refused = true;
+            const reply = Promise.withResolvers<never>();
+            const { screen } = await mount({ id: 'storage' }, {}, ({ method }) => {
+                if (refused && method === refusedMethod) return reply.promise;
+                if (refused && method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+                    return { ...SUMMARY, sizedAt: 0, storageOpenAvailable: true,
+                        measurement: { status: 'measuring', hasMeasured: false } };
+                }
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-sizing')).not.toBeNull());
+            await act(async () => { reply.reject(new RpcError('Private Machine diagnostic', 'RPC_FORBIDDEN')); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-retry')).not.toBeNull());
+            expect(screen.findByTestId('machine-storage-sizing')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('machineStorage.states.machineAccessDenied'));
+            expect(screen.getTextContent()).not.toContain('Private Machine diagnostic');
+            await act(async () => { screen.pressByTestId('machine-storage-error-details-toggle'); });
+            expect(screen.getTextContent()).toContain('RPC_FORBIDDEN');
+            refused = false;
+            await act(async () => { screen.pressByTestId('machine-storage-retry'); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage')).not.toBeNull());
+            expect(screen.findByTestId('machine-storage-error')).toBeNull();
+        });
+
     it.each([
         ['typed', 'storage_permission_denied', 'storage.trash.read', 'EACCES'],
         ['0.2 EACCES', 'action_failed', 'dispatch', 'EACCES'],

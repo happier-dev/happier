@@ -72,6 +72,8 @@ export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'
     return {
         ...(failure?.reason === 'permission_denied' ? {
             reason: `${t('machineStorage.states.permissionDeniedReason')} ${t('machineStorage.states.permissionDeniedRemedy')}`,
+        } : code === RPC_ERROR_CODES.FORBIDDEN ? {
+            reason: t('machineStorage.states.machineAccessDenied'),
         } : failure?.reason === 'policy_unavailable' ? {
             reason: t('machineStorage.states.policyUnavailableReason'),
         } : options?.machine && failure?.reason === 'older_happier' ? {

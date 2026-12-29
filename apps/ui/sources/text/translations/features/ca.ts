@@ -13412,6 +13412,7 @@ const machineDetailPageTranslations = { ca: translated({
                 incompletePermissionRemedy: "Concedeix accés d’administrador o executa Happier com a propietari d’aquesta màquina i torna-ho a provar.",
                 openAdminAccess: "Configura l’accés d’administrador",
                 permissionDeniedReason: "Happier no té permís per llegir una carpeta d’emmagatzematge.",
+                machineAccessDenied: "Aquesta sol·licitud no tenia permís per llegir l’emmagatzematge d’aquest ordinador.",
                 permissionDeniedRemedy: "Comprova els permisos de les carpetes d’aquesta màquina i torna-ho a provar.",
                 offlineTitle: ({ machine }) => `${machine} està fora de línia`,
                 offlineReason: 'El seu emmagatzematge apareixerà aquí quan torni.',

@@ -13421,6 +13421,7 @@ const machineDetailPageTranslations = { de: translated({
                 incompletePermissionRemedy: "Gewähre Administratorzugriff oder führe Happier als Besitzer dieses Rechners aus und versuche es erneut.",
                 openAdminAccess: "Administratorzugriff einrichten",
                 permissionDeniedReason: "Happier hat keine Berechtigung, einen Speicherordner zu lesen.",
+                machineAccessDenied: "Diese Anfrage hatte keine Berechtigung, den Speicher auf diesem Computer zu lesen.",
                 permissionDeniedRemedy: "Prüfe die Ordnerberechtigungen auf diesem Rechner und versuche es erneut.",
                 offlineTitle: ({ machine }) => `${machine} ist offline`,
                 offlineReason: 'Der Speicherplatz erscheint hier, sobald der Rechner wieder da ist.',

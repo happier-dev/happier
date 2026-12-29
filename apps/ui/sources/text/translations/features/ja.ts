@@ -13367,6 +13367,7 @@ const machineDetailPageTranslations = { ja: translated({
                 incompletePermissionRemedy: "管理者アクセスを許可するか、このマシンの所有者として Happier を実行して、もう一度試してください。",
                 openAdminAccess: "管理者アクセスを設定",
                 permissionDeniedReason: "Happier にストレージフォルダーを読み取る権限がありません。",
+                machineAccessDenied: "このリクエストには、このマシンのストレージを読み取る権限がありませんでした。",
                 permissionDeniedRemedy: "このマシンのフォルダー権限を確認して、もう一度試してください。",
                 offlineTitle: ({ machine }) => `${machine} はオフラインです`,
                 offlineReason: '復帰するとストレージがここに表示されます。',

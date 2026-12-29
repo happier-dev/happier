@@ -13307,6 +13307,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 incompletePermissionRemedy: "请授予管理员访问权限，或以此机器所有者的身份运行 Happier，然后重试。",
                 openAdminAccess: "设置管理员访问权限",
                 permissionDeniedReason: "Happier 没有读取存储文件夹的权限。",
+                machineAccessDenied: "此请求没有读取这台机器存储空间的权限。",
                 permissionDeniedRemedy: "请检查这台机器上的文件夹权限，然后重试。",
                 offlineTitle: ({ machine }) => `${machine} 已离线`,
                 offlineReason: '它恢复后，其存储会显示在这里。',

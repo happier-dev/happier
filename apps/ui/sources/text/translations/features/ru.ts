@@ -13456,6 +13456,7 @@ const machineDetailPageTranslations = { ru: translated({
                 incompletePermissionRemedy: "Предоставьте права администратора или запустите Happier от имени владельца этой машины и повторите попытку.",
                 openAdminAccess: "Настроить доступ администратора",
                 permissionDeniedReason: "У Happier нет разрешения на чтение папки хранилища.",
+                machineAccessDenied: "У этого запроса не было разрешения на чтение хранилища этого компьютера.",
                 permissionDeniedRemedy: "Проверь права доступа к папкам на этой машине и повтори попытку.",
                 offlineTitle: ({ machine }) => `${machine} не в сети`,
                 offlineReason: 'Её хранилище появится здесь, когда она вернётся.',

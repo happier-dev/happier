@@ -13406,6 +13406,7 @@ const machineDetailPageTranslations = { pt: translated({
                 incompletePermissionRemedy: "Concede acesso de administrador ou executa o Happier como proprietário desta máquina e tenta novamente.",
                 openAdminAccess: "Configurar o acesso de administrador",
                 permissionDeniedReason: "O Happier não tem permissão para ler uma pasta de armazenamento.",
+                machineAccessDenied: "Esta solicitação não tinha permissão para ler o armazenamento deste computador.",
                 permissionDeniedRemedy: "Verifica as permissões das pastas nesta máquina e tenta novamente.",
                 offlineTitle: ({ machine }) => `${machine} está offline`,
                 offlineReason: 'O armazenamento aparece aqui quando voltar.',

@@ -13445,6 +13445,7 @@ const machineDetailPageTranslations = { fr: translated({
                 incompletePermissionRemedy: "Accorde un accès administrateur ou exécute Happier en tant que propriétaire de cette machine, puis réessaie.",
                 openAdminAccess: "Configurer l’accès administrateur",
                 permissionDeniedReason: "Happier n’a pas l’autorisation de lire un dossier de stockage.",
+                machineAccessDenied: "Cette demande n’avait pas l’autorisation de lire le stockage de cet ordinateur.",
                 permissionDeniedRemedy: "Vérifie les autorisations des dossiers sur cette machine, puis réessaie.",
                 offlineTitle: ({ machine }) => `${machine} est hors ligne`,
                 offlineReason: 'Son stockage s’affichera ici à son retour.',

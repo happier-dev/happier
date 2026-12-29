@@ -13328,6 +13328,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 incompletePermissionRemedy: "請授予管理員存取權限，或以此機器擁有者的身分執行 Happier，然後再試一次。",
                 openAdminAccess: "設定管理員存取權限",
                 permissionDeniedReason: "Happier 沒有讀取儲存資料夾的權限。",
+                machineAccessDenied: "此請求沒有讀取這台電腦儲存空間的權限。",
                 permissionDeniedRemedy: "請檢查這台機器上的資料夾權限，然後再試一次。",
                 offlineTitle: ({ machine }) => `${machine} 已離線`,
                 offlineReason: '它恢復後，其儲存空間會顯示在這裡。',

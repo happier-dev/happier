@@ -13447,6 +13447,7 @@ const machineDetailPageTranslations = { pl: translated({
                 incompletePermissionRemedy: "Przyznaj uprawnienia administratora lub uruchom Happier jako właściciel tej maszyny i spróbuj ponownie.",
                 openAdminAccess: "Skonfiguruj dostęp administratora",
                 permissionDeniedReason: "Happier nie ma uprawnień do odczytu folderu przechowywania danych.",
+                machineAccessDenied: "To żądanie nie miało uprawnień do odczytu pamięci na tym komputerze.",
                 permissionDeniedRemedy: "Sprawdź uprawnienia folderów na tej maszynie i spróbuj ponownie.",
                 offlineTitle: ({ machine }) => `${machine} jest offline`,
                 offlineReason: 'Jej zajęte miejsce pojawi się tu po powrocie.',
