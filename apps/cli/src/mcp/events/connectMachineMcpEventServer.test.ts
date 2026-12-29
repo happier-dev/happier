@@ -24,7 +24,7 @@ describe('Machine MCP event source custody', () => {
         ['found on this computer', { kind: 'machine' as const, machineId: 'declaring-machine', agentId: 'codex' }],
         ['typed in by its owner', undefined],
     ])('lets Home renew a plain event of a server %s including an event with routed arguments', async (_label, origin) => {
-        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
             const body = await new Request(input, init).json() as { id: string | number; method: string };
             const complete = (result: Record<string, unknown>) => Response.json({
                 jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result },
@@ -146,7 +146,7 @@ describe('Machine MCP event source custody', () => {
 
     it('never connects from a computer the server is turned off for, and keeps following the list after an edit elsewhere', async () => {
         const authorizations: Array<string | null> = [];
-        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
             const request = new Request(input, init);
             authorizations.push(request.headers.get('authorization'));
             const body = await request.json() as { id: string | number };

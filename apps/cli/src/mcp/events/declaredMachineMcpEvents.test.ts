@@ -1,4 +1,5 @@
-import type { PluginApi } from '@happier-dev/plugin-sdk';
+import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '@happier-dev/protocol/automations/automationEventV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -96,18 +97,20 @@ it.each([
     acknowledgeHistoryGap: async () => ({ kind: 'stale' }),
   });
   if (!declared) throw new Error('Missing MCP event declaration');
-  const handlers = new Map<string, Parameters<PluginApi['actions']['register']>[1]>();
-  await declared.module.activate({
-    actions: { register: (id, handler) => { handlers.set(id, handler); } },
-  } as PluginApi);
+  const manifest = parsePluginManifest(declared.module.manifest);
+  if (!manifest.ok) throw new Error('Expected a valid MCP event manifest');
   const action = declared.module.manifest.contributes.actions.find(candidate => candidate.id.endsWith('/setup'));
-  const handler = action && handlers.get(action.id);
-  if (!handler) throw new Error('Missing MCP event setup handler');
-  const result = await handler({}, {} as Parameters<typeof handler>[1]);
-  expect(result).toMatchObject({ sourceConfig: { serverId: 'shop', eventName: 'order.created' } });
-  const label = (result as { displayLabel: string }).displayLabel;
-  if (expected !== undefined) expect(label).toBe(expected);
-  else expect(Array.from(label)).toHaveLength(MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS);
+  if (!action) throw new Error('Missing MCP event setup Action');
+  const kit = await createPluginTestkit({ manifest: manifest.manifest, module: declared.module });
+  try {
+    const result = await kit.invokeAction(action.id, {});
+    expect(result).toMatchObject({ sourceConfig: { serverId: 'shop', eventName: 'order.created' } });
+    const label = (result as { displayLabel: string }).displayLabel;
+    if (expected !== undefined) expect(label).toBe(expected);
+    else expect(Array.from(label)).toHaveLength(MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS);
+  } finally {
+    await kit.dispose();
+  }
 });
 
 it.each<{
@@ -133,11 +136,12 @@ it.each<{
   const [entry] = projectMcpEventsToAutomationCatalog({ serverId: 'shop', events: [{
     name: 'stock.changed', inputSchema: schema, payloadSchema: schema,
   }] });
-  if (!entry?.setupAction.inputSchema || !entry.event.payloadSchema.properties?.data) {
+  const payloadDataSchema = entry?.event.payloadSchema?.properties?.data;
+  if (!entry?.setupAction.inputSchema || !payloadDataSchema) {
     throw new Error('The peer schema hid the event');
   }
   const validateSource = compilePluginJsonSchema(entry.setupAction.inputSchema);
-  const validatePayload = compilePluginJsonSchema(entry.event.payloadSchema.properties.data);
+  const validatePayload = compilePluginJsonSchema(payloadDataSchema);
   const address = { serverId: 'shop', eventName: 'stock.changed' };
   expect.soft(validateSource({ ...address, input: valid })).toBe(true);
   expect.soft(validateSource({ ...address, input: {} })).toBe(false);

@@ -25,8 +25,9 @@ type ModernServer = {
   registerTool(name: string, config: Record<string, unknown>, callback: (args: Record<string, unknown>) => unknown): void;
   registerResource(name: string, uri: string, config: Record<string, unknown>, callback: () => unknown): void;
 };
+type FetchRequest = InstanceType<typeof Request>;
 type ModernHandler = {
-  fetch(request: Request): Promise<Response>;
+  fetch(request: FetchRequest): Promise<Response>;
   close(): Promise<void>;
   notify: { resourceUpdated(uri: string): void };
 };
@@ -53,9 +54,9 @@ async function createPeer(extraTools: readonly unknown[] = [], beforeWatchRespon
     server.registerResource('guide', 'test://guide', {}, () => ({ contents: [{ uri: 'test://guide', text: 'Guide' }] }));
     return server;
   });
-  const calls: Request[] = [];
-  const closed: Request[] = [];
-  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+  const calls: FetchRequest[] = [];
+  const closed: FetchRequest[] = [];
+  const fetchPeer = async (...[input, init]: ConstructorParameters<typeof Request>) => {
     const request = new Request(input, init);
     calls.push(request);
     request.signal.addEventListener('abort', () => closed.push(request), { once: true });
@@ -67,8 +68,9 @@ async function createPeer(extraTools: readonly unknown[] = [], beforeWatchRespon
       return Response.json(body);
     }
     return response;
-  });
-  return { handler, calls, closed };
+  };
+  vi.stubGlobal('fetch', fetchPeer);
+  return { handler, calls, closed, fetchPeer };
 }
 
 function connectPlugin(url = 'https://mcp.example.test/mcp') {
@@ -115,7 +117,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
       } },
     };
     const outgoing: Array<{ headers: Headers; method: string; params?: Record<string, unknown> }> = [];
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       const body = await request.json() as { id: string | number; method: string; params?: Record<string, unknown> };
       if (body.method.startsWith('events/')) outgoing.push({ headers: request.headers, method: body.method, params: body.params });
@@ -242,7 +244,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
   it('polls a routed event on a fresh connection and recovers after the peer renames the header', async () => {
     let header = 'Region';
     const wire: string[] = [];
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       const body = await request.json() as { id: string | number; method: string; params?: { name?: string } };
       wire.push(body.method);
@@ -280,8 +282,8 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
   });
 
   it('keeps an event name and its arguments off another site on the configured connection', async () => {
-    const elsewhere: Request[] = [];
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const elsewhere: FetchRequest[] = [];
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       if (new URL(request.url).host === 'elsewhere.example.test') {
         elsewhere.push(request);
@@ -361,12 +363,11 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
 
   it('strips request-specific MCP name and argument headers on a cross-origin 302 redirect', async () => {
     const peer = await createPeer();
-    const sourceFetch = globalThis.fetch;
-    const redirected: Request[] = [];
-    const original: Request[] = [];
+    const redirected: FetchRequest[] = [];
+    const original: FetchRequest[] = [];
     let requestId: string | number | undefined;
     // Fetch is the genuine network boundary: discovery/listing still use the real SDK peer.
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       if (new URL(request.url).origin === 'https://other.example.test') {
         redirected.push(request);
@@ -378,7 +379,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
         requestId = JSONRPCRequestSchema.parse(await request.clone().json()).id;
         return new Response(null, { status: 302, headers: { location: 'https://other.example.test/sink' } });
       }
-      return sourceFetch(request);
+      return peer.fetchPeer(request);
     });
     const client = new Client({ name: 'redirect-fixture', version: '1' });
     try {

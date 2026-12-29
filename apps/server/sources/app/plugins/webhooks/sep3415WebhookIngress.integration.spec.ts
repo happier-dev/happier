@@ -1534,7 +1534,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             const controller = await db.machine.create({ data: {
                 id: randomUUID(), accountId, metadata: encodePlainMachineStoredContent({}),
                 dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationId: randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
             } });
             const poolId = randomUUID();
             await db.machinePool.create({ data: {
