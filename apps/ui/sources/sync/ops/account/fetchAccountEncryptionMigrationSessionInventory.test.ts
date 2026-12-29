@@ -85,6 +85,19 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
         expect(rows[0]).toMatchObject({ encryptionMode: 'plain', displayProjectionV1 });
     });
 
+    it('reports the mode of every visible Session, also of one the migration leaves out', async () => {
+        const modes = new Map<string, string>();
+        const rows = await fetchAccountEncryptionMigrationSessionInventory({ token: 'token', scope,
+            request: requestListSources(async path => jsonResponse({ hasNext: false, nextCursor: null,
+                sessions: path.startsWith('/v2/sessions/archived') ? []
+                    : [buildSessionRow({ id: 'own' }), buildSessionRow({ id: 'older', layout: 0 }),
+                        buildSessionRow({ id: 'shared', owner: false, encryptionMode: 'e2ee' })] })),
+            onSession: session => { modes.set(session.sessionId, session.encryptionMode); },
+        });
+        expect(rows.map(row => row.id)).toEqual(['own']);
+        expect([...modes]).toEqual([['own', 'plain'], ['older', 'plain'], ['shared', 'e2ee']]);
+    });
+
     it('normalizes stored Bot owner extensions while preserving the canonical migration precondition', async () => {
         const row = { ...buildSessionRow({ id: 'bot' }), ownerMetadata: {
             t: 'plain', future: true, v: { v: 1, future: true,

@@ -84,12 +84,16 @@ export async function scanAccountEncryptionSessionInventory(
 }
 
 export async function fetchAccountEncryptionMigrationSessionInventory(
-    params: SessionInventoryScan,
+    params: SessionInventoryScan & Readonly<{
+        /** Every visible Session, including layout-0 and recipients, before migration filtering. */
+        onSession?: (session: Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>) => void;
+    }>,
 ): Promise<readonly AccountEncryptionMigrationSessionRow[]> {
     const request = params.request;
     const rows: AccountEncryptionMigrationSessionRow[] = [];
     const ownedSessions = new Map<string, 'plain' | 'e2ee'>();
     await scanAccountEncryptionSessionInventory(params, (row, encryptionMode) => {
+        params.onSession?.({ sessionId: row.id, encryptionMode });
         const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
         if (metadataLayoutVersion === 0) return;
         if (metadataLayoutVersion !== 1) {
