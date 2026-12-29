@@ -38,6 +38,15 @@ describe('composer placement preview', () => {
         }
     });
 
+    it('keeps new-session location controls on their own scrolling line on a phone', async () => {
+        const controls = [chip('model', 'Model'), { ...chip('machine', 'Machine'), line: 'secondary' as const }];
+        const screen = await renderScreen(<ComposerPlacementPreview descriptors={controls} preferences={{ orderedIds: [], placements: {} }} />);
+        const rows = screen.findAllByType(ScrollView).filter(node => node.props.horizontal === true);
+        expect(rows).toHaveLength(2);
+        expect(rows[0]!.findAll(node => node.props.testID === 'composer-placement-preview.chip:model')).not.toHaveLength(0);
+        expect(rows[1]!.findAll(node => node.props.testID === 'composer-placement-preview.chip:machine')).not.toHaveLength(0);
+    });
+
     it('shows each chip as the real composer does: its value and mark, the shield alone, accessories in the field', async () => {
         windowSize.width = 1440;
         const permission = { ...chip('permissions', 'Permissions'), controlId: 'permission' } as AgentInputPlacementDescriptor;

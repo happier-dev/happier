@@ -81,7 +81,6 @@ export const ComposerPlacementPreview = React.memo(
     });
     const primaryChips = resolveLine(lines.primary);
     const secondaryChips = resolveLine(lines.secondary);
-    const chips = [...primaryChips, ...secondaryChips];
     const accessories = resolveLine(lines.accessories);
     const chipStyle = React.useCallback(
       () => AGENT_INPUT_ACTION_CHIP_STYLE,
@@ -118,6 +117,19 @@ export const ComposerPlacementPreview = React.memo(
       return canReorder ? <EntityFlatReorderRow key={descriptor.id} id={descriptor.id}>{() => chip}</EntityFlatReorderRow> : chip;
     };
     const chipLine = (name: 'primary' | 'secondary', descriptors: readonly AgentInputPlacementDescriptor[]) => {
+      if (phone) {
+        return (
+          <AgentInputScrollableChipRow
+            indicatorColor={tint}
+            containerStyle={PHONE_ROW_STYLE}
+            contentStyle={phoneRowContentStyle}
+            fadeLeftStyle={FADE_LEFT_STYLE}
+            fadeRightStyle={FADE_RIGHT_STYLE}
+          >
+            {descriptors.map(renderChip)}
+          </AgentInputScrollableChipRow>
+        );
+      }
       const row = (
         <View testID={`composer-placement-preview.line:${name}`}
           style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s2 }}>
@@ -125,11 +137,15 @@ export const ComposerPlacementPreview = React.memo(
         </View>
       );
       const binding = canReorder ? props.reorderFor?.(descriptors.map((descriptor) => descriptor.id)) : undefined;
-      return binding ? (
-        <EntityFlatReorderList binding={binding} axis="horizontal" testID={`composer-placement-preview.reorder:${name}`} alwaysOrganizing>
-          {row}
-        </EntityFlatReorderList>
-      ) : row;
+      return (
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {binding ? (
+            <EntityFlatReorderList binding={binding} axis="horizontal" testID={`composer-placement-preview.reorder:${name}`} alwaysOrganizing>
+              {row}
+            </EntityFlatReorderList>
+          ) : row}
+        </View>
+      );
     };
     const menuTrigger = (
       <View pointerEvents="none">
@@ -176,36 +192,19 @@ export const ComposerPlacementPreview = React.memo(
             ) : null,
           )}
         </View>
-        {phone ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
+        <View style={{ gap: theme.space.s2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: phone ? theme.space.s8 : theme.space.s2 }}>
             {menuTrigger}
-            {/* One line that scrolls sideways, through the live row's own scroller and edge fades (ACCEPT-OPUS). */}
-            <AgentInputScrollableChipRow
-              indicatorColor={tint}
-              containerStyle={PHONE_ROW_STYLE}
-              contentStyle={phoneRowContentStyle}
-              fadeLeftStyle={FADE_LEFT_STYLE}
-              fadeRightStyle={FADE_RIGHT_STYLE}
-            >
-              {chips.map(renderChip)}
-            </AgentInputScrollableChipRow>
-            {sendDisc}
+            {chipLine('primary', primaryChips)}
+            {secondaryChips.length > 0 ? null : sendDisc}
           </View>
-        ) : (
-          <View style={{ gap: theme.space.s2 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 }}>
-              {menuTrigger}
-              <View style={{ flex: 1, minWidth: 0 }}>{chipLine('primary', primaryChips)}</View>
-              {secondaryChips.length > 0 ? null : sendDisc}
+          {secondaryChips.length > 0 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: phone ? theme.space.s8 : theme.space.s2 }}>
+              {chipLine('secondary', secondaryChips)}
+              {sendDisc}
             </View>
-            {secondaryChips.length > 0 ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 }}>
-                <View style={{ flex: 1, minWidth: 0 }}>{chipLine('secondary', secondaryChips)}</View>
-                {sendDisc}
-              </View>
-            ) : null}
-          </View>
-        )}
+          ) : null}
+        </View>
       </View>
     );
   },
