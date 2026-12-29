@@ -390,6 +390,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/internalTaskActionIdsV1',
     '@happier-dev/protocol/actions/internalTaskActions',
     '@happier-dev/protocol/actions/invocationAuthority',
+    '@happier-dev/protocol/actions/invokeActionIdV1',
     '@happier-dev/protocol/actions/lazyActionSpecValue',
     '@happier-dev/protocol/actions/listReorderAction',
     '@happier-dev/protocol/actions/machineAccessActionFamily',

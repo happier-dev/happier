@@ -1093,6 +1093,15 @@ export type ActionDtoShape_03d91f44e6b6f49a = [
         media: 'image' | 'video';
     }
 ][0];
+export type ActionDtoShape_03dbf2d3a319e63d = [
+    ActionDtoShape_890250189ace8e62 | ActionDtoShape_7c2b6ed616987bf5 | ActionDtoShape_f714ba1ad656d63c | ActionDtoShape_2af20c31ca6e6a22 | {
+        status: 'cancelled';
+        attemptId: string;
+    } | ActionDtoShape_b58802cd291bd503 | ActionDtoShape_4ff61a48a87a96c6 | ActionDtoShape_66d1e1c512363d52 | ActionDtoShape_2f97ada7ef3e4e56 | ActionDtoShape_5bf918cf5da6f37c | ActionDtoShape_ad8da9975c87e9fb | ActionDtoShape_123003740395b6c5 | ActionDtoShape_f3c94e5a628ff0f8 | {
+        status: 'starting';
+        attemptId: string;
+    } | ActionDtoShape_00d8a12f48efacdb | ActionDtoShape_e6073778a922fa91
+][0];
 export type ActionDtoShape_03e0547256356428 = [
     {
         sourceId: string;
@@ -2364,9 +2373,6 @@ export type ActionDtoShape_08a161a7f0d11a85 = [
         crews?: ActionDtoShape_3f271c2b829741fb;
     }
 ][0];
-export type ActionDtoShape_08a3f1ba8674fc50 = [
-    ActionDtoShape_425ae3b604aca535 | ActionDtoShape_c0489c08c74f5382
-][0];
 export type ActionDtoShape_08b3b62af96a6820 = [
     {
         kind: 'file';
@@ -3216,6 +3222,60 @@ export type ActionDtoShape_0c01aa94cc6b240f = [
         ok: false;
         error: 'invalid-request' | 'session-not-found' | 'session-pin-limit-exceeded' | 'session_attention_changed' | 'workflow-not-found';
         limit?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_0c0c7f7df9343545 = [
+    {
+        scopes: string[];
+        ref: ActionDtoShape_8d1c121da3206070;
+        status: 'connected' | 'needs_reauth' | 'refresh_failed_retryable' | 'refreshing';
+        authenticationModeId: null | string;
+        configurationReady: boolean;
+        configurationRevision: null | string;
+        revisionSemantics: 'revisioned';
+        credentialRevision: string;
+        providerIdentity?: ActionDtoShape_dd412bcb9e643b53;
+        accessMode?: 'apiKey' | 'subscription' | undefined;
+        includesApiKey?: true | undefined;
+        displayName?: string | undefined;
+        secretLocation?: 'broker' | undefined;
+        scopeSelection?: ActionDtoShape_58b4011688009edc;
+        authenticationProvenance?: ActionDtoShape_5b34bb3166eeec05;
+        savedSecretResourceIds?: string[] | undefined;
+        statusReason?: 'invalid_client' | 'invalid_grant' | 'malformed_response' | 'missing_access_token' | 'missing_refresh_token' | 'network_error' | 'provider_401' | 'provider_403' | 'unknown' | undefined;
+        lastRefreshFailureAt?: number | undefined;
+        providerHttpStatus?: number | undefined;
+        kind?: 'oauth' | 'token' | null | undefined;
+        expiresAt?: null | number | undefined;
+        lastUsedAt?: null | number | undefined;
+        lastRefreshSuccessAt?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_0c1324ce69654c3d = [
+    {
+        scopes: string[];
+        ref: ActionDtoShape_8d1c121da3206070;
+        status: 'connected' | 'needs_reauth' | 'refresh_failed_retryable' | 'refreshing';
+        authenticationModeId: null | string;
+        configurationReady: boolean;
+        configurationRevision: null | string;
+        revisionSemantics: 'legacy_unfenced';
+        credentialRevision: null;
+        providerIdentity?: ActionDtoShape_dd412bcb9e643b53;
+        accessMode?: 'apiKey' | 'subscription' | undefined;
+        includesApiKey?: true | undefined;
+        displayName?: string | undefined;
+        secretLocation?: 'broker' | undefined;
+        scopeSelection?: ActionDtoShape_58b4011688009edc;
+        authenticationProvenance?: ActionDtoShape_5b34bb3166eeec05;
+        savedSecretResourceIds?: string[] | undefined;
+        statusReason?: 'invalid_client' | 'invalid_grant' | 'malformed_response' | 'missing_access_token' | 'missing_refresh_token' | 'network_error' | 'provider_401' | 'provider_403' | 'unknown' | undefined;
+        lastRefreshFailureAt?: number | undefined;
+        providerHttpStatus?: number | undefined;
+        kind?: 'oauth' | 'token' | null | undefined;
+        expiresAt?: null | number | undefined;
+        lastUsedAt?: null | number | undefined;
+        lastRefreshSuccessAt?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_0c1ea0a9bc478eb2 = [
@@ -10349,6 +10409,15 @@ export type ActionDtoShape_2934b49b3151625d = [
         values: ActionDtoShape_1505ab207d5d668f[];
     }
 ][0];
+export type ActionDtoShape_2939c3927165bc47 = [
+    ActionDtoShape_7c2b6ed616987bf5 | ActionDtoShape_f714ba1ad656d63c | ActionDtoShape_2af20c31ca6e6a22 | {
+        status: 'cancelled';
+        attemptId: string;
+    } | ActionDtoShape_b58802cd291bd503 | ActionDtoShape_4ff61a48a87a96c6 | ActionDtoShape_66d1e1c512363d52 | ActionDtoShape_2f97ada7ef3e4e56 | ActionDtoShape_5bf918cf5da6f37c | ActionDtoShape_ad8da9975c87e9fb | ActionDtoShape_123003740395b6c5 | ActionDtoShape_f3c94e5a628ff0f8 | {
+        status: 'starting';
+        attemptId: string;
+    } | ActionDtoShape_00d8a12f48efacdb
+][0];
 export type ActionDtoShape_29479a9f4684996b = [
     {
         kind: 'literal';
@@ -10386,6 +10455,9 @@ export type ActionDtoShape_2974763e5f456163 = [
         off: 'blocked' | 'hidden';
         approval: 'host' | 'native';
     }
+][0];
+export type ActionDtoShape_2976bffe3e999412 = [
+    ActionDtoShape_0c1324ce69654c3d | ActionDtoShape_0c0c7f7df9343545
 ][0];
 export type ActionDtoShape_298328b344a99c82 = [
     {
@@ -10721,6 +10793,16 @@ export type ActionDtoShape_2adb647ed9c7119a = [
 ][0];
 export type ActionDtoShape_2ae6ec71e0cd283b = [
     undefined | ActionDtoShape_dc109be1f3f6e625
+][0];
+export type ActionDtoShape_2af20c31ca6e6a22 = [
+    {
+        status: 'awaitingOAuth';
+        attemptId: string;
+        callbackUrl: string;
+        authorizationUrl?: string | undefined;
+        brokerEntryDigest?: string | undefined;
+        expiresAtMs?: number | undefined;
+    }
 ][0];
 export type ActionDtoShape_2af6e9febc83c494 = [
     {
@@ -16419,32 +16501,6 @@ export type ActionDtoShape_424c603f16788f98 = [
 ][0];
 export type ActionDtoShape_424d980e782c891f = [
     undefined | ActionDtoShape_49a0f922228a318c
-][0];
-export type ActionDtoShape_425ae3b604aca535 = [
-    {
-        scopes: string[];
-        ref: ActionDtoShape_8d1c121da3206070;
-        status: 'connected' | 'needs_reauth' | 'refresh_failed_retryable' | 'refreshing';
-        authenticationModeId: null | string;
-        configurationReady: boolean;
-        configurationRevision: null | string;
-        revisionSemantics: 'legacy_unfenced';
-        credentialRevision: null;
-        providerIdentity?: ActionDtoShape_dd412bcb9e643b53;
-        accessMode?: 'apiKey' | 'subscription' | undefined;
-        includesApiKey?: true | undefined;
-        displayName?: string | undefined;
-        scopeSelection?: ActionDtoShape_58b4011688009edc;
-        authenticationProvenance?: ActionDtoShape_5b34bb3166eeec05;
-        savedSecretResourceIds?: string[] | undefined;
-        statusReason?: 'invalid_client' | 'invalid_grant' | 'malformed_response' | 'missing_access_token' | 'missing_refresh_token' | 'network_error' | 'provider_401' | 'provider_403' | 'unknown' | undefined;
-        lastRefreshFailureAt?: number | undefined;
-        providerHttpStatus?: number | undefined;
-        kind?: 'oauth' | 'token' | null | undefined;
-        expiresAt?: null | number | undefined;
-        lastUsedAt?: null | number | undefined;
-        lastRefreshSuccessAt?: number | undefined;
-    }
 ][0];
 export type ActionDtoShape_4260649efd25778f = [
     {
@@ -30229,15 +30285,6 @@ export type ActionDtoShape_79c7fa0cd3e2c4d4 = [
         review?: ActionDtoShape_b3f991d747f9b23e;
     }
 ][0];
-export type ActionDtoShape_79c85e53081f7764 = [
-    {
-        status: 'awaitingOAuth';
-        attemptId: string;
-        callbackUrl: string;
-        authorizationUrl?: string | undefined;
-        expiresAtMs?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_79cba83f81f119b1 = [
     undefined | ActionDtoShape_b15c10e747e74a78
 ][0];
@@ -30311,15 +30358,6 @@ export type ActionDtoShape_7a0601c6f12f5a63 = [
         serverId: string;
         runId: string;
     }
-][0];
-export type ActionDtoShape_7a0dde7dfb89572a = [
-    ActionDtoShape_7c2b6ed616987bf5 | ActionDtoShape_f714ba1ad656d63c | ActionDtoShape_79c85e53081f7764 | {
-        status: 'cancelled';
-        attemptId: string;
-    } | ActionDtoShape_b58802cd291bd503 | ActionDtoShape_4ff61a48a87a96c6 | ActionDtoShape_66d1e1c512363d52 | ActionDtoShape_2f97ada7ef3e4e56 | ActionDtoShape_5bf918cf5da6f37c | ActionDtoShape_ad8da9975c87e9fb | ActionDtoShape_123003740395b6c5 | ActionDtoShape_f3c94e5a628ff0f8 | {
-        status: 'starting';
-        attemptId: string;
-    } | ActionDtoShape_00d8a12f48efacdb
 ][0];
 export type ActionDtoShape_7a15598bcd6f3055 = [
     {
@@ -39822,18 +39860,6 @@ export type ActionDtoShape_a0bb79a8765e4d5d = [
         finishedByAccount?: ActionDtoShape_66651ee4c00db11e;
     }
 ][0];
-export type ActionDtoShape_a0bed341fe82baea = [
-    {
-        kind?: 'oauth' | 'token' | undefined;
-        providerIdentity?: ActionDtoShape_dd412bcb9e643b53;
-        accessMode?: 'apiKey' | 'subscription' | undefined;
-        includesApiKey?: true | undefined;
-        displayName?: string | undefined;
-        scopes?: string[] | undefined;
-        scopeSelection?: ActionDtoShape_58b4011688009edc;
-        authenticationProvenance?: ActionDtoShape_5b34bb3166eeec05;
-    }
-][0];
 export type ActionDtoShape_a0c490a5bc463445 = [
     {
         kind: 'systemTool';
@@ -48017,32 +48043,6 @@ export type ActionDtoShape_c047b4ef6eb6c123 = [
         port?: ActionDtoShape_e75ed16afca839dc;
     }
 ][0];
-export type ActionDtoShape_c0489c08c74f5382 = [
-    {
-        scopes: string[];
-        ref: ActionDtoShape_8d1c121da3206070;
-        status: 'connected' | 'needs_reauth' | 'refresh_failed_retryable' | 'refreshing';
-        authenticationModeId: null | string;
-        configurationReady: boolean;
-        configurationRevision: null | string;
-        revisionSemantics: 'revisioned';
-        credentialRevision: string;
-        providerIdentity?: ActionDtoShape_dd412bcb9e643b53;
-        accessMode?: 'apiKey' | 'subscription' | undefined;
-        includesApiKey?: true | undefined;
-        displayName?: string | undefined;
-        scopeSelection?: ActionDtoShape_58b4011688009edc;
-        authenticationProvenance?: ActionDtoShape_5b34bb3166eeec05;
-        savedSecretResourceIds?: string[] | undefined;
-        statusReason?: 'invalid_client' | 'invalid_grant' | 'malformed_response' | 'missing_access_token' | 'missing_refresh_token' | 'network_error' | 'provider_401' | 'provider_403' | 'unknown' | undefined;
-        lastRefreshFailureAt?: number | undefined;
-        providerHttpStatus?: number | undefined;
-        kind?: 'oauth' | 'token' | null | undefined;
-        expiresAt?: null | number | undefined;
-        lastUsedAt?: null | number | undefined;
-        lastRefreshSuccessAt?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_c053be91e2a162d4 = [
     undefined | ActionDtoShape_7e04190be4c7ac98[]
 ][0];
@@ -49163,15 +49163,6 @@ export type ActionDtoShape_c4ad8194ffdc5935 = [
 ][0];
 export type ActionDtoShape_c4c4f9a29b7e69df = [
     undefined | ActionDtoShape_b94402cca63f462f
-][0];
-export type ActionDtoShape_c4c668e8a2d38eab = [
-    ActionDtoShape_890250189ace8e62 | ActionDtoShape_7c2b6ed616987bf5 | ActionDtoShape_f714ba1ad656d63c | ActionDtoShape_79c85e53081f7764 | {
-        status: 'cancelled';
-        attemptId: string;
-    } | ActionDtoShape_b58802cd291bd503 | ActionDtoShape_4ff61a48a87a96c6 | ActionDtoShape_66d1e1c512363d52 | ActionDtoShape_2f97ada7ef3e4e56 | ActionDtoShape_5bf918cf5da6f37c | ActionDtoShape_ad8da9975c87e9fb | ActionDtoShape_123003740395b6c5 | ActionDtoShape_f3c94e5a628ff0f8 | {
-        status: 'starting';
-        attemptId: string;
-    } | ActionDtoShape_00d8a12f48efacdb | ActionDtoShape_e6073778a922fa91
 ][0];
 export type ActionDtoShape_c4c7bb091b62cfda = [
     null | ActionDtoShape_8ee8ddf3a5de1b2a
@@ -55895,6 +55886,19 @@ export type ActionDtoShape_e1578941a1a671d3 = [
         at: number;
         actor: ActionDtoShape_27f3dfbc55436b11;
         target: ActionDtoShape_e9e0eee1dafae701;
+    }
+][0];
+export type ActionDtoShape_e15cb40df3921939 = [
+    {
+        kind?: 'oauth' | 'token' | undefined;
+        providerIdentity?: ActionDtoShape_dd412bcb9e643b53;
+        accessMode?: 'apiKey' | 'subscription' | undefined;
+        includesApiKey?: true | undefined;
+        displayName?: string | undefined;
+        scopes?: string[] | undefined;
+        secretLocation?: 'broker' | undefined;
+        scopeSelection?: ActionDtoShape_58b4011688009edc;
+        authenticationProvenance?: ActionDtoShape_5b34bb3166eeec05;
     }
 ][0];
 export type ActionDtoShape_e15d1ea1a48d6df6 = [

@@ -392,6 +392,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/internalTaskActionIdsV1': () => import('../../actions/internalTaskActionIdsV1.js'),
     '@happier-dev/protocol/actions/internalTaskActions': () => import('../../actions/internalTaskActions.js'),
     '@happier-dev/protocol/actions/invocationAuthority': () => import('../../actions/invocationAuthority.js'),
+    '@happier-dev/protocol/actions/invokeActionIdV1': () => import('../../actions/invokeActionIdV1.js'),
     '@happier-dev/protocol/actions/lazyActionSpecValue': () => import('../../actions/lazyActionSpecValue.js'),
     '@happier-dev/protocol/actions/listReorderAction': () => import('../../actions/listReorderAction.js'),
     '@happier-dev/protocol/actions/machineAccessActionFamily': () => import('../../actions/machineAccessActionFamily.js'),

@@ -391,6 +391,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/internalTaskActionIdsV1': () => require('@happier-dev/protocol/actions/internalTaskActionIdsV1'),
     '@happier-dev/protocol/actions/internalTaskActions': () => require('@happier-dev/protocol/actions/internalTaskActions'),
     '@happier-dev/protocol/actions/invocationAuthority': () => require('@happier-dev/protocol/actions/invocationAuthority'),
+    '@happier-dev/protocol/actions/invokeActionIdV1': () => require('@happier-dev/protocol/actions/invokeActionIdV1'),
     '@happier-dev/protocol/actions/lazyActionSpecValue': () => require('@happier-dev/protocol/actions/lazyActionSpecValue'),
     '@happier-dev/protocol/actions/listReorderAction': () => require('@happier-dev/protocol/actions/listReorderAction'),
     '@happier-dev/protocol/actions/machineAccessActionFamily': () => require('@happier-dev/protocol/actions/machineAccessActionFamily'),
