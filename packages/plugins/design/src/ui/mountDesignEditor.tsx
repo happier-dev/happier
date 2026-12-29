@@ -3987,8 +3987,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }));
         committed = { ...next, frames };
         acceptRepoSave(nextBasis, result.workspaceFileWrite);
+      } else if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) {
+        // Returning to the panel can open the same checkout before its first save receipt arrives.
+        const receipt = DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(result.workspaceFileWrite).data;
+        if (!receipt || repo.revision === receipt.hash || committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
+        repo.revision = receipt.hash;
       } else {
-        if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) return false;
         const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
         if (!root || input.signal.aborted) return false;
         const matches = current.work.frames[frameId]?.frameRevision === frameRevision
