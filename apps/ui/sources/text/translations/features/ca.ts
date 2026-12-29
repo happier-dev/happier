@@ -17144,6 +17144,7 @@ const ca: SecretsSettingsCopy = {
     keepShared: 'Compartit',
     keepPersonalDescription: 'Es desa al teu compte. Només tu el pots fer servir.',
     keepSharedDescription: 'Es desa en aquest Home perquè el puguis compartir amb persones, Teams o Grups.',
+    plainAccountSaveNotice: 'Els secrets desats en aquest compte s’emmagatzemen sense xifratge d’extrem a extrem.',
     accessTitle: 'Qui el pot fer servir',
     accessOnlyYou: 'Només tu',
     accessRecipients: ({ count }: { count: number }) => (count === 1 ? 'Tu i 1 destinatari' : `Tu i ${count} destinataris`),

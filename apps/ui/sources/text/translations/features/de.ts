@@ -17145,6 +17145,7 @@ const de: SecretsSettingsCopy = {
     keepShared: 'Geteilt',
     keepPersonalDescription: 'In deinem Konto gespeichert. Nur du kannst es verwenden.',
     keepSharedDescription: 'Auf diesem Home gespeichert, damit du es mit Personen, Teams oder Gruppen teilen kannst.',
+    plainAccountSaveNotice: 'Gespeicherte Geheimnisse in diesem Konto werden ohne Ende-zu-Ende-Verschlüsselung gespeichert.',
     accessTitle: 'Wer es verwenden kann',
     accessOnlyYou: 'Nur du',
     accessRecipients: ({ count }: { count: number }) => (count === 1 ? 'Du und 1 Empfänger' : `Du und ${count} Empfänger`),

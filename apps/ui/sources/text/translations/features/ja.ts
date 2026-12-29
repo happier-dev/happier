@@ -17093,6 +17093,7 @@ const ja: SecretsSettingsCopy = {
     keepShared: '共有',
     keepPersonalDescription: 'アカウントに保存されます。使えるのはあなただけです。',
     keepSharedDescription: 'この Home に保存され、ユーザー、Team、グループと共有できます。',
+    plainAccountSaveNotice: 'このアカウントの保存済みシークレットは、エンドツーエンド暗号化なしで保存されます。',
     accessTitle: '使用できるユーザー',
     accessOnlyYou: 'あなたのみ',
     accessRecipients: ({ count }: { count: number }) => `あなたと受信者 ${count} 人`,

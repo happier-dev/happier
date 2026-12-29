@@ -17054,6 +17054,7 @@ const zhHant: SecretsSettingsCopy = {
     keepShared: '共用',
     keepPersonalDescription: '儲存在你的帳號中。只有你可以使用。',
     keepSharedDescription: '儲存在此 Home 上，以便與他人、Team 或群組共用。',
+    plainAccountSaveNotice: '此帳戶中的已儲存密鑰在儲存時不使用端對端加密。',
     accessTitle: '誰可以使用',
     accessOnlyYou: '只有你',
     accessRecipients: ({ count }: { count: number }) => `你和 ${count} 位接收者`,

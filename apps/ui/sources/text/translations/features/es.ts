@@ -17043,6 +17043,7 @@ const es: SecretsSettingsCopy = {
     keepShared: 'Compartido',
     keepPersonalDescription: 'Se guarda en tu cuenta. Solo tú puedes usarlo.',
     keepSharedDescription: 'Se guarda en este Home para que puedas compartirlo con personas, Teams o Grupos.',
+    plainAccountSaveNotice: 'Los secretos guardados en esta cuenta se almacenan sin cifrado de extremo a extremo.',
     accessTitle: 'Quién puede usarlo',
     accessOnlyYou: 'Solo tú',
     accessRecipients: ({ count }: { count: number }) => (count === 1 ? 'Tú y 1 destinatario' : `Tú y ${count} destinatarios`),

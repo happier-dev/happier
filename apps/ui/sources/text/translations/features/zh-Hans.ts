@@ -17033,6 +17033,7 @@ const zhHans: SecretsSettingsCopy = {
     keepShared: '共享',
     keepPersonalDescription: '保存在你的账户中。只有你可以使用。',
     keepSharedDescription: '保存在此 Home 上，以便与他人、Team 或群组共享。',
+    plainAccountSaveNotice: '此账户中的已保存密钥在存储时不使用端到端加密。',
     accessTitle: '谁可以使用',
     accessOnlyYou: '仅你自己',
     accessRecipients: ({ count }: { count: number }) => `你和 ${count} 位接收者`,

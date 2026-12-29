@@ -24,7 +24,9 @@ import { ConnectedServiceSetupFlowActions, ConnectedServiceSetupFooterSlot } fro
 import { FieldInlineIconActions, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createSavedSecretResource, projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { presentSavedSecretActionFailure } from './savedSecretFailureAlerts';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -88,6 +90,10 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     presentation?: 'sheet';
 }>) {
     const { theme } = useUnistyles();
+    const { binding } = useServerCredentialAccountScopeBinding(props.scope?.serverId);
+    const accountMode = useAccountEncryptionMode({
+        binding: areServerAccountScopesEqual(binding?.scope, props.scope) ? binding : null,
+    });
     const sharedAvailable = props.scope !== null && props.sharedAvailable !== false;
     const personalAvailable = Boolean(props.onCreatePersonal);
     const [chosenStorage, setChosenStorage] = React.useState<SecretStorage>('personal');
@@ -557,6 +563,9 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             {props.approvalId && props.onOpenApproval ? (
                 <ActionApprovalPendingNotice testID="saved-secret-create-approval"
                     message={t('secrets.catalog.approvalPending')} onOpenApproval={props.onOpenApproval} />
+            ) : null}
+            {accountMode === 'plain' ? (
+                <Text style={{ color: theme.colors.text.secondary }}>{t('secretsSettings.plainAccountSaveNotice')}</Text>
             ) : null}
             {actions}
         </View>

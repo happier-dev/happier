@@ -87,6 +87,7 @@ describe('SavedSecretCreateEditor', () => {
         screen.changeTextByTestId('saved-secret-create-name', 'Deploy token');
         screen.changeTextByTestId('saved-secret-create-value', '  token-value\n');
         await screen.pressByTestIdAsync('saved-secret-create-kind:token');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.plainAccountSaveNotice'));
         await screen.pressByTestIdAsync('saved-secret-create-submit');
 
         expect(confirmDisclosure).not.toHaveBeenCalled();

@@ -17185,6 +17185,7 @@ const ru: SecretsSettingsCopy = {
     keepShared: 'Общий',
     keepPersonalDescription: 'Хранится в вашем аккаунте. Использовать его можете только вы.',
     keepSharedDescription: 'Хранится на этом Home, чтобы им можно было поделиться с людьми, командами или группами.',
+    plainAccountSaveNotice: 'Сохранённые секреты в этом аккаунте хранятся без сквозного шифрования.',
     accessTitle: 'Кто может использовать',
     accessOnlyYou: 'Только вы',
     accessRecipients: ({ count }: { count: number }) => `Вы и получатели: ${count}`,

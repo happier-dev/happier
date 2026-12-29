@@ -24,6 +24,7 @@ export const en = {
     keepShared: 'Shared',
     keepPersonalDescription: 'Stored in your account. Only you can use it.',
     keepSharedDescription: 'Stored on this Home, so you can share it with people, Teams or Groups.',
+    plainAccountSaveNotice: 'Saved Secrets on this Account are stored without end-to-end encryption.',
     accessTitle: 'Who can use it',
     accessOnlyYou: 'Only you',
     accessRecipients: ({ count }: { count: number }) => (count === 1 ? 'You and 1 recipient' : `You and ${count} recipients`),
