@@ -82,6 +82,8 @@ export type StoreTranslation = Readonly<{
   loadMore: string;
   add: string;
   added: string;
+  /** Two versions of an asset pack, compared picture by picture. */
+  packComparison: Readonly<Record<'added' | 'removed' | 'changed' | 'unchanged', string>>;
   retry: string;
   /** One line for several catalogs that didn't answer; the names wait behind Details. */
   sourcesUnreachable: (params: Readonly<{ count: number }>) => string;
@@ -241,6 +243,7 @@ const en: StoreTranslation = {
   loadMore: 'Load more',
   add: 'Add',
   added: 'Added',
+  packComparison: { added: 'Added', removed: 'Removed', changed: 'Changed', unchanged: 'Unchanged' },
   retry: 'Retry',
   sourcesUnreachable: ({ count }) => `Couldn’t reach ${count} sources`,
   sourcesHidden: ({ count }) => count === 1 ? 'Its items are hidden for now; everything else is here.' : 'Their items are hidden for now; everything else is here.',
@@ -393,6 +396,7 @@ const ca: StoreTranslation = {
   loadMore: 'Carrega’n més',
   add: 'Afegeix',
   added: 'Afegit',
+  packComparison: { added: 'Afegit', removed: 'Eliminat', changed: 'Canviat', unchanged: 'Sense canvis' },
   retry: 'Torna-ho a provar',
   sourcesUnreachable: ({ count }) => `No es pot contactar amb ${count} fonts`,
   sourcesHidden: () => 'Els seus elements queden amagats de moment; la resta és aquí.',
@@ -544,6 +548,7 @@ const de: StoreTranslation = {
   loadMore: 'Mehr laden',
   add: 'Hinzufügen',
   added: 'Hinzugefügt',
+  packComparison: { added: 'Hinzugefügt', removed: 'Entfernt', changed: 'Geändert', unchanged: 'Unverändert' },
   retry: 'Erneut versuchen',
   sourcesUnreachable: ({ count }) => `${count} Quellen nicht erreichbar`,
   sourcesHidden: () => 'Ihre Einträge sind vorerst ausgeblendet; alles andere ist da.',
@@ -695,6 +700,7 @@ const es: StoreTranslation = {
   loadMore: 'Cargar más',
   add: 'Añadir',
   added: 'Añadido',
+  packComparison: { added: 'Añadido', removed: 'Eliminado', changed: 'Cambiado', unchanged: 'Sin cambios' },
   retry: 'Reintentar',
   sourcesUnreachable: ({ count }) => `${count} fuentes inaccesibles`,
   sourcesHidden: () => 'Sus elementos quedan ocultos por ahora; todo lo demás está aquí.',
@@ -847,6 +853,7 @@ const fr: StoreTranslation = {
   loadMore: 'Charger plus',
   add: 'Ajouter',
   added: 'Ajouté',
+  packComparison: { added: 'Ajoutés', removed: 'Retirés', changed: 'Modifiés', unchanged: 'Inchangés' },
   retry: 'Réessayer',
   sourcesUnreachable: ({ count }) => `Impossible de joindre ${count} sources`,
   sourcesHidden: ({ count }) => count === 1 ? 'Ses éléments sont masqués pour l’instant ; tout le reste est là.' : 'Leurs éléments sont masqués pour l’instant ; tout le reste est là.',
@@ -998,6 +1005,7 @@ const it: StoreTranslation = {
   loadMore: 'Carica altri',
   add: 'Aggiungi',
   added: 'Aggiunto',
+  packComparison: { added: 'Aggiunti', removed: 'Rimossi', changed: 'Modificati', unchanged: 'Invariati' },
   retry: 'Riprova',
   sourcesUnreachable: ({ count }) => `${count} fonti non raggiungibili`,
   sourcesHidden: ({ count }) => count === 1 ? 'I suoi elementi sono nascosti per ora; tutto il resto è qui.' : 'I loro elementi sono nascosti per ora; tutto il resto è qui.',
@@ -1148,6 +1156,7 @@ const ja: StoreTranslation = {
   loadMore: 'さらに読み込む',
   add: '追加',
   added: '追加済み',
+  packComparison: { added: '追加', removed: '削除', changed: '変更', unchanged: '変更なし' },
   retry: '再試行',
   sourcesUnreachable: ({ count }) => `${count} 件のソースに接続できません`,
   sourcesHidden: () => 'そのアイテムは一時的に非表示です。それ以外はすべて表示されています。',
@@ -1299,6 +1308,7 @@ const pl: StoreTranslation = {
   loadMore: 'Wczytaj więcej',
   add: 'Dodaj',
   added: 'Dodano',
+  packComparison: { added: 'Dodane', removed: 'Usunięte', changed: 'Zmienione', unchanged: 'Bez zmian' },
   retry: 'Spróbuj ponownie',
   sourcesUnreachable: ({ count }) => `Niedostępne źródła: ${count}`,
   sourcesHidden: () => 'Ich elementy są na razie ukryte; cała reszta jest tutaj.',
@@ -1451,6 +1461,7 @@ const pt: StoreTranslation = {
   loadMore: 'Carregar mais',
   add: 'Adicionar',
   added: 'Adicionado',
+  packComparison: { added: 'Adicionados', removed: 'Removidos', changed: 'Alterados', unchanged: 'Sem alterações' },
   retry: 'Tentar novamente',
   sourcesUnreachable: ({ count }) => `${count} fontes inacessíveis`,
   sourcesHidden: () => 'Os seus itens estão ocultos por agora; todo o resto está aqui.',
@@ -1602,6 +1613,7 @@ const ru: StoreTranslation = {
   loadMore: 'Загрузить ещё',
   add: 'Добавить',
   added: 'Добавлено',
+  packComparison: { added: 'Добавлено', removed: 'Удалено', changed: 'Изменено', unchanged: 'Без изменений' },
   retry: 'Повторить',
   sourcesUnreachable: ({ count }) => `Недоступно источников: ${count}`,
   sourcesHidden: () => 'Их элементы пока скрыты; всё остальное на месте.',
@@ -1751,6 +1763,7 @@ const zhHans: StoreTranslation = {
   loadMore: '加载更多',
   add: '添加',
   added: '已添加',
+  packComparison: { added: '新增', removed: '移除', changed: '更改', unchanged: '未更改' },
   retry: '重试',
   sourcesUnreachable: ({ count }) => `${count} 个来源无法连接`,
   sourcesHidden: () => '其中的项目暂时隐藏；其他内容都在这里。',
@@ -1900,6 +1913,7 @@ const zhHant: StoreTranslation = {
   loadMore: '載入更多',
   add: '新增',
   added: '已新增',
+  packComparison: { added: '新增', removed: '移除', changed: '變更', unchanged: '未變更' },
   retry: '重試',
   sourcesUnreachable: ({ count }) => `${count} 個來源無法連線`,
   sourcesHidden: () => '其中的項目暫時隱藏；其他內容都在這裡。',

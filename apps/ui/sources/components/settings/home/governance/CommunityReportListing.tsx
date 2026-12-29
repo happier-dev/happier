@@ -7,6 +7,7 @@ import {
   isStoreArtifactPayload, isStoreExactDocumentPayload, openStoreCrewCopy, openStorePayloadPreview,
 } from '@/components/store/catalog/storePayloadPreview';
 import { StorePayloadPreview } from '@/components/store/catalog/StorePayloadPreviewView';
+import { showStoreAssetPackComparison } from '@/components/store/StoreAssetPackComparison';
 import { StoreListingVersionRow } from '@/components/store/community/StoreListingVersionRow';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -114,13 +115,19 @@ export function CommunityReportListing({ lifetime, reportId, result, retry }: Re
         void Modal.alertAsync(t('common.error'), t('capabilities.store.community.listing.previewUnavailable'));
         return;
       }
+      const title = preview.summary.title;
+      const subtitle = `${comparison.summary.version} → ${preview.summary.version}`;
+      if (comparison.payload.kind === 'asset' && preview.payload.kind === 'asset') {
+        comparisonModal.current = showStoreAssetPackComparison({ older: comparison.payload, newer: preview.payload, title, subtitle });
+        return;
+      }
       const [oldText, newText] = await Promise.all([versionText(comparison), versionText(preview)]);
       if (!isCurrent()) return;
       comparisonModal.current = showTextComparison({
         oldText,
         newText,
-        filePath: preview.summary.title,
-        subtitle: `${comparison.summary.version} → ${preview.summary.version}`,
+        filePath: title,
+        subtitle,
       });
     } catch {
       if (isCurrent()) void Modal.alertAsync(t('common.error'), t('capabilities.store.community.listing.previewUnavailable'));

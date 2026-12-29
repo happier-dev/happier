@@ -571,6 +571,33 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     });
   });
 
+  it('shows two sticker versions as named pictures by what was added, removed and changed, never as encoded data', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    const [icon] = olderVersion.payload.items;
+    const older = { ...olderVersion, summary: { ...olderVersion.summary, assetPackMetadata: { itemType: 'icon', itemCount: 3 } }, payload: { ...olderVersion.payload, credit: { text: 'Drawn by Mira' },
+      items: [icon, { ...icon, id: 'gone', label: 'Old banner' }, { ...icon, id: 'same', label: 'Coin' }] } };
+    const newer = { ...listing.preview, summary: { ...listing.preview.summary, assetPackMetadata: { itemType: 'icon', itemCount: 3 } }, payload: { ...listing.preview.payload,
+      items: [...listing.preview.payload.items, { ...icon, id: 'same', label: 'Coin' }, { ...icon, id: 'new', label: 'Fake badge' }] } };
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, preview: newer } } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, preview: newer, comparison: older } },
+    });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-version:1.0.0')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.comparison')).not.toBeNull());
+    const group = (name: string) => textUnder(screen.findByTestId(`store.asset.comparison.${name}`));
+    expect(group('added')).toContain('Fake badge');
+    expect(group('removed')).toContain('Old banner');
+    expect(group('changed')).toContain('Original pricing icon');
+    expect(group('changed')).toContain('Updated pricing icon');
+    expect(group('unchanged')).toContain('Coin');
+    expect(textUnder(screen.findByTestId('store.asset.comparison'))).toContain('Drawn by Mira');
+    expect(textUnder(screen.root)).not.toContain(icon.contentBase64.slice(0, 12));
+  });
+
   it('keeps the listing and the open comparison visible while the report queue refreshes the listing', async () => {
     const home = await addHome();
     const { listing, olderVersion } = reportedListingFixture();

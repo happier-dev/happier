@@ -4225,6 +4225,7 @@
     "sources/components/store/StoreAppKindSurface.tsx",
     "sources/components/store/StoreAppListing.tsx",
     "sources/components/store/StoreAppPreparation.tsx",
+    "sources/components/store/StoreAssetPackComparison.tsx",
     "sources/components/store/StoreAssetPackGallery.tsx",
     "sources/components/store/StoreBotsKindSurface.tsx",
     "sources/components/store/StoreBrowserExtensionLinkResult.tsx",
