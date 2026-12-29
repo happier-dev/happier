@@ -201,7 +201,7 @@ function resolveSessionStartupFailureCause(
         && failureCause?.failureReason === 'model_selection_required') return t('session.startFailure.modelSelectionRequired');
     const agentAvailability = readSessionAgentAvailabilityFailure(code);
     if (agentAvailability) return describeAgentReadinessCause({
-        title: t('newSession.wizardSection.agent'), state: agentAvailability,
+        title: issue?.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined, state: agentAvailability,
     });
     // Its program is missing or unusable and Happier could not set it up; it never ran.
     if (code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY) return t('machineAgents.agentNotReady');
@@ -960,11 +960,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.transcriptTurnEnd.outcomeUnknown', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         }) : null;
-    const missingAgent = issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
-        ? issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : t('newSession.wizardSection.agent') : null;
-    const missingTerminalAgent = missingAgent ? formatSessionFailureLine([
-        describeAgentReadinessCause({ title: missingAgent, state: 'notInstalled' }),
-        t('settingsAgents.detailPage.installTitle', { agent: missingAgent }),
+    const agentName = issue?.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined;
+    const missingTerminalAgent = issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? formatSessionFailureLine([
+        describeAgentReadinessCause({ title: agentName, state: 'notInstalled' }),
+        agentName ? t('settingsAgents.detailPage.installTitle', { agent: agentName }) : null,
     ]) : null;
     const localized = keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {

@@ -351,7 +351,7 @@ describe('managed workflow Run presentation', () => {
         const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: t(
             code === 'agent_signed_out' ? 'session.collaboration.readiness.cause.agentSignIn' : 'session.collaboration.readiness.cause.agentNotInstalled',
-            { agent: t('newSession.wizardSection.agent') }) });
+            { agent: undefined }) });
         expect(recovery.canRunWithAnotherAgent).toBe(true);
     });
     it('offers another agent when a missing Agent could not be installed again', () => {

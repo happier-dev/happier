@@ -46,11 +46,13 @@ import { t } from '@/text';
 import { describeSessionInputHeldCause, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierListRowRule, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-function describeAskFailure(target: SessionMessageInvocationTarget): string | null {
+function describeAskFailure(target: SessionMessageInvocationTarget, agentId: string | null): string | null {
   if (target.status !== 'failed') return null;
   if (target.runtimeIssueV1) {
-    const issue = presentSessionRuntimeIssue(target.runtimeIssueV1, { sessionRestart: 'unavailable' });
-    return readUnexplainedTurnReason(issue, target.runtimeIssueV1) ?? issue.summary;
+    const recorded = target.runtimeIssueV1;
+    const runtimeIssue = agentId && !recorded.agentId ? { ...recorded, agentId } : recorded;
+    const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
+    return readUnexplainedTurnReason(issue, runtimeIssue) ?? issue.summary;
   }
   return target.code ? resolveActionExecutionErrorMessage({ code: target.code }, '', { closedCodesOnly: true }) : null;
 }
@@ -433,6 +435,17 @@ function WaitingComputerLine(props: Readonly<{ target: SessionMessageInvocationT
   );
 }
 
+/** Why the Ask to this Session failed, naming the Session's own Agent where the record doesn't. */
+function AskFailureLine(props: Readonly<{ target: SessionMessageInvocationTarget; serverId: string | null; style?: TextStyle }>) {
+  const { theme } = useUnistyles();
+  const { sessionId, serverId } = props.target.target;
+  const { agentId } = useTranscriptSessionIdentity(sessionId, serverId ?? props.serverId);
+  const failure = describeAskFailure(props.target, agentId);
+  return failure ? (
+    <Text variant="meta" style={[props.style, { color: theme.colors.text.secondary }]}>{failure}</Text>
+  ) : null;
+}
+
 export type SessionAskRecordProps = Readonly<{
   /** The informational source entry (composer) or the existing `session.message.send` tool row (agent). */
   message: Message;
@@ -552,7 +565,6 @@ export function SessionAskRecordContent(
         )
       : t('session.askRecord.selectorFallback');
   const first = targets[0] ?? null;
-  const singleFailure = first && !group && reply !== 'none' ? describeAskFailure(first) : null;
   const failedTargets = targets.filter(
     (target) => describeTargetState(target, reply).failed,
   );
@@ -676,19 +688,15 @@ export function SessionAskRecordContent(
         {props.cancel}
         </View>
       </View>
-      {singleFailure ? (
-        <Text variant="meta" style={[hint, { color: theme.colors.text.secondary }]}>
-          {singleFailure}
-        </Text>
+      {!group && first?.status === 'failed' && reply !== 'none' ? (
+        <AskFailureLine target={first} serverId={props.serverId} style={hint} />
       ) : null}
       {group && targets.length > 0 ? (
         <View
           style={styles.lines}
           testID={`session-ask-record-targets:${record.sourceRowId}`}
         >
-          {targets.map((target) => {
-            const refusal = reply === 'none' ? null : describeAskFailure(target);
-            return (
+          {targets.map((target) => (
             <View
               key={`${target.target.serverId}:${target.target.sessionId}`}
               testID={`session-ask-record-target:${target.target.sessionId}`}
@@ -710,13 +718,12 @@ export function SessionAskRecordContent(
               <AskRecordTargetStatePill target={target} serverId={props.serverId} reply={reply}
                 testID={`session-ask-record-target-state:${target.target.sessionId}`} />
               </View>
-              {refusal ? (
-                <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{refusal}</Text>
+              {target.status === 'failed' && reply !== 'none' ? (
+                <AskFailureLine target={target} serverId={props.serverId} />
               ) : null}
               {waitsForAnswer(target, reply) ? <WaitingComputerLine target={target} serverId={props.serverId} /> : null}
             </View>
-            );
-          })}
+          ))}
         </View>
       ) : null}
       {!group && first && waitsForAnswer(first, reply) ? (

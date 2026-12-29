@@ -80,6 +80,26 @@ it('shows how to repair a missing terminal Agent in every supported language', a
     }
 });
 
+it('says that the Agent is missing without a word in the place of an unknown name', async () => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const sentence = t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined });
+        const shown = presentSessionRuntimeIssue(issue({ code: 'agent_cli_missing', source: 'agent_session_error' }));
+        const generic = t('settingsAgents.detailPage.installTitle', { agent: t('newSession.wizardSection.agent') });
+        for (const line of [shown.summary, shown.transcriptSummary]) {
+            expect(line, language).toContain(sentence);
+            expect(line, language).not.toContain(generic);
+        }
+        expect(presentSessionStartupFailureCause('agent_cli_missing'), language).toBe(sentence);
+        expect(presentSessionStartupFailureCause('agent_signed_out'), language)
+            .toBe(t('session.collaboration.readiness.cause.agentSignIn', { agent: undefined }));
+        expect(sentence + presentSessionStartupFailureCause('agent_signed_out'), language).not.toContain('undefined');
+    }
+    await useLanguage('en');
+    expect(presentSessionStartupFailureCause('agent_cli_missing')).toMatch(/^The Agent isn/);
+    expect(presentSessionStartupFailureCause('agent_signed_out')).toMatch(/^The Agent needs/);
+});
+
 it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the provider wants credit for an HTTP 402 of %s', async (code) => {
     await useLanguage('en');
     const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1,
@@ -1185,9 +1205,9 @@ describe('a Session whose Agent account refused queued input: one message and on
 
     it.each([
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_signed_out' },
-            message: () => t('session.collaboration.readiness.cause.agentSignIn', { agent: t('newSession.wizardSection.agent') }) },
+            message: () => t('session.collaboration.readiness.cause.agentSignIn', { agent: undefined }) },
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_cli_missing' },
-            message: () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }) },
+            message: () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }) },
         { details: { ...reconnect, runtimeReason: 'agent_isolation_unavailable' }, message: () => t('errors.agentIsolationUnavailable') },
         { details: { ...reconnect, runtimeReason: 'plugin_disabled' }, message: () => t('session.startFailure.cause.plugin_disabled') },
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'backend_disabled' },

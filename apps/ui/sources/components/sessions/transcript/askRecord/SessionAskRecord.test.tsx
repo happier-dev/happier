@@ -335,6 +335,33 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
+    it.each([{ kind: 'one Session', selector: null }, { kind: 'a group', selector: { selector: 'siblings' as const } }])(
+        'names the asked Session\'s own Agent when it is not installed, under an Ask to $kind', async ({ selector }) => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionFixture } = await import('@/dev/testkit');
+        const session = (id: string, flavor: string) => createSessionFixture({ id, serverId, metadata: { path: '/repo', host: 'host', flavor } });
+        storage.setState({ sessions: { a: session('a', 'opencode'), b: session('b', 'codex') } });
+        homes.answer(serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: input => ({ body: {
+            results: SessionMessageReplyReadBatchRequestV1Schema.parse(input).requests.map(key => ({ ...key, reply: {
+                v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: 'source' }, disposition: 'returned',
+                    outcome: { kind: 'failed', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 12,
+                        code: 'agent_cli_missing', source: 'agent_session_error' } } },
+            } })),
+        } }) });
+        const message = selector ? composerEntry(serverId, selector, [['a', accepted], ['b', accepted]])
+            : composerEntry(serverId, 'a', [['a', accepted]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        await flushHookEffects({ cycles: 20 });
+        const missing = (agent: string) => t('session.collaboration.readiness.cause.agentNotInstalled', { agent });
+        expect(screen.getTextContent()).toContain(missing('OpenCode'));
+        if (selector) expect(screen.getTextContent()).toContain(missing('Codex'));
+        await screen.unmount();
+    });
+
     it.each([
         { issue: { source: 'agent_session_error', code: 'provider_endpoint_unavailable', failureCause: { phase: 'turn', failureReason: 'unknown' } },
             reason: 'session.providerEndpointFailure.unavailable' },

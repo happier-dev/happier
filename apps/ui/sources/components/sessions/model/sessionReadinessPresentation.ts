@@ -44,7 +44,16 @@ export function describeMachineReadinessCause(
 export function describeAgentReadinessCause(agent: Readonly<{
   title: string;
   state: NonNullable<SessionReadinessV1['agent']>['state'];
+} | {
+  /** A recorded start refusal can lack the Agent it was about. */
+  title: undefined;
+  state: 'needsSignIn' | 'notInstalled';
 }>): string {
+  if (agent.title === undefined) {
+    return t(agent.state === 'notInstalled'
+      ? 'session.collaboration.readiness.cause.agentNotInstalled'
+      : 'session.collaboration.readiness.cause.agentSignIn', { agent: undefined });
+  }
   const key = agent.state === 'unknown'
     ? 'session.collaboration.readiness.cause.agentUnknown'
     : agent.state === 'notInstalled'

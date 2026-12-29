@@ -65,7 +65,7 @@ describe('the composer failure presenter', () => {
     });
 
     it.each([
-        ['agent_cli_missing', () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') })],
+        ['agent_cli_missing', () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined })],
         ['provider_not_enabled_on_machine', () => t('settingsProviders.errors.notEnabledOnMachineTitle')],
         ['AGENT_RESUME_PROVIDER_STATE_MISSING', () => t('workflows.problem.conversationUnavailable')],
     ] as const)('shows the typed startup reason on a refused Send (%s)', (errorCode, reason) => {
@@ -81,7 +81,7 @@ describe('the composer failure presenter', () => {
     it('names the missing executable when replacement startup refuses Send directly', () => {
         alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'agent_cli_missing' });
         expect(openedAlert()).toMatchObject({
-            message: t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }),
+            message: t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }),
             disclosed: { code: 'agent_cli_missing' },
         });
     });
