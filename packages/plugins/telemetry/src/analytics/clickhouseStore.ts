@@ -168,8 +168,10 @@ export function createClickHouseAnalyticsStore(options: {
 }): Omit<AnalyticsStore, 'ingest'> & {
     queryLivePartitionCounts(partitions: readonly string[], until: number, signal?: AbortSignal): Promise<
         readonly { partition: string; events: number; pageviews: number }[]>;
+    eventIdLookupParameter: Readonly<{ maxBytes: number; measureBytes(ids: readonly string[]): number }>;
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
+    quiescentInsertIds(inserts: readonly InsertObservation[]): Promise<ReadonlySet<string>>;
     hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
     const transport = options.fetch ?? globalThis.fetch;
 
@@ -369,7 +371,45 @@ export function createClickHouseAnalyticsStore(options: {
         return { accepted };
     }
 
+    async function pendingInserts(inserts: readonly InsertObservation[]) {
+        const pending = new Map(inserts.filter(({ queryId, failure }) =>
+            !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
+        ).map(insert => [insert.queryId, insert.writeBefore]));
+        const bounded = [...pending].filter(([, writeBefore]) => writeBefore !== undefined);
+        if (bounded.length) {
+            // This sample is on the same single-node store as the insert. An expired query can
+            // still own a block admitted earlier, so require both expiry and absence from the process list.
+            const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
+                `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
+                FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
+                { queryIds: bounded.map(([queryId]) => queryId) });
+            if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
+                && sample.runningIds.every(id => typeof id === 'string')) {
+                const running = new Set(sample.runningIds);
+                for (const [queryId, writeBefore] of bounded) {
+                    if (writeBefore !== undefined && sample.observedAt >= writeBefore && !running.has(queryId)) {
+                        pending.delete(queryId);
+                    }
+                }
+            }
+        }
+        if (!pending.size) return pending;
+        const rows = await lookup<{ query_id: string }>(
+            `SELECT DISTINCT query_id FROM system.query_log
+            WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
+            AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
+            { queryIds: [...pending.keys()] });
+        for (const row of rows) pending.delete(row.query_id);
+        return pending;
+    }
+
     return {
+        eventIdLookupParameter: {
+            // ClickHouse 24.8 applies its default http_max_field_value_size before URL decoding.
+            maxBytes: 128 * 1024,
+            // Counting the name and brackets for each submission gives an upper bound for the combined value.
+            measureBytes: ids => new URLSearchParams({ param_ids: encodeParameter(ids) }).toString().length,
+        },
         async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
             if (!ids.length) return new Set();
             const rows = await lookup<{ id: string }>(
@@ -379,37 +419,12 @@ export function createClickHouseAnalyticsStore(options: {
             return new Set(rows.map(row => row.id));
         },
         ingest,
+        async quiescentInsertIds(inserts) {
+            const pending = await pendingInserts(inserts);
+            return new Set(inserts.map(({ queryId }) => queryId).filter(queryId => !pending.has(queryId)));
+        },
         async hasQuiescentInserts(inserts) {
-            const pending = new Map(inserts.filter(({ queryId, failure }) =>
-                !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
-            ).map(insert => [insert.queryId, insert.writeBefore]));
-            if (!pending.size) return true;
-            const bounded = [...pending].filter(([, writeBefore]) => writeBefore !== undefined);
-            if (bounded.length) {
-                // This sample is on the same single-node store as the insert. An expired query can
-                // still own a block admitted earlier, so require both expiry and absence from the process list.
-                const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
-                    `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
-                    FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
-                    { queryIds: bounded.map(([queryId]) => queryId) });
-                if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
-                    && sample.runningIds.every(id => typeof id === 'string')) {
-                    const running = new Set(sample.runningIds);
-                    for (const [queryId, writeBefore] of bounded) {
-                        if (writeBefore !== undefined && sample.observedAt >= writeBefore && !running.has(queryId)) {
-                            pending.delete(queryId);
-                        }
-                    }
-                }
-            }
-            if (!pending.size) return true;
-            const rows = await lookup<{ query_id: string }>(
-                `SELECT DISTINCT query_id FROM system.query_log
-                WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
-                AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-                { queryIds: [...pending.keys()] });
-            for (const row of rows) pending.delete(row.query_id);
-            return pending.size === 0;
+            return (await pendingInserts(inserts)).size === 0;
         },
         queryTrend: trend,
         async queryBotTraffic(input) {

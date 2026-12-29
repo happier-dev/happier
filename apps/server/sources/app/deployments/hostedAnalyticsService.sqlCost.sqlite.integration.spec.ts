@@ -142,8 +142,9 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         await harness?.close();
     });
 
-    async function createEnvironmentFixture() {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+    async function createEnvironmentFixture(ownerId?: string) {
+        const owner = ownerId ? { id: ownerId }
+            : await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId,
             requestKey: randomUUID(),
@@ -747,6 +748,128 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             { environments: 2, claimReads: 2, bucketUpdates: 1, sql: expect.any(Number) },
             { environments: 20, claimReads: 2, bucketUpdates: 1, sql: counts[0]?.sql },
         ]);
+    });
+
+    it('batches ClickHouse quota recovery by partition and settles each proven event', async () => {
+        type Outcome = 'unknown' | 'absent' | 'stored' | 'storedWithoutTerminalProof';
+        const counts: Record<string, number> = {};
+        const measure = async (label: string, outcomes: readonly (readonly Outcome[])[], {
+            failFirstLookup = false, eventsPerSubmission = 1, expire = false, idSuffix = '',
+        } = {}) => {
+            const first = await createEnvironmentFixture();
+            const partitions = outcomes.length === 2 ? [first, await createEnvironmentFixture(first.ownerId)] : [first];
+            const limit = outcomes.flat().length;
+            const published: string[] = [];
+            const terminal = new Set<string>();
+            const stored = new Map<string, Set<string>>();
+            let lastInsert: string | null = null;
+            let writeBefore = 0;
+            let measuring = false;
+            let failedPartition: string | undefined;
+            counts[label] = 0;
+            vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+                const sql = String(input.searchParams.get('query') ?? init.body).trim();
+                if (/^(CREATE|ALTER) TABLE/u.test(sql)) return new Response('');
+                if (sql.startsWith('INSERT INTO')) {
+                    lastInsert = input.searchParams.get('query_id');
+                    writeBefore = Math.max(writeBefore, Number(input.searchParams.get('param_writeBefore')));
+                    return new Response('', { status: 503 });
+                }
+                if (sql.includes('FROM system.processes')) {
+                    if (measuring) counts[label]!++;
+                    const observedAt = measuring && expire ? writeBefore : 0;
+                    return new Response(JSON.stringify({ observedAt, runningIds: [] }));
+                }
+                if (sql.includes('FROM system.query_log')) {
+                    if (measuring) counts[label]!++;
+                    const ids = input.searchParams.get('param_queryIds')?.match(/[a-f0-9-]{36}/gu) ?? [];
+                    return new Response(ids.filter(id => terminal.has(id)).map(query_id => JSON.stringify({ query_id })).join('\n'));
+                }
+                if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
+                    const ids = input.searchParams.get('param_ids')?.match(/claim-\d+!*/gu) ?? [];
+                    if (measuring && ids.length) {
+                        counts[label]!++;
+                        // ClickHouse 24.8 applies http_max_field_value_size before decoding URL parameters.
+                        const encodedIds = input.search.match(/[?&]param_ids=([^&]*)/u)?.[1] ?? '';
+                        if (encodedIds.length > 128 * 1024) return new Response('', { status: 400 });
+                        const partition = input.searchParams.get('param_partition')!;
+                        if (failFirstLookup && !failedPartition) failedPartition = partition;
+                        if (failedPartition === partition) return new Response('', { status: 503 });
+                        return new Response(ids.filter(id => stored.get(partition)?.has(id)).map(id => JSON.stringify({ id })).join('\n'));
+                    }
+                    return new Response('');
+                }
+                throw new Error('Unexpected ClickHouse query in claim recovery test');
+            });
+
+            const service = meteredIngest(limit, id => published.push(id));
+            const groups = partitions.map((fixture, index) => {
+                const partition = hostedAnalyticsPartition(fixture.projectSourceId, fixture.environmentId);
+                const events = outcomes[index]!.map((outcome, i) => ({ id: `claim-${i}${idSuffix}`, outcome }));
+                return { fixture, partition, events };
+            });
+            for (const { fixture, partition, events } of groups) {
+                for (let offset = 0; offset < events.length; offset += eventsPerSubmission) {
+                    const submission = events.slice(offset, offset + eventsPerSubmission);
+                    lastInsert = null;
+                    expect(await ingestEvents(service, fixture.key, submission.map(event => event.id))).toMatchObject({ status: 503 });
+                    expect(lastInsert).toBeTruthy();
+                    if (submission.every(event => event.outcome === 'absent' || event.outcome === 'stored')) terminal.add(lastInsert!);
+                }
+                stored.set(partition, new Set(events.filter(event =>
+                    event.outcome === 'stored' || event.outcome === 'storedWithoutTerminalProof').map(event => event.id)));
+            }
+
+            measuring = true;
+            const absent = outcomes.flat().filter(outcome => outcome === 'absent').length;
+            const refused = await ingestEvents(service, first.key, Array.from({ length: absent + 1 }, (_, i) => `new-${i}`));
+            if (failFirstLookup) {
+                expect(failedPartition).toBeDefined();
+                const survivingStoreLookup = groups.some(group => group.partition !== failedPartition
+                    && group.events.some(event => event.outcome === 'stored'));
+                expect(counts[label]).toBe(survivingStoreLookup ? 7 : 6);
+            }
+            const settled = groups.filter(group => group.partition !== failedPartition);
+            const refunded = settled.flatMap(group => group.events).filter(event => event.outcome === 'absent').length;
+            expect(refused).toMatchObject({
+                status: 429, body: { code: 'hosted_analytics_events_limit', current: limit - refunded },
+            });
+            expect(published.sort()).toEqual(settled.filter(group => group.events.some(event => event.outcome === 'stored'))
+                .map(group => group.fixture.environmentId).sort());
+            for (const { partition, events } of groups) {
+                const prefix = `${hostedAnalyticsInFlightPrefix(partition)}event:`;
+                const remaining = await db.simpleCache.findMany({ where: { key: { startsWith: prefix } }, select: { key: true } });
+                expect(remaining.map(row => row.key).sort()).toEqual(events
+                    .filter(event => partition === failedPartition || event.outcome === 'unknown' || event.outcome === 'storedWithoutTerminalProof')
+                    .map(event => prefix + createHash('sha256').update(event.id).digest('hex')).sort());
+            }
+        };
+
+        for (const outcome of ['unknown', 'absent', 'stored'] as const) {
+            for (const size of [2, 20]) {
+                await measure(`${outcome} ${size}`, [Array.from({ length: size }, () => outcome)]);
+            }
+        }
+        const mixed = [['stored', 'absent', 'unknown'], ['absent', 'absent', 'unknown']] as const;
+        await measure('mixed', mixed);
+        await measure('failed lookup', mixed, { failFirstLookup: true });
+        await measure('expired duplicate', [['storedWithoutTerminalProof', 'stored', 'absent']], { expire: true });
+        const batchEvents = ANALYTICS_INGEST_LIMITS_V1.batchEvents;
+        await measure('beyond one batch', [Array.from({ length: batchEvents + 1 }, () => 'stored')], {
+            eventsPerSubmission: batchEvents,
+        });
+        expect(counts).toEqual({
+            'unknown 2': 2, 'unknown 20': 2,
+            'absent 2': 3, 'absent 20': 3,
+            'stored 2': 4, 'stored 20': 4,
+            mixed: 7, 'failed lookup': expect.any(Number),
+            'expired duplicate': 3, 'beyond one batch': 8,
+        });
+        // Six of these IDs fit in one ClickHouse query parameter.
+        await measure('long IDs', [Array.from({ length: 12 }, () => 'stored')], {
+            eventsPerSubmission: 2, idSuffix: '!'.repeat(7 * 1024),
+        });
+        expect(counts['long IDs']).toBe(8);
     });
 
     it('promotes a prepaid batch in one compare-and-update without changing its creation period', async () => {

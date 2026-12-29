@@ -4,7 +4,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/pro
 import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -214,21 +214,51 @@ async function settleLimitedAnalyticsClaims(
     for (const [partition, { id, submissions }] of scopes) {
         const refunded: ClaimRow[] = [];
         const confirmed: ClaimRow[] = [];
-        for (const [submission, claims] of submissions) {
+        type SubmittedEvents = { insert: ReturnType<typeof submittedInsert>; claims: EventClaim[] };
+        const releaseFailed = () => log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+        const observeBatch = async (batch: readonly SubmittedEvents[]) => {
             try {
-                const insert = submittedInsert(submission);
-                if (!await clickhouse.hasQuiescentInserts([insert])) continue;
-                const written = await clickhouse.existingEventIds(partition, claims.map(claim => claim.eventId));
+                const quiescent = await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert));
+                const eligible = batch.filter(({ insert }) => quiescent.has(insert.queryId));
+                if (!eligible.length) return;
+                const written = await clickhouse.existingEventIds(partition, eligible.flatMap(({ claims }) => claims.map(claim => claim.eventId)));
+                const withStoredEvents = eligible.filter(({ claims }) => claims.some(claim => written.has(claim.eventId)));
                 // A stored row could predate an expired submission that never reached the store.
                 // Keep the delayed submitter's right to refund its own duplicate charge until terminal proof.
-                const terminal = written.size > 0 && await clickhouse
-                    .hasQuiescentInserts([{ queryId: insert.queryId }]).catch(() => false);
-                refunded.push(...claims.filter(claim => !written.has(claim.eventId)));
-                if (terminal) confirmed.push(...claims.filter(claim => written.has(claim.eventId)));
+                const terminal = withStoredEvents.length
+                    ? await clickhouse.quiescentInsertIds(withStoredEvents.map(({ insert }) => ({ queryId: insert.queryId })))
+                        .catch(() => { releaseFailed(); return undefined; })
+                    : undefined;
+                for (const { insert, claims } of eligible) {
+                    const reachedStore = terminal?.has(insert.queryId);
+                    for (const claim of claims) {
+                        if (!written.has(claim.eventId)) refunded.push(claim);
+                        else if (reachedStore) confirmed.push(claim);
+                    }
+                }
             } catch {
-                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+                releaseFailed();
             }
+        };
+        // Reuse the intake event count and ClickHouse's HTTP parameter budget. A single submission keeps its original lookup.
+        let batch: SubmittedEvents[] = [];
+        let eventCount = 0;
+        let parameterBytes = 0;
+        const { maxBytes, measureBytes } = clickhouse.eventIdLookupParameter;
+        for (const [submission, claims] of submissions) {
+            const bytes = measureBytes(claims.map(claim => claim.eventId));
+            if (batch.length && (eventCount + claims.length > ANALYTICS_INGEST_LIMITS_V1.batchEvents
+                || parameterBytes + bytes > maxBytes)) {
+                await observeBatch(batch);
+                batch = [];
+                eventCount = 0;
+                parameterBytes = 0;
+            }
+            batch.push({ insert: submittedInsert(submission), claims });
+            eventCount += claims.length;
+            parameterBytes += bytes;
         }
+        await observeBatch(batch);
         const confirmedCount = await settleSubmittedClaims(id, refunded, confirmed, now, true);
         if (confirmedCount) publishCommittedChange(id);
     }
