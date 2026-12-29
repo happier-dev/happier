@@ -39,6 +39,7 @@ function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof p
 
 type ColdTarget = NativeComposeLogTarget & Readonly<{
     configuration: NativeComposeActivatedServiceFacts['configuration'] | undefined;
+    containers: NonNullable<ReturnType<typeof projectNativeComposeContainers>>;
     telemetryRelayCandidates?: readonly TelemetryRelayCandidate[];
 }>;
 
@@ -158,12 +159,12 @@ async function readColdNativeComposeProjectTargets(input: ColdTargetInput): Prom
     if (!Array.isArray(rows)) return null;
     const inspectedRows: readonly unknown[] = rows;
     const containers = projectNativeComposeContainers(inspectedRows, input.projectName);
-    const targets = input.composeServices.map(composeService => {
-        const target = containers ? readNativeComposeLogTargetForHost(containers, { ...input, composeService }) : null;
+    if (!containers || containers.length !== ids.length || containers.some(row => !ids.includes(row.id))) return null;
+    return input.composeServices.map(composeService => {
+        const target = readNativeComposeLogTargetForHost(containers, { ...input, composeService });
         return target ? { ...target, configuration: readColdConfiguration(inspectedRows, target, composeService),
+            containers: containers.filter(row => target.containerIds.includes(row.id)),
             ...(input.observeTelemetryRelay ? { telemetryRelayCandidates: readTelemetryRelayCandidates(inspectedRows, target.containerIds) } : {}),
         } : null;
     });
-    if (targets.some(target => target?.containerIds.some(id => !ids.includes(id)))) return null;
-    return targets;
 }

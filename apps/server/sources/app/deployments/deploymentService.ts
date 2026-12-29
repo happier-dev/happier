@@ -788,11 +788,13 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     // A controller that was out of reach and is still carrying out this receipt takes it up again, like a teardown.
     const resumed = !observing && (nativeUnknown || row.operation === 'teardown' && (row.state === 'failed' || row.state === 'outcome_unknown'))
         && input.state === 'running' && !row.cancelRequestedAt;
-    // An exact platform observer can confirm the provider finished before Stop took effect.
+    // The captured native controller can settle the observed workload after reconnect.
     // Receipt and Link CAS and the newer-receipt guard still own serving publication.
-    const nativeLateSettlement = nativeStop && isController && input.kind === 'settle' && input.contentUpdate !== undefined
-        && (input.state === 'succeeded' || input.state === 'running_unverified');
-    const confirmedLateStop = nativeLateSettlement
+    const nativeLateSettlement = nativeUnknown && row.operation === 'deploy' && row.startedAt !== null
+        && isController && input.kind === 'settle' && input.contentUpdate !== undefined
+        && (input.state === 'succeeded' || input.state === 'running_unverified'
+            || input.state === 'failed' && row.cancelRequestedAt === null);
+    const confirmedLateStop = nativeStop && nativeLateSettlement
         || observedSettlement && row.operation === 'deploy'
             && (input.state === 'succeeded' || Boolean(hosted) && input.state === 'running_unverified');
     if (row.cancelRequestedAt && !confirmedLateStop

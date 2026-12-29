@@ -278,7 +278,9 @@ const ensureNetworks = (model, project) => {
             Labels: { 'com.docker.compose.project': project, 'com.docker.compose.network': key }, Containers: {} });
     }
 };
-if (args[0] === 'system' && args[1] === 'dial-stdio') {
+if (args[0] === 'system' && args[1] === 'dial-stdio' && state.nativeInventoryUnavailable) {
+    process.exitCode = 1;
+} else if (args[0] === 'system' && args[1] === 'dial-stdio') {
     // The production owner consumes Engine HTTP events over this native transport.
     // Mock only that native transport, retaining real HTTP framing and processes.
     let ready = false;
@@ -940,6 +942,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         release();
     } else complete();
 } else if (args[0] === 'ps') {
+    if (state.nativeInventoryUnavailable) {
+        process.stderr.write('Cannot connect to the Docker daemon');
+        process.exit(1);
+    }
     const filters = args.flatMap((arg, index) => arg === '--filter' ? [args[index + 1]] : []);
     const includesNetwork = filters.some(filter => filter.startsWith('network='));
     const relays = includesNetwork ? Object.values(state.privateRelays || {}).flatMap(relay => {
@@ -1265,6 +1271,11 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         async loseImageRemovalAcknowledgement(lose: boolean) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
             state.loseImageRemovalAcknowledgement = lose; await writeState(state);
+        },
+        async setNativeInventoryUnavailable(unavailable: boolean) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+            state.nativeInventoryUnavailable = unavailable;
+            await writeState(state);
         },
         async setImageAliasInventoryUnavailable(unavailable: boolean) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
@@ -1621,7 +1632,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             return (await readFile(invocationsPath, 'utf8')).trim().split('\n').filter(Boolean)
                 .map(line => JSON.parse(line) as OwnServerDockerInvocation);
         },
-        async changeNativeHealth(service: string, health: 'healthy' | 'unhealthy' | 'not_reported') {
+        async changeNativeHealth(service: string, health: 'starting' | 'healthy' | 'unhealthy' | 'not_reported') {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { health: Record<string, string> };
             state.health[service] = health;
             await writeState(state);

@@ -2398,14 +2398,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     }
 
     const deps = {
-        async settleInterruptedBuildOnRestore(receipt: DeploymentReceiptDetailV1, request: Readonly<{
+        async settleInterruptedReceiptOnRestore(receipt: DeploymentReceiptDetailV1, request: Readonly<{
             accountId: string; installationId: string; context: ActionExecutorContext;
+            observeNative: NonNullable<Parameters<typeof settleInterruptedDeploymentReceiptForHost>[1]['observeNative']>;
         }>) {
             if (!host.readOperation) return null;
             return await settleInterruptedDeploymentReceiptForHost({ ...request, machineId: host.machineId,
                 environmentId: receipt.deployment.environmentId }, {
                 readInProgress: async () => [receipt.deployment], readOperation: host.readOperation,
-                readReceipt: async () => receipt, writeTransition: targetHost.writeTransition,
+                readReceipt: async () => receipt, observeNative: request.observeNative, writeTransition: targetHost.writeTransition,
             });
         },
         deploymentTelemetrySet,

@@ -1,7 +1,9 @@
 import type { ActionExecutorContext, ActionExecuteFailure, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { hasNativeDeploymentCommitStartedV1, type DeploymentContentV1, type DeploymentReceiptHeaderV1, type DeploymentStateV1 } from '@happier-dev/deployments/contracts/v1';
-import { settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
+import type { InterruptedOwnServerDeploymentObservation } from './targets/ownServer/observeInterruptedOwnServerDeployment';
+import { settleNativeComposeActivationSteps, settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import type { DeploymentTransitionResultForHost } from './deploymentTransitionResult';
 
 /** Reconcile at daemon restoration or the next receipt admission, through the signed writer.
@@ -14,11 +16,13 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
     readOperation(operationId: string, context: ActionExecutorContext): Promise<ActionOperationSnapshotV1 | null>;
     readReceipt(header: DeploymentReceiptHeaderV1, context: ActionExecutorContext):
         Promise<Readonly<{ content: DeploymentContentV1 }>>;
+    observeNative?(header: DeploymentReceiptHeaderV1, content: DeploymentContentV1, markUnconfirmed: () => Promise<void>):
+        Promise<InterruptedOwnServerDeploymentObservation>;
     writeTransition(request: Readonly<{ environmentId: string; deploymentId: string; receiptHeader: DeploymentReceiptHeaderV1;
         expectedRevision: number; state: DeploymentStateV1; context: ActionExecutorContext; content?: DeploymentContentV1 }>):
         Promise<DeploymentTransitionResultForHost>;
-}>): Promise<ActionExecuteFailure | Readonly<{ ok: true; state: 'failed' }> | null> {
-    for (const header of await host.readInProgress()) {
+}>): Promise<ActionExecuteFailure | Readonly<{ ok: true; state: DeploymentStateV1; deploymentRevision: number; content: DeploymentContentV1 }> | null> {
+    for (let header of await host.readInProgress()) {
         const controller = header.acceptedExecution?.controller;
         // A scoped not_found says nothing about another requester's operation,
         // or an operation on a different captured controller installation.
@@ -39,25 +43,64 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
         // provider. Its retained provider id belongs to the existing observer.
         if (receipt.content.platform?.observation.providerDeploymentId) continue;
         let content: DeploymentContentV1 | undefined;
+        let retryNativeObservation = false;
         if (startup) {
             const retained = receipt.content;
             const builder = header.acceptedExecution?.builder;
             const building = builder && retained.ownServer?.stageLogs?.some(log => log.machineId === builder.machineId
                 && log.installationId === builder.installationId && log.steps?.some(step => step.ref === 'build' && step.range.end === null));
-            if (operation || !building || hasNativeDeploymentCommitStartedV1(retained)) continue;
-            // The same revision guards the activation marker and this settlement.
-            state = 'failed';
-            content = { ...retained, steps: settleRunningDeploymentSteps(retained.steps, 'failed'),
-                failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
-                    failureCause: { phase: 'deployment.controller', errorClass: 'RpcError',
-                        errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } };
+            if (operation) continue;
+            if (hasNativeDeploymentCommitStartedV1(retained)) {
+                if (!host.observeNative) continue;
+                const observation = await host.observeNative(header, retained, async () => {
+                    if (header.state === 'outcome_unknown') return;
+                    const written = await host.writeTransition({ environmentId: request.environmentId, deploymentId: header.id,
+                        receiptHeader: header, expectedRevision: header.revision, state: 'outcome_unknown', context: request.context });
+                    if (!written.ok) throw createActionExecuteFailureError(written);
+                    header = { ...header, state: written.state, revision: written.deploymentRevision };
+                });
+                if (observation === 'unsupported') continue;
+                if (observation === 'unavailable') {
+                    retryNativeObservation = true;
+                    state = 'outcome_unknown';
+                    if (header.state !== state) content = { ...retained,
+                        failure: { code: 'deployment_activation_not_observed', phase: 'observe' } };
+                } else if (observation === 'not_switched') {
+                    state = 'failed';
+                    content = { ...retained, steps: settleRunningDeploymentSteps(retained.steps, 'failed'),
+                        failure: { code: 'deployment_activation_not_observed', phase: 'activate' } };
+                } else {
+                    const { health, currentDeploymentId } = observation;
+                    const { failure: _previousFailure, ...known } = retained;
+                    const previous = retained.machineResults.find(result => result.machineId === request.machineId);
+                    const { currentDeploymentId: _previousDeploymentId, ...member } = previous ?? {};
+                    const steps = health === 'unhealthy' ? settleRunningDeploymentSteps(retained.steps, 'failed')
+                        : settleNativeComposeActivationSteps(settleRunningDeploymentSteps(retained.steps, 'succeeded'), 'health', health);
+                    state = health === 'unhealthy' ? 'failed' : health === 'healthy' ? 'succeeded' : 'running_unverified';
+                    content = { ...known, steps, machineResults: [{ ...member, ...controller,
+                        actionOperationId: header.actionOperationId, steps, activation: 'succeeded', health,
+                        ...(currentDeploymentId ? { currentDeploymentId } : {}) }],
+                    ...(health === 'unhealthy' ? { failure: { code: 'deployment_health_check_failed', phase: 'activate' } } : {}) };
+                }
+            } else {
+                if (!building) continue;
+                state = 'failed';
+                content = { ...retained, steps: settleRunningDeploymentSteps(retained.steps, 'failed'),
+                    failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
+                        failureCause: { phase: 'deployment.controller', errorClass: 'RpcError',
+                            errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } };
+            }
         } else if (state === 'outcome_unknown' && !receipt.content.failure) {
             content = { ...receipt.content, failure: { code: 'deployment_activation_not_observed', phase: 'observe' } };
         }
+        const unavailable = { ok: false as const, error: 'Native deployment outcome is not available',
+            errorCode: 'deployment_activation_not_observed' };
+        if (retryNativeObservation && !content) return unavailable;
         const written = await host.writeTransition({ environmentId: request.environmentId, deploymentId: header.id,
             receiptHeader: header, expectedRevision: header.revision, state, context: request.context, content });
         if (!written.ok) return written;
-        if (startup && written.state === 'failed') return { ok: true, state: written.state };
+        if (retryNativeObservation) return unavailable;
+        if (startup && content) return { ok: true, state: written.state, deploymentRevision: written.deploymentRevision, content };
     }
     return null;
 }

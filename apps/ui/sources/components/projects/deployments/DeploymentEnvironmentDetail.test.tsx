@@ -6,6 +6,7 @@ import {
   createDeploymentReadControllerV1,
   projectDeploymentReceiptFactsV1,
   projectDeploymentReceiptHistoryEntryV1,
+  projectOpenedDeploymentHistoryEntryV1,
   type DeploymentEnvironmentTabV1,
   type DeploymentReadScopeV1,
   type DeploymentReadTransportV1,
@@ -1431,6 +1432,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
     accountScope?: DeploymentReadScopeV1;
     receipt?: ReturnType<typeof createDeploymentReceiptDetailV1>;
     history?: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[];
+    openedHistory?: true;
     destinations?: readonly ReturnType<typeof createDeploymentEnvironmentHeaderV1>[];
     onListEnvironments?: () => void;
     onListHistory?: () => void;
@@ -1478,6 +1480,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
         ok: true,
         value: { ok: true, items: [...retained, ...(servingId && !retained.some(row => row.deployment.id === servingId) ? [serving] : [])]
           .map(row => {
+            if (input.openedHistory) return projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id);
             // The real transport's per-row projection: revision title, source, the recorded failure and captured actor.
             const entry = projectDeploymentReceiptHistoryEntryV1(row);
             return { ...row.deployment, source: entry.source, failure: entry.failure, ...(entry.actor ? { actor: entry.actor } : {}),
@@ -6073,6 +6076,43 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       const href = JSON.stringify(routerMock.spies.push.mock.calls[0]![0]);
       expect(href).toContain('automation-http');
       expect(href).toContain('trigger-http');
+    } finally { controller.retire(); }
+  });
+
+  it.each([true, false])('reflects whether Docker proved the replacement is still running after health failed (%s)', async (running) => {
+    const base = environmentDetailForHome();
+    const link = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink;
+    const member = link.members[0]!;
+    const incumbent = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: link.activeDeploymentId!, targetLinkId: link.id, state: 'succeeded', requestedAtMs: 1000,
+    }) });
+    const first = createDeploymentReceiptDetailV1();
+    if (first.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const replacement = {
+      deployment: createOpenedReceiptHeaderV1({
+        id: 'replacement-b', targetLinkId: link.id, state: 'failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002,
+      }),
+      content: { ...first.content, sourceIntent: { ...first.content.sourceIntent, sha: 'b'.repeat(40) },
+        failure: { code: 'deployment_health_check_failed', phase: 'activate' } as const,
+        machineResults: [{ machineId: member.machineId, installationId: member.installationId,
+          activation: 'succeeded', ...(running ? { currentDeploymentId: 'replacement-b' } : {}), health: 'unhealthy', steps: [] } as const],
+      },
+    };
+    const { controller, detail } = controllerFor({ detail: base, receipt: incumbent,
+      history: [replacement, incumbent], openedHistory: true });
+    const opened: string[] = [];
+    try {
+      const screen = await render(controller, detail, id => { opened.push(id); });
+      await waitForContent(screen, 'project-deployments.environment.run');
+      const caption = screen.findByTestId('project-deployments.environment.run.caption');
+      if (running) {
+        expect(caption?.findAll(node => typeof node.props?.children === 'string').some(node => node.props.children.includes('bbbbbbb'))).toBe(true);
+      } else {
+        expect(caption).toBeNull();
+        expect(screen.findByTestId('project-deployments.environment.live')).toBeNull();
+      }
+      await screen.pressByTestIdAsync('project-deployments.environment.run.receipt');
+      expect(opened).toEqual(['replacement-b']);
     } finally { controller.retire(); }
   });
 

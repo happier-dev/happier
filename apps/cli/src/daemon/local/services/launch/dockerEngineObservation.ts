@@ -82,6 +82,9 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
         const request = httpRequest({ method: 'GET', host: 'docker',
             path: `/events?filters=${encodeURIComponent(JSON.stringify({ type: ['container'] }))}`,
             createConnection: () => socket });
+        // A failed dial may close the child before HTTP finishes attaching or
+        // after it detaches its socket listeners.
+        socket.on('error', error => request.destroy(error));
         const onStreamError = (error: unknown) => {
             if (closed) return;
             closed = true;
@@ -99,7 +102,7 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
         signal.addEventListener('abort', onAbort, { once: true });
         try {
             await new Promise<void>((resolve, reject) => {
-                request.once('error', reject);
+                request.on('error', reject);
                 void process.handle.waitForExit().then(() => reject(new Error('docker_events_disconnected')), reject);
                 request.once('response', response => {
                     if (response.statusCode !== 200) { response.resume(); reject(new Error('docker_events_unavailable')); return; }
@@ -117,6 +120,7 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
                     });
                     response.once('error', onStreamError);
                     response.once('end', () => { if (!closed) disconnected(); });
+                    request.off('error', reject);
                     request.on('error', onStreamError);
                     void process.handle.waitForExit().then(() => { if (!closed) disconnected(); }, onStreamError);
                     resolve();
@@ -142,18 +146,44 @@ type Registration = Readonly<{
     /** Project masked detail facts before raw Config/HostConfig are discarded. */
     configurationDetails?(container: unknown): NonNullable<MachineServiceNativeRuntimeFactsV1['configurationDetails']>[number] | undefined;
     changed(rows: readonly unknown[] | null): void;
+    connected?(): void;
 }>;
 
 type Engine = ReturnType<typeof createEngine>;
-const engines = new Map<string, Engine>();
+const engines = new Map<string | symbol, Engine>();
+const coldEngineConnection = Symbol('cold Docker connection');
 
 /** Existing live/settling observation custody, not configured Docker contexts. */
 export function readObservedDockerEngineIds(): readonly string[] {
-    return [...engines.keys()];
+    return [...engines.keys()].filter((id): id is string => typeof id === 'string');
 }
 
 /** One connection, changed-id batch and outage-only recovery owner per actual engine. */
 export function observeDockerEngine(engineId: string, registration: Registration) {
+    return addEngineRegistration(engineId, registration);
+}
+
+/** Wait for the first Engine response when cold discovery has no Engine ID.
+ * Reuse the observation owner's reconnect policy. No inventory runs during the outage. */
+export async function waitForColdDockerEngineConnection(
+    launch: HostAuthorizedPluginExecLaunch, signal: AbortSignal,
+): Promise<void> {
+    signal.throwIfAborted();
+    const connected = Promise.withResolvers<void>();
+    const abort = () => connected.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    const registration = addEngineRegistration(coldEngineConnection, {
+        ids: [], events: openDockerEngineEvents(launch, launch.args),
+        async inspect() { return []; }, changed() {}, connected: connected.resolve,
+    });
+    try { await connected.promise; }
+    finally {
+        signal.removeEventListener('abort', abort);
+        await registration.dispose();
+    }
+}
+
+function addEngineRegistration(engineId: string | symbol, registration: Registration) {
     let engine = engines.get(engineId);
     if (!engine) {
         engine = createEngine(() => engines.delete(engineId));
@@ -334,7 +364,10 @@ function createEngine(retired: () => void) {
                 streamSource = source;
                 stopRecovery();
                 recoveryAttempt = 0;
-                for (const registration of registrations.keys()) for (const id of registration.ids) pending.add(id);
+                for (const registration of registrations.keys()) {
+                    registration.connected?.();
+                    for (const id of registration.ids) pending.add(id);
+                }
                 schedule();
             } catch (error) {
                 if (!closed) {
@@ -358,7 +391,7 @@ function createEngine(retired: () => void) {
                 byContainer.set(id, readers);
             }
             if (closed) void closing.catch(() => publish(registration, null));
-            else if (stream) schedule();
+            else if (stream) { registration.connected?.(); schedule(); }
             else if (!recovery) void connect();
             else publish(registration, null);
             let disposed = false;

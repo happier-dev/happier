@@ -7,7 +7,7 @@ import { resolveActionTitle } from '@/text/actionTitles';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
@@ -1433,6 +1433,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openServingReceipt = () => { if (activeReceipt) props.onOpenReceipt(activeReceipt.deployment.id); };
     // Overview owns the whole precedence; other tabs keep only what blocks their own presses.
     const latest = overview ? history.result.items[0] ?? null : null;
+    const failedActivation = readFailedDeploymentActivationV1(runtime, latest);
+    const failedRunningSource = failedActivation?.runningDeploymentId ? latest?.source : null;
     const catalogUpdatePending = catalogUpdate.loading
       && !catalogUpdate.upstream && !catalogUpdate.error;
     // Between settlement and refresh the held read can still describe the retired link.
@@ -1580,6 +1582,9 @@ export const DeploymentEnvironmentDetail = React.memo(
         action: action ?? openRun,
         secondaryAction: action ? openRun : null,
         recovery: railpackFix?.editor,
+        ...(failedRunningSource ? { caption: {
+          text: `${t('browseActivityRunningNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
+        } } : {}),
       };
     })();
     const refusalDetails = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
@@ -1899,9 +1904,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                       the page's and never as a second grid of the same weight (UI-FIDELITY-R2 N2). */}
                   <ItemGroup testID="project-deployments.environment.serving" surface="sheet">
                     <DeploymentServingReceipt receipt={activeReceipt ?? null}
-                      still={attention?.kind === 'latestFailed'}
+                      still={attention?.kind === 'latestFailed' && !failedActivation}
                       down={platformRef !== null && deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down'}
-                      address={liveUrl ? {
+                      address={liveUrl && failedActivation?.runningDeploymentId !== null ? {
                         text: formatDeploymentLiveAddress(liveUrl),
                         // The Domain's own line, as the Domains tab says it, at the address it is about.
                         attention: liveAddress?.attention ? <DomainStateLine state={liveAddress.attention} route={null} /> : null,

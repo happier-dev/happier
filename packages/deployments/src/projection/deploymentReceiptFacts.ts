@@ -70,9 +70,12 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
             : input.complete ? null : undefined;
     const active = entries.find(row => row.id === input.runtime.activeDeploymentId);
     const failed = input.receipt.state === 'failed' || input.receipt.state === 'outcome_unknown';
-    // The target's serving settlement decides what is serving now. History only supplies its revision label.
-    const servingVersion = failed && active?.source && active.id !== input.receipt.id
-        ? { deploymentId: active.id, revision: active.source, requestedAtMs: active.requestedAtMs } : undefined;
+    // A native health failure can leave the attempted version running without becoming a successful release.
+    const activation = readFailedDeploymentActivationV1(input.runtime, entries[0]);
+    const serving = activation ? activation.runningDeploymentId ? entries[0] : undefined
+        : active?.id === input.receipt.id ? undefined : active;
+    const servingVersion = failed && serving?.source
+        ? { deploymentId: serving.id, revision: serving.source, requestedAtMs: serving.requestedAtMs } : undefined;
     const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
     const candidate = usesPrevious ? previous : retained.find(row => row.id === input.receipt.id);
     const source = candidate?.source;
@@ -208,6 +211,19 @@ export function readOpenedDeploymentHistoryReceiptFactsV1(
     const facts = projectDeploymentReceiptFactsV1(detail);
     openedHistoryFacts.set(item, facts);
     return facts;
+}
+
+/** Current single-machine activation evidence from the already-opened latest attempt. */
+export function readFailedDeploymentActivationV1(link: DeploymentTargetLinkHeaderV1 | null,
+    latest: DeploymentReceiptHistoryV1['items'][number] | null | undefined): Readonly<{ runningDeploymentId: string | null }> | null {
+    if (!link || link.source.kind !== 'host' || link.members.length !== 1 || latest?.targetLinkId !== link.id
+        || latest.environmentId !== link.environmentId || latest.state !== 'failed') return null;
+    const receipt = openedHistoryReceipts.get(latest);
+    const member = link.members[0]!;
+    const observed = receipt?.content.machineResults.find(result => result.machineId === member.machineId
+        && result.installationId === member.installationId);
+    if (observed?.activation !== 'succeeded' || observed.restoration !== undefined || observed.health !== 'unhealthy') return null;
+    return { runningDeploymentId: observed.currentDeploymentId === latest.id ? latest.id : null };
 }
 
 /** Use the same row and opened facts when History or an exact receipt carries its content. */

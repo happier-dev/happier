@@ -336,6 +336,24 @@ describe('receipt facts', () => {
         expect(facts.previousVersion).toBeUndefined();
         expect(facts).not.toHaveProperty('servingVersion');
     });
+    it.each(['running', 'unconfirmed'] as const)('reports only proved versions after failed native health (%s)', outcome => {
+        const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'incumbent' });
+        const a = { ...createDeploymentReceiptHeaderV1({ id: 'incumbent' }),
+            source: { kind: 'repository' as const, sha: 'a'.repeat(40) } };
+        const deployment = createDeploymentReceiptHeaderV1({ id: 'replacement', state: 'failed',
+            requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 });
+        const sample = createDeploymentReceiptDetailV1();
+        const member = runtime.members[0]!;
+        const b = projectOpenedDeploymentHistoryEntryV1({ deployment,
+            content: { ...sample.content, machineResults: [{ machineId: member.machineId,
+                installationId: member.installationId, activation: 'succeeded', health: 'unhealthy', steps: [],
+                ...(outcome === 'running' ? { currentDeploymentId: deployment.id } : {}),
+            }] } }, 'Replacement');
+        const facts = selectDeploymentReceiptRetainedHistoryV1({ receipt: deployment, items: [b, a], complete: true, runtime,
+            targetLinks: [runtime], retainPreviousDeployments: 1, placement: 'machine' });
+        expect(facts.servingVersion?.deploymentId).toBe(outcome === 'running' ? deployment.id : undefined);
+    });
+
     it('does not offer a rollback to a successful receipt whose private content was removed', () => {
         const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'current' });
         const current = createDeploymentReceiptHeaderV1({ id: 'current', requestedAtMs: 2000,
