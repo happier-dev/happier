@@ -1,12 +1,13 @@
 // @happier-test-required-tools docker
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -17,16 +18,18 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ExecutionRunStartResponseSchema as DetachedRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { LaunchProfileArtifactReferenceV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
@@ -39,12 +42,16 @@ import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { repoRootDir } from '../../src/testkit/paths';
+import { pairRecoveryMachineFixture } from '../../src/testkit/recoveryMachinePairing';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
@@ -147,6 +154,119 @@ beforeAll(async () => {
   people = { plain, encrypted };
 }, 600_000);
 afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop(); }, 180_000);
+
+it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Workflow with %s access', async accessClass => {
+  const { owner, guest } = people.encrypted;
+  const agentDir = join(testDir, `pressed-${accessClass}`);
+  await mkdir(agentDir, { recursive: true });
+  await writeOpenCodeResponsesBoundary(agentDir, { echo: true });
+  // Scoped starts require the custodian's signature over the enrolled installation keys.
+  const pairingOwner = { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) };
+  const machine = await fixture.enrollDaemon(pairingOwner, { env: { ...FEATURES, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+    HAPPIER_OPENCODE_PATH: join(agentDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') } });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
+    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  if (accessClass === 'full') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+  const openCode = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+  const prompt = `pressed-${accessClass}-${randomUUID()}`;
+  const cliHome = join(agentDir, 'guest-cli');
+  const enrolled = await pairRecoveryMachineFixture({
+    homeUrl: fixture.actionServerApiUrl, cliHome, accountId: accountIdOf(guest), recoverySeed: guest.auth.accountSigningSeed,
+    login: async (args, stdin) => {
+      const login = await runCliJson({ testDir: agentDir, cliHomeDir: cliHome, label: 'guest-recovery-login',
+        serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+        env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1],
+      });
+      if (!login.ok) throw new Error(`Guest recovery login refused: ${JSON.stringify(login.error)}`);
+      return login.data;
+    },
+  });
+  const act = async (execute: Execute, actionId: ActionId, input: unknown, placement?: typeof onMachine) => {
+    const result = await execute(actionId, input, placement);
+    if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
+    return result.result;
+  };
+  const connectionId = ProviderConnectionIdSchema.parse(`pc_pressed_${accessClass}`);
+  const modelId = 'guest-workflow-local';
+  const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+    await accept(guest, 'secrets.create', { name: prompt, kind: 'apiKey', value: `synthetic-${randomUUID()}` }));
+  expect(await accept(guest, 'providers.connections.create_custom', {
+    action: 'createCustom', connectionId, savedSecretId: secretRef, enable: false,
+    template: normalizeCustomProviderTemplateV1({ name: prompt, protocol: 'openai-chat',
+      baseUrl: 'http://127.0.0.1:1/v1', credentialStyle: 'bearer', catalog: 'manual' }), manualModels: [{ id: modelId }],
+  })).toMatchObject({ status: 'success' });
+  expect(await accept(guest, 'providers.connections.enabled.set', {
+    action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId,
+  })).toMatchObject({ status: 'success' });
+  const cli = await guest.actionsFromEnrolledCli({ homeDir: cliHome, cliServerId: enrolled.serverId,
+    target: { serverId: fixture.serverId, machineId: enrolled.machineId } });
+  const modelRef = { agentTargetKey: buildBackendTargetKeyV2(openCode), providerConnectionId: connectionId, modelId };
+
+  const cliWorkflowRunId = await guest.withPersonActionClient(async execute => {
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act(execute, 'workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: prompt }, definition: {
+        version: 1, inputs: [], defaults: { agentTarget: openCode, permissionMode: 'read-only' }, blocks: [{
+          kind: 'step', id: 'answer', document: document(prompt), input: [],
+          execution: { conversation: { kind: 'fresh' }, ...(accessClass === 'full'
+            ? { modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection', ...modelRef } } } : {}) }, result: { kind: 'text' },
+        }],
+      },
+    }));
+    const finishWorkflow = async (send: Execute, sender: string) => {
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act(send, 'workflow.run.start', {
+        runId: randomUUID(), executionTarget: { kind: 'session' },
+        source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+      }, onMachine));
+      const observation = await act(send, 'workflow.run.wait', { runId: run.id, timeoutSeconds: 180, conditions: ['terminal', 'attention'] });
+      const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(await act(
+        send, 'workflow.run.invocations.list', { runId: run.id, includeContent: true },
+      ));
+      const step = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer');
+      expect(observation, JSON.stringify(step?.progress.reason)).toMatchObject({ observation: 'terminal', run: { id: run.id, state: 'succeeded' } });
+      expect(step?.index.lifecycle).toBe('completed');
+      const execution = step?.progress.execution;
+      if (execution?.kind !== 'session') throw new Error(`${sender} Workflow did not start a Session`);
+      expect(storedSession(execution.sessionId)).toEqual({ accountId: accountIdOf(guest), keyCopy: 2 });
+      expect(step?.progress.result).toEqual(expect.stringContaining('Answer to '));
+      expect(step?.progress.result).toEqual(expect.stringContaining(prompt));
+      return run.id;
+    };
+    const failures: Error[] = [];
+    try {
+      await finishWorkflow(execute, 'App');
+    } catch (cause) {
+      failures.push(new Error('App saved Workflow failed', { cause }));
+    }
+    let cliRunId: string | undefined;
+    try {
+      if (accessClass === 'full') {
+        cliRunId = await finishWorkflow(cli.execute, 'CLI');
+      } else {
+        const marker = `detached-${prompt}`;
+        const { runId } = DetachedRunStartResponseSchema.parse(await act(cli.execute, 'execution.run.start', {
+          sessionId: null, cwd: machine.workspaceDir, intent: 'agent', backendTarget: openCode, modelSelection: modelRef,
+          instructions: marker, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        }, onMachine));
+        expect(await act(cli.execute, 'execution.run.wait', { sessionId: null, runId, timeoutSeconds: 120 }, onMachine))
+          .toMatchObject({ ok: true, status: 'succeeded', result: { run: { runId } } });
+        expect(await readFile(join(agentDir, 'native-opencode-prompts.log'), 'utf8')).toContain(marker);
+      }
+    } catch (cause) {
+      failures.push(new Error('Recovery-signed CLI launch failed', { cause }));
+    }
+    if (failures.length) throw new AggregateError(failures, 'Guest actions failed');
+    expect(await readFile(join(agentDir, 'native-opencode-prompts.log'), 'utf8')).toContain(prompt);
+    return cliRunId;
+  });
+  if (cliWorkflowRunId) {
+    expect(await owner.executeAsPerson('workflow.run.get', { runId: cliWorkflowRunId })).toMatchObject({ ok: false });
+  }
+});
 
 it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflow step (%s)", async mode => {
   const { owner, guest, stranger } = people[mode];
