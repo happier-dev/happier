@@ -16,6 +16,7 @@ import {
   readSessionListFilterStatusLabel,
   type SessionListFilterProjectOption,
 } from './sessionListFilterEditorModel';
+import { readSessionListFilterAgentLabel } from './useSessionListFilterLocalOptions';
 
 /**
  * A stored filter in words, using the editor's own facet names ("Project: payments · Failed"), for a place that
@@ -68,6 +69,13 @@ export function describeSessionListFilterFacts(
     if (statusChoices.length > 0) {
       const names = statusChoices.map(choice => readSessionListFilterStatusLabel(choice, labels)).join(', ');
       facts.push(operator === 'is' ? names : `${labels.status} ${conditions.operators[operator]} ${names}`);
+    }
+  }
+  for (const [operator, values] of [['is', filter.agents?.include], ['is_not', filter.agents?.exclude]] as const) {
+    if (values?.length) {
+      const field = conditions.fields.agents;
+      const label = operator === 'is_not' ? `${field} ${conditions.operators[operator]}` : field;
+      facts.push(`${label}: ${values.map(readSessionListFilterAgentLabel).join(', ')}`);
     }
   }
   if (filter.attention === 'needs_my_attention') facts.push(labels.needsMeOnly);

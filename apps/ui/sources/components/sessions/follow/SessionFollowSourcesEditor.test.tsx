@@ -22,6 +22,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { OpenedSessionFollowRuleV1Schema } from '@happier-dev/protocol/sessions/follow/actions';
 import { SetSessionFollowRuleRequestV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionFollowReadInputs } from '@/sync/api/session/sessionFollowRulesApi';
 
 const api = vi.hoisted(() => ({
@@ -921,6 +922,28 @@ describe('SessionFollowSourcesEditor', () => {
         }));
         // Non-Session sources have no encrypted source key to prepare.
         expect(preparation.run).not.toHaveBeenCalledWith(expect.objectContaining({ sourceSessionId: 'disc-1' }));
+        await screen.unmount();
+    });
+
+    it.each([
+        { operator: 'include', title: 'session.follow.sources.ruleMatching' },
+        { operator: 'exclude', title: 'session.follow.sources.ruleMatching' },
+        { operator: null, title: 'session.follow.sources.ruleEvery' },
+    ] as const)('shows which Sessions a Following rule covers ($operator)', async ({ operator, title }) => {
+        const agent = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+        const filter = { show: ['sessions'], startedBy: ['you', 'other_account', 'triggers', 'agents'],
+            scope: 'all_accessible', attention: 'any', homeServerIds: [RULE_HOME],
+            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
+            agents: { include: operator === 'include' ? [agent] : [], exclude: operator === 'exclude' ? [agent] : [] } };
+        await activateRuleCensus({
+            ruleId: 'rule-1', receiver: { kind: 'session', sessionId: 'destination-a' }, version: 3,
+            sources: [], inception: { createdAt: 1 }, definition: { v: 1, enabled: true, filter, policy: { preset: 'important' } },
+        });
+        const screen = await renderSettingsView(<SessionFollowSourcesEditor
+            destination={createSessionFixture({ id: 'destination-a' })} serverId={RULE_HOME} destinationMachineId={null}
+        />);
+        await vi.waitFor(() => expect(findSourceRow(screen, 'rule:rule-1')).not.toBeNull());
+        expect(findSourceRow(screen, 'rule:rule-1')?.props.title).toBe(title);
         await screen.unmount();
     });
 
