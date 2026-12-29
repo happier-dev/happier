@@ -102,7 +102,7 @@ export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, si
             if (settled) return;
             if (!error && !refreshSettled) return;
             const snapshot = entry.getSnapshot();
-            if (!error && snapshot.pending !== 'idle' && (snapshot.value === undefined || (awaitCurrent && snapshot.freshness === 'stale'))) return;
+            if (!error && snapshot.pending !== 'idle' && (snapshot.value === undefined || (awaitCurrent && snapshot.freshness !== 'fresh'))) return;
             settled = true;
             release();
             signal?.removeEventListener('abort', abort);

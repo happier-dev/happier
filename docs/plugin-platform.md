@@ -9725,6 +9725,9 @@ In 0.3 development source, Plugin UI `readResource` and `watchResource` also
 accept the closed host-read reference `{ hostRead: actionId, input }` for
 `usage.query`, `connectedServices.quota.get`, `connectedServices.pools.selection.get`,
 `artifact.get`, `discussion.get`, `discussion.list`, `review.get`, `reviews.comments.list`, `action.operations.get` and `deployments.environments.list`.
+For `usage.query`, a one-time read waits for requested current accounting
+when available and can finish while comparison accounting is pending. A watch
+continues to publish provisional updates.
 The quota Resource accepts personal sources. Team credential inputs receive
 `plugin_quota_personal_scope_required` at admission on native and hosted reads
 and watches.

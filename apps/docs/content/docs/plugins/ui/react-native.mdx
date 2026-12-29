@@ -2023,6 +2023,11 @@ Read `results` from the decoded JSON Resource content. Each slice carries the
 shown query and source state alongside the data. Use those fields to label
 partial or unavailable data and preserve missing measurements in your chart.
 
+A one-time `readResource` for `usage.query` waits for the current accounting
+when the query requests it and the source can supply it. It can return while
+the comparison is still pending. A live subscription also receives the
+provisional updates as each source answers.
+
 In 0.3 development source, the `connectedServices.quota.get` Resource accepts
 personal sources. `readResource` and `watchResource` return
 `plugin_quota_personal_scope_required` for a Team credential input on native

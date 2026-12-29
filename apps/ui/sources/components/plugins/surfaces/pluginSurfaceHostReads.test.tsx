@@ -1482,20 +1482,26 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
     it('delivers ready accounting to native and hosted readers while its comparison is still pending', async () => {
+        const current = createDeferred<Response>();
         const comparison = createDeferred<Response>();
         const resource = { hostRead: 'usage.query' as const, input: { queries: [{ period: { startMs: 1000, endMs: 2000 } }] } };
         const { controller, native, hostEntry, lifetime } = await mount(request => {
             if (request.path !== '/v2/usage/query') return undefined;
             return UsageAnalyticsQueryRequestSchema.parse(request.body).dateRange?.startMs === 1000
-                ? Response.json(accounting(10)) : comparison.promise;
+                ? current.promise : comparison.promise;
         }, true, resource);
         const unwatchHost = hostEntry.subscribe(() => {}, true);
         const frame = hosted(controller);
         try {
+            let answered = false;
+            const readCurrent = native.api.readResource(resource).then(value => { answered = true; return value; });
             await expect.poll(() => hostEntry.getSnapshot().value !== undefined).toBe(true);
+            expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting).toBeUndefined();
+            expect(answered).toBe(false);
+            current.resolve(Response.json(accounting(10)));
+            const nativeRead = await readCurrent;
             expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting?.totals).toEqual(accounting(10).totals);
             expect(hostEntry.getSnapshot().pending).toBe('initial');
-            const nativeRead = await native.api.readResource(resource);
             expect(nativeRead.bytes).toEqual(hostEntry.getSnapshot().value!.bytes);
             const snapshots: PluginUiResourceSnapshot[] = [];
             function Probe() { snapshots.push(useLivePluginResource(resource).resource); return null; }
@@ -1517,7 +1523,7 @@ describe('mounted native and hosted host reads', () => {
                 const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'held-read', payload: { resource } });
                 expect(read.payload).toMatchObject({ kind: 'result', result: { digest } });
             } finally { await act(async () => screen.tree.unmount()); }
-        } finally { comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
+        } finally { current.resolve(Response.json(accounting(10))); comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
     });
 
     it('borrows the host widget entry for a native live hook and delivers the same progressive hosted read', async () => {

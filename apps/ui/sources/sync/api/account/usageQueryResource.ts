@@ -3706,7 +3706,11 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 options?.signal?.addEventListener('abort', cancel, { once: true });
                 const publishContent = (content: ResourceContent) => {
                     entryRead.projected = content;
-                    options?.onProgress?.(content);
+                    if (!options?.onProgress) return;
+                    const hasCurrentAccounting = decodeUsageQueryResource(content).results.every(slice =>
+                        !slice.requestedQuery.includeAccounting
+                        || slice.sources.some(source => source.source === 'accounting' && source.status === 'available'));
+                    options.onProgress(content, hasCurrentAccounting ? 'fresh' : 'unknown');
                 };
                 const acquire = async () => {
                 const queries = normalizeUsageQueryBatchInput(reference.input).queries;
@@ -4171,7 +4175,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                                         // the accounting reader and consume its issued projection.
                                         const content = createUsageQueryResourceContent(value);
                                         decodedValues.set(content, { value });
-                                        options.onProgress(content);
+                                        options.onProgress(content, 'unknown');
                                         return;
                                     }
                                 }
