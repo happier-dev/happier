@@ -233,8 +233,7 @@ async function admitSessionFollowSourceForRunnerInTx(
         ? input.principal.destinationRuntimeAccountId : input.principal.accountId;
     // On another person's computer a Session reads only a source its person follows from it.
     const { guestRuntime } = input;
-    if (guestRuntime && (input.request.relation !== 'follower' || input.request.localInputId
-        || guestRuntime.accountId !== accountId)) return null;
+    if (guestRuntime && (input.request.relation !== 'follower' || guestRuntime.accountId !== accountId)) return null;
     const readMuted = createDeliveryMuteReaderInTx(tx, { accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
     const custody = input.request.localInputId ? await readAdmittedSessionFollowInputInTx(tx, {
@@ -246,7 +245,9 @@ async function admitSessionFollowSourceForRunnerInTx(
     const rule = input.request.relation === 'rule' ? (await readStalledSessionFollowRulesInTx(tx, {
         accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
     }))[0] ?? null : null;
-    const edge = input.request.localInputId || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
+    // An original may carry other kinds of admission. A guest needs its current explicit Follow among them.
+    const guestOriginalEdge = guestRuntime ? custody?.relations.find(relation => relation.relation === 'follower') ?? null : null;
+    const edge = input.request.localInputId || input.request.relation === 'rule' ? guestOriginalEdge : readSessionEdge(await tx.sessionFollowEdge.findUnique({
         where: { destinationSessionId_sourceSessionId_relation: {
             destinationSessionId: input.destinationSessionId,
             sourceSessionId: input.request.sourceSessionId,
@@ -298,7 +299,8 @@ async function admitSessionFollowSourceForRunnerInTx(
     let guestSourceKey: SessionFollowGuestSourceKeyValueV1 | undefined;
     if (guestRuntime && (!edge || source.accountId !== accountId)) return null;
     if (guestRuntime && edge && source.encryptionMode === 'e2ee') {
-        const stored = readCurrentGuestSourceKey(edge.guestSourceKey, guestRuntime.installationId, edge.attachedAt.getTime());
+        const stored = readCurrentGuestSourceKey('guestSourceKey' in edge ? edge.guestSourceKey : undefined,
+            guestRuntime.installationId, edge.attachedAt.getTime());
         if (!stored) return null;
         if (input.request.includeGuestSourceKey === true) guestSourceKey = stored;
     }
@@ -1431,10 +1433,13 @@ export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourc
         }
         const keys = projectMachineInstallationRecipient(machine);
         if (!keys || !machine.installationPublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
-        const custodianRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId])).get(custodianAccountId);
+        const currentCustodian = (await readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId])).get(custodianAccountId);
         const installationRecipient = { installationId: target.installationId,
             installationPublicKey: Buffer.from(machine.installationPublicKey).toString('base64url'), accessClass: machine.accessClass,
-            ...keys, ...(custodianRecipient ? { custodianRecipient } : {}) };
+            ...keys, ...(currentCustodian ? { custodianRecipient: {
+                signedXWingRecipient: currentCustodian.signedXWingRecipient,
+                recipientEd25519Pk: currentCustodian.recipientEd25519Pk,
+            } } : {}) };
         if (!await verifyGuestSessionInstallationRecipientV1({
             binding: { accountId: input.accountId, custodianAccountId, serverIdentityId: target.homeId,
                 machineId: target.machineId, installationId: target.installationId },

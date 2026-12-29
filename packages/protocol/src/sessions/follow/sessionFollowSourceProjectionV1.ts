@@ -24,7 +24,7 @@ export const SessionFollowSourceProjectionRequestV1Schema = lazyZodSchema(() => 
   observedTranscriptSeq: z.number().check(z.int(), z.minimum(0)),
   limit: z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1)),
 }).check(z.refine((value) => value.afterTranscriptSeq <= value.observedTranscriptSeq), z.refine((value) => (value.relation === 'manager') === (value.attachedAt !== undefined), { path: ['attachedAt'] }), z.refine(value => !value.localInputId || value.relation === 'follower', { path: ['localInputId'] }),
-  z.refine(value => !value.includeGuestSourceKey || value.relation === 'follower' && value.localInputId === undefined,
+  z.refine(value => !value.includeGuestSourceKey || value.relation === 'follower',
     { path: ['includeGuestSourceKey'] })));
 
 export const SessionFollowSourceProjectionV1Schema = lazyZodSchema(() => z.strictObject({

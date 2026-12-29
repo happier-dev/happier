@@ -3,7 +3,8 @@ import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sess
 import nacl from 'tweetnacl';
 import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { decodeBase64 } from 'privacy-kit';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { SessionFollowObserveInactiveResponseV1Schema, SessionFollowAdmittedRunInputAcknowledgeRequestV1Schema, SessionFollowPendingObservationV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -30,6 +31,7 @@ import type { FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
+import { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -1290,12 +1292,22 @@ describe('Session Follow source routes', () => {
         } finally { await app.close(); }
     });
 
-    it('offers the current foreign installation the encrypted source of its requesting owner', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
-        const custodian = await createAccount();
+    it.each(['plain', 'enrolled'] as const)('offers the %s custodian’s current installation the requester’s encrypted source', async custodianMode => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const custodian = custodianMode === 'enrolled' ? await createEnrolledE2eeFixtureAccount() : await createAccount();
         const source = await createSession(owner.id, { encryptionMode: 'e2ee' });
         const destination = await createSession(owner.id, { encryptionMode: 'e2ee' });
         const machine = await createPublishedMachine(custodian.id);
+        const machineDataKey = custodianMode === 'enrolled' ? nacl.randomBytes(32) : undefined;
+        const ownerEnvelope = machineDataKey
+            ? decodeBase64((await sealResourceRecipientEnvelopeFixture(custodian.id, 'machine', machineDataKey)).encryptedDataKey)
+            : undefined;
+        if (machineDataKey && ownerEnvelope) {
+            await db.machine.update({ where: { id: machine.id }, data: {
+                metadata: encodeBase64(nacl.secretbox(new TextEncoder().encode('fixture metadata'), nacl.randomBytes(24), machineDataKey)),
+                dataEncryptionKey: Uint8Array.from(ownerEnvelope),
+            } });
+        }
         const keys = nacl.sign.keyPair();
         const recipient = installationRecipientAnswerFixture(keys, machine.installationId);
         await db.machine.update({ where: { id: machine.id }, data: {
@@ -1305,6 +1317,15 @@ describe('Session Follow source routes', () => {
         } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        if (machineDataKey && ownerEnvelope) {
+            const sealed = await sealResourceRecipientEnvelopeFixture(owner.id, 'machine', machineDataKey);
+            await db.machineKeyEnvelope.create({ data: {
+                machineId: machine.id, recipientAccountId: owner.id,
+                encryptedDataKey: Uint8Array.from(decodeBase64(sealed.encryptedDataKey)),
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
+                recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint,
+            } });
+        }
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: destination.id, data: 'opaque' } });
         const homeId = 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
         await db.session.update({ where: { id: destination.id }, data: { runtimeMachineTarget: {
@@ -1323,6 +1344,14 @@ describe('Session Follow source routes', () => {
             expect(result.json()).toMatchObject({ v: 1, outcome: 'recipient', homeId, requesterAccountId: owner.id,
                 custodianAccountId: custodian.id, machineId: machine.id, installationId: recipient.installationId,
                 installationRecipient: recipient });
+            const installationRecipient = result.json().installationRecipient;
+            if (custodianMode === 'enrolled') {
+                expect(installationRecipient.custodianRecipient).toMatchObject({
+                    signedXWingRecipient: { binding: { homeId, accountId: custodian.id } },
+                });
+            } else {
+                expect(installationRecipient).not.toHaveProperty('custodianRecipient');
+            }
             const prepared = await prepareSessionFollowGuestSourceKeyV1({
                 sourceSessionId: source.id, destinationSessionId: destination.id, requesterAccountId: owner.id, homeId,
                 sourceDataKey: nacl.randomBytes(32), randomBytes: nacl.randomBytes,

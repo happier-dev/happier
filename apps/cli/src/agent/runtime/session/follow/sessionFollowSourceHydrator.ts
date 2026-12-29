@@ -411,30 +411,33 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       observedTranscriptSeq: observation.observed.transcriptSeq,
       limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
     });
-    const fetchRunnerPage = async (afterTranscriptSeq: number, requestSignal = signal) => await input.session.runSessionFollowSourceRequest({
-      credentials: input.credentials,
-      request: async () => await fetchRunnerProjection({
-        ...runnerProjectionRequest(afterTranscriptSeq),
-        token: input.credentials.token,
-        destinationSessionId,
-        signal: requestSignal,
-      }),
-    });
-    const fetchFirstRunnerPage = async () => {
-      const afterTranscriptSeq = observation.delivered.transcriptSeq;
-      if (!readGuestSourceProjection || !sourceMaterialResolver || observation.relation !== 'follower'
-        || 'kind' in observation || selectionChannel === 'voice'
-        || sourceMaterialResolver.hasPreparedDataKey?.(observation.sourceSessionId)) {
-        return await fetchRunnerPage(afterTranscriptSeq);
+    const fetchRunnerPage = async (afterTranscriptSeq: number, requestSignal = signal) => {
+      const projectionRequest = runnerProjectionRequest(afterTranscriptSeq);
+      if (!readGuestSourceProjection || !sourceMaterialResolver || selectionChannel === 'voice') {
+        return await input.session.runSessionFollowSourceRequest({
+          credentials: input.credentials,
+          request: async () => await fetchRunnerProjection({
+            ...projectionRequest,
+            token: input.credentials.token,
+            destinationSessionId,
+            signal: requestSignal,
+          }),
+        });
       }
+      if (projectionRequest.relation !== 'follower') return null;
 
       const result = await readGuestSourceProjection({
-        destinationSessionId, projection: runnerProjectionRequest(afterTranscriptSeq), signal,
+        destinationSessionId,
+        projection: {
+          ...projectionRequest,
+          ...(!sourceMaterialResolver.hasPreparedDataKey?.(observation.sourceSessionId) ? { includeGuestSourceKey: true } : {}),
+        },
+        signal: requestSignal,
       });
       if (!result) return null;
       const { projection, dataKey } = result;
       try {
-        signal.throwIfAborted();
+        requestSignal.throwIfAborted();
         if (projection.source.id !== observation.sourceSessionId) return null;
         if (projection.source.encryptionMode === 'e2ee' && dataKey) {
           sourceMaterialResolver.installPreparedDataKey({ sourceSessionId: observation.sourceSessionId, dataKey });
@@ -460,7 +463,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     // restricted Runner projection; manager reads always traverse originals.
     if (readMode === 'initial_current_snapshot' && useRunnerProjection) return null;
     const runnerProjection = useRunnerProjection
-      ? await fetchFirstRunnerPage().catch(error => {
+      ? await fetchRunnerPage(observation.delivered.transcriptSeq).catch(error => {
           signal.throwIfAborted();
           if ('kind' in observation) {
             const preparationError = classifyHomeReadPreparationError(error);

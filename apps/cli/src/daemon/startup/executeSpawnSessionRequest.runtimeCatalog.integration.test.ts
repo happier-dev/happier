@@ -4847,6 +4847,52 @@ describe('executeSpawnSessionRequest', () => {
     if (skills) expect(tracked.launchedCapabilitySelection?.skills).toMatchObject(skills);
   });
 
+  it('reopens a scoped Session in its bound managed directory', async () => {
+    await withTempDir('happier-scoped-managed-reopen-', async activeServerDir => {
+      hoisted.activeServerDir = activeServerDir;
+      try {
+        const sessionId = 'guest-session';
+        const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'guest', creationKey: sessionId });
+        const { createManagedSessionDirectories } = await import('@/session/creation/managedSessionDirectories');
+        const owner = createManagedSessionDirectories({ activeServerDir });
+        const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag });
+        await owner.bind({ allocationId: allocation.allocationId, sessionId });
+        hoisted.requireCatalogEntry.mockReturnValue({});
+        hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+          ok: true, normalizedExistingSessionId: '', effectiveResume: '', catalogAgentId: 'codex',
+          effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+        });
+        const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+        const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+        const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+        vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
+          ok: true, cleanupOnFailure: null, cleanupOnExit: null, expandedEnvironmentVariables: {}, extraEnvForChild: {},
+        });
+        vi.mocked(routeSpawnModeAndWaitForWebhook).mockResolvedValueOnce({ type: 'success', sessionId });
+        const getOrCreateSession = await serveSessionBirth(sessionId, join(activeServerDir, 'attach.json'));
+        const params = createParams();
+        const result = await executeSpawnSessionRequest({
+          ...params,
+          api: { getOrCreateSession } as typeof params.api,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+          options: { ...params.options, sessionId, existingSessionId: undefined, resume: undefined,
+            directory: allocation.directory, directoryKind: 'managed', sessionCreationTag,
+            approvedNewDirectoryCreation: false,
+            scopedSessionReopen: { sessionId, waitingMessageId: 'message', requestedAt: 1,
+              requester: { homeServerIdentityId: 'home', attribution: {
+                serverId: 'home', accountId: 'guest', machineId: 'machine-1', installationId: 'installation',
+              } } },
+          },
+        });
+        expect(result).toEqual({ type: 'success', sessionId });
+        expect(vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0].directory).toBe(allocation.directory);
+        expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId }]);
+      } finally {
+        hoisted.activeServerDir = null;
+      }
+    });
+  });
+
   it('uses a daemon-certified materialization identity repair for existing connected-service spawns', async () => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.vendorResumeSupport.mockReturnValue(true);

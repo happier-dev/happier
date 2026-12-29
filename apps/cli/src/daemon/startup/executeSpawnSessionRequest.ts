@@ -757,6 +757,9 @@ export async function executeSpawnSessionRequest(
             environmentVariablesValidation,
             persistedProviderResumeState,
         } = prepared;
+        // A scoped reopen reads its attach snapshot with signed Home authority later.
+        // Its kept Session ID already identifies the local workspace it may reopen.
+        const workspaceSessionId = options.scopedSessionReopen?.sessionId || normalizedExistingSessionId;
         // Supervision supplies this hand-off for the previously admitted Agent it verified.
         const organizationAdmission = options.adoptSessionHolder ? undefined : admitOrganizationPolicyLaunch({
             policy: params.organizationPolicy ?? configuration.organizationPolicy,
@@ -814,7 +817,7 @@ export async function executeSpawnSessionRequest(
         const rollbackManagedAllocation = async () => {
             if (!managedDirectoryOwner || !managedAllocation?.created) return;
             try { await managedDirectoryOwner.rollbackFreshSpawn({ ...managedAllocation,
-                ...(normalizedExistingSessionId ? { sessionId: normalizedExistingSessionId } : {}),
+                ...(workspaceSessionId ? { sessionId: workspaceSessionId } : {}),
             }); }
             catch (error) { logger.warn('[DAEMON RUN] Managed directory rollback remains pending', { error }); }
         };
@@ -1133,7 +1136,7 @@ export async function executeSpawnSessionRequest(
                 } } : {}),
             });
             if (!preparedAgentIsolationIdentity.ok) return await refuseSpawn(preparedAgentIsolationIdentity.result);
-            const reopeningSession = Boolean(normalizedExistingSessionId) && !options.freshSessionCreation;
+            const reopeningSession = Boolean(workspaceSessionId) && !options.freshSessionCreation;
             const approvedNewDirectoryCreation = options.approvedNewDirectoryCreation ?? !reopeningSession;
             const refuseDirectoryPreparation = (result: SpawnRefusal): Promise<SpawnSessionResult> =>
                 refuseSpawn(reopeningSession && result.type === 'requestToApproveDirectoryCreation'
@@ -1206,7 +1209,7 @@ export async function executeSpawnSessionRequest(
                 ? await managedDirectoryOwner.prepareForSpawn({
                     directory,
                     sessionCreationTag: options.sessionCreationTag,
-                    existingSessionId: normalizedExistingSessionId,
+                    existingSessionId: workspaceSessionId,
                     existingSessionCreationTag: sessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.sessionCreationTag,
                     freshSessionCreation: options.freshSessionCreation,
                     approvedNewDirectoryCreation: options.approvedNewDirectoryCreation === true || approveReplacementPrivateDirectory,
@@ -1226,7 +1229,7 @@ export async function executeSpawnSessionRequest(
                 };
             }
             if (managedDirectory?.ok && options.managedDirectorySeed) {
-                if (normalizedExistingSessionId && !options.freshSessionCreation) {
+                if (reopeningSession) {
                     return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                         errorMessage: 'Managed directory seeding requires a fresh creation allocation' });
                 }

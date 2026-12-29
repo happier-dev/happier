@@ -18,7 +18,7 @@ export async function readGuestSessionFollowSourceProjection(input: Readonly<{
 }>) {
   const { trackedSession, home, projection, signal } = input;
   const { happySessionId: destinationSessionId, scopedSessionRequester: requester } = trackedSession;
-  if (!destinationSessionId || !requester || projection.relation !== 'follower' || projection.localInputId !== undefined) return null;
+  if (!destinationSessionId || !requester || projection.relation !== 'follower') return null;
   try {
     const signed = await readScopedSessionHomeAuthority(home, requester);
     if (!signed) return null;
@@ -31,7 +31,6 @@ export async function readGuestSessionFollowSourceProjection(input: Readonly<{
       token: home.token,
       destinationSessionId,
       authorizationHeaders: proof,
-      includeGuestSourceKey: true,
       signal,
     }));
     if (!response || response.source.id !== projection.sourceSessionId) return null;

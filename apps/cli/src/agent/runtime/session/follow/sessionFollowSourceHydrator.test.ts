@@ -1141,11 +1141,18 @@ describe('Session Follow source hydrator', () => {
       hasMore: false,
     });
     let prepared = true;
-    const readGuestSourceProjection = vi.fn(async () => ({
-      projection,
-      ...(prepared ? { dataKey: sourceKey.slice() } : {}),
-    }));
-    const fetchRunnerSourceProjection = vi.fn(async () => projection);
+    const terminalPage = { ...projection, messages: [{
+      seq: 2, localId: null, createdAt: 2, messageRole: 'agent' as const,
+      content: { t: 'encrypted' as const, c: encryptSessionPayload({
+        ctx, payload: { role: 'agent', content: { type: 'text', text: 'guest terminal marker' } },
+      }) },
+    }] };
+    const readGuestSourceProjection: NonNullable<Parameters<typeof createSessionFollowSourceHydrator>[0]['readGuestSourceProjection']> =
+      vi.fn(async ({ projection: request }) => ({
+        projection: request.localInputId ? terminalPage : projection,
+        ...(prepared && request.includeGuestSourceKey ? { dataKey: sourceKey.slice() } : {}),
+      }));
+    const fetchRunnerSourceProjection = vi.fn(async () => { throw new Error('Unsigned guest projection'); });
     const material = createSessionFollowSourceMaterialResolver();
     const hydrate = createSessionFollowSourceHydrator({
       session: destinationSession,
@@ -1162,17 +1169,22 @@ describe('Session Follow source hydrator', () => {
       ]);
       expect(readGuestSourceProjection).toHaveBeenCalledTimes(1);
       expect(fetchRunnerSourceProjection).toHaveBeenCalledTimes(0);
-      expect((await hydrate({ observation: follow, signal }))?.recentMessages).toHaveLength(1);
-      expect(readGuestSourceProjection).toHaveBeenCalledTimes(1);
-      expect(fetchRunnerSourceProjection).toHaveBeenCalledTimes(1);
-
       material.retainSources([]);
       prepared = false;
       expect(await hydrate({ observation: follow, signal })).toMatchObject({
         reason: 'source_unavailable', recentMessages: [],
       });
       prepared = true;
+      const original = { sourceSessionId: 'source', sourceTurn: { id: 'finished', status: 'completed' as const } };
+      const terminal = { kind: 'admitted_input' as const, sourceSessionId: 'source', destinationSessionId: 'destination',
+        localInputId: 'guest-finished-input', effectiveDelivery: 'next_turn' as const,
+        delivered: { ...follow.delivered, transcriptSeq: 0 }, observed: { ...follow.observed, transcriptSeq: 0, turn: original.sourceTurn },
+        delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn', event: { kind: 'finished' }, original }) };
+      expect(await hydrate({ observation: terminal, signal })).toMatchObject({
+        workerUpdate: { workerKind: 'session', ownerState: 'settled', result: 'guest terminal marker' },
+      });
       expect((await hydrate({ observation: follow, signal }))?.recentMessages).toHaveLength(1);
+      expect(fetchRunnerSourceProjection).not.toHaveBeenCalled();
     } finally { material.dispose(); }
   });
 

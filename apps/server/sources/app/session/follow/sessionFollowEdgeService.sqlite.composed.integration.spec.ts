@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { encodeBase64, MACHINE_PLAIN_DATA_KEY_MARKER, TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol';
 import { deriveSessionFollowWakeEventLocalIdV1, SESSION_FOLLOW_WAKE_EVENT_MESSAGE, SessionFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { SessionFollowSourceProjectionRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 
 import { db } from '@/storage/db';
 import { encodeSessionMessageContentForStorage, toPrismaSessionMessageStoredContent } from '@/storage/sessionMessageContent';
@@ -237,6 +238,29 @@ describe('SessionFollowEdge service', () => {
                 return answer.ok ? answer.value : answer;
             } })).toEqual({ kind: 'prepared' });
 
+        const original = { sourceSessionId, sourceTurn: { id: 'guest-finished-turn', status: 'completed' as const } };
+        await db.sessionTurn.create({ data: { sessionId: sourceSessionId, turnId: original.sourceTurn.id,
+            status: original.sourceTurn.status, startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+        const localInputId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
+        await db.sessionMessage.create({ data: { sessionId: destinationSessionId, seq: 1, localId: localInputId, messageRole: 'user',
+            content: { t: 'encrypted', c: 'opaque' },
+            inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+                ...buildSessionInputAdmissionReceipt({ issuer: 'authenticatedMachine', admittedTarget: {
+                    homeId, accountId, sessionId: destinationSessionId, machineId: machine.id, installationId: publicRecipient.installationId } }),
+                followDeliveryV1: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn', event: { kind: 'finished' }, original }),
+                followRelations: [{ relation: 'follower' }],
+            }) } });
+        const projectOriginal = (id: string) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+            principal: runtimePrincipal(accountId), destinationSessionId, guestRuntime: target,
+            request: SessionFollowSourceProjectionRequestV1Schema.parse({ v: 1, relation: 'follower',
+                sourceSessionId, localInputId: id, afterTranscriptSeq: 0, observedTranscriptSeq: 0,
+                limit: 1, includeGuestSourceKey: true }),
+        }));
+        expect(await projectOriginal(localInputId)).toMatchObject({
+            source: { id: sourceSessionId }, guestSourceKey: { installationId: publicRecipient.installationId },
+        });
+        expect(await projectOriginal('unknown-input')).toBeNull();
+
         const cold = await project(true);
         expect(cold?.guestSourceKey).toMatchObject({ installationId: publicRecipient.installationId });
         const carrier = cold!.guestSourceKey!;
@@ -254,6 +278,7 @@ describe('SessionFollowEdge service', () => {
         expect(warm).not.toHaveProperty('guestSourceKey');
 
         expect(await removeSessionFollowSource(input)).toMatchObject({ ok: true, value: { changed: true } });
+        expect(await projectOriginal(localInputId)).toBeNull();
         expect(await project(false)).toBeNull();
         expect(await setSessionFollowSource({ ...input, policy: { preset: 'everything' } })).toMatchObject({ ok: true, value: { changed: true } });
         expect(await project(false)).toBeNull();
