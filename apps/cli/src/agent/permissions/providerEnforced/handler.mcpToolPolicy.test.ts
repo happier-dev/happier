@@ -160,7 +160,7 @@ describe('live MCP policy at the session permission owner', () => {
       await expect(ask('back')).resolves.toMatchObject({ decision: 'approved_for_session' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
-  it("asks again while the Agent itself is in its Plan mode, and uses the Session answer again in Build", async () => {
+  it("refuses a write in the Agent's Plan mode and resumes asking for new writes in Build", async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const setAgentMode = (modeId: string, updatedAt: number) => f.session.__setMetadata(applyAcpSessionModeIntentSessionMetadata(
       { ...createTestMetadata({ flavor: 'opencode' }), allowedTools: [] }, { v: 1, modeId, updatedAt }));
@@ -173,13 +173,23 @@ describe('live MCP policy at the session permission owner', () => {
     try {
       setAgentMode('build', 1);
       const first = ask('first');
+      expect(asks('first')).toBe(true);
       await f.answer('first', { decision: 'approved_for_session' });
-      await first;
+      await expect(first).resolves.toMatchObject({ decision: 'approved_for_session' });
+
       setAgentMode('plan', 2);
-      void ask('plan');
-      expect(asks('plan')).toBe(true);
+      const blocked = ask('plan');
+      expect(asks('plan')).toBe(false);
+      await expect(blocked).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+
       setAgentMode('build', 3);
-      await expect(ask('build')).resolves.toMatchObject({ decision: 'approved_for_session' });
+      const granted = ask('build');
+      expect(asks('build')).toBe(false);
+      await expect(granted).resolves.toMatchObject({ decision: 'approved_for_session' });
+      const newWrite = ask('new-write', 'touch other.txt');
+      expect(asks('new-write')).toBe(true);
+      await f.answer('new-write');
+      await expect(newWrite).resolves.toMatchObject({ decision: 'approved' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it.each([
