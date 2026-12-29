@@ -1,4 +1,4 @@
-import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantV1.js';
+import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { RequesterRunTeamCredentialSelectionV1Schema } from '../actions/externalActionApi.js';
@@ -13,7 +13,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
-import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
+import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';

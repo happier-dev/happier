@@ -29,7 +29,7 @@ import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   type RestrictedArmingDelegationV1, type RestrictedArmingDelegationScopeV1,
   type TeamControllerArmingKeyProof, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
 import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '../auth/accountApiTokenCredentialV1.js';
-import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
+import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { MachineInstallationBindingV1Schema, readMachineInstallationDelegationContextV1, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';

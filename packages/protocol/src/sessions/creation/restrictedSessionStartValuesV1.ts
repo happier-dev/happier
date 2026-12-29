@@ -40,7 +40,7 @@ import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/crede
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
-import { StartSkillV1Schema, type StartSkillV1 } from '../../deployments/machineSessionSecretGrantV1.js';
+import { StartSkillV1Schema, type StartSkillV1 } from '../../deployments/machineSessionSecretGrantContentV1.js';
 import type { SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { listSessionSkillCandidatesV1, resolveSessionCapabilitiesV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
 import { isReachPlaceApplicableV1, isReachRuleAgentApplicableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
