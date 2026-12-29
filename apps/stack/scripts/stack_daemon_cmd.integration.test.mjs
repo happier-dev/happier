@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
@@ -707,9 +707,21 @@ for (const { name, running, retire, reply, expectedCode, expectedError, shutdown
       await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
       assert.equal(existsSync(statePath), false);
     }
+    const mutagenDir = join(identityHome, 'mutagen');
+    const sharedMutagenDir = fixture.path('shared-mutagen');
+    const sharedPayload = join(sharedMutagenDir, 'versions', 'fixture-version', 'agent');
     const evidence = ['logs', 'servers'].map(name => join(identityHome, name, 'kept'));
+    evidence.push(join(mutagenDir, 'data', 'kept'), sharedPayload);
     const downloads = ['tools', 'cache'].map(name => join(identityHome, name));
-    for (const file of [...evidence, ...downloads.map(folder => join(folder, 'provider', 'program'))]) {
+    const versions = join(mutagenDir, 'versions');
+    if (!running) {
+      await mkdir(sharedMutagenDir);
+      await symlink(sharedMutagenDir, mutagenDir, 'junction');
+    } else {
+      downloads.push(versions);
+    }
+    for (const file of [...evidence, join(identityHome, 'tools', 'provider', 'program'),
+      join(identityHome, 'cache', 'node-compile-cache', 'compiled'), join(versions, 'fixture-version', 'agent')]) {
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, 'content');
     }
@@ -729,7 +741,7 @@ for (const { name, running, retire, reply, expectedCode, expectedError, shutdown
     assert.deepEqual(outcome.sessionResults, reply?.sessionResults);
     assert.deepEqual(downloads.map(existsSync), downloads.map(() => outcome.retired !== true),
       'only a retired identity loses its downloaded tools and caches');
-    assert.deepEqual(evidence.map(existsSync), [true, true]);
+    assert.deepEqual(evidence.map(existsSync), evidence.map(() => true));
     if (expectedError === 'session_cleanup_incomplete') {
       const { pid } = JSON.parse(await readFile(statePath, 'utf8'));
       assert.doesNotThrow(() => process.kill(pid, 0), 'incomplete cleanup must leave the daemon running');

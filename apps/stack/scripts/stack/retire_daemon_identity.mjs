@@ -1,5 +1,5 @@
-import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
@@ -42,10 +42,19 @@ export async function retireDaemonIdentity({ cliHomeDir, internalServerUrl, stac
     await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
     // The daemon joins its Session host and that host's custody process before it exits.
     while (observePidLiveness(control.pid).status === 'alive') await delay(100);
-    // 0.5 to 1.4 GB that a later start downloads again. Logs, Session data and sign-ins stay.
-    for (const name of ['tools', 'cache']) {
-      await rm(join(cliHomeDir, name), { recursive: true, force: true })
-        .catch(error => console.warn(`[stack] ${identity} is retired, but its ${name} folder remains: ${error.message}`));
+    // A later start can recreate these downloads and caches.
+    const mutagenVersions = join('mutagen', 'versions');
+    for (const name of ['tools', 'cache', mutagenVersions]) {
+      const path = join(cliHomeDir, name);
+      try {
+        // A linked Mutagen root may contain another identity's installed binaries.
+        if (name === mutagenVersions && !(await lstat(dirname(path))).isDirectory()) continue;
+        await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          console.warn(`[stack] ${identity} is retired, but its ${name} folder remains: ${error.message}`);
+        }
+      }
     }
     return { ok: true, retired: true, sessionResults, status: 'Session cleanup complete. Daemon exited.' };
   });
