@@ -1,5 +1,6 @@
 import { readRecord } from '../../inputs/inputRecords.js';
 import { isDirectoryLikeScmPath, readScmUpstreamTarget, resolveScmReviewBranchPushTarget, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, type ScmSnapshotDetail, type ScmWorkingSnapshot } from '../../scm/index.js';
+import { normalizeScmRepoRootRelativePath } from '../../scm/pathScope.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 import type { ActionSpec } from './definition.js';
 import { checkoutName } from './filesystemApprovalPresentation.js';
@@ -43,15 +44,14 @@ async function readRepository(deps: Pick<ActionExecutorDeps, 'scmActionExecute'>
 }
 
 /**
- * "Discard everything" becomes the list of files that have changes now, once, before anybody is asked. That list is what
- * is asked about and what is discarded, whoever calls. A file that changes later stays: a new one is not in the list, and
- * a listed one is kept as it is then. It holds the files the App lists.
+ * A file name or "discard everything" becomes exact Git entries before approval. A file that
+ * changes afterward is kept. The approval and its replay use the same entries.
  */
 export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
   deps: Pick<ActionExecutorDeps, 'scmActionExecute'>; input: unknown; context: ActionExecutorContext;
 }>): Promise<Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure> {
-  const { scope, ...operands } = readRecord(input);
-  if (scope === undefined) return { ok: true, input };
+  const { file, scope, ...operands } = readRecord(input);
+  if (file === undefined && scope === undefined) return { ok: true, input };
   const repository = await readRepository(deps, operands, context, { operationStateVersion: 1 });
   if ('ok' in repository) return repository;
   const { entries, fetchedAt, operationState, hasConflicts } = repository.snapshot;
@@ -60,8 +60,34 @@ export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
     return refuseInWords(SCM_OPERATION_ERROR_CODES.BRANCH_OPERATION_IN_PROGRESS, operationState
       ? `A ${operationState.kind.replace('_', '-')} is in progress. Finish or cancel it first.` : 'Some files are in conflict. Resolve them first.');
   }
+  let selected = entries.filter(({ path }) => !isDirectoryLikeScmPath(path));
+  if (typeof file === 'string') {
+    const qualified = /[\\/]/u.test(file);
+    const exact = qualified ? selected.find(({ path }) => path === file || `./${path}` === file) : undefined;
+    const names = qualified ? (['posix', 'win32'] as const).flatMap(style => {
+      const path = normalizeScmRepoRootRelativePath(file, style);
+      return path.ok ? [path.relativePath.toLowerCase()] : [];
+    }) : [file.toLowerCase()];
+    const matches = (path: string) => {
+      const lowercase = path.toLowerCase();
+      const lastSlash = lowercase.lastIndexOf('/');
+      const name = qualified ? lowercase : lowercase.slice(lastSlash + 1);
+      const extension = name.lastIndexOf('.');
+      const basenameStart = qualified ? lastSlash + 1 : 0;
+      return names.includes(name) || (extension > basenameStart && names.includes(name.slice(0, extension)));
+    };
+    selected = exact ? [exact] : selected.filter(({ path, previousPath, kind }) =>
+      matches(path) || (kind === 'renamed' && previousPath && matches(previousPath)));
+    if (selected.length !== 1) {
+      const candidates = selected.map(({ path }) => path).sort().map(path => ({ path: path.includes('/') ? path : `./${path}` }));
+      const refusal = candidates.length
+        ? refuseInWords(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, 'More than one changed file matches. Ask which file the person means. Prefix the file name with a dot followed by a slash to choose a file in the repository’s own folder.')
+        : refuseInWords(SCM_OPERATION_ERROR_CODES.NOT_FOUND, 'No changed file matches. Ask which file the person means.');
+      return { ...refusal, details: { ...readRecord(refusal.details), candidates } };
+    }
+  }
   // A renamed file comes back under its old name only when that name is discarded too.
-  const listed = entries.filter(({ path }) => !isDirectoryLikeScmPath(path)).flatMap(({ path, previousPath, kind }) =>
+  const listed = selected.flatMap(({ path, previousPath, kind }) =>
     [{ path, kind }, ...(kind === 'renamed' && previousPath ? [{ path: previousPath, kind: 'deleted' as const }] : [])]);
   if (!listed.length) return refuseInWords(SCM_OPERATION_ERROR_CODES.NOT_FOUND, 'There are no changes to discard.');
   return { ok: true, input: { ...operands, entries: listed, unchangedSince: fetchedAt } };

@@ -42,11 +42,13 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-const gitOnMachine = vi.hoisted(() => ({ folder: '' }));
+const gitOnMachine = vi.hoisted(() => ({ folder: '', willow: '' }));
 // test-policy-boundary: the transport to the Session's Machine. Behind it is real Git in a temporary repository.
 vi.mock('@/sync/ops/scm/machineScm', async importOriginal => ({ ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
-    runMachineScmRpcWithFallback: async (_machineId: string, method: string, request: Record<string, unknown>) =>
-        createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, method, { ...request, cwd: '.' }) }));
+    runMachineScmRpcWithFallback: async (_machineId: string, method: string, request: Record<string, unknown>) => {
+        const willow = gitOnMachine.willow && request.cwd === gitOnMachine.willow;
+        return createGitSessionRpcHarness(willow ? gitOnMachine.willow : gitOnMachine.folder)(willow ? WILLOW : SESSION, method, { ...request, cwd: '.' });
+    } }));
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -76,6 +78,7 @@ const { t } = await import('@/text');
 const initial = storage.getState();
 
 const SESSION = 'blue-notes';
+const WILLOW = 'willow-notes';
 const MACHINE = 'desk-machine';
 const SETTING = 'voiceConversations.minSpeechMs';
 const SCREEN = { sourceId: 'shared-display', target: { kind: 'display', displayId: 'primary' }, provider: 'cua' } as const;
@@ -83,7 +86,9 @@ const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBA
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
 async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null,
-    { canApproveRequests = true, asksFirst, allows }: { canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId } = {}) {
+    { canApproveRequests = true, asksFirst, allows, openSessionOnScreen = false }: {
+        canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId; openSessionOnScreen?: boolean;
+    } = {}) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
@@ -127,8 +132,10 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         sessionSpawnNew: async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }),
         scmActionExecute: async ({ actionId, input, context }) => {
             // All the real Machine gets: its own name and the Session. That it finds the folder with these is shown in the CLI's createCliActionDeps.scm.test.ts.
-            expect(context).toMatchObject({ defaultSessionId: SESSION, externalActionTarget: { kind: 'machine', machineId: MACHINE } });
-            return createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, getActionSpec(actionId).bindings!.rpcMethod!, { ...input as object, cwd: '.' });
+            const willow = gitOnMachine.willow && context.defaultSessionId === WILLOW;
+            const sessionId = willow ? WILLOW : SESSION;
+            expect(context).toMatchObject({ defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId: MACHINE } });
+            return createGitSessionRpcHarness(willow ? gitOnMachine.willow : gitOnMachine.folder)(sessionId, getActionSpec(actionId).bindings!.rpcMethod!, { ...input as object, cwd: '.' });
         },
     }));
     for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new', 'computer.input', 'approval.request.decide'] as const) {
@@ -145,15 +152,18 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     }
     await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId: 'computer.target.get',
         execute: () => sharedTarget });
-    const metadata = { path: '/work/blue', host: 'desk', machineId: MACHINE, summary: { text: 'Blue notes', updatedAt: 1 } };
+    const metadata = { path: '/work/blue', host: 'desk', machineId: MACHINE, summary: { text: gitOnMachine.willow ? 'Cedar' : 'Blue notes', updatedAt: 1 } };
     const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: 'plain', metadata,
         viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice: true } }) });
     const machine = createMachineFixture({ id: MACHINE, kind: 'persistent', active: true, metadata: { host: 'desk', displayName: 'Desk', homeDir: '/home/alice', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/alice/.happier' } });
-    storage.setState(state => ({ ...state, profileScope: scope, sessions: { ...state.sessions, [SESSION]: session },
+    const willowMetadata = { ...metadata, path: gitOnMachine.willow, summary: { text: 'Willow', updatedAt: 1 } };
+    const willow = gitOnMachine.willow ? createSessionFixture({ ...session, id: WILLOW, metadata: willowMetadata }) : null;
+    storage.setState(state => ({ ...state, profileScope: scope, sessions: { ...state.sessions, [SESSION]: session, ...(willow ? { [WILLOW]: willow } : {}) },
         machines: { [MACHINE]: machine }, machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] },
         settings: { ...state.settings, voice: content.v.voice as typeof state.settings.voice } }));
     for (const query of ['', '?accessProjectionVersion=1']) {
         home.answer(serverId, `/v2/sessions/${SESSION}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: SESSION, active: true, metadata }) } });
+        if (willow) home.answer(serverId, `/v2/sessions/${WILLOW}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: WILLOW, active: true, metadata: willowMetadata }) } });
     }
 
     const told: string[] = [];
@@ -202,6 +212,10 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         createToolBarrier: ({ decisionLedger }) => (ledger = decisionLedger, createRealtimeToolBarrierForVoiceHandlers({
             handlers: createVoiceToolHandlers({ playHostText: async request => speaksExactWords ? await exactWords.play(request)
                 : { status: 'unavailable', code: 'host_text_playback_unavailable' },
+                ...(openSessionOnScreen ? { currentUiContext: {
+                    readCurrentUiContext: () => ({ navigation: { area: 'session', screen: 'session', title: metadata.summary.text }, commands: [] }),
+                    readCurrentSessionId: () => SESSION, resolveCurrentUiCommand: () => null, subscribe: () => () => {},
+                } } : {}),
                 resolveSessionId: () => currentSessionId, currentServerId: serverId, currentExecutionTarget: { serverId, machineId: MACHINE }, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
@@ -877,7 +891,140 @@ describe('What Voice asks aloud before it does something', () => {
             git_('branch', '-M', 'main');
             writeFileSync(join(folder, 'login.txt'), 'after\n');
         });
-        afterEach(() => { for (const folder of [gitOnMachine.folder, remote]) rmSync(folder, { recursive: true, force: true }); });
+        afterEach(() => { for (const folder of [gitOnMachine.folder, remote]) rmSync(folder, { recursive: true, force: true }); gitOnMachine.willow = ''; });
+
+        it.each([
+            ['discardChanges', true, 'default'],
+            ['discardChanges', false, 'default'],
+            ['action_execute', true, 'default'],
+            ['discardChanges', true, 'Ask first'],
+        ] as const)('asks about the matched new file before a spoken yes or a tap (%s, %s, %s)', async (tool, canApproveRequests, setting) => {
+            mkdirSync(join(gitOnMachine.folder, 'docs'));
+            writeFileSync(join(gitOnMachine.folder, 'docs/README.md'), 'new\n');
+            await begin({ ...shares, shareFilePaths: true }, SESSION, {
+                canApproveRequests,
+                asksFirst: setting === 'Ask first' ? 'scm.change.discard' : undefined,
+            });
+            showCard();
+            call.speakExactWords();
+            const input = { file: 'readme' };
+            const asked = tool === 'discardChanges' ? await call.calls(tool, input) : await asks('scm.change.discard', input);
+            expect(asked.status, JSON.stringify({ asked, readBacks: call.readBacks })).toBe('success');
+            expect(asked.output.result ?? asked.output, JSON.stringify({ asked, readBacks: call.readBacks })).toMatchObject({
+                kind: 'approval_request_created', voiceApprovalGuidance: canApproveRequests ? 'spoken_decision' : 'tap_required',
+            });
+            expect(call.requests()).toHaveLength(1);
+            expect(call.requests()[0]).toMatchObject({ actionArgs: { entries: [{ path: 'docs/README.md', kind: 'untracked' }] } });
+            expect(call.requests()[0]!.summary).toContain('docs/README.md');
+            expect(call.requests()[0]!.summary).toContain('will be deleted');
+            expect(git_('status', '--porcelain', '-uall')).toContain('?? docs/README.md');
+
+            if (canApproveRequests) {
+                expect(asked.summary).toContain('docs/README.md');
+                expect(asked.summary).toContain('will be deleted');
+                await call.reads();
+                call.personSpeaks();
+                expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+            } else {
+                expect(await call.tap(idOf(asked))).toMatchObject({ ok: true });
+            }
+            expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+            expect(git_('status', '--porcelain', '-uall')).toBe('M login.txt');
+        });
+
+        it.each([true, false])('uses an explicitly chosen Session for named top-bar discard (open on screen: %s)', async openSessionOnScreen => {
+            await begin({ ...shares, shareFilePaths: true, currentUiContextMode: 'on_demand' }, null, { openSessionOnScreen });
+            call.speakExactWords();
+            const file = { file: 'login' };
+            const absent = await call.calls('discardChanges', file);
+            expect(absent).toMatchObject({ status: 'error', errorCode: 'session_not_selected' });
+            expect(call.requests()).toEqual([]);
+            expect(git_('status', '--porcelain')).toBe('M login.txt');
+            if (!openSessionOnScreen) {
+                expect(absent).not.toHaveProperty('errorDetails.openSession');
+                return;
+            }
+            expect(absent).toMatchObject({ errorDetails: { openSession: { sessionId: SESSION } } });
+            const asked = await call.calls('discardChanges', { ...file, sessionId: absent.errorDetails.openSession.sessionId });
+            expect(asked.status, JSON.stringify(asked)).toBe('success');
+            expect(call.requests()).toMatchObject([{ status: 'open', actionArgs: { entries: [{ path: 'login.txt', kind: 'modified' }] } }]);
+            expect(asked.summary).toContain(gitOnMachine.folder.split('/').at(-1));
+            expect(git_('status', '--porcelain')).toBe('M login.txt');
+        });
+
+        it('names Willow before discarding there while Cedar is active', async () => {
+            const willow = join(gitOnMachine.folder, 'Willow');
+            gitOnMachine.willow = willow;
+            mkdirSync(willow);
+            writeFileSync(join(gitOnMachine.folder, 'README.md'), 'Cedar\n');
+            initRepo(willow);
+            writeFileSync(join(willow, 'README.md'), 'Willow\n');
+            await begin({ ...shares, shareFilePaths: true }, SESSION, { openSessionOnScreen: true });
+            call.speakExactWords();
+            const asked = await call.calls('discardChanges', { file: 'readme', sessionId: WILLOW });
+            expect(asked.status, JSON.stringify(asked)).toBe('success');
+            expect(call.requests()).toHaveLength(1);
+            expect(call.requests()[0]!.summary).toContain('in Willow');
+            expect(asked.summary).toContain('in Willow');
+            expect(git(willow, ['status', '--porcelain'])).toBe('?? README.md');
+            expect(await call.tap(idOf(asked))).toMatchObject({ ok: true });
+            expect(git(willow, ['status', '--porcelain'])).toBe('');
+            expect(git_('status', '--porcelain')).toContain('?? README.md');
+        });
+
+        it('keeps discard candidates from the model with file paths off and names the exact file on the card', async () => {
+            mkdirSync(join(gitOnMachine.folder, 'docs'));
+            writeFileSync(join(gitOnMachine.folder, 'docs/NEWS.md'), 'first\n');
+            writeFileSync(join(gitOnMachine.folder, 'NEWS.txt'), 'second\n');
+            await begin(shares, SESSION);
+            expect(settingsDefaults.voice.privacy.shareFilePaths).toBe(false);
+            const ambiguous = await call.calls('discardChanges', { file: 'news' });
+            expect(ambiguous).toMatchObject({ status: 'error', errorCode: 'INVALID_REQUEST' });
+            for (const path of ['docs/NEWS.md', 'NEWS.txt']) expect(JSON.stringify(ambiguous)).not.toContain(path);
+            expect(ambiguous.errorDetails.explanation).toContain('More than one changed file matches');
+            expect(ambiguous.errorDetails.explanation).toContain('a dot followed by a slash');
+            expect(call.requests()).toEqual([]);
+
+            const { renderScreen } = await import('@/dev/testkit');
+            const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+            const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+            const Card = () => {
+                const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+                return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+            };
+            const card = await renderScreen(createElement(Card));
+            try {
+                const asked = await call.calls('discardChanges', { file: 'docs/NEWS.md' });
+                expect(asked.status, JSON.stringify(asked)).toBe('success');
+                expect(asked.summary).not.toContain('NEWS.md');
+                await vi.waitFor(() => expect(card.getTextContent()).toContain('docs/NEWS.md'));
+                expect(card.getTextContent()).toContain('will be deleted');
+                expect(git_('status', '--porcelain', '-uall')).toContain('?? docs/NEWS.md');
+            } finally { await card.unmount(); }
+        });
+
+        it.each([
+            ['docs/readme', 'docs/README.md', 'README.md'],
+            ['./README.md', 'README.md', 'docs/README.md'],
+            ['./README', 'README', 'README.md'],
+        ])('can choose a changed file after an ambiguous name with %s', async (file, path, otherPath) => {
+            mkdirSync(join(gitOnMachine.folder, 'docs'));
+            for (const candidate of [path, otherPath]) {
+                writeFileSync(join(gitOnMachine.folder, candidate), 'new\n');
+            }
+            await begin(shares, SESSION);
+            for (const name of ['readme', path.slice(path.lastIndexOf('/') + 1)]) {
+                expect(await call.calls('discardChanges', { file: name })).toMatchObject({ status: 'error', errorCode: 'INVALID_REQUEST' });
+            }
+            expect(call.requests()).toEqual([]);
+
+            const asked = await call.calls('discardChanges', { file });
+            expect(asked.status, JSON.stringify(asked)).toBe('success');
+            expect(call.requests()).toMatchObject([{ status: 'open', actionArgs: { entries: [{ path, kind: 'untracked' }] } }]);
+            expect(call.requests()[0]!.summary).toContain(path);
+            expect(await call.tap(idOf(asked))).toMatchObject({ ok: true });
+            expect(git_('status', '--porcelain', '-uall')).toBe(`M login.txt\n?? ${otherPath}`);
+        });
 
         it('commits after a spoken yes to a question that names the repository, the branch and the message', async () => {
             await begin(shares, SESSION);
@@ -926,7 +1073,7 @@ describe('What Voice asks aloud before it does something', () => {
             it('keeps the changes of a file until the question about losing them was heard', async () => {
                 await begin(shares, SESSION);
                 showCard();
-                const asked = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
+                const asked = await asks('scm.change.discard', { file: 'login.txt' });
                 await call.reads({ over: true });
                 call.personSpeaks();
                 expect(await says(idOf(asked))).toMatchObject({ status: 'success', summary: asked.summary });
@@ -1008,7 +1155,7 @@ describe('What Voice asks aloud before it does something', () => {
         });
 
         it.each([
-            ['scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] }, ['1 file', 'can’t be undone']],
+            ['scm.change.discard', { file: 'login.txt' }, ['1 file', 'can’t be undone']],
             ['scm.remote.push', { remote: 'studio', branch: 'main', pushMode: 'force_with_lease', expectedRemoteOid: 'a'.repeat(40) }, ['studio/main', 'may be removed']],
         ])('says what is lost and changes nothing before the yes: %s', async (actionId, input, facts) => {
             git_('remote', 'add', 'studio', remote);
@@ -1037,7 +1184,7 @@ describe('What Voice asks aloud before it does something', () => {
             git_('commit', '-m', 'Second');
             for (const path of paths) writeFileSync(join(gitOnMachine.folder, path), 'after\n');
             await begin(shares, SESSION);
-            const asked = await asks('scm.change.discard', { entries: paths.map(path => ({ path, kind: 'modified' })) });
+            const asked = await asks('scm.change.discard', { file: '*' });
             expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
             for (const fact of ['4 files', 'can’t be undone', t('voiceSurface.approvalDetailsOnScreen')]) expect(asked.summary).toContain(fact);
             const chosen = await asks('scm.commit.create', { message: 'Fix', scope: { kind: 'paths', include: paths.slice(0, 2) } });
@@ -1059,8 +1206,10 @@ describe('What Voice asks aloud before it does something', () => {
         it('asks about everything with the number of files, and says no other number', async () => {
             writeFileSync(join(gitOnMachine.folder, 'new.txt'), 'new\n');
             await begin(shares, SESSION);
-            const asked = await asks('scm.change.discard', { scope: { kind: 'all-pending' } });
-            expect(asked.summary, JSON.stringify(asked)).toContain('2 files');
+            const asked = await asks('scm.change.discard', { file: '*' });
+            expect(asked.summary).toContain('2 files');
+            expect(call.requests()[0]!.summary).toContain('login.txt and new.txt');
+            expect(call.requests()[0]!.summary).not.toContain('*');
             // When the list was made only serves the computer that discards.
             const { unchangedSince } = call.requests()[0]!.actionArgs as { unchangedSince: number };
             expect(unchangedSince).toEqual(expect.any(Number));
@@ -1070,7 +1219,7 @@ describe('What Voice asks aloud before it does something', () => {
         it.each([true, false])('names the request a no took back, also one that only a tap may approve (yes by voice: %s)', async canApproveRequests => {
             await begin(shares, SESSION);
             storage.setState(state => ({ ...state, settings: { ...state.settings, voice: { ...state.settings.voice, canApproveRequests } } }));
-            const asked = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
+            const asked = await asks('scm.change.discard', { file: 'login.txt' });
             const answered = await says(idOf(asked), 'cancel');
             expect(call.requests(), JSON.stringify(answered)).toMatchObject([{ status: 'canceled' }]);
             for (const fact of [`${t('approvals.status.canceled')}: `, '1 file']) expect(answered.summary).toContain(fact);
@@ -1175,26 +1324,59 @@ describe('What Voice asks aloud before it does something', () => {
                 expect(git(remote, ['branch', '--list'])).toBe('');
             });
 
+            it('reads back the resolved file before discarding it when Voice is Allowed', async () => {
+                await begin({ ...shares, shareFilePaths: true }, SESSION, { allows: 'scm.change.discard' });
+                let statusBefore = '';
+                call.speakExactWords({ lastWords: () => { statusBefore = git_('status', '--porcelain'); } });
+                const done = await call.calls('discardChanges', { file: 'login' });
+                expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+                expect(call.readBacks).toEqual([expect.stringContaining('login.txt')]);
+                expect(statusBefore).toBe('M login.txt');
+                expect(call.requests()).toEqual([]);
+                expect(git_('status', '--porcelain')).toBe('');
+            });
+
             it('reads back how many files lose their changes, without their names, and that they are lost', async () => {
+                writeFileSync(join(gitOnMachine.folder, 'pay.txt'), 'new\n');
                 await begin(shares, SESSION);
                 call.speakExactWords();
-                const done = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
+                const done = await asks('scm.change.discard', { entries: [
+                    { path: 'login.txt', kind: 'modified' },
+                    { path: 'pay.txt', kind: 'untracked' },
+                ] });
                 expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
-                expect(call.readBacks).toEqual([`Discard your changes to 1 file on main ${place()}.\nThis can’t be undone.`]);
+                expect(call.readBacks).toEqual([`Discard your changes to 2 files on main ${place()}. 1 of them is new and will be deleted.\nThis can’t be undone.`]);
                 expect(git_('status', '--porcelain')).toBe('');
             });
 
             describe('when the person says to discard everything', () => {
-                const everything = { scope: { kind: 'all-pending' } };
+                const everything = { file: '*' };
+
+                it('waits for a spoken yes before discarding all the listed changes by default', async () => {
+                    writeFileSync(join(gitOnMachine.folder, 'new.txt'), 'new\n');
+                    await begin(shares, SESSION);
+                    showCard();
+                    call.speakExactWords();
+                    const asked = await call.calls('discardChanges', everything);
+                    expect(asked.status, JSON.stringify(asked)).toBe('success');
+                    expect(asked.output.result ?? asked.output).toMatchObject({ kind: 'approval_request_created' });
+                    expect(asked.summary).toContain('2 files');
+                    expect(asked.summary).toContain('1 of them is new and will be deleted');
+                    expect(git_('status', '--porcelain', '-uall')).toBe('M login.txt\n?? new.txt');
+                    await call.reads();
+                    call.personSpeaks();
+                    expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+                    expect(git_('status', '--porcelain')).toBe('');
+                });
 
                 it('reads back how many files that is and how many are new, and discards exactly those', async () => {
                     git_('add', 'login.txt');
                     mkdirSync(join(gitOnMachine.folder, 'src'));
                     writeFileSync(join(gitOnMachine.folder, 'src/new.ts'), 'new\n');
-                    await begin(shares, SESSION);
+                    await begin(shares, SESSION, { allows: 'scm.change.discard' });
                     // What appears while Voice still speaks was in no sentence.
                     call.speakExactWords({ lastWords: () => writeFileSync(join(gitOnMachine.folder, 'later.txt'), 'later\n') });
-                    const done = await call.calls('discardChanges', everything);
+                    const done = await call.calls('discardChanges', { file: '*' });
                     expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
                     expect(call.readBacks).toEqual([`Discard your changes to 2 files on main ${place()}. 1 of them is new and will be deleted.\nThis can’t be undone.`]);
                     expect(git_('status', '--porcelain')).toBe('?? later.txt');
@@ -1202,7 +1384,7 @@ describe('What Voice asks aloud before it does something', () => {
                 });
 
                 it('discards nothing when the person speaks over it', async () => {
-                    await begin(shares, SESSION);
+                    await begin(shares, SESSION, { allows: 'scm.change.discard' });
                     call.speakExactWords({ spoken: call.talkOver });
                     expect(await asks('scm.change.discard', everything)).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
                     expect(git_('status', '--porcelain')).toContain('login.txt');

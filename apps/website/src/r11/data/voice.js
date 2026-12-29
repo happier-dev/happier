@@ -208,7 +208,7 @@ export default {
       title: 'Say who. Say what.<br>The right window opens.',
       lede: 'Ask Voice to check, message, approve or answer for any session. It works with every session you follow, not only the one on screen.',
       html: `${street.html}${facts([
-        ['The same Actions as the app', 'Voice runs the same Actions as the app, with the same approval rules, and names the session it acted on.'],
+        ['The same Actions as the app', 'Voice runs the same Actions as the app, with the same approval rules, and names the session it acted on. Ask it to discard your changes in one file and check that file on the approval card.'],
         ['One conversation, every session', 'Start from Home to talk across your sessions, or start from one session and stay with it while you look at other screens.'],
         ['You keep the last word', 'Voice decides a request only as you said it. You can also tap the card, or turn spoken approvals off mid-call.'],
       ])}`,

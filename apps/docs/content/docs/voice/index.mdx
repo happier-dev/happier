@@ -668,12 +668,20 @@ and follow your answer. The decision is attributed to the Voice agent acting for
 With the setting on, when you ask Voice yourself for something that deletes, publishes or can't be undone,
 it first says what it is about to do, then does it. For Git that includes how many
 files, the branch and the repository, or the remote it pushes to. Speak while it says
-this to stop it; nothing happens then. Asked to discard all your changes, it also says how
-many of the files are new, because those are deleted. If your voice service can't say Happier's exact
+this to stop it; nothing happens then. If your voice service can't say Happier's exact
 words, or you don't share the names with Voice, it asks you first.
 
-To be asked first instead, open **Settings → Actions**, choose the action and set **Voice** to **Ask first**.
-Voice then asks each time and waits for your spoken yes. **Read back** is the default for these actions.
+**Read back** is the default for these actions. To make Voice wait for a spoken yes each time,
+open **Settings → Actions**, choose the action and set **Voice** to **Ask first**.
+
+Say “Discard my changes in the readme” to discard one changed file in the active Session's repository.
+Voice asks for approval when you name one file or ask to discard everything. With **Voice** set to
+**Allowed** for **Discard changes**, it doesn't ask. It reads back what it found first when it can say it in full.
+The approval names the file or lists the files and warns when new files will be deleted.
+Say **Yes** when spoken approvals are on, or tap the card. If the name matches several changed files
+or none, give Voice the path you mean. Start with `./` for a file at the root of the repository.
+Name the Session if the changes are in another repository. In a call started from the top bar,
+Voice can use the Session open on your screen if you share that context. Otherwise tell Voice which Session to use.
 
 A call you start from the top bar belongs to no Session. Say "commit this" there and Voice uses the Session you have
 open, if you let it see what is on your screen. The branch and repository it names tell you where the commit goes.

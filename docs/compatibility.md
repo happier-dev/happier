@@ -6255,6 +6255,11 @@ refused. A daemon without the field ignores it and refuses at the write, as
 before. Producer: `packages/protocol/src/actions/specs/scmApproval.ts`;
 consumer: `apps/cli/src/scm/actions/executeScmActionOperation.ts`.
 
+Discard by file name resolves `file` against the Session repository's changed
+files before approval, then stores the exact Git entries and their snapshot
+time in the approval. The existing `entries` selection and the Machine discard
+RPC shape remain unchanged.
+
 ## Paged SCM capture reads (unreleased 0.3)
 
 Capture inputs add the closed `projection: { kind: 'index', cursor?, path?, limit? }`

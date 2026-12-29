@@ -19,6 +19,7 @@ import { PET_ACTION_IDS_V1 } from './actionIdsPetsV1.js';
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SCM_COMMIT_CREATE_ACTION_ID_V1 = 'scm.commit.create' as const;
+export const SCM_CHANGE_DISCARD_ACTION_ID_V1 = 'scm.change.discard' as const;
 export const FRIENDS_REMOVE_ACTION_ID_V1 = 'friends.remove' as const;
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
@@ -1535,7 +1536,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'scm.diff.commit',
     'scm.change.include',
     'scm.change.exclude',
-    'scm.change.discard',
+    SCM_CHANGE_DISCARD_ACTION_ID_V1,
     'scm.suggestion.apply',
     SCM_COMMIT_CREATE_ACTION_ID_V1,
     'scm.commit.backout',

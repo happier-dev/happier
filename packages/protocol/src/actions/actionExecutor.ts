@@ -9,7 +9,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActions
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SCM_CHANGE_DISCARD_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -4619,7 +4619,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const workspaceFailure = workspaceWriteFailure(spec, admittedInput, ctx);
     if (workspaceFailure) return workspaceFailure;
-    if (actionId === 'scm.change.discard') {
+    if (actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1) {
       const listed = await listPendingScmDiscard({ deps, input: admittedInput, context: ctx });
       if (!listed.ok) return listed;
       if (listed.input !== admittedInput) parsed = { success: true as const, data: admittedInput = listed.input };
@@ -6047,10 +6047,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || spec.approvalPolicy?.shareConsent !== true)) ctx = { ...ctx, shareConsentGranted: undefined };
     const dispatchFacts: DispatchFacts = { dispatchedPluginSessionInputLocalId: null, executionRunStartDispatched: false };
     // The review projection consumes the classification already resolved here,
-    // rather than reclassifying contextual effects from their declaration.
+    // rather than reclassifying contextual effects from their declaration. Voice binds "*" to scope.
     const reviewClassification = options?.reviewOnly
       ? { safety: contextualSafety ?? spec.safetyForInput?.(admittedInput) ?? spec.safety,
-        ...(approvalRouting.askStored ? { askStored: true as const } : {}) } : {};
+        ...(approvalRouting.askStored || (approvalRouting.required && ctx.surface === 'voice'
+          && actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1
+          && (readRecord(input).file !== undefined || readRecord(input).scope !== undefined))
+          ? { askStored: true as const } : {}) } : {};
     const retainPreparedAdmission = (input: unknown, context: ActionExecutorContext): PreparedCoreAdmission => ({
       actionId, input, context,
       ...(reviewEngineAdmission ? { reviewEngineAdmission } : {}),
@@ -10254,7 +10257,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!proposal.ok) return proposal;
           targetArgs = proposal.input;
         }
-        if (targetActionId === 'scm.change.discard') {
+        if (targetActionId === SCM_CHANGE_DISCARD_ACTION_ID_V1) {
           const listed = await listPendingScmDiscard({ deps, input: targetArgs, context: ctx });
           if (!listed.ok) return listed;
           targetArgs = listed.input;
