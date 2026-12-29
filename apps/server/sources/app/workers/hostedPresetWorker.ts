@@ -1,5 +1,7 @@
 import { isManagedProviderResourceObservationAuthoritativeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { Prisma } from '@prisma/client';
+import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
+import { reportStoppedComputerFilesDeletionNotices, type StoppedComputerFilesDeletion } from '@/app/activity/managedComputerNoticeEpisodes';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { runHomeComputeInventoryPass, HOME_COMPUTE_INVENTORY_PERIOD_MS } from '@/app/sandboxes/homeComputeInventory';
 import {
@@ -47,7 +49,7 @@ import {
     SandboxCreditError,
     settleHostedSandboxLeaseInTx,
 } from '@/app/sandboxes/sandboxLedger';
-import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, readHomeComputerLeaseLaunch, readHomeComputerLeaseTargetInTx, recordHomeProviderRefusalInTx, reopenHomeComputerInTx,
+import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, readHomeComputerLeaseLaunch, readHomeComputerLeaseProvidersInTx, readHomeComputerLeaseTargetInTx, recordHomeProviderRefusalInTx, reopenHomeComputerInTx,
     requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -702,7 +704,10 @@ async function noteRefusedStopInTx(tx: Tx, row: Pick<StoredManagedMachine, 'id' 
 
 /** What this computer's provider declares about stopping and keeping it. */
 async function readDeclaredHostedRetention(row: Parameters<typeof readHostedNativeTarget>[0]) {
-    const provider = (await readHostedNativeTarget(row))?.provider;
+    return readDeclaredHostedRetentionForProvider((await readHostedNativeTarget(row))?.provider);
+}
+
+async function readDeclaredHostedRetentionForProvider(provider: NonNullable<Awaited<ReturnType<typeof readHostedNativeTarget>>>['provider'] | undefined) {
     const key = provider && readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
     if (!key) return undefined;
     const { localId, load } = hostedMachineProvisionerTargets[key]!;
@@ -715,9 +720,10 @@ async function canStopHostedMachine(row: Parameters<typeof readHostedNativeTarge
 }
 
 /** When a stopped computer has to run for a moment because its provider would delete its files before the Home does. */
-async function readStoppedStorageRenewalAt(row: Parameters<typeof readHostedNativeTarget>[0], stoppedAt: number, deleteAt: number): Promise<number | undefined> {
+async function readStoppedStorageRenewalAt(row: Parameters<typeof readHostedNativeTarget>[0], stoppedAt: number, deleteAt: number,
+    readRetention = readDeclaredHostedRetention): Promise<number | undefined> {
     if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker) return undefined;
-    const keptMs = Math.min(...((await readDeclaredHostedRetention(row))?.deletionNotices ?? []).flatMap(({ kind, rule }) =>
+    const keptMs = Math.min(...((await readRetention(row))?.deletionNotices ?? []).flatMap(({ kind, rule }) =>
         kind === 'stopped-storage' && rule?.kind === 'after-stop' ? [rule.afterMs] : []));
     // The last quarter is for trying again when the provider doesn't answer.
     return stoppedAt + keptMs < deleteAt ? stoppedAt + keptMs * 3 / 4 : undefined;
@@ -873,6 +879,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 ? (async () => {
                     const leases = new Map<string, {
                         managedMachineId: string;
+                        provider: string;
                         teamId: string | null;
                         status: string;
                         expiresAt: Date;
@@ -882,7 +889,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     for (const chunk of portableQueryChunks({ values: leaseLookupIds, bindingsPerValue: 1 })) {
                         const rows = await db.hostedSandboxLease.findMany({
                             where: { managedMachineId: { in: [...chunk] } },
-                            select: { managedMachineId: true, teamId: true, status: true, expiresAt: true, hibernatedAt: true, endedAt: true },
+                            select: { managedMachineId: true, provider: true, teamId: true, status: true, expiresAt: true, hibernatedAt: true, endedAt: true },
                         });
                         for (const lease of rows) leases.set(lease.managedMachineId, lease);
                     }
@@ -899,6 +906,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 state: 'cancelled',
             }, select: { id: true, accountId: true } }) : [],
         ]);
+        let stoppedHomeProviders: Promise<Awaited<ReturnType<typeof readHomeComputerLeaseProvidersInTx>>> | undefined;
+        const readStoppedHomeProviders = () => stoppedHomeProviders ??= inReadSnapshot(tx => {
+            const leases = new Map(eligible.flatMap(row => {
+                const lease = leaseByManagedId?.get(row.id);
+                return lease && row.desired === 'stop' && isHomeProvidedMachine(row) ? [[row.id, lease] as const] : [];
+            }));
+            return readHomeComputerLeaseProvidersInTx(tx, leases);
+        });
         const cancelledFirstSetupByRun = new Map(cancelledFirstSetups.map(run => [run.id, run.accountId]));
         type StopDecision = Readonly<{
             kind: 'stop';
@@ -921,6 +936,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             renewsHold?: number;
         };
         const plans: RowPlan[] = [];
+        const stoppedFilesNotices: StoppedComputerFilesDeletion[] = [];
         const deleteIds: string[] = [];
         const readyCandidateRunIds: string[] = [];
         for (const row of eligible) {
@@ -1014,21 +1030,30 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     // A plan that ended long ago never means a day that is already over: the whole time counts from now.
                     const deleteAt = hostedLifecycle?.deleteAt
                         ?? (lapsedAt === undefined ? stoppedAt : Math.max(leaseNow, lapsedAt)) + HOSTED_SANDBOX_DELETE_AFTER_MS;
-                    const renewStorageAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt);
                     if (leaseNow >= deleteAt) {
                         decision = { kind: 'delete' as const };
                     } else if (row.desired === 'start') {
                         decision = { kind: 'stop' as const, reason: 'plan_lapsed', deleteAt, lapsedAt };
-                    } else if (renewStorageAt !== undefined && leaseNow >= renewStorageAt) {
-                        decision = { kind: 'renew-storage' as const, deleteAt };
                     } else {
-                        decision = {
-                            kind: 'retain' as const,
-                            nextAt: now + Math.max(0, (renewStorageAt ?? deleteAt) - leaseNow),
-                            ...(!hostedLifecycle || hostedLifecycle.state === 'running'
-                                ? { initStoppedLifecycle: buildStoppedHostedLifecycle(stoppedAt, deleteAt, lapsedAt) }
-                                : {}),
-                        };
+                        const homeProvided = isHomeProvidedMachine(row);
+                        if (homeProvided && isManagedMachineObservedAsleep(row)) {
+                            const warnAt = deleteAt - DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS;
+                            if (leaseNow < warnAt) consider(now + warnAt - leaseNow);
+                            else stoppedFilesNotices.push({ managedMachineId: row.id, custodianAccountId: row.custodianAccountId,
+                                teamId: lease?.teamId ?? null, deleteAt });
+                        }
+                        const renewStorageAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt, homeProvided
+                            ? async () => readDeclaredHostedRetentionForProvider((await readStoppedHomeProviders()).get(row.id))
+                            : undefined);
+                        decision = renewStorageAt !== undefined && leaseNow >= renewStorageAt
+                            ? { kind: 'renew-storage', deleteAt }
+                            : {
+                                kind: 'retain',
+                                nextAt: now + Math.max(0, (renewStorageAt ?? deleteAt) - leaseNow),
+                                ...(!hostedLifecycle || hostedLifecycle.state === 'running'
+                                    ? { initStoppedLifecycle: buildStoppedHostedLifecycle(stoppedAt, deleteAt, lapsedAt) }
+                                    : {}),
+                            };
                     }
                 } else if (firstSetupRuns.has(row.id)
                     && cancelledFirstSetupByRun.get(row.admittedActionRequestId) === row.custodianAccountId && await canStopHostedMachine(row)) {
@@ -1314,7 +1339,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
         /** The next thing to do for the files of a computer that is off: keep them at its provider, or delete them. */
         const considerStoppedStorage = async (row: HostedLifecycleRow, stoppedAt: number, deleteAt: number) => {
             const nextAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt) ?? deleteAt;
-            consider(Date.now() + Math.max(0, nextAt - (input.now ?? (() => new Date()))().getTime()));
+            const checkedAt = (input.now ?? (() => new Date()))().getTime();
+            const warnAt = deleteAt - DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS;
+            const next = isHomeProvidedMachine(row) && warnAt > checkedAt ? Math.min(nextAt, warnAt) : nextAt;
+            consider(Date.now() + Math.max(0, next - checkedAt));
         };
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold }) => {
             if (input.signal.aborted) return;
@@ -1511,6 +1539,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 considerRetry();
             }
         }));
+        if (stoppedFilesNotices.length > 0 && !input.signal.aborted) {
+            void reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices);
+        }
         after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
     } while (after && !input.signal.aborted);
     if (!input.machineIds) for (const id of input.nextRenewAt.keys()) if (!seen.has(id)) input.nextRenewAt.delete(id);

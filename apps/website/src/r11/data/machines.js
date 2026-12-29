@@ -640,7 +640,7 @@ export default {
         ],
         [
           'Do stopped cloud machines still cost money?',
-          "A cloud computer your Home provides uses no hours while it is stopped. Its files stay for 30 days after the stop, and you are reminded before they are deleted. On your own provider account it depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
+          "A cloud computer your Home provides uses no hours while it is stopped. Its files stay for 30 days after the stop. In the last two days, your Home records a notice in Inbox even if you have the app closed. On your own provider account it depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
         ],
         [
           'Can I use a cloud computer without an account at a provider?',

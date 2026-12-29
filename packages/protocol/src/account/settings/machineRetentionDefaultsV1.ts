@@ -3,6 +3,8 @@ import { lazyDefinition } from '../../lazyZodSchema.js';
 import { RetentionV1Schema, ReusableRetentionV1Schema, type RetentionV1 } from '../../machines/managed/retentionV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
+export const DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS = 2 * 24 * 60 * 60 * 1_000;
+
 export const MACHINE_RETENTION_CATEGORIES_V1 = ['local', 'running-only', 'stopped-billed', 'unknown'] as const;
 export type MachineRetentionCategoryV1 = typeof MACHINE_RETENTION_CATEGORIES_V1[number];
 

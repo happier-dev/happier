@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { Prisma } from '@prisma/client';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -37,10 +42,12 @@ const homeId = `srv_${'d'.repeat(32)}`;
 const homeProvider = { id: 'main', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, state: 'active' };
 const initialEnv = snapshotEnv();
 let harness: LightSqliteHarness | undefined;
+let sweepStatements: string[] | undefined;
 
 beforeEach(async () => {
     harness = await createLightSqliteHarness({
         tempDirPrefix: 'hosted-preset-lifecycle-',
+        onSqliteStatementAttempt: sql => sweepStatements?.push(sql),
         initAuth: true,
         initEncrypt: true,
         env: {
@@ -1175,12 +1182,93 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 deleteAt: lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS,
             });
 
+            const deletionAt = lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
+            const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
+            const notices = (accountId = account.id) => db.artifact.findMany({ where: { accountId, kind: noticeKind } });
+            async function sweep() {
+                worker.wake();
+                await worker.settled();
+            }
+
             // W21C-2: Advance past +7d (to +10d) -> still retained cleanly with ZERO errors (no 5s retry storm!).
             clockMs = lapseObservedAt + 10 * 24 * 60 * 60 * 1000;
             worker.wake();
             await worker.settled();
             expect(destroySpy).not.toHaveBeenCalled();
             expect(onError).not.toHaveBeenCalled();
+            expect(await notices()).toHaveLength(0);
+
+            const warningAt = deletionAt - 2 * 24 * 60 * 60 * 1000;
+            clockMs = warningAt;
+            await sweep();
+            await vi.waitFor(async () => expect(await notices()).toHaveLength(1));
+            const [artifact] = await notices();
+            const header = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(
+                openArtifactStoredContentBytes({
+                    accountId: account.id, artifactId: artifact!.id, field: 'header',
+                    mode: 'plain', content: artifact!.header, dataEncryptionKey: artifact!.dataEncryptionKey,
+                })!,
+            ));
+            expect(header.source).toEqual({ kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                target: { kind: 'managed_machine', id: managed.id }, deleteAt: deletionAt });
+            const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({
+                data: { teamId: pastGraceTeam.id, accountId: manager.id, role: 'owner', status: 'active' },
+            });
+            const stopped = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            async function addStoppedComputer() {
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
+                const clone = await db.managedMachine.create({ data: {
+                    homeId, custodianAccountId: account.id, presetId, presetRevision: 1,
+                    admittedActionRequestId: randomUUID(), admittedInput: stopped.admittedInput as Prisma.InputJsonValue,
+                    launch: stopped.launch as Prisma.InputJsonValue, retention: stopped.retention as Prisma.InputJsonValue,
+                    observation: stopped.observation as Prisma.InputJsonValue, allocation: 'bound', creationState: 'active',
+                    enrolledMachineId: machine.id, desired: 'stop', desiredWhen: 'now', wakeOnAcceptedMessage: true,
+                } });
+                await db.hostedSandboxLease.create({ data: {
+                    accountId: account.id, managedMachineId: clone.id, teamId: pastGraceTeam.id,
+                    provider: lease.provider, resourceTier: lease.resourceTier, status: lease.status,
+                    hibernatedAt: lease.hibernatedAt, expiresAt: lease.expiresAt, fenceToken: randomUUID(),
+                    reservedCredits: 0, includedReservedCredits: 0,
+                } });
+            }
+            await addStoppedComputer();
+            await sweep();
+            await vi.waitFor(async () => expect(await notices(manager.id)).toHaveLength(1));
+
+            async function countSettledSweep() {
+                const statements: string[] = [];
+                sweepStatements = statements;
+                let queries = 0;
+                let batchRead = false;
+                const stopObserving = observeSqliteRequests({
+                    before: () => { queries += 1; },
+                    after: ({ model, action }) => {
+                        if (model === 'SimpleCache' && action === 'findMany') batchRead = true;
+                    },
+                });
+                try {
+                    await sweep();
+                    await vi.waitFor(() => expect(batchRead).toBe(true));
+                    return { queries, statements: statements.length };
+                } finally {
+                    sweepStatements = undefined;
+                    stopObserving();
+                }
+            }
+
+            const two = await countSettledSweep();
+            for (let i = 0; i < 18; i++) await addStoppedComputer();
+            await sweep();
+            await vi.waitFor(async () => expect(await notices(manager.id)).toHaveLength(19), { timeout: 10_000 });
+            const twenty = await countSettledSweep();
+            expect(two.statements).toBeGreaterThan(0);
+            expect(twenty, `SQLite sweep Q(2)=${JSON.stringify(two)}, Q(20)=${JSON.stringify(twenty)}`).toEqual(two);
+            console.info(`Stopped-files notice sweep: Q(2)=${JSON.stringify(two)}, Q(20)=${JSON.stringify(twenty)}`);
+            expect(await notices()).toHaveLength(1);
+            expect(await notices(manager.id)).toHaveLength(19);
+            expect(destroySpy).not.toHaveBeenCalled();
         } finally {
             await worker.stop();
         }

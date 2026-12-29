@@ -3,7 +3,9 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import { createHash } from 'node:crypto';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readTeamCredentialManagerIdsByTeamInTx } from '@/app/teams/memberships/capabilities';
 import { log } from '@/utils/logging/log';
 import { writeManagedComputerNoticeInTx } from './writeManagedComputerNotice';
 
@@ -44,6 +46,10 @@ async function publishEpisode(accountId: string, source: ManagedComputerNoticeSo
     const key = readEpisodeKey(accountId, source, subject);
     const active = await db.simpleCache.findUnique({ where: { key }, select: { key: true } });
     if (Boolean(active) === (phase === 'open')) return;
+    await publishEpisodeWithLock(accountId, source, key, phase);
+}
+
+async function publishEpisodeWithLock(accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase) {
     await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive' });
         await settleEpisodeInTx(tx, accountId, source, key, phase);
@@ -85,6 +91,43 @@ export function reportUnmatchedProviderComputerNotice(input: Readonly<{
         target: { kind: 'provider', provider: input.provider, serverId: input.serverId, providerId: input.connectionId,
             ...(input.teamId ? { teamId: input.teamId } : {}) },
     }, [input.connectionId], input.phase);
+}
+
+export type StoppedComputerFilesDeletion = Readonly<{
+    managedMachineId: string;
+    custodianAccountId: string;
+    teamId: string | null;
+    deleteAt: number;
+}>;
+
+/** Home lifecycle sends this beside the sweep. The deletion date identifies a stop episode. */
+export async function reportStoppedComputerFilesDeletionNotices(computers: readonly StoppedComputerFilesDeletion[]): Promise<void> {
+    const onFailure = () => log({ module: 'managed-computer-notice', level: 'warn', cause: 'stopped_files_delete' },
+        'Computer notice could not be recorded');
+    try {
+        const teamIds = computers.flatMap(computer => computer.teamId ? [computer.teamId] : []);
+        const managers = teamIds.length > 0
+            ? await inReadSnapshot(tx => readTeamCredentialManagerIdsByTeamInTx(tx, teamIds))
+            : undefined;
+        const episodes = computers.flatMap(({ custodianAccountId, teamId, managedMachineId, deleteAt }) => {
+            const source = { kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                target: { kind: 'managed_machine', id: managedMachineId }, deleteAt, ...(teamId ? { teamId } : {}) } as const;
+            const recipients = teamId ? managers?.get(teamId) ?? [] : [custodianAccountId];
+            return recipients.map(accountId => ({
+                accountId, source, key: readEpisodeKey(accountId, source, [managedMachineId, String(deleteAt)]),
+            }));
+        });
+        const sent = new Set<string>();
+        for (const chunk of portableQueryChunks({ values: episodes.map(episode => episode.key), bindingsPerValue: 1 })) {
+            const active = await db.simpleCache.findMany({ where: { key: { in: [...chunk] } }, select: { key: true } });
+            for (const { key } of active) sent.add(key);
+        }
+        for (const { accountId, source, key } of episodes) {
+            if (!sent.has(key)) await publishEpisodeWithLock(accountId, source, key, 'open').catch(onFailure);
+        }
+    } catch {
+        onFailure();
+    }
 }
 
 type ComputeSpendingLimitTarget = Extract<ManagedComputerNoticeSourceV1, { cause: 'spending_limit' }>['target'];

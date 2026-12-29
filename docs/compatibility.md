@@ -7168,6 +7168,13 @@ while mounted, canceling only the changed entry on a notice or preference
 change; they make no closed-app delivery guarantee. Browser delivery requires
 notification permission.
 
+For stopped Home-funded cloud computers, the Home also records an Account
+notice inside the two-day default window. A new stop with a new deletion date
+can produce a new notice. The Home uses the lifecycle sweep's date and the
+shared default without reading Account reminder preferences. The notice uses
+a new managed-computer source arm. Earlier 0.3 readers that validate the closed
+source may skip that notice until the reader is updated.
+
 The current app-shell `inbox.get` read requires `serverId` beside `sessionId` on
 each closed `lead` root. The mounted model preserves that Home even for an
 unreadable lead; equal Session ids on different Homes cannot share a group or

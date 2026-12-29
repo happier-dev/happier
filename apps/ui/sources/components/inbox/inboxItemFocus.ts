@@ -128,6 +128,9 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
             return source.cause === 'unmatched_provider_resource' ? homeAdministrationComputePath(computeServerId)
                 : homeAdministrationComputeProviderPath(computeServerId, target.providerId);
         }
+        if (source.cause === 'stopped_files_delete' && source.teamId) {
+            return teamUsagePath({ serverId, teamId: source.teamId });
+        }
         const target = source.cause === 'provider_sign_in' ? source.reconnect : source.target;
         switch (target.kind) {
             case 'machine': return machinePageHref({ door: 'rail', target: { machineId: target.id, serverId } });

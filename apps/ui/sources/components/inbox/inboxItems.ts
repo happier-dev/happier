@@ -440,11 +440,15 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const limit = computer?.cause === 'spending_limit' ? computer.target.period : null;
         const computerTitle = computer?.cause === 'spending_limit'
             ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitTitle' : 'inbox.work.managedComputer.monthlyLimitTitle')
-            : computer ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
+            : computer?.cause === 'stopped_files_delete'
+                ? t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(computer.deleteAt) })
+                : computer ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
             ? describeManagedProvisionerKind(computer.target.provider)?.provider ?? null
             : input.managedComputerNoticeNames?.get(entry) ?? null }) : null;
-        const computerContext = limit
-            ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitBody' : 'inbox.work.managedComputer.monthlyLimitBody')
+        const computerContext = computer?.cause === 'stopped_files_delete'
+            ? t('cloudComputers.startToKeepFiles')
+            : limit
+                ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitBody' : 'inbox.work.managedComputer.monthlyLimitBody')
             : computer?.cause === 'missed_restart' ? t('inbox.work.managedComputer.restartNowAsks') : null;
         const homeCheck = entry.header.homeCheck;
         const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'

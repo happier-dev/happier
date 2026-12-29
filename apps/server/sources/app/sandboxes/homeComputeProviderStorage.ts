@@ -47,9 +47,22 @@ export async function readComputeLeaseEntryInTx(tx: Tx, lease: ProviderLease, en
     const teamEntry = lease.teamId === null ? null : await tx.teamComputeProvider.findFirst({
         where: { id: lease.provider, teamId: lease.teamId }, select: { id: true, entry: true },
     });
-    if (teamEntry) return { kind: 'team' as const, entry: parseTeamEntry(teamEntry.id, teamEntry.entry) };
+    return resolveComputeLeaseEntry(lease, env, teamEntry ? parseTeamEntry(teamEntry.id, teamEntry.entry) : undefined);
+}
+
+function resolveComputeLeaseEntry(lease: ProviderLease, env: NodeJS.ProcessEnv, teamEntry: HomeComputeProviderV1 | null | undefined) {
+    if (teamEntry !== undefined) return { kind: 'team' as const, entry: teamEntry };
     const entries = readHomeComputeProviders(env);
     return { kind: 'home' as const, entries, entry: entries.find(entry => entry.id === lease.provider) ?? null };
+}
+
+export async function readComputeLeaseProvidersInTx(tx: Tx, leases: ReadonlyMap<string, ProviderLease>, env: NodeJS.ProcessEnv) {
+    const teamIds = [...new Set([...leases.values()].flatMap(lease => lease.teamId === null ? [] : [lease.teamId]))];
+    const slots = await readTeamComputeProviderSlotsInTx(tx, teamIds);
+    return new Map([...leases].map(([id, lease]) => {
+        const teamEntry = lease.teamId === null ? undefined : slots.get(lease.teamId)?.find(slot => slot.id === lease.provider)?.entry;
+        return [id, resolveComputeLeaseEntry(lease, env, teamEntry).entry?.provider];
+    }));
 }
 
 function teamSecretPath(teamId: string, id: string): string[] {

@@ -92,6 +92,8 @@ const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
       z.strictObject({ period: z.literal('day'), serverId: id }),
       z.strictObject({ period: z.literal('month'), serverId: id, providerId: id, teamId: z.optional(id) }),
     ]) }),
+    z.strictObject({ ...identity, cause: z.literal('stopped_files_delete'), target: managedMachine,
+        deleteAt: DeploymentTimestampV1Schema, teamId: z.optional(id) }),
     z.strictObject({ ...identity, cause: z.literal('ssh_host_key_changed'), target: computer }),
     z.strictObject({ ...identity, cause: z.literal('provider_sign_in'), target: computer, reconnect: managedMachine }),
     z.strictObject({ ...identity, cause: z.literal('unmatched_provider_resource'), target: z.strictObject({

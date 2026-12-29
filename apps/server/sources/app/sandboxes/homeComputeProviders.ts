@@ -11,7 +11,7 @@ import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
 import type { Tx } from '@/storage/inTx';
 import { isPaidComputeTeamGuestInTx, readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
-import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
+import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeLeaseProvidersInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import { readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
 import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, requireSeatedTeamComputeMemberInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
@@ -250,6 +250,10 @@ export async function readHomeComputerLeaseTargetInTx(tx: Tx, managedMachineId: 
     const { entry } = await readComputeLeaseEntryInTx(tx, lease, await readHomeEffectiveEnv({ tx }));
     return entry && { entry, provider: entry.provider, resource: (lease.resource ?? undefined) as JsonValue | undefined,
         size: hostedComputeSizeForTier(lease.resourceTier) };
+}
+
+export async function readHomeComputerLeaseProvidersInTx(tx: Tx, leases: Parameters<typeof readComputeLeaseProvidersInTx>[1]) {
+    return await readComputeLeaseProvidersInTx(tx, leases, await readHomeEffectiveEnv({ tx }));
 }
 
 export async function readHomeComputerLeaseLaunch(target: NonNullable<Awaited<ReturnType<typeof readHomeComputerLeaseTargetInTx>>>) {

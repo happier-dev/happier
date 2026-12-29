@@ -672,6 +672,26 @@ describe('one Inbox row projection', () => {
         if (title) expect(row?.title).toBe(title);
     });
 
+    it.each([
+        [undefined, '/settings/machines/managed/stopped-computer?serverId=sending-home'],
+        ['team', '/settings/teams/sending-home/team/usage'],
+    ])('shows when a stopped computer loses its files and opens the destination for Team %s', (teamId, pageRoute) => {
+        const deleteAt = Date.UTC(2040, 0, 8, 15, 30);
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                target: { kind: 'managed_machine', id: 'stopped-computer' }, deleteAt, ...(teamId ? { teamId } : {}),
+            },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row).toMatchObject({
+            title: expect.stringMatching(/files are deleted.+(?:8 Jan|Jan 8)/),
+            context: 'Start the computer to keep its files.',
+            pageRoute,
+        });
+    });
+
     it('uses the named computer and its Home for repeated restart notices', () => {
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
             title: 'Stored title', page: undefined, source: {
