@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, cloneElement, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { SEO_ACTION_IDS } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { FATHOM, AUDIT, REPORT } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { renderSurface } from './SeoSurface.js';
+import { SEO_HISTORY_RESOURCE } from './historyReads.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 
 const target = {
@@ -37,17 +39,21 @@ describe('Search on the Environment Overview', () => {
     screen = undefined;
   });
 
-  async function open(source: ReturnType<typeof inventory>, serverId = target.serverId, report: () => JsonValue | Promise<JsonValue> = () => JSON.parse(JSON.stringify(REPORT))) {
+  async function open(source: ReturnType<typeof inventory>, serverId = target.serverId, report: () => JsonValue | Promise<JsonValue> = () => JSON.parse(JSON.stringify(REPORT)), surface = renderSurface,
+    placedHistory?: { readResource: PluginUiTestkitHostHandlers['readResource']; watchResource: PluginUiTestkitHostHandlers['watchResource'] }) {
     const openSurface = vi.fn();
     const openNewSession = vi.fn();
     const executeAction = vi.fn(async ({ action }: { action: unknown }): Promise<JsonValue> => {
       const localId = typeof action === 'object' && action !== null && 'localId' in action ? action.localId : null;
+      if (localId === SEO_ACTION_IDS.sitePlacement) return { placement: { revision: 1,
+        placement: placedHistory ? { kind: 'machine', machineId: FATHOM.homeMachineId } : { kind: 'cloud' } } };
       if (localId === SEO_ACTION_IDS.gscReport) return report();
       if (localId === SEO_ACTION_IDS.audit) return JSON.parse(JSON.stringify(AUDIT));
       throw new PluginError({ code: 'unexpected_action' });
     });
-    screen = await mountSeoSurface(renderSurface, {
-      readSitesResource: source.read, watchResource: source.watch, executeAction, openNewSession, openSurface,
+    screen = await mountSeoSurface(surface, {
+      readSitesResource: source.read, watchResource: placedHistory?.watchResource ?? source.watch,
+      readResource: placedHistory?.readResource, executeAction, openNewSession, openSurface,
     }, undefined, 'plain', undefined, { ...target, serverId });
     return { openSurface, openNewSession, executeAction };
   }
@@ -111,6 +117,41 @@ describe('Search on the Environment Overview', () => {
     await act(async () => screen!.kit.invalidateResource(SEO_SITES_RESOURCE, source.digest()));
     await vi.waitFor(() => expect(screen?.text()).toBe(''));
     expect(source.read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['cloud', 'machine'] as const)('updates linked Search data when a %s sync publishes fresh history', async placement => {
+    let publishHistoryChange: (() => void) | undefined;
+    const surface: typeof renderSurface = context => {
+      const entry = renderSurface(context);
+      if (!entry) throw new Error('Expected the SEO entry provider');
+      return cloneElement(entry as unknown as ReactElement<{ dataClient?: unknown }>, { dataClient: {
+        async watchAccountData(selection: { kind: string; key?: string }, notify: () => void) {
+          if (selection.kind === 'kv' && selection.key === FATHOM.id) publishHistoryChange = notify;
+          return { dispose() {} };
+        },
+      } }) as typeof entry;
+    };
+    let report = { ...REPORT, daily: [] as typeof REPORT.daily };
+    let searchSyncedAt: number | null = null;
+    const history = () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt }));
+      return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const host = await open(inventory([FATHOM]), target.serverId, () => JSON.parse(JSON.stringify(report)), surface,
+      placement === 'machine' ? { readResource: async () => history(),
+        watchResource: ({ resource }) => typeof resource === 'object' && 'localId' in resource && resource.localId === SEO_SITES_RESOURCE.localId
+          ? { digest: inventory([FATHOM]).digest() } : { digest: history().digest } } : undefined);
+    await vi.waitFor(() => expect(screen?.text()).toContain('No search data for this site yet.'));
+    report = REPORT;
+    searchSyncedAt = Date.now();
+    await act(async () => {
+      if (placement === 'machine') await screen!.kit.invalidateResource(SEO_HISTORY_RESOURCE, history().digest);
+      else publishHistoryChange?.();
+    });
+    await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')?.textContent).toContain('Clicks'));
+    const reads = host.executeAction.mock.calls.map(([{ action }]) => (action as { localId: string }).localId);
+    expect(reads.filter(localId => localId === SEO_ACTION_IDS.gscReport)).toHaveLength(2);
+    expect(reads.filter(localId => localId === SEO_ACTION_IDS.audit)).toHaveLength(1);
   });
 
   it('leaves the replacement Account empty on the same Home and Environment', async () => {
