@@ -26,6 +26,21 @@ export function normalizeVoiceSessionLookupTitle(value: string | null | undefine
   return normalizeNonEmptyString(withoutTrailingSentencePunctuation ?? withoutQuotes)?.toLowerCase() ?? null;
 }
 
+function readVoiceSessionTitleWords(title: string | null | undefined): readonly string[] {
+  return title?.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+/** People say part of a long title: the whole title counts first, then every title that has all the words said. */
+function findVoiceSessionTitleMatches(rows: readonly VoiceSessionRow[], spokenTitle: string | null): readonly VoiceSessionRow[] {
+  const whole = rows.filter(row => normalizeVoiceSessionLookupTitle(row.title) === spokenTitle);
+  const spokenWords = readVoiceSessionTitleWords(spokenTitle);
+  if (whole.length > 0 || spokenWords.length === 0) return whole;
+  return rows.filter(row => {
+    const words = readVoiceSessionTitleWords(row.title);
+    return spokenWords.every(word => words.includes(word));
+  });
+}
+
 export function resolveVoiceSessionRef(
   target: SessionAddress | string | null | undefined,
   state: unknown,
@@ -116,7 +131,7 @@ export function resolveVoiceSessionReference(
   if (!sessionId && !hasTitle) return { kind: 'none' };
   const corpus = collectVoiceSessionCorpus(state, options);
   const rows = serverId ? corpus.rows.filter(row => row.serverId === serverId) : corpus.rows;
-  const titleMatches = hasTitle ? rows.filter(row => normalizeVoiceSessionLookupTitle(row.title) === normalizedTitle) : rows;
+  const titleMatches = hasTitle ? findVoiceSessionTitleMatches(rows, normalizedTitle) : rows;
   const matches = sessionId ? titleMatches.filter(row => row.id === sessionId) : titleMatches;
   if (matches.length > 1) return { kind: 'ambiguous', candidates: matches.map(rowToCandidate) };
   const [match] = matches;

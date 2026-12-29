@@ -101,6 +101,34 @@ describe('resolveVoiceSessionRef', () => {
     ]);
   });
 
+  it.each([
+    // People say part of a long title.
+    ['login redirect', 'login'],
+    ['Redirect, login', 'login'],
+    // The whole title wins over longer ones that contain it.
+    ['Willow plan', 'willow'],
+    ['Überweisung', 'transfer'],
+    // Several fit, part of a word is not a word, and every word said has to fit.
+    ['plan', ['willow', 'willow-2']],
+    ['log', null],
+    ['login board', null],
+    ['Juniper Board', null],
+  ] as const)('finds the Session a spoken name fits: %s', (spoken, expected) => {
+    const titles = {
+      login: 'Fix the login redirect on mobile', willow: 'Willow Plan', 'willow-2': 'Willow Plan, second try',
+      transfer: 'Prüfe die Überweisung',
+    };
+    const resolution = resolveVoiceSessionReferenceFromTitle(spoken, {
+      sessionListRowsByServerId: { home: Object.fromEntries(Object.entries(titles).map(([id, summaryText], index) =>
+        [id, { id, updatedAt: 10 - index, metadata: { summaryText } }])) },
+      ordinarySessionListMembershipByServerId: { home: Object.keys(titles) },
+      concurrentSessionListCacheByServerId: { home: { serverName: 'Home' } },
+    }, { coverage: 'complete' });
+    if (expected === null) return expect(resolution).toEqual({ kind: 'none' });
+    if (typeof expected === 'string') return expect(resolution).toMatchObject({ kind: 'unique', address: { sessionId: expected } });
+    expect(resolution).toMatchObject({ kind: 'ambiguous', candidates: expected.map(id => ({ id })) });
+  });
+
   it('does not claim unique or none while selected-Home coverage is incomplete', () => {
     const state = {
       sessionListRowsByServerId: {
