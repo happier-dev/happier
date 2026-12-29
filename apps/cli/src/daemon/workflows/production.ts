@@ -4455,14 +4455,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (cannotBeContinued && result.state === 'interrupted') result = { ...result, state: 'failed' };
       let terminalState = result.state === 'succeeded' ? 'succeeded' : result.state;
       const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
-      if (terminalState === 'skipped' && (skippedErrorCode !== undefined || result.skippedSummary !== undefined)) {
+      const terminalReasonMessage = terminalState === 'skipped' ? result.skippedSummary : result.reasonMessage;
+      if ((terminalState === 'skipped' || terminalState === 'failed')
+        && (skippedErrorCode !== undefined || terminalReasonMessage !== undefined)) {
+        const terminalReason = skippedErrorCode ?? result.reason;
         const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
-        if (rootRow && rootRow.lifecycle !== 'skipped') {
+        if (rootRow && rootRow.lifecycle !== terminalState) {
           await durableStore.commitFact({
             key: rootRow.key,
-            lifecycle: 'skipped',
-            ...(skippedErrorCode !== undefined ? { reason: skippedErrorCode } : {}),
-            ...(result.skippedSummary !== undefined ? { reasonMessage: result.skippedSummary } : {}),
+            lifecycle: terminalState,
+            ...(terminalReason !== undefined ? { reason: terminalReason } : {}),
+            ...(terminalReasonMessage !== undefined ? { reasonMessage: terminalReasonMessage } : {}),
             ...(result.observedAgentTurns !== undefined ? { observedAgentTurns: result.observedAgentTurns } : {}),
           });
         }

@@ -219,7 +219,9 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
             const result = await coordinator.run({ ...accepted.snapshot, runId: 'prepared-workflow' });
             expect(store.list().find(row => row.blockId === 'final'), JSON.stringify({ result, rows: store.list().map(row => ({ id: row.blockId, lifecycle: row.lifecycle, reason: row.reason })) })).toMatchObject({ lifecycle: 'completed' });
             expect(finalObserved).toMatchObject({ result: { value: ['loaded from guarded workspace', 'missing'] } });
-            expect(result).toMatchObject({ state: 'failed', reason: 'browser_request_unanswered' });
+            expect(result).toMatchObject({ state: 'failed', reason: 'browser_request_unanswered',
+                reasonMessage: 'outside · GET ' + address + '/final',
+            });
             expect(result.reason && isWorkflowNotSetUpCodeV1(result.reason)).toBe(true);
             expect(await execute({ actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.read, context: { surface: 'cli' },
                 input: { browserSessionId: workflowSession } })).toMatchObject({

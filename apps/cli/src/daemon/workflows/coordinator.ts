@@ -459,6 +459,7 @@ export type WorkflowCoordinatorResult = Readonly<{
   finalOutput?: WorkflowJsonValue;
   finalResult?: WorkflowFinalResultV1;
   reason?: string;
+  reasonMessage?: string;
   skippedReason?: WorkflowSkippedReasonV1;
   skippedSummary?: string;
   observedAgentTurns?: number;
@@ -1327,10 +1328,16 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       const settlePreparedBrowsers = async () => {
         const finishes = [...browserRequestRulesFinishes];
         browserRequestRulesFinishes.clear();
-        return await Promise.all(finishes.map(async finish => {
+        const misses = await Promise.all(finishes.map(async finish => {
           try { return await finish(); }
           catch { logger.warn('[workflows] Prepared Browser cleanup failed.'); }
         }));
+        const miss = misses.find(entry => entry !== undefined);
+        if (miss) return {
+          state: 'failed',
+          reason: 'browser_request_unanswered',
+          reasonMessage: miss.serviceId + ' · ' + miss.method + ' ' + miss.address,
+        } satisfies WorkflowCoordinatorResult;
       };
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
@@ -1479,7 +1486,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
         if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
-        if ((await settlePreparedBrowsers()).some(Boolean)) return { state: 'failed', reason: 'browser_request_unanswered' };
+        const browserFailure = await settlePreparedBrowsers();
+        if (browserFailure) return browserFailure;
         if (definition.purpose) {
           const failure = await readWorkflowPurposeFailure(context, root);
           if (failure) return { state: 'failed', reason: failure };
@@ -1508,9 +1516,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(resolvedObservationFingerprint !== undefined ? { observationFingerprint: resolvedObservationFingerprint } : {}),
         };
       } catch (error) {
-        if (!signal?.aborted && (error instanceof WorkflowLeafFailure || error instanceof WorkflowFinishNoWorkTermination)
-          && (await settlePreparedBrowsers()).some(Boolean)) {
-          return { state: 'failed', reason: 'browser_request_unanswered' };
+        if (!signal?.aborted && (error instanceof WorkflowLeafFailure || error instanceof WorkflowFinishNoWorkTermination)) {
+          const browserFailure = await settlePreparedBrowsers();
+          if (browserFailure) return browserFailure;
         }
         if (error instanceof WorkflowFinishNoWorkTermination) {
           return {
