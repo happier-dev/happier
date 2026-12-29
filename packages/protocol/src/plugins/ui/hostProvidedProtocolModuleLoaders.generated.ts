@@ -3833,6 +3833,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/workflowInvocationMembersV1': () => require('@happier-dev/protocol/workflows/workflowInvocationMembersV1'),
     '@happier-dev/protocol/workflows/workflowInvocationStructureV1': () => require('@happier-dev/protocol/workflows/workflowInvocationStructureV1'),
     '@happier-dev/protocol/workflows/workflowLeafV1': () => require('@happier-dev/protocol/workflows/workflowLeafV1'),
+    '@happier-dev/protocol/workflows/workflowLocatorRepairV1': () => require('@happier-dev/protocol/workflows/workflowLocatorRepairV1'),
     '@happier-dev/protocol/workflows/workflowMetricAnomalyV1': () => require('@happier-dev/protocol/workflows/workflowMetricAnomalyV1'),
     '@happier-dev/protocol/workflows/workflowMetricSeriesV1': () => require('@happier-dev/protocol/workflows/workflowMetricSeriesV1'),
     '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1': () => require('@happier-dev/protocol/workflows/workflowOperationErrorCodeV1'),

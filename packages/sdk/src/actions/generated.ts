@@ -1243,6 +1243,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.run.invocations.complete_review",
   "workflow.run.invocations.publish_draft",
   "workflow.run.invocations.retry",
+  "workflow.run.locator_repair.accept",
+  "workflow.run.locator_repair.search",
   "workflow.run.pause",
   "workflow.run.read_state.set",
   "workflow.run.resume",
@@ -4847,6 +4849,10 @@ export type GeneratedActions = Readonly<{
         readonly retry: (input: PublicActionInputById["workflow.run.invocations.retry"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.retry">>;
       }> ;
       readonly list: (input: PublicActionInputById["workflow.run.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.list">>;
+      readonly locatorRepair: Readonly<{
+        readonly accept: (input: PublicActionInputById["workflow.run.locator_repair.accept"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.locator_repair.accept">>;
+        readonly search: (input: PublicActionInputById["workflow.run.locator_repair.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.locator_repair.search">>;
+      }> ;
       readonly pause: (input: PublicActionInputById["workflow.run.pause"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.pause">>;
       readonly readState: Readonly<{
         readonly set: (input: PublicActionInputById["workflow.run.read_state.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.read_state.set">>;
@@ -8709,6 +8715,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             retry: (input: PublicActionInputById["workflow.run.invocations.retry"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.retry", input, options),
           },
           list: (input: PublicActionInputById["workflow.run.list"], options?: ActionExecutionOptions) => execute("workflow.run.list", input, options),
+          locatorRepair: {
+            accept: (input: PublicActionInputById["workflow.run.locator_repair.accept"], options?: ActionExecutionOptions) => execute("workflow.run.locator_repair.accept", input, options),
+            search: (input: PublicActionInputById["workflow.run.locator_repair.search"], options?: ActionExecutionOptions) => execute("workflow.run.locator_repair.search", input, options),
+          },
           pause: (input: PublicActionInputById["workflow.run.pause"], options?: ActionExecutionOptions) => execute("workflow.run.pause", input, options),
           readState: {
             set: (input: PublicActionInputById["workflow.run.read_state.set"], options?: ActionExecutionOptions) => execute("workflow.run.read_state.set", input, options),
