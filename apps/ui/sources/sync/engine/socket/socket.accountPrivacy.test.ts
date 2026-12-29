@@ -140,7 +140,7 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         saveAccountSettings(active, settingsParse({}), version + 6);
         await setClientEncryptionRequirement({
             accountLifetime: { scope: active } as LazyActionAccountContext['accountLifetime'],
-            assertCurrent: () => {}, resolveAccountMode: async () => 'e2ee',
+            assertCurrent: () => {}, resolveAccountMode: async (): Promise<'e2ee'> => 'e2ee',
             mutateRawSettings: (async () => {}) as unknown as LazyActionAccountContext['mutateRawSettings'],
         }, true);
         expect(loadAccountSettings(active).version).toBe(version + 6);

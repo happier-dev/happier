@@ -15,7 +15,7 @@ import type { readApprovalFileSource } from './approvalFileSource';
 
 export type ApprovalWorkspaceFileContext = Readonly<{
     source: NonNullable<ReturnType<typeof readApprovalFileSource>>;
-    origin: ApprovalExecutionOriginV1;
+    origin: Pick<ApprovalExecutionOriginV1, 'target' | 'machineId' | 'sessionId'>;
     home: ApprovalReplayRoute;
     account: ServerAccountScopeLifetime;
 }>;

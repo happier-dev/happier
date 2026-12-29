@@ -12,6 +12,8 @@ import type {
     PluginAccountCollectionForDefinition,
     PluginAccountCollectionValue,
     PluginCollectionQuery,
+    PluginCollectionRow,
+    PluginSharedCollectionRow,
 } from '@happier-dev/plugin-sdk/collections';
 import type {
     PluginUiDataClient,
@@ -625,7 +627,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         const active = await resolve<Value>(ref, signal);
         const writes = rowWrites<Value>(ref);
         return {
-            async get(rowId: string, ownerAccountId?: string) {
+            async get(rowId: string, ownerAccountId?: string): Promise<PluginCollectionRow<Value> | PluginSharedCollectionRow<Value> | null> {
                 const options = signal ? { signal } : undefined;
                 if (ownerAccountId) return await active.client.sharing.get({ ownerAccountId, rowId }, options);
                 const outcome = await active.client.get(rowId, options, true);
