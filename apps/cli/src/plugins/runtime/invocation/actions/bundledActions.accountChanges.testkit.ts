@@ -98,7 +98,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     social: 'write-weekly-learnings media/prepare',
     telemetry: 'funnel/set capture/regressions/publish capture/exceptions/issues/refresh automation/setup-issue-transition-v1',
     triage: 'sessions/run-configured-v1 work-items/transition-v1 internal/tasks/configure-v1 internal/tasks/list-instances-v1 internal/tasks/scan-v1'
-      + ' internal/tasks/get-v1 internal/tasks/create-v1 internal/tasks/edit-v1 internal/tasks/transition-v1 internal/tasks/link-session-v1'
+      + ' internal/tasks/create-v1 internal/tasks/edit-v1 internal/tasks/transition-v1 internal/tasks/link-session-v1'
       + ' tasks/create-v1 tasks/edit-v1 tasks/transition-v1 tasks/delete-v1 tasks/link-v1 sessions/link-entry-v1 sessions/unlink-entry-v1'
       + ' entries/prepare-pull-request-review-v1 sessions/start-entry-v1 sessions/start-pull-request-review-v1',
   },
