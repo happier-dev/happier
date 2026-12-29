@@ -2411,6 +2411,7 @@
 | `./database/value-draft` | `DatabaseValueV1Schema` | value | any |
 | `./database/value-draft` | `readDatabaseValueDraft` | value | any |
 | `./database/value-draft` | `toDatabaseValueDraft` | value | any |
+| `./deployment-targets` | `DeploymentTargetCreateInputV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetOwnedVariableV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariableMetadataV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncInputV1` | type | any |
@@ -2875,6 +2876,7 @@
 | `./machine-provisioners/ssh` | `parseRemoteHostWorkspaceBindingV1` | value | daemon |
 | `./machine-provisioners/ssh` | `readOpenSshSignInFailure` | value | daemon |
 | `./machine-provisioners/ssh` | `resolveMachineProvisionerSshBootstrap` | value | any |
+| `./managed-services` | `HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1` | value | any |
 | `./managed-services` | `ManagedDependenciesService` | type | daemon |
 | `./managed-services` | `ManagedDependencyContribution` | type | any |
 | `./managed-services` | `ManagedDependencyDescriptor` | type | daemon |

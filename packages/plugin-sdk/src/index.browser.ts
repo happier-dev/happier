@@ -124,7 +124,7 @@ export { EnvironmentHealthSampleV1ProtocolSchema } from './healthCheckKinds.js';
 export { EnvironmentSavedHealthReadActionMetadataV1 } from './healthCheckKinds.js';
 export { EnvironmentSavedHealthReadInputV1ProtocolSchema } from './healthCheckKinds.js';
 export type { GrowthPlacementService } from './services/index.js';
-export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from './healthCheckKinds.js';
+export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from './managed-services/builtinPluginId.js';
 export { HEALTH_CHECK_EVENT_REFS_V1 } from './healthCheckKinds.js';
 export { HEALTH_CHECK_KINDS_V1 } from './healthCheckKinds.js';
 export { HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 } from './healthCheckKinds.js';
