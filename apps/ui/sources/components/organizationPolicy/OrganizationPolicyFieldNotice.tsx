@@ -15,6 +15,7 @@ import { useOpenExternalUrl } from '@/hooks/ui/useOpenExternalUrl';
 import {
   getOrganizationPolicyFieldLock,
   readOrganizationPolicy,
+  subscribeToOrganizationPolicy,
 } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { t } from '@/text';
 
@@ -187,7 +188,7 @@ export function OrganizationPolicyInvalidHelp({ interactive }: Readonly<{ intera
 
 /** A broken native policy affects governed actions, while the rest of the app stays usable. */
 export function OrganizationPolicyDiagnostic() {
-  const result = readOrganizationPolicy();
+  const result = React.useSyncExternalStore(subscribeToOrganizationPolicy, readOrganizationPolicy, readOrganizationPolicy);
   if (result.status !== 'invalid') return null;
   return (
     <AttentionBanner

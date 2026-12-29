@@ -24,6 +24,12 @@ let loadedFeatureLock: OrganizationPolicyLock | null = null;
 let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
 let mobileRead: Promise<void> | undefined;
 const mobileHomeSelectionListeners = new Set<() => void>();
+const mobilePolicyListeners = new Set<() => void>();
+
+export function subscribeToOrganizationPolicy(listener: () => void): () => void {
+    mobilePolicyListeners.add(listener);
+    return () => { mobilePolicyListeners.delete(listener); };
+}
 const mobileCertificatePolicyListeners = new Set<(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult) => void>();
 
 /** A policy change can replace the grant even when its reference stays the same. */
@@ -83,6 +89,7 @@ function commitMobilePolicy(raw: string | null, result: OrganizationPolicyLoadRe
     if (previous) {
         for (const listener of mobileCertificatePolicyListeners) listener(previous.result, result);
     }
+    for (const listener of mobilePolicyListeners) listener();
 }
 
 /** Managed authority is resolved by Home selection and protected requests. */
