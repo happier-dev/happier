@@ -1,3 +1,4 @@
+import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -10,7 +11,7 @@ vi.mock('node:fs', async (importOriginal) => (
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
@@ -23,7 +24,11 @@ import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/pr
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
 import { gcExecutionRunMarkers } from '@/daemon/executionRunRegistry';
-import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
+import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -35,6 +40,7 @@ const runId = 'voice-run';
 const openerId = 'guest-account';
 const tokenOf = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
 const openerToken = tokenOf(openerId);
+const requesterPrompt = 'REQUESTER-PRIVATE-VOICE-PROMPT';
 const sessionPersonPrompt = 'SESSION-PERSON-PRIVATE-VOICE-PROMPT';
 
 /** A Run a colleague started in somebody else's Session; the Agent's process then ended. */
@@ -66,15 +72,28 @@ it.each([
   { kind: 'Voice', opens: 'a request without an admission', startedBy: openerId, isAdmitted: false, agentStarts: true, reopens: false },
   { kind: 'ordinary', opens: 'the colleague who started it', startedBy: openerId, isAdmitted: true, agentStarts: true, reopens: true },
   { kind: 'new Voice', opens: 'a colleague who starts one', startedBy: openerId, isAdmitted: true, agentStarts: true, reopens: true },
+  { kind: 'Voice', opens: 'the encrypted colleague who started it', startedBy: openerId, isAdmitted: true, agentStarts: true, reopens: true, encrypted: true },
+  { kind: 'new Voice', opens: 'an encrypted colleague who starts one', startedBy: openerId, isAdmitted: true, agentStarts: true, reopens: true, encrypted: true },
+  { kind: 'new Voice', opens: 'an encrypted colleague whose saved prompt is unavailable', startedBy: openerId, isAdmitted: true, agentStarts: true, reopens: true, encrypted: true, omittedPrompt: true },
 ] as const)('opens the $kind Run with the Account of its own requester only: $opens',
-async ({ kind, startedBy, isAdmitted, agentStarts, reopens }) => {
+async (scenario) => {
+  const { kind, startedBy, isAdmitted, agentStarts, reopens } = scenario;
+  const mode = 'encrypted' in scenario ? 'e2ee' : 'plain';
   const readers = new Set<string>();
-  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
-    replayTranscript: { guestToken: openerToken, rows: [], observeRead: () => {} },
+  const sessionKey = nacl.randomBytes(32);
+  const machineId = 'voicerun29-fixture-machine';
+  const requesterBearer = mode === 'e2ee' ? createOtherComputerSignInToken(openerId, machineId) : openerToken;
+  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, machineId,
+    replayTranscript: { guestToken: requesterBearer, rows: [], observeRead: () => {} },
     registerHomeRoutes: home => {
       home.addHook('preHandler', async (request, reply) => {
-        if (request.headers.authorization !== `Bearer ${openerToken}`) return;
+        if (request.headers.authorization !== `Bearer ${requesterBearer}`) return;
         readers.add(request.url.split('?')[0]!);
+        if (request.url.startsWith('/v1/account/encryption/currentness')) {
+          return reply.send({ mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+        }
+        if (request.url === '/v1/account/encryption') return reply.send({ mode, updatedAt: 1 });
+        if (mode === 'e2ee' && request.url.startsWith('/v2/account/settings')) return reply.code(403).send({});
         if (request.url.startsWith('/v2/account/settings')) return reply.send({ content: { t: 'plain', v: {} }, version: 1 });
       });
     },
@@ -82,14 +101,37 @@ async ({ kind, startedBy, isAdmitted, agentStarts, reopens }) => {
       const owner = fixture.requesterWorkAttributionV1;
       const { sessionId } = fixture.session;
       if (kind !== 'new Voice') await retainColleagueRun(kind, sessionId, fixture.directory, { ...owner, accountId: startedBy });
-      const admitted = !isAdmitted ? null : await admitRequesterAccountActionContext({
-        authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-reopen', binding: {
-          accountId: openerId, custodianAccountId: owner.accountId, admittedMachineRole: 'use',
-          authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: homeIdentity,
-          machineId: owner.machineId, installationId: owner.installationId, actionId: kind === 'new Voice' ? 'execution.run.start' : 'execution.run.ensure',
-          requestId: 'voice-reopen', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: owner.machineId } } }),
-        credentials: { token: openerToken, encryption: null }, serverId: owner.serverId, serverIdentityId: homeIdentity,
-        serverHttpBaseUrl: fixture.serverHttpBaseUrl, isCurrent: async () => true });
+      const installation = mode === 'e2ee' ? await readOrCreateInstallationIdentity() : undefined;
+      const actionId = kind === 'new Voice' ? 'execution.run.start' : 'execution.run.ensure';
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-reopen', binding: {
+        accountId: openerId, custodianAccountId: owner.accountId, admittedMachineRole: 'use',
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: mode, serverIdentityId: homeIdentity,
+        machineId: owner.machineId, installationId: installation?.installationId ?? owner.installationId, actionId,
+        requestId: 'voice-reopen', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: owner.machineId },
+        ...(mode === 'e2ee' ? { fullRequesterStart: true } : {}) } });
+      const common = { serverId: owner.serverId, serverIdentityId: homeIdentity,
+        serverHttpBaseUrl: fixture.serverHttpBaseUrl, isCurrent: async () => true };
+      const prepareEncryptedAdmission = async (identity: NonNullable<typeof installation>) => {
+        const purpose = { kind: 'external_action' } as const;
+        const sealed = sealExternalActionRequesterAccountContextV1({
+          ...await readOwnInstallationRecipient(identity), authorization, purpose, credentials: { token: requesterBearer },
+          transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+          invocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user',
+            requesterPolicy: { actionId, requestId: 'voice-reopen', approvalRequired: false } },
+          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [],
+            ...('omittedPrompt' in scenario ? { startContentOmissions: ['prompt_library'] } : {
+              startContent: { kind: 'direct', content: { prompts: { inheritedBlocks: [requesterPrompt], sessionBlocks: [] } } },
+            }) },
+          randomBytes: nacl.randomBytes,
+        });
+        return await prepareRequesterAccountActionContext({
+          ...common, authorization: sealed, purpose, machineId: owner.machineId, installationId: identity.installationId,
+          installationPrivateKey: Buffer.from(identity.privateKey, 'base64url'), isCustodyCurrent: async () => true,
+          isRetainedCustodyCurrent: async () => true, createExecutor: () => createActionExecutor({}),
+        });
+      };
+      const admitted = !isAdmitted ? null : installation ? await prepareEncryptedAdmission(installation)
+        : await admitRequesterAccountActionContext({ ...common, authorization, credentials: { token: openerToken, encryption: null } });
       if (isAdmitted && !admitted) throw new Error('The opener was not admitted');
 
       // The daemon's admitted-facts read is the process boundary for the Session person's facts.
@@ -116,7 +158,9 @@ async ({ kind, startedBy, isAdmitted, agentStarts, reopens }) => {
         enqueueSessionUserMessage: unexpected, enqueueUserTextMessageCommitted: unexpected,
         enqueueAgentMessageCommitted: unexpected, enqueueVoiceAgentTranscriptTurnCommitted: unexpected,
         sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 0 }),
-        getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+        getTranscriptQueryContext: () => mode === 'e2ee'
+          ? { encryptionMode: mode, encryptionKey: sessionKey, encryptionVariant: 'dataKey' }
+          : { encryptionMode: mode },
         persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
       }));
       try {
@@ -141,13 +185,14 @@ async ({ kind, startedBy, isAdmitted, agentStarts, reopens }) => {
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }) }) } });
 
         readers.clear();
-        const request = { surface: 'voice', authority: 'present_user',
+        const request = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' },
           ...(admitted ? { externalActionExecutionAuthorization: admitted.authorization } : {}) } as const;
         const reopened = kind !== 'new Voice' ? await deps.executionRunEnsure!(sessionId, { runId, resume: true }, request)
           : await deps.executionRunStart(sessionId, ExecutionRunStartRequestSchema.parse({ intent: 'voice_agent',
             backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: '', modelId: 'voice-model',
             chatModelId: 'voice-model', commitModelId: 'voice-model', permissionMode: 'read_only', retentionPolicy: 'resumable',
-            runClass: 'long_lived', ioMode: 'streaming', connectedServices: { v: 2, bindingsByServiceId: {} } }),
+            runClass: 'long_lived', ioMode: 'streaming', connectedServices: { v: 2, bindingsByServiceId: {} },
+            transcript: { persistenceMode: 'persistent', epoch: 7 } }),
           { ...request, runtimeAccountContext: { ...request, serverId: owner.serverId, runtimeAccountId: owner.accountId,
             actionCaller: { kind: 'host' } } });
 
@@ -166,11 +211,22 @@ async ({ kind, startedBy, isAdmitted, agentStarts, reopens }) => {
         const openedRunId = 'runId' in reopened && typeof reopened.runId === 'string' ? reopened.runId : runId;
         expect(new Set(launchedFor)).toEqual(new Set([openerId]));
         if (kind === 'ordinary') return;
+        const opened = host.get(openedRunId);
+        expect(opened?.status, opened?.error?.code).toBe('running');
+        expect(opened?.voiceAgentConfig).toMatchObject({
+          transcript: kind === 'new Voice'
+            ? { persistenceMode: 'persistent', epoch: 7 }
+            : { persistenceMode: 'ephemeral', epoch: 0 },
+        });
         // The next words prepare the prompt again, for the same person.
         const turn = await host.startTurnStream(openedRunId, { message: 'Hello again' });
         expect(turn, JSON.stringify(turn)).toMatchObject({ ok: true });
-        expect(await delivered.promise).not.toContain(sessionPersonPrompt);
-        expect(readers.size).toBeGreaterThan(0);
+        const prompt = await delivered.promise;
+        expect(prompt).not.toContain(sessionPersonPrompt);
+        if ('omittedPrompt' in scenario) expect(prompt).not.toContain(requesterPrompt);
+        else if (mode === 'e2ee') expect(prompt).toContain(requesterPrompt);
+        if (mode === 'plain') expect(readers.size).toBeGreaterThan(0);
+        else expect(readers.has('/v2/account/settings')).toBe(false);
         expect(readAdmittedFacts).not.toHaveBeenCalled();
       } finally {
         await registration.disposeExecutionRuns();

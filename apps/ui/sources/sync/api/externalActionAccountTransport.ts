@@ -124,6 +124,8 @@ import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartCo
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
 import { mergeSessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
@@ -2152,6 +2154,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         if (content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
                             ...(content ? { startContent: { kind: 'direct', content } } : {}),
                             ...(omissions ? { startContentOmissions: omissions } : {}) };
+                    }
+                    const carriesVoicePrompts = encryptedForeignRun && params.invocation?.surface === 'voice'
+                        && params.invocation.caller.kind === 'host'
+                        && (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.intent === 'voice_agent' && typeof runInput.sessionId === 'string'
+                            || binding.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && runInput.resume === true);
+                    if (carriesVoicePrompts) {
+                        const prompts = await prepareRestrictedStartPromptsV1({ ...createUiStartPromptPorts(account, params.signal, 'voice'),
+                            surface: 'voice' }).catch(() => ({ inheritedBlocks: [], sessionBlocks: [], incomplete: true as const }));
+                        params.signal?.throwIfAborted();
+                        account.assertCurrent();
+                        if (prompts) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+                            startContent: { kind: 'direct', content: { prompts } },
+                            ...(prompts.incomplete ? { startContentOmissions: ['prompt_library'] } : {}) };
                     }
                     const profileId = typeof runInput.launchProfileId === 'string' ? runInput.launchProfileId : undefined;
                     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(runInput.secretReferenceOverlay).data;

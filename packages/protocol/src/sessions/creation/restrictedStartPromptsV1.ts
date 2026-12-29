@@ -19,7 +19,7 @@ export type RestrictedStartProjectFolderV1 = Readonly<{ machineId: string; path:
 export type RestrictedStartProjectPromptsV1 = Readonly<{ entries: readonly PromptStackEntryV1[]; designPrompt: string | null }>;
 
 export type RestrictedStartPromptPortsV1 = Readonly<{
-  /** The prompts this person's coding Sessions always start with. */
+  /** The saved prompts for the surface bound to these ports. */
   readAccountPrompts(): Promise<readonly PromptStackEntryV1[]>;
   /** What the Project gives every Session started in it, as far as this person may open it. A design system that can't be read throws
    *  `PromptStackPreparationError`. */
@@ -30,6 +30,7 @@ export type RestrictedStartPromptPortsV1 = Readonly<{
 
 /** Undefined when there are no prompts. A chosen prompt that can't be read stops the start, as on their own Machine. */
 export async function prepareRestrictedStartPromptsV1(input: RestrictedStartPromptPortsV1 & Readonly<{
+  surface?: PromptStackSystemAppendInputV1['surface'];
   promptStack?: readonly PromptStackEntryV1[] | undefined;
   memoryEnabled?: boolean | undefined;
   projectFolder?: RestrictedStartProjectFolderV1 | undefined;
@@ -49,7 +50,7 @@ export async function prepareRestrictedStartPromptsV1(input: RestrictedStartProm
   }
   const render = (layers: Readonly<Record<'accountEntries' | 'projectEntries' | 'sessionEntries', readonly PromptStackEntryV1[]>>) =>
     Object.values(layers).every(entries => entries.length === 0) ? { blocks: [], admittedEntries: [] }
-      : input.renderPrompts({ surface: 'coding', ...layers, ...(input.memoryEnabled === undefined ? {} : { memoryEnabled: input.memoryEnabled }) });
+      : input.renderPrompts({ surface: input.surface ?? 'coding', ...layers, ...(input.memoryEnabled === undefined ? {} : { memoryEnabled: input.memoryEnabled }) });
   const [inherited, session] = await Promise.all([
     render({ accountEntries: accountEntries ?? [], projectEntries: project?.entries ?? [], sessionEntries: [] }),
     render({ accountEntries: [], projectEntries: [], sessionEntries: input.promptStack ?? [] })]);

@@ -82,6 +82,10 @@ import type {
   SessionExecutionRunBrokerAuthorityResponseV1,
 } from '@happier-dev/protocol';
 import { resolveCliVoicePromptPreparation } from '../../../prompts/library/resolveCliVoicePromptStackBlocks';
+import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { listDisabledActionIdsForSurface } from '@/settings/actionsSettings';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { VoicePromptPreparation } from '../../../voice/agent/voiceAgentTypes';
 import { configuration } from '../../../../configuration';
 import {
@@ -2064,8 +2068,26 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
       },
       resolvePromptPreparation: async ({ voiceAgentId, profileId, sessionId, workingDirectory, signal }) => {
+        const run = this.runs.get(voiceAgentId);
+        const authorization = run?.executionAuthorization;
+        if (sessionId && authorization && startsEncryptedForeignRunV1(authorization.binding)) {
+          signal?.throwIfAborted();
+          const requester = readRequesterAccountActionContext(authorization);
+          if (!requester || run?.status !== 'running' || run.sessionId !== sessionId) {
+            throw createExecutionRunCodedError('execution_run_not_allowed', 'The Voice Run is unavailable');
+          }
+          const startContent = requester.runSignIns?.startContent;
+          const prompts = startContent?.kind === 'direct' ? startContent.content.prompts : undefined;
+          const { settings, scopeKey } = createWithheldRequesterAccountSettings(requester.credentials, 0);
+          return {
+            systemAppendBlocks: [...prompts?.inheritedBlocks ?? [], ...prompts?.sessionBlocks ?? []],
+            disabledActionIds: listDisabledActionIdsForSurface('voice', createActionSettingsProvider({
+              scopeKey, getAccountSettings: () => settings, allowEnvironmentOverride: false,
+            })),
+            memoryRecallGuidanceEnabled: false,
+          };
+        }
         if (sessionId && opts.resolveProtectedVoicePromptPreparation) {
-          const run = this.runs.get(voiceAgentId);
           if (run?.status !== 'running' || run.sessionId !== sessionId) {
             throw createExecutionRunCodedError('execution_run_not_allowed', 'The Voice Run is unavailable');
           }

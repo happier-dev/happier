@@ -46,13 +46,13 @@ export async function readUiCrewLeadMemory(account: LazyActionAccountContext, me
 }
 
 /** This person's own prompts, and those of their Project, for a start on another person's Machine, which can't read them. */
-export function createUiStartPromptPorts(account: LazyActionAccountContext, signal?: AbortSignal): RestrictedStartPromptPortsV1 {
+export function createUiStartPromptPorts(account: LazyActionAccountContext, signal?: AbortSignal, surface: 'coding' | 'voice' = 'coding'): RestrictedStartPromptPortsV1 {
   return {
     readAccountPrompts: async () => {
       const projection = await readPromptLibraryCatalogProjectionInContext(account, signal);
       account.assertCurrent();
-      const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'coding' });
-      if (read.status !== 'ready' || read.record.key !== 'coding') throw new Error('prompt_library_unavailable');
+      const read = readPromptLibraryCatalogRecordV1({ ...projection, key: surface });
+      if (read.status !== 'ready' || read.record.key !== surface) throw new Error('prompt_library_unavailable');
       return read.record.value.entries;
     },
     readProjectPrompts: async ({ machineId, path }) => {

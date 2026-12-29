@@ -4574,6 +4574,97 @@ describe('captured Account Action response decoding', () => {
         }
     });
 
+    it.each(['start', 'reopen', 'unreadable saved prompt'] as const)(
+        'seals the requester’s Voice prompts for another person’s Machine (%s)', async (variant) => {
+        const { EXECUTION_RUN_ENSURE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+        const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const secret = new Uint8Array(32).fill(71);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+        const captured = await captureEncryptedActionHome(secret, 1);
+        if (!captured) throw new Error('Expected captured encrypted Account');
+        const machineId = 'machine-1';
+        const installationId = 'voice-run-installation';
+        const custodian = { accountId: 'custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const reopening = variant === 'reopen';
+        const actionId = reopening ? EXECUTION_RUN_ENSURE_ACTION_ID_V1 : EXECUTION_RUN_START_ACTION_ID_V1;
+        const root = { ...binding, actionId, requestId: 'guest-voice-run' };
+        const sessionId = 'requester-voice-carrier';
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => captured.accountId, encryptionMode: 'e2ee' });
+        const promptKey = new Uint8Array(32).fill(25);
+        const codec = new ArtifactEncryption(promptKey);
+        const voiceText = 'Speak in short sentences.';
+        const records = (['voice', 'coding'] as const).map(key => {
+            const artifactId = `private-${key}-prompt`;
+            const entries = [{ id: key, ref: { kind: 'doc' as const, artifactId }, enabled: true, placement: 'system_append' as const }];
+            return { key, revision: 1, content: sealPromptLibraryContentV1({ mode: 'e2ee', ...sealing,
+                record: key === 'voice' ? { key, value: { v: 1, scope: { kind: 'voice' }, entries } }
+                    : { key, value: { v: 1, scope: { kind: 'coding' }, entries } } }) };
+        });
+        if (variant !== 'unreadable saved prompt') {
+            artifacts.replaceStoredRow({ id: 'private-voice-prompt', kind: 'other', ownerAccountId: captured.accountId, access: 'owner',
+                encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                header: await codec.encryptHeader({ v: 1, kind: 'prompt_doc.v2', title: 'Voice prompt' }),
+                body: await codec.encryptBody({ body: JSON.stringify({ v: 1, markdown: voiceText, createdAtMs: 1, updatedAtMs: 1 }) }),
+                dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey: promptKey,
+                    contentRoot, randomBytes: getRandomBytes })) });
+        }
+        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: records } });
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+        homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({
+            body: await (await artifacts.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(body) }))!.json(),
+        }) });
+        await homes.setActionPolicy(serverId, actionId, 'voice', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }) } } });
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-run-proof', binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
+                accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId, fullRequesterStart: true,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+            installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' } } };
+        } });
+        const received = vi.fn();
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+            received(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).executionAuthorization);
+            return { body: {} };
+        } });
+        const { readBackendTargetRefV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        const input = reopening ? { sessionId, runId: 'existing-voice-run', resume: true }
+            : { sessionId, intent: 'voice_agent', backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' }),
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' };
+        const beforeDispatch = homes.requests.length;
+        const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+            binding: root, input, authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+        });
+        expect(received, JSON.stringify({ dispatched,
+            routes: homes.requests.slice(beforeDispatch).map(({ method, path }) => [method, path]) })).toHaveBeenCalledOnce();
+        const authorization = received.mock.calls[0]![0];
+        const opened = openExternalActionRequesterAccountContextV1({ authorization, machineId, installationId,
+            serverIdentityId: root.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
+            purpose: { kind: 'external_action' }, includeInvocation: true });
+        expect(opened?.credentials.token === createOtherComputerSignInTokenForTests(captured.accountId, machineId)).toBe(true);
+        const missing = variant === 'unreadable saved prompt';
+        expect(opened?.runSignIns?.startContent).toEqual({ kind: 'direct', content: { prompts: {
+            inheritedBlocks: missing ? [] : [voiceText], sessionBlocks: [], ...(missing ? { incomplete: true } : {}),
+        } } });
+        expect(opened?.runSignIns?.startContentOmissions).toEqual(missing ? ['prompt_library'] : undefined);
+        expect(JSON.stringify(authorization)).not.toContain(voiceText);
+        expect([secret, contentRoot, promptKey].some(key => {
+            const plaintext = JSON.stringify(opened);
+            return plaintext.includes(encodeBase64(key)) || plaintext.includes(encodeBase64(key, 'base64url'));
+        })).toBe(false);
+    });
+
     it.each(['named account', 'saved default', 'unreadable Git name', 'named Pool', 'deleted Pool', 'named Provider', 'own Agent', "own Agent with somebody else's secret", "own Agent with that computer owner's secret"] as const)(
         'lends an encrypted background Run on another person’s Machine only the account it uses (%s)', async variant => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
