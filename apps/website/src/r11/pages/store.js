@@ -179,10 +179,11 @@ async function loadMore(kind, source) {
 const OWN_TAB = 2000;
 const searchedInAll = (kind) => countOf(kind) && countOf(kind) <= OWN_TAB;
 const searchKinds = (kind) => kind === 'all' ? KINDS.map(k => k.id).filter(searchedInAll) : [kind];
-async function loadSearch(kind) {
+async function loadSearch(kind, { retryStatic = false } = {}) {
   await Promise.all(searchKinds(kind).map(async id => {
-    if (!countOf(id) || searchResults.has(id)) return;
-    const result = await storeData.search(id);
+    const cached = searchResults.get(id);
+    if (!countOf(id) || (retryStatic ? !cached?.staticUnavailable : cached)) return;
+    const result = await storeData.search(id, undefined, { refreshCommunity: !retryStatic });
     searchResults.set(id, { ...result, items: result.items.map(prepareRow) });
   }));
 }
@@ -406,16 +407,18 @@ verifiedOnlyButton.addEventListener('click', () => {
 let firstPaint = true;
 
 // An outage keeps what was loaded; the person sees it and can ask again.
-function communityOutageHTML(q) {
-  const searchUnavailable = q && searchKinds(state.kind).some(id => searchResults.get(id)?.communityUnavailable);
-  if (!DATA.communityUnavailable && !searchUnavailable) return '';
+function storeOutageHTML(q) {
+  const searches = q ? searchKinds(state.kind).map(id => searchResults.get(id)) : [];
+  const communityUnavailable = DATA.communityUnavailable || searches.some(result => result?.communityUnavailable);
+  if (!communityUnavailable && !searches.some(result => result?.staticUnavailable)) return '';
   const kept = DATA.sources[HAPPIER_COMMUNITY_SOURCE_ID] ? 'listings may be out of date' : 'listings are missing here';
-  return `<p class="src" role="status">Happier Community can’t be reached right now, so its ${kept}. <button class="linkbtn" type="button" data-retry-community>Try again</button></p>`;
+  const notice = communityUnavailable ? `Happier Community can’t be reached right now, so its ${kept}. ` : 'Some listings couldn’t be loaded. ';
+  return `<p class="src" role="status">${notice}<button class="linkbtn" type="button" data-retry-community${communityUnavailable ? '' : ' data-retry-static'}>Try again</button></p>`;
 }
 
 function render() {
   const q = state.q.trim();
-  view.innerHTML = communityOutageHTML(q) + (q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind));
+  view.innerHTML = storeOutageHTML(q) + (q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind));
   view.setAttribute('aria-busy', 'false');
   view.setAttribute('role', q ? 'listbox' : 'region');
   view.setAttribute('aria-label', q ? 'Results' : 'Store');
@@ -500,13 +503,13 @@ function setQuery(q) {
   }
 }
 
-function refreshRows() {
+function refreshRows({ retryStatic = false } = {}) {
   if (!DATA) return;
   const { kind, q, source } = state;
   const request = q.trim()
-    ? loadSearch(kind)
+    ? loadSearch(kind, { retryStatic })
     : kind !== 'all' && countOf(kind) && !viewOf(kind, source).n ? showMore() : null;
-  request?.then(() => {
+  return request?.then(() => {
     if (state.kind === kind && state.q === q && state.source === source) render();
   }).catch(() => {});
 }
@@ -1022,7 +1025,7 @@ function isBrowseRoute(hash) {
   return !route || route === 'store' || KINDS.some((kind) => storeKindAnchor(kind.id) === route);
 }
 
-async function refreshCommunityBrowse(hash) {
+async function refreshCommunityBrowse(hash, { retryStatic = false } = {}) {
   const data = await storeData.index();
   if (location.hash !== hash) return;
   if (DATA && data.communityUnavailable) DATA = { ...DATA, communityUnavailable: true };
@@ -1033,15 +1036,16 @@ async function refreshCommunityBrowse(hash) {
   }
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
   render();
-  refreshRows();
+  await refreshRows({ retryStatic: retryStatic && data.communityUnavailable });
 }
 
 view.addEventListener('click', async (e) => {
   const button = e.target.closest('[data-retry-community]');
   if (!button || button.getAttribute('aria-busy')) return;
   button.setAttribute('aria-busy', 'true'); button.textContent = 'Trying…';
-  await refreshCommunityBrowse(location.hash).catch(render);
-  (view.querySelector('[data-retry-community]') ?? kindsEl.querySelector('[aria-pressed="true"]')).focus({ preventScroll: true });
+  if (button.hasAttribute('data-retry-static')) await refreshRows({ retryStatic: true });
+  else await refreshCommunityBrowse(location.hash, { retryStatic: true }).catch(render);
+  (view.querySelector('[data-retry-community]') ?? kindsEl.querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
 });
 
 addEventListener('hashchange', (e) => {
