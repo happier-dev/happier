@@ -543,8 +543,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       ...(context.requester ? { requester: context.requester } : {}),
       ...(context.sessionBrowserAccess ? { sessionBrowserAccess: context.sessionBrowserAccess } : {}),
       ...(context.sessionBrowserPolicy ? { sessionBrowserPolicy: context.sessionBrowserPolicy } : {}),
-      targetId: handle.targetId,
-      ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+      ...handle,
       method,
       ...(params ? { params } : {}),
       ...(agentPointer ? { agentPointer } : {}),
@@ -1087,7 +1086,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           } finally {
             // Chrome reads native File paths later when a form submits. The live interaction
             // owner retains their bytes until this view closes; only the remote object is done.
-            await contextCapture.transport.dispatchPageCommand({ targetId: handle.targetId, ...(handle.sessionId ? { sessionId: handle.sessionId } : {}), method: 'Runtime.releaseObject', params: { objectId } });
+            await contextCapture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.releaseObject', params: { objectId } });
           }
         }
         case 'drag': {

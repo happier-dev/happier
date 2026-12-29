@@ -2689,6 +2689,37 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('keeps a group preview picture while hidden and when discovery fails on return', async () => {
+        const chromeView: BrowserControlViewState = { ...view, adapterKind: 'userBrowserExtension' };
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'none', sidebands: [], health: { status: 'available' } }, chromeView)];
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const hook = await renderHook((enabled: boolean) => useBrowserStreamedSurfaceRuntime({
+            view: chromeView, machineId: 'machine_1', serverId, enabled, interactionEnabled: false, retainPictureWithoutStream: true,
+        }), { initialProps: true });
+        try {
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            await waitForStreamAdmission();
+            const start = boundary.requests.find((value): value is { method: string; payload: unknown } =>
+                (value as { method: string }).method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START);
+            const { streamId } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(start?.payload).startRequest;
+            const envelope: MachineLiveStreamRelayEnvelopeV1 = { v: 1, sourceMachineId: 'machine_1', targetMachineId: 'machine_1',
+                message: { kind: 'frame', frame: { v: 1, streamId, sequence: 1, timestampMs: 1,
+                    codecId: 'image.mjpeg', payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64',
+                    payloadBase64: 'AQID', payloadSizeBytes: 3 } } };
+            await act(async () => { for (const listener of boundary.listeners) listener(envelope); });
+            const picture = hook.getCurrent()?.playerState?.lastFrameUrl;
+            expect(picture).toBeTruthy();
+            await hook.rerender(false);
+            expect(hook.getCurrent()?.playerState?.lastFrameUrl).toBe(picture);
+            boundary.discoveryError = 'machine_unavailable';
+            await hook.rerender(true);
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            expect(hook.getCurrent()?.input).toBeNull();
+            expect(hook.getCurrent()?.playerState?.lastFrameUrl).toBe(picture);
+        } finally { await hook.unmount(); }
+    });
+
     it('asks for a new stream when Session access changes, so a raised right reaches the open page', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];

@@ -129,6 +129,7 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'session_not_found',
   'unsupported_command',
   'view_not_found',
+  'tab_still_open',
   'user_revoked',
   'debugger_detached',
   'cdp_method_blocked',
@@ -154,6 +155,10 @@ export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discri
       status: z.literal('dispatched'),
       adapterKind: BrowserSemanticAdapterKindV1Schema,
       events: z._default(z.array(BrowserEventV1Schema), []),
+      cleanupFailure: z.optional(z.strictObject({
+        viewId: z.string().check(z.trim(), z.minLength(1)),
+        error: BrowserCommandDispatchErrorV1Schema,
+      })),
     }),
   z.strictObject({
       v: z.literal(1),

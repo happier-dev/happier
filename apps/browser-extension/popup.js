@@ -159,8 +159,7 @@ export function derivePopupViewModel(status, ui = {}) {
     privacyText,
     notices,
     groups,
-    // A group that is only paused or holds skipped tabs can still be withdrawn.
-    canDetachAll: supportsCdpAutomation && (status?.groups?.length ?? 0) > 0,
+    canDetachAll: supportsCdpAutomation && (status?.pendingAttachment === true || (status?.groups?.length ?? 0) > 0),
     consoleErrorCount,
     agentPointerVisible: status?.agentPointerVisible !== false,
     destination,
@@ -373,9 +372,11 @@ async function initPopup() {
       destinationTargetSelect.appendChild(el);
     }
 
-    const matched = uiState.selectedSessionId
-      ? options.find((option) => option.sessionId === uiState.selectedSessionId)
-      : options.find((option) => option.value === uiState.selectedGroupKey) ?? options[0];
+    const selected = options.find((option) => option.value === uiState.selectedGroupKey);
+    const sameSession = !selected && uiState.selectedSessionId
+      ? options.filter((option) => option.sessionId === uiState.selectedSessionId)
+      : [];
+    const matched = selected ?? (sameSession.length === 1 ? sameSession[0] : undefined);
     if (!matched) {
       destinationTargetSelect.selectedIndex = -1;
       destinationTargetLabel.textContent = 'Choose Session';
@@ -434,7 +435,8 @@ async function initPopup() {
               try {
                 const outcome = await chrome.runtime.sendMessage({ kind: 'popup_handback', groupKey: n.groupKey });
                 setFeedback(
-                  outcome?.ok ? 'Handed back to Happier.' : outcome?.error || 'Could not hand back control.',
+                  outcome?.ok ? 'Handed back to Happier.'
+                    : (outcome?.errorCode !== 'runtime_action_disabled' && outcome?.error) || 'Could not hand back control.',
                   !outcome?.ok,
                 );
                 await refreshStatus();

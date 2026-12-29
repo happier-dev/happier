@@ -230,6 +230,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         ...(params.extensionBridgeCustodianAccountId
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
           : {}),
+        featureGate: browserDaemonFeatureGate,
         readSessionBrowserPolicy: readExtensionBridgeSessionPolicy,
         resolveInputControl: resolveBrowserInputControl,
         ownsView: (view) => browserControlBroker.ownsView(view),

@@ -92,11 +92,13 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     sessionMachineId?: string | null;
     sessionRpcSessionId?: string | null;
     interactionEnabled?: boolean;
+    retainPictureWithoutStream?: boolean;
     serverId?: string | null;
     machineName?: string | null;
     /** The Session's latest Machine-targeted open, read from the typed Action operation owner. */
     firstUse?: BrowserOpenFirstUse | null;
     onBrowserEvent?: (event: BrowserEventV1) => void;
+    onDiscoveredViews?: (views: readonly BrowserDaemonViewV1[]) => void;
     onDownloadOwnerChange?: (owner: BrowserRuntimeControlAdapter['saveDownload'] | null) => void;
 }>): BrowserStreamedSurfaceRuntime | null {
     const view = input.view && isDaemonAuthoritativeBrowserView(input.view) ? input.view : null;
@@ -130,6 +132,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         const reconciled = reconcileBrowserDiscovery(previous, views);
         discoveryBaseline.current = { scope: discoveryScope, views: reconciled.views };
         for (const event of reconciled.events) onBrowserEventRef.current?.(event);
+        if (reconciled.views !== previous) input.onDiscoveredViews?.(reconciled.views);
         setDiscovery(previous => retainShallow(previous, { status: 'ready', machineId: requestedMachineId || sourceMachineId || '', scope: discoveryScope,
             closedAfterRestart: reconciled.views.find(candidate => candidate.closedAfterRestart)?.closedAfterRestart,
             views: reconciled.views }));
@@ -302,13 +305,19 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     }, [captureSource?.inputMode, input.interactionEnabled, socket, sourceId, streamId, viewerSocketId]);
 
     const streamPlayerState = socketFailure ? VIEWER_UNREACHABLE_STATE : sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
-    // A Chrome tab that closes or disconnects retires its stream, while the person still wants to see where the
-    // agent was. The last picture stays with its view until that view streams again or this surface closes.
+    // An ended Chrome view or a suspended group preview can keep its own last picture.
     const chromeTabEnded = readChromeTabEnd(view) !== null;
-    const lastPicture = React.useRef<Readonly<{ viewId: string; playerState: NonNullable<typeof streamPlayerState> }> | null>(null);
-    if (viewId && streamPlayerState?.lastFrameUrl) lastPicture.current = { viewId, playerState: streamPlayerState };
-    const playerState = streamPlayerState
-        ?? (chromeTabEnded && lastPicture.current?.viewId === viewId ? lastPicture.current?.playerState ?? null : null);
+    const lastPicture = React.useRef<Readonly<{
+        scope: string; viewId: string; playerState: NonNullable<typeof streamPlayerState>;
+    }> | null>(null);
+    if (viewId && discoveryAccountId && streamPlayerState?.lastFrameUrl) {
+        lastPicture.current = { scope: discoveryScope, viewId, playerState: streamPlayerState };
+    }
+    const retainedPicture = lastPicture.current?.scope === discoveryScope && lastPicture.current.viewId === viewId
+        ? lastPicture.current.playerState : null;
+    const playerState = input.retainPictureWithoutStream && !streamPlayerState?.lastFrameUrl
+        ? retainedPicture ?? streamPlayerState
+        : streamPlayerState ?? (chromeTabEnded ? retainedPicture : null);
     const metadata = viewerMetadata?.sourceId === sourceId && viewerMetadata.streamId === streamId ? viewerMetadata.value : null;
     // Human interactions (dialog answers, chosen files, download ranges, viewport) carry the epoch the
     // daemon last projected to this stream; it refuses a stale one, so no epoch means nothing to send.

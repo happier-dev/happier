@@ -44,7 +44,14 @@ vi.mock('expo-router', async () => {
 const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined), push: vi.fn<(href: unknown) => void>() }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
 // The daemon's live stream is the network boundary: the page only reads its picture and its events.
-type StreamInput = { browserSessionId: string; enabled?: boolean; view?: { viewId: string } | null; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void };
+type StreamInput = {
+    browserSessionId: string;
+    enabled?: boolean;
+    view?: { viewId: string } | null;
+    interactionEnabled?: boolean;
+    onBrowserEvent?: (event: unknown) => void;
+    onDiscoveredViews?: (views: readonly BrowserDaemonViewV1[]) => void;
+};
 const stream = vi.hoisted(() => ({ byGroup: new Map<string, StreamInput>() }));
 const machineRequest = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
@@ -79,6 +86,20 @@ async function renderPage(answers: unknown[], installResult: unknown = { ok: tru
         machineName="MacBook Pro" executeAction={executeAction} />);
     await flushHookEffects({ cycles: 3, turns: 3 });
     return { screen, executeAction, reads: () => executeAction.mock.calls.filter(([id]) => id === 'browser.bridge.status').length };
+}
+
+function discoveryRow(browserSessionId: string, viewId: string, adapterKind: 'userBrowserExtension' | 'chromiumSidecar'): BrowserDaemonViewV1 {
+    const sourceId = `${adapterKind}-${viewId}`;
+    const target = { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' } as const;
+    return { browserSessionId, viewId, sourceId, target, adapterKind, platform: 'web',
+        captureSource: { v: 1, sourceId, sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
+            inputMode: 'shared', sidebands: [], health: { status: 'available' } },
+        events: [{ kind: 'viewOpened', eventId: sourceId, occurredAt: 1, browserSessionId, viewId, target,
+            platform: 'web', adapterKind, engineKind: 'streamedSurface',
+            adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind, supportedTargetKinds: ['externalUrl'],
+                supportedRenderEngines: ['streamedSurface'] }),
+        }],
+    };
 }
 
 const connected = (groups: readonly unknown[]) => ({ status: 'connected', supportsCdpAutomation: true, attachedTabCount: groups.length, groups });
@@ -360,20 +381,12 @@ describe('BrowserTabGroupsPage', () => {
         let previous: readonly BrowserDaemonViewV1[] | undefined;
         const rows = new Map<string, BrowserDaemonViewV1>();
         const open = async (viewId: string, adapterKind: 'userBrowserExtension' | 'chromiumSidecar') => act(async () => {
-            const sourceId = `${adapterKind}-${viewId}`;
-            const target = { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' } as const;
-            rows.set(viewId, { browserSessionId, viewId, sourceId, target, adapterKind, platform: 'web',
-                captureSource: { v: 1, sourceId, sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
-                    inputMode: 'shared', sidebands: [], health: { status: 'available' } },
-                events: [{ kind: 'viewOpened', eventId: sourceId, occurredAt: 1, browserSessionId, viewId, target,
-                    platform: 'web', adapterKind, engineKind: 'streamedSurface',
-                    adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind, supportedTargetKinds: ['externalUrl'],
-                        supportedRenderEngines: ['streamedSurface'] }),
-                }],
-            });
+            rows.set(viewId, discoveryRow(browserSessionId, viewId, adapterKind));
             const discovery = reconcileBrowserDiscovery(previous, [...rows.values()]);
             previous = discovery.views;
-            for (const event of discovery.events) stream.byGroup.get(browserSessionId)!.onBrowserEvent!(event);
+            const watcher = stream.byGroup.get(browserSessionId)!;
+            for (const event of discovery.events) watcher.onBrowserEvent!(event);
+            watcher.onDiscoveredViews?.(discovery.views);
         });
         try {
             await open('shared', 'userBrowserExtension');
@@ -388,6 +401,50 @@ describe('BrowserTabGroupsPage', () => {
             const href = navigation.push.mock.lastCall?.[0];
             expect(new URL(String(href), 'https://happier.test').searchParams.get('browserViewId')).toBe('personal-alias');
         } finally { await screen.unmount(); }
+    });
+
+    it('reselects a surviving personal view when a suspended card misses a Close', async () => {
+        const browserSessionId = 'shared-group';
+        const { screen } = await renderPage([connected([{ ...auth, browserSessionId }])]);
+        const picture = () => screen.findByTestId(`browser-tab-group-picture:${browserSessionId}`)?.props.source.uri;
+        const setAppState = async (state: AppState) => act(async () => {
+            host.state = state;
+            for (const listener of host.listeners) listener(state);
+        });
+        let previous: readonly BrowserDaemonViewV1[] | undefined;
+        const discover = async (rows: readonly BrowserDaemonViewV1[]) => act(async () => {
+            const discovery = reconcileBrowserDiscovery(previous, rows);
+            previous = discovery.views;
+            const watcher = stream.byGroup.get(browserSessionId)!;
+            for (const event of discovery.events) watcher.onBrowserEvent!(event);
+            watcher.onDiscoveredViews?.(discovery.views);
+        });
+        const first = discoveryRow(browserSessionId, 'page-a', 'userBrowserExtension');
+        const second = discoveryRow(browserSessionId, 'page-b', 'userBrowserExtension');
+        const managed = discoveryRow(browserSessionId, 'managed-view', 'chromiumSidecar');
+        try {
+            await discover([first, second]);
+            expect(picture()).toBe('data:image/png;base64,page-a');
+            await setAppState('background');
+            expect(stream.byGroup.get(browserSessionId)?.enabled).toBe(false);
+            expect(picture()).toBe('data:image/png;base64,page-a');
+            await setAppState('active');
+            // No discovery snapshot arrives while the Machine is unreachable.
+            expect(picture()).toBe('data:image/png;base64,page-a');
+            await discover([managed, second]);
+            await discover([managed, second]);
+            expect(picture()).toBe('data:image/png;base64,page-b');
+            await screen.pressByTestIdAsync(`browser-tab-group:${browserSessionId}`);
+            const href = navigation.push.mock.lastCall?.[0];
+            expect(new URL(String(href), 'https://happier.test').searchParams.get('browserViewId')).toBe('page-b');
+            await discover([managed]);
+            expect(picture()).toBeUndefined();
+            await screen.pressByTestIdAsync(`browser-tab-group:${browserSessionId}`);
+            expect(navigation.navigateToSession).toHaveBeenCalledWith(auth.sessionId, { serverId: 'home_1' });
+        } finally {
+            await setAppState('active');
+            await screen.unmount();
+        }
     });
 
     it('shows every tab group of the Machine with its live page and opens the one pressed', async () => {

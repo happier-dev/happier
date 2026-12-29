@@ -281,6 +281,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const handler = createExtensionBridgeActionHandler({
       bridge: extensionBridge,
       custodianAccountId,
+      featureGate: { isEnabled: () => true },
       hostExecutablePath: '/usr/local/bin/happier',
       homeDir: tempHome,
       platform: 'linux',
@@ -1003,9 +1004,12 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const bridge = createExtensionCdpControlTransport({ custodianAccountId });
     const acceptedCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
 
+    let automationEnabled = false;
+    const featureGate = { isEnabled: (id: string) => id !== 'browser.automation' || automationEnabled, refresh: async () => {} };
     const handler = createExtensionBridgeActionHandler({
       bridge,
       custodianAccountId,
+      featureGate,
       homeDir: join(tmpdir(), 'happier-browser-policy-test-no-native-host'),
       onCaptureAccepted: (capture) => {
         acceptedCaptures.push(capture);
@@ -1014,12 +1018,9 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
 
     try {
       // 1. Disabled browser.automation feature refuses attachTab before bridge dispatch, while status & detachAll stay available.
-      const disabledFeatureExecute = createBrowserDaemonRuntimeActionExecutor({
-        bridge: handler,
-        featureGate: { isEnabled: () => false, refresh: async () => {} },
-      });
+      const execute = createBrowserDaemonRuntimeActionExecutor({ bridge: handler, featureGate });
       expect(
-        await disabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.attachTab',
           input: { browserSessionId: 'sess-policy', tabId: 42 },
           context: custodianContext,
@@ -1029,7 +1030,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'runtime_action_disabled',
       });
       expect(
-        await disabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.status',
           input: {},
           context: custodianContext,
@@ -1041,13 +1042,10 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
 
       // 2. Team policy = capture_only refuses attachTab with permission_denied, permits captureToTarget, preserves status.
-      const enabledFeatureExecute = createBrowserDaemonRuntimeActionExecutor({
-        bridge: handler,
-        featureGate: { isEnabled: () => true, refresh: async () => {} },
-      });
+      automationEnabled = true;
       custodianContext.authorization.userBrowserExtension = 'capture_only';
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.attachTab',
           input: { browserSessionId: 'sess-policy', tabId: 42 },
           context: custodianContext,
@@ -1057,7 +1055,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'permission_denied',
       });
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.captureToTarget',
           input: {
             mode: 'tab',
@@ -1078,7 +1076,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       // 3. Team policy = deny refuses both attachTab and captureToTarget, reports policy_disabled on status, and preserves detachAll.
       custodianContext.authorization.userBrowserExtension = 'deny';
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.attachTab',
           input: { browserSessionId: 'sess-policy', tabId: 42 },
           context: custodianContext,
@@ -1088,7 +1086,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'permission_denied',
       });
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.captureToTarget',
           input: {
             mode: 'tab',
@@ -1104,7 +1102,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       expect(acceptedCaptures).toHaveLength(1);
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.status',
           input: {},
           context: custodianContext,
@@ -1116,7 +1114,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       // detachAll attempts bridge.detachAll (not refused by policy_denied — returns adapter_unavailable when disconnected)
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.detachAll',
           input: {},
           context: custodianContext,

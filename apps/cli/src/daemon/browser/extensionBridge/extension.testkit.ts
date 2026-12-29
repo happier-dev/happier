@@ -109,7 +109,8 @@ export function createMockChrome() {
       remove: vi.fn(async (tabId: number) => {
         tabs.delete(tabId);
       }),
-      query: vi.fn(async () => [...tabs.values()]),
+      query: vi.fn(async (query: { groupId?: number } = {}) => [...tabs.values()]
+        .filter(tab => query.groupId === undefined || tab.groupId === query.groupId)),
       onUpdated: {
         addListener: (fn: (tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void) =>
           tabUpdatedListeners.push(fn),

@@ -381,6 +381,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
               requestId: dragInRequestId,
               ...(typeof responseBody?.allowed === 'boolean' ? { allowed: responseBody.allowed } : {}),
               ...(typeof responseBody?.policy === 'string' ? { policy: responseBody.policy } : {}),
+              ...(typeof responseBody?.errorCode === 'string' ? { errorCode: responseBody.errorCode } : {}),
+              ...(typeof responseBody?.error === 'string' ? { error: responseBody.error } : {}),
             });
             return;
           }

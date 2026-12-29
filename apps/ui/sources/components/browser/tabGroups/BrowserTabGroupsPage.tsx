@@ -1,4 +1,5 @@
 import type { BrowserBridgeTabGroupSummaryV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
+import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import * as React from 'react';
@@ -15,6 +16,7 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
 import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
+import type { BrowserControlState } from '@/sync/domains/browser/control/state';
 import { t } from '@/text';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -81,6 +83,14 @@ type TabGroupPageInput = Readonly<{
     browserSessionId: string; serverId: string | null; machineId: string | null; enabled: boolean;
 }>;
 
+function selectGroupPreview(control: BrowserControlState, previousViewId: string | null) {
+    const prior = previousViewId ? control.viewsById[previousViewId] : undefined;
+    const previous = prior?.adapterKind === 'userBrowserExtension' ? prior : undefined;
+    const live = previous && readChromeTabEnd(previous) === null ? previous
+        : Object.values(control.viewsById).find(view => view.adapterKind === 'userBrowserExtension' && readChromeTabEnd(view) === null);
+    return { control, viewId: live?.viewId ?? previous?.viewId ?? null };
+}
+
 /** The group's page as the daemon streams it, watched without taking part: no input, no controls. */
 function useTabGroupPage(input: TabGroupPageInput) {
     const [preview, setPreview] = React.useState(() => ({ control: createBrowserControlState(), viewId: null as string | null }));
@@ -92,18 +102,25 @@ function useTabGroupPage(input: TabGroupPageInput) {
                 && !current.control.viewsById[event.viewId]) return current;
             const control = applyBrowserControlEvent(current.control, event);
             if (control === current.control) return current;
-            const prior = current.viewId ? control.viewsById[current.viewId] : undefined;
-            const previous = prior?.adapterKind === 'userBrowserExtension' ? prior : undefined;
-            const live = previous && readChromeTabEnd(previous) === null ? previous
-                : Object.values(control.viewsById).find(view => view.adapterKind === 'userBrowserExtension' && readChromeTabEnd(view) === null);
-            return { control, viewId: live?.viewId ?? previous?.viewId ?? null };
+            return selectGroupPreview(control, current.viewId);
         });
     }, [input.browserSessionId]);
+    const onDiscoveredViews = React.useCallback((views: readonly BrowserDaemonViewV1[]) => {
+        const personalIds = new Set(views.filter(view => view.adapterKind === 'userBrowserExtension').map(view => view.viewId));
+        setPreview(current => {
+            const entries = Object.entries(current.control.viewsById);
+            const retained = entries.filter(([viewId, view]) => view.adapterKind === 'userBrowserExtension' && personalIds.has(viewId));
+            if (retained.length === entries.length) return current;
+            const viewsById = Object.fromEntries(retained);
+            const control = { ...current.control, viewsById, currentTarget: retained.at(-1)?.[1].target ?? null };
+            return selectGroupPreview(control, current.viewId);
+        });
+    }, []);
     const view = preview.viewId ? preview.control.viewsById[preview.viewId] ?? null : null;
     const runtime = useBrowserStreamedSurfaceRuntime({
         view,
         browserSessionId: input.browserSessionId, machineId: input.machineId, serverId: input.serverId,
-        interactionEnabled: false, enabled: input.enabled, onBrowserEvent,
+        interactionEnabled: false, retainPictureWithoutStream: true, enabled: input.enabled, onBrowserEvent, onDiscoveredViews,
     });
     return {
         pictureUrl: runtime?.playerState?.lastFrameUrl ?? null,

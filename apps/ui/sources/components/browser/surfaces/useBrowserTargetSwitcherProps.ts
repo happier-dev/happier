@@ -11,6 +11,7 @@ export type UseBrowserTargetSwitcherPropsInput = Readonly<{
     machineId?: string | null;
     serverId?: string | null;
     sessionId?: string | null;
+    browserSessionId?: string | null;
     initialTarget?: BrowserTargetChoice;
     onSelectTarget?: (target: BrowserTargetChoice) => void;
     executeAction?: BrowserBridgeActionExecutor;
@@ -28,6 +29,7 @@ export function useBrowserTargetSwitcherProps(
     input: UseBrowserTargetSwitcherPropsInput,
 ): BrowserTargetSwitcherProps | null {
     const sessionId = input.sessionId?.trim() ?? '';
+    const browserSessionId = input.browserSessionId?.trim() ?? '';
     const { active, automationAvailable, bridge, presentation } = useBrowserBridgeStatus(input);
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>(input.initialTarget ?? 'managed');
     const handleSelectTarget = React.useCallback(
@@ -40,15 +42,19 @@ export function useBrowserTargetSwitcherProps(
 
     return React.useMemo<BrowserTargetSwitcherProps | null>(() => {
         if (!active) return null;
+        const groups = bridge?.groups;
+        const sameSession = !browserSessionId && sessionId ? groups?.filter(group => group.sessionId === sessionId) : undefined;
+        const group = browserSessionId ? groups?.find(candidate => candidate.browserSessionId === browserSessionId)
+            : sameSession?.length === 1 ? sameSession[0] : undefined;
         return {
             selectedTarget,
             extensionConnected: presentation.kind === 'connected',
             extensionAutomationAvailable: automationAvailable,
             bridgePresentation: presentation,
             browserName: bridge?.browserName,
-            group: bridge?.groups?.find((group) => group.sessionId === sessionId) ?? null,
+            group: group ?? null,
             session: sessionId ? { id: sessionId, serverId: input.serverId?.trim() || null } : null,
             onSelectTarget: handleSelectTarget,
         };
-    }, [active, automationAvailable, bridge, handleSelectTarget, input.serverId, presentation, selectedTarget, sessionId]);
+    }, [active, automationAvailable, bridge, browserSessionId, handleSelectTarget, input.serverId, presentation, selectedTarget, sessionId]);
 }

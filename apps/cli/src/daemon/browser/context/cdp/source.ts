@@ -200,8 +200,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
         scope?: BrowserContextCaptureScope,
     ): Promise<unknown> {
         return input.transport.dispatchPageCommand({
-            targetId: handle.targetId,
-            ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+            ...handle,
             method,
             ...(params ? { params } : {}),
             ...(scope?.signal ? { signal: scope.signal } : {}),

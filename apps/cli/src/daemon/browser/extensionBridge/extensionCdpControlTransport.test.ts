@@ -291,7 +291,9 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
 
   it.each(['attachTab', 'detachAll'])('returns the active Firefox reply for %s and stays connected', async (command) => {
     const server = await startControlServer();
-    const actions = createExtensionBridgeActionHandler({ bridge: server.bridge, custodianAccountId: 'acct-alice' });
+    const actions = createExtensionBridgeActionHandler({
+      bridge: server.bridge, custodianAccountId: 'acct-alice', featureGate: { isEnabled: () => true },
+    });
     cleanups.push(() => actions.dispose());
     const mock = createMockChrome();
     const { debugger: _debugger, tabGroups: _tabGroups, ...firefox } = mock.chrome;

@@ -31,6 +31,7 @@ import {
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
 } from '../extensionBridge/nativeHost';
+import { createMockChrome } from '../extensionBridge/extension.testkit';
 import type { BrowserSidecarControlAdapterFactory } from '../sidecar/controlAdapter';
 import { createBrowserSidecarInteractions } from '../sidecar/interactions';
 import { createSnapshotMaskingFixture } from '../context/cdp/snapshotMasking.testkit';
@@ -1474,7 +1475,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         return {
           status: 'ready',
           features: FeaturesResponseSchema.parse({ features: {
-            browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true } },
+            browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true }, automation: { enabled: true } },
           } }),
         };
       },
@@ -1837,6 +1838,129 @@ describe('daemon live extension bridge wiring (composed)', () => {
     } finally {
       await publication.dispose();
       extensionBridge.dispose();
+    }
+  });
+
+  it('uses the normal Attach feature decision for drag-in and Hand back over the real native host', async () => {
+    const accountId = 'acct-native-attachment';
+    const browserSessionId = 'sess-native-attachment';
+    teamPolicies.set(browserSessionId, 'allow');
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    let enabled = true;
+    const gate = createBrowserDaemonFeatureGate({
+      env: {},
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { browser: { enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
+          context: { enabled: true }, automation: { enabled } } },
+      }) }),
+    });
+    let actions: import('../extensionBridge/extensionBridgeActionHandler').BrowserBridgeActionHandler | null = null;
+    const delivered: string[] = [];
+    const publication = createBrowserRoutePublication({
+      readSessionAccountId: () => accountId,
+      params: {
+        machineId: 'native-attach-machine',
+        credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        serverBaseUrl: homeUrl,
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async () => {},
+        },
+        getApiMachineForSessions: () => null,
+        browserDaemonFeatureGate: gate,
+        onBrowserViewDiscoveryReady: (_discovery, handler) => { actions = handler ?? null; },
+        extensionBridge: bridge,
+        extensionBridgeCustodianAccountId: accountId,
+        deliverExtensionBridgeSessionComposerCapture: ({ sessionId }) => { delivered.push(sessionId); },
+        processEnv: {},
+      },
+      runtimeActionRouteProviderTarget: {},
+      resolveServerFeaturesSnapshot: () => undefined,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+    });
+    const controlToken = 'test-daemon-native-attachment-token';
+    const control = await startDaemonControlServer({
+      getChildren: () => [],
+      machineId: 'native-attach-machine',
+      stopSession: async () => false,
+      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken,
+      extensionBridge: bridge,
+    });
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const worker = createExtensionController(mock.chrome);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    mock.nativePort.postMessage.mockImplementation(message => { stdin.write(encodeNativeMessageFrame(message)); });
+    const dragAcks: unknown[] = [];
+    const decoder = createNativeMessageFrameDecoder(message => {
+      if ((message as { kind?: string }).kind === 'drag_in_ack') dragAcks.push(message);
+      mock.emitNativeMessage(message);
+    });
+    stdout.on('data', (chunk: Buffer) => decoder.push(chunk));
+    let native: Awaited<ReturnType<typeof connectNativeMessagingHostToDaemon>> | undefined;
+    try {
+      native = await connectNativeMessagingHostToDaemon({ daemonPort: control.port, controlToken, stdin, stdout });
+      await publication.refreshBrowserRouteOwners();
+      await worker.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await vi.waitFor(() => expect(worker.isConnected()).toBe(true));
+      await bridge.openPage({ url: 'https://example.test/kept', focus: false, browserSessionId, requester: { actorAccountId: accountId } });
+      await bridge.openPage({ url: 'https://example.test/paused', focus: false, browserSessionId, requester: { actorAccountId: accountId } });
+      const groupId = mock.tabs.get(10)!.groupId;
+      mock.emitDebuggerDetach(11, 'canceled_by_user');
+      const status = () => mock.sendPopupMessage({ kind: 'popup_status' }) as Promise<{ groups: Array<{ browserSessionId: string }> }>;
+      await vi.waitFor(async () => expect(await status()).toMatchObject({ groups: [{ tabCount: 2, pausedTabCount: 1 }] }));
+      const [{ browserSessionId: key }] = (await status()).groups;
+      const incoming = await mock.chrome.tabs.create({ url: 'https://example.test/drag' });
+      const drag = () => {
+        incoming.groupId = groupId;
+        mock.emitTabUpdated(incoming.id, { groupId });
+      };
+      const handBack = () => mock.sendPopupMessage({ kind: 'popup_handback', groupKey: key });
+      enabled = false;
+      await publication.refreshBrowserRouteOwners();
+      const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: gate, bridge: actions! });
+      const refusal = {
+        errorCode: 'runtime_action_disabled',
+        error: 'runtime_action_disabled:browser:browser_automation_route_unavailable',
+      };
+      await expect(execute({
+        actionId: 'browser.bridge.attachTab', input: { tabId: incoming.id, browserSessionId },
+        context: { surface: 'ui', authority: 'account_automation',
+          authenticatedLocalRootCustody: { accountId, machineId: 'native-attach-machine', installationId: 'i', serverIdentityId: 'h' } },
+      })).resolves.toMatchObject({ ok: false, ...refusal });
+      drag();
+      const handBackResult = await handBack();
+      await vi.waitFor(() => expect(dragAcks).toHaveLength(2));
+      expect({ handBackResult, dragAcks, attached: [...worker.getAttachedTabs().keys()] }).toMatchObject({
+        handBackResult: { ok: false, ...refusal },
+        dragAcks: [{ allowed: false, ...refusal }, { allowed: false, ...refusal }],
+        attached: [10],
+      });
+      await expect(bridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'tab', destination: 'active_session', sessionId: browserSessionId,
+        payload: { kind: 'tab', textExcerpt: 'Capture remains enabled' },
+      })).resolves.toEqual({ captured: true });
+      expect(delivered).toEqual([browserSessionId]);
+
+      enabled = true;
+      await publication.refreshBrowserRouteOwners();
+      incoming.groupId = -1;
+      mock.emitTabUpdated(incoming.id, { groupId: -1 });
+      drag();
+      await expect(handBack()).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(() => expect([...worker.getAttachedTabs().keys()].sort()).toEqual([10, 11, incoming.id]));
+    } finally {
+      worker.disconnect();
+      native?.close();
+      await control.stop();
+      await publication.dispose();
+      bridge.dispose();
     }
   });
 

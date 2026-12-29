@@ -20,6 +20,7 @@ import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessi
 import { browserCommandScope, type BrowserCommandScope } from '../control/types';
 import type { BrowserDaemonFeatureGate } from '../featureGate';
 import {
+  admitExtensionAttachment,
   redactExtensionBridgeCapturePayload,
   type ExtensionBridgeControlAdapter,
 } from './extensionBridgeBrokerAdapter';
@@ -288,10 +289,16 @@ export function createExtensionBridgeActionHandler(
           };
         }
         try {
-          const policy = await readSessionPolicy(scope, input.browserSessionId);
-          const policyDecision = evaluateUserBrowserExtensionPolicyV1(policy?.userBrowserExtension, 'attach');
-          if (!policyDecision.allowed) {
-            return { status: 'failed', errorCode: 'permission_denied', message: policyDecision.message };
+          let policy: AdmittedSessionBrowserPolicyV1 | null | undefined;
+          const admission = await admitExtensionAttachment(options.featureGate, async () => {
+            policy = await readSessionPolicy(scope, input.browserSessionId);
+            return policy?.userBrowserExtension;
+          });
+          if (!admission.allowed) {
+            if ('error' in admission) {
+              return { ok: false, errorCode: admission.errorCode, error: admission.error } satisfies ActionExecuteFailure;
+            }
+            return { status: 'failed', errorCode: 'permission_denied', message: admission.message };
           }
           const handle = await options.bridge.attachTab({
             ...scope,
@@ -310,11 +317,12 @@ export function createExtensionBridgeActionHandler(
           };
         } catch (error) {
           if (error instanceof ExtensionBridgeTransportError) {
+            const bridgeCode = error.code === 'group_exit' ? 'debugger_detached' : error.code;
             const errorCode =
-              error.code === 'permission_denied' || error.code === 'user_revoked'
-                || error.code === 'debugger_detached' || error.code === 'url_scheme_blocked'
-                || error.code === 'tab_not_found'
-                ? error.code
+              bridgeCode === 'permission_denied' || bridgeCode === 'user_revoked'
+                || bridgeCode === 'debugger_detached' || bridgeCode === 'url_scheme_blocked'
+                || bridgeCode === 'tab_not_found'
+                ? bridgeCode
                 : 'adapter_unavailable';
             return {
               status: 'failed',

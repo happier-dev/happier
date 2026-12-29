@@ -381,7 +381,8 @@ export function createBrowserDaemonRuntimeActionExecutor(
     }
 
     const requiredFeatureId = getActionRequiredServerFeatureId(args.actionId, args.context);
-    if (requiredFeatureId === 'browser.automation' && !featureGate.isEnabled(requiredFeatureId)) {
+    // Native Attach shares its admission with Chrome's drag-in and Hand back.
+    if (args.actionId !== 'browser.bridge.attachTab' && requiredFeatureId === 'browser.automation' && !featureGate.isEnabled(requiredFeatureId)) {
       return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
     }
 

@@ -151,6 +151,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     const handler = createExtensionBridgeActionHandler({
       bridge,
       custodianAccountId: 'acct-alice',
+      featureGate: { isEnabled: () => true },
       adapter,
     });
 
@@ -403,6 +404,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     const adapter = createExtensionBridgeControlAdapter({
       bridge,
       custodianAccountId: 'acct-alice',
+      featureGate: { isEnabled: () => true },
       readSessionBrowserPolicy: async (sessionId) => ({ sessionId, userBrowserExtension: 'capture_only' }),
     });
 

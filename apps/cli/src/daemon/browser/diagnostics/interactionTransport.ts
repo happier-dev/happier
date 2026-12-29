@@ -316,8 +316,7 @@ export function createBrowserDiagnosticsInteractionTransport(
     signal?: AbortSignal,
   ): Promise<unknown> {
     return contextCapture.transport.dispatchPageCommand({
-      targetId: handle.targetId,
-      ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+      ...handle,
       method,
       ...(params ? { params } : {}),
       ...(signal ? { signal } : {}),
@@ -388,8 +387,7 @@ export function createBrowserDiagnosticsInteractionTransport(
   async function releaseTrackedObjectGroup(group: TrackedObjectGroup): Promise<void> {
     try {
       await contextCapture.transport.dispatchPageCommand({
-        targetId: group.handle.targetId,
-        ...(group.handle.sessionId ? { sessionId: group.handle.sessionId } : {}),
+        ...group.handle,
         method: 'Runtime.releaseObjectGroup',
         params: { objectGroup: group.objectGroupId },
       });

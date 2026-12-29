@@ -114,6 +114,39 @@ it('keeps a named capture destination until the person chooses a different Sessi
   }));
 });
 
+it('keeps the selected Browser Session when groups share a capture Session', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const alpha = { browserSessionId: 'group-alpha', sessionId: 'session-shared', title: 'Alpha', tabCount: 1, color: 'blue' };
+  const beta = { browserSessionId: 'group-beta', sessionId: 'session-shared', title: 'Beta', tabCount: 3, color: 'green' };
+  const status = { connected: true, supportsCdpAutomation: true, groups: [alpha, beta] };
+  const submit = vi.fn(async (_message: unknown) => ({ ok: true }));
+  let onStatus: (message: unknown) => void = () => {};
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: (message: { kind: string }) => message.kind === 'popup_status' ? Promise.resolve(status) : submit(message),
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const select = document.getElementById('destinationTargetSelect') as HTMLSelectElement;
+  const label = document.getElementById('destinationTargetLabel')!;
+  await vi.waitFor(() => expect([...select.options].map(option => option.value)).toContain(beta.browserSessionId));
+  select.value = beta.browserSessionId;
+  select.dispatchEvent(new Event('change'));
+  for (const groups of [[alpha, beta], [beta, alpha]]) {
+    onStatus({ kind: 'popup_status_changed', status: { ...status, groups } });
+    expect(select.value).toBe(beta.browserSessionId);
+    expect(label.textContent).toBe(beta.title);
+  }
+  document.getElementById('captureTabBtn')!.click();
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'popup_capture', mode: 'tab', destination: 'active_session', sessionId: beta.sessionId,
+  }));
+  select.value = alpha.browserSessionId;
+  select.dispatchEvent(new Event('change'));
+  expect(label.textContent).toBe(alpha.title);
+});
+
 it('waits for a Send tab result before allowing another capture', async () => {
   const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
   document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
@@ -198,6 +231,58 @@ it.each(['opening', 'capture'])('recovers in the same popup when active-tab look
     expect(sendTab.disabled).toBe(false);
     expect(pickElement.disabled).toBe(false);
   } finally { closePopup(); controller.disconnect(); }
+});
+
+it('withdraws a borrowed tab through the popup while its first group is being created', async () => {
+  const mock = createMockChrome();
+  const tab = { id: 77, url: 'https://example.test/own', title: 'My tab', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let closePopup = () => {};
+  const sendMessage = vi.fn(mock.sendPopupMessage);
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage,
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(listener);
+    } } }),
+  } });
+  const grouped = Promise.withResolvers<void>();
+  const finishGrouping = Promise.withResolvers<void>();
+  try {
+    await import('../../../../../browser-extension/popup.js');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    const detachAll = document.getElementById('detachAllBtn') as HTMLButtonElement;
+    await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(true));
+    expect(detachAll.hidden).toBe(true);
+
+    const group = mock.chrome.tabs.group.getMockImplementation()!;
+    mock.chrome.tabs.group.mockImplementationOnce(async input => {
+      const groupId = await group(input);
+      grouped.resolve();
+      await finishGrouping.promise;
+      return groupId;
+    });
+    mock.emitNativeMessage({ kind: 'attach_tab', requestId: 'first-attach', tabId: tab.id, browserSessionId: 'group-one' });
+    await grouped.promise;
+    document.getElementById('moreMenuBtn')!.click();
+    await vi.waitFor(() => expect(detachAll.closest('[hidden]')).toBeNull());
+    detachAll.click();
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith({ kind: 'popup_detach_all' }));
+    finishGrouping.resolve();
+
+    await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+      kind: 'bridge_reply', requestId: 'first-attach', ok: false, errorCode: 'user_revoked',
+    })));
+    expect(controller.getAttachedTabs().size).toBe(0);
+    expect(mock.tabs.get(tab.id)).toEqual(tab);
+  } finally { finishGrouping.resolve(); closePopup(); controller.disconnect(); }
 });
 
 it('updates the connection reason on failure and recovery in an open Firefox popup', async () => {

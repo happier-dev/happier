@@ -180,7 +180,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const mock = createMockChrome();
     mock.tabs.set(77, { id: 77, url: 'https://example.test/', title: 'Signed-in tab', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const detached = bridge.attachBridgeWriter(mock.emitNativeMessage, { id: 'native-browser', close: () => {} });
@@ -385,7 +385,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const mock = createMockChrome();
     for (const id of [77, 78]) mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Page', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const context = { authenticatedLocalRootCustody: {
@@ -427,7 +427,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
     const broker = createBrowserDaemonControlBroker();
     const unregister = broker.registerAdapter(adapter);
-    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const browserSessionId = 'browser-session';
@@ -480,10 +480,11 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     for (const id of [77, 78]) mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Page', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId,
+      featureGate: { isEnabled: () => true },
       readSessionBrowserPolicy: async sessionId => ({ sessionId, userBrowserExtension: 'allow' }) });
     const broker = createBrowserDaemonControlBroker();
     const unregister = broker.registerAdapter(adapter);
-    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const browserSessionId = 'browser-session';
@@ -529,7 +530,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
     const broker = createBrowserDaemonControlBroker();
     const unregister = broker.registerAdapter(adapter);
-    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const requester = { actorAccountId: accountId, custodianAccountId: accountId };
@@ -568,7 +569,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const sessionId = 'design-session';
     const mock = createMockChrome();
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const status = () => actions.execute('browser.bridge.status', {}, {
@@ -621,7 +622,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     mock.tabs.set(77, { id: 77, url: 'file:///browser-fixture.html', title: 'Local fixture', groupId: -1, windowId: 1 });
     mock.tabs.set(78, { id: 78, url: 'https://example.test/', title: 'Ordinary page', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const { BrowserBridgeAttachTabResultV1Schema } = await import('@happier-dev/protocol/actions/browserBridgeActions');
     const controller = createExtensionController(mock.chrome);

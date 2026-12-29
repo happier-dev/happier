@@ -28,7 +28,9 @@ export type ExtensionBridgeErrorCode =
   | 'adapter_unavailable'
   | 'user_revoked'
   | 'debugger_detached'
+  | 'group_exit'
   | 'tab_not_found'
+  | 'tab_still_open'
   | 'cdp_method_blocked'
   | 'url_scheme_blocked'
   | 'permission_denied'
@@ -54,6 +56,8 @@ type TabHandoff = (input: Omit<BrowserBridgeTabReferenceV1, 'machineId'> & Reado
 export type ExtensionBridgeDragInAuthorizeResult = Readonly<{
   allowed: boolean;
   policy?: 'allow' | 'capture_only' | 'deny';
+  errorCode?: 'runtime_action_disabled';
+  error?: string;
 }>;
 
 export class ExtensionBridgeTransportError extends Error {
@@ -160,7 +164,7 @@ type BridgeConnection = {
   supportsCdpAutomation?: boolean;
 };
 
-export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage'> & Readonly<{
+export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage' | 'dispatchPageCommand'> & Readonly<{
   isConnected(): boolean;
   supportsCdpAutomation(): boolean;
   readBrowserName(): BridgeConnection['browserName'];
@@ -171,6 +175,8 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
     viewId?: string;
     sessionLabel?: string;
   }>): Promise<ExtensionBridgePageHandle>;
+  dispatchPageCommand(input: Parameters<BrowserSidecarCdpEventCapableTransport['dispatchPageCommand']>[0]
+    & Pick<ExtensionBridgePageHandle, 'attachmentId'>): Promise<unknown>;
   attachTab(input: BrowserSidecarCdpCommandScope & Readonly<{
     tabId: number;
     connectionId?: string;
@@ -306,7 +312,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     const requestId = randomUUID();
     const result = await pending.send({
       id: requestId,
-      targetId: scope?.targetId,
+      // A successful Close may cause Chrome to detach before replying.
+      targetId: frame.kind === 'close_tab' ? undefined : scope?.targetId,
       signal: scope?.signal,
       deadlineMs: scope?.deadlineMs,
       abortError: () => new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.'),
@@ -481,7 +488,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         const code: ExtensionBridgeErrorCode =
           rawCode === 'user_revoked' ||
           rawCode === 'debugger_detached' ||
+          rawCode === 'group_exit' ||
           rawCode === 'tab_not_found' ||
+          rawCode === 'tab_still_open' ||
           rawCode === 'cdp_method_blocked' ||
           rawCode === 'url_scheme_blocked' ||
           rawCode === 'permission_denied' ||
@@ -692,6 +701,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         {
           kind: 'cdp_command',
           targetId,
+          ...(input.attachmentId ? { attachmentId: input.attachmentId } : {}),
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           method: input.method,
           ...(params ? { params } : {}),
@@ -869,6 +879,7 @@ export function registerExtensionBridgeControlRoutes(
           ok: decision.allowed,
           allowed: decision.allowed,
           ...(decision.policy ? { policy: decision.policy } : {}),
+          ...(decision.errorCode ? { errorCode: decision.errorCode, error: decision.error } : {}),
         });
       }
       if (isRecord(request.body) && request.body.kind === 'capture_submit') {
