@@ -8,10 +8,9 @@ import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntryEnrollmentV1Schema, BrokerJobSuccessV1Schema, BrokerEntryWithdrawalV1Schema, BrokerScopeEndV1Schema,
     createBrokerEntryPinSigningInputV1, readBrokerOwnerV1, readBrokerScopedEntryHeaderV1, sameBrokerOwnerV1,
-    hasValidBrokerPressTime,
     computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySigningInputV1,
     createBrokerPressSigningInputV1, createBrokerWithdrawalSigningInputV1, readBrokerEntryHeaderV1,
-    verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1,
+    hasValidBrokerPressTime, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1,
@@ -25,20 +24,20 @@ import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createOutboundFetch, type OutboundIdentityFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
 
+import { registerPrivateBrokerOperatorAppFacts } from './privateBrokerOperatorAppFacts';
+import { registerPrivateBrokerStream, type BrokerStreamDeclaration } from './privateBrokerStream';
 import { BROKER_BINARY_CONTENT_TYPE } from './privateBrokerBinaryBody';
-import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
-import { createPrivateBrokerSessions } from './privateBrokerSessions';
 import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
-import { admitPrivateBrokerPersonPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
+import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { createPrivateBrokerSessions } from './privateBrokerSessions';
 import { readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth, type HostedBrokerSignIn } from './privateBrokerOAuth';
-import type { BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
+import { admitPrivateBrokerPersonPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
+import { BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, isHomeManagedBrokerRentalEntry } from './privateBrokerRentalWire';
+import type { BrokerEntryRow, BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
-
-import { registerPrivateBrokerOperatorAppFacts } from './privateBrokerOperatorAppFacts';
-import { registerPrivateBrokerStream, type BrokerStreamDeclaration } from './privateBrokerStream';
 
 type HostedCredential = Readonly<{ entryDigest: string; owner: ReturnType<typeof readBrokerOwnerV1>; ref: BrokerEntryHeaderV1['ref']; grant: string; installation: JsonValue }>;
 type Invocation = Readonly<{
@@ -122,11 +121,13 @@ export async function admitBrokerPress(input: Readonly<{
     store: Pick<Awaited<ReturnType<typeof connectPrivateBrokerStore>>, 'readEntries'>;
     settings: Pick<BrokerJobSettings, 'brokerId' | 'proofLifetimeMs' | 'restoredAt'>;
     readOAuthMode?: ReadOAuthMode;
-    allowWithdrawn?: boolean;
-    verificationTime?: number;
     admittedPerson?: Readonly<{ ownerAccountId: string; signingInput: Uint8Array }>;
     authenticatedHome: string | undefined;
     operation: Pick<BrokerHostedOperation, 'actionId' | 'allowsSessionRequester' | 'allowsScopedOwner'>;
+    resolveSigningKey?: (entries: readonly BrokerEntryRow[]) => string | undefined;
+    allowWithdrawn?: boolean;
+    proofLifetimeMs?: number;
+    verificationTime?: number;
 }>) {
     const { job, job: { press: { request, signature } }, store, settings, authenticatedHome, operation, readOAuthMode } = input;
     if (request.brokerId !== settings.brokerId || request.homeId !== authenticatedHome
@@ -143,7 +144,8 @@ export async function admitBrokerPress(input: Readonly<{
     const first = entries[0]!;
     if (entries.some(entry => entry.withdrawn && !entry.scope.ownerSigningPublicKey)) return withdrawn();
     const owner = readBrokerOwnerV1(first.scope);
-    if (!entries.every(({ scope }) => sameBrokerOwnerV1(owner, readBrokerOwnerV1(scope)))
+    const resolvedKey = input.resolveSigningKey?.(entries);
+    if (input.resolveSigningKey ? !resolvedKey : !entries.every(({ scope }) => sameBrokerOwnerV1(owner, readBrokerOwnerV1(scope)))
         || (owner.kind === 'account' ? owner.accountId !== (person?.ownerAccountId ?? request.requester.accountId) : Boolean(person) || !operation.allowsScopedOwner)) {
         return signerUnavailable();
     }
@@ -153,15 +155,17 @@ export async function admitBrokerPress(input: Readonly<{
     let signingPublicKey: string | undefined;
     if (!person) {
         const signed = createBrokerPressSigningInputV1(request);
-        for (const key of readEntrySigningKeys(first)) {
-            if (entries.every(entry => readEntrySigningKeys(entry).includes(key))
+        for (const key of resolvedKey ? [resolvedKey] : readEntrySigningKeys(first)) {
+            if ((resolvedKey || entries.every(entry => readEntrySigningKeys(entry).includes(key)))
                 && await verifyBrokerOwnerSignatureV1(key, signature, signed)) {
                 signingPublicKey = key;
                 break;
             }
         }
         if (!signingPublicKey) return signerUnavailable();
-        if (!hasValidBrokerPressTime(request, input.verificationTime ?? Date.now(), settings)) return brokerUnavailable();
+        if (!hasValidBrokerPressTime(request, input.verificationTime ?? Date.now(), {
+            ...settings, proofLifetimeMs: input.proofLifetimeMs ?? settings.proofLifetimeMs,
+        })) return brokerUnavailable();
     }
     if (!input.allowWithdrawn && entries.some(entry => entry.withdrawn)) return withdrawn();
     if (readOAuthMode && entries.some(entry => !matchesCredentialMode(readOAuthMode, entry.scope, entry.oauth_completed === true))) {
@@ -189,12 +193,12 @@ export function registerPrivateBrokerJobRoutes(
         fetchAtBoundary: settings.fetchProvider,
         resolveAddresses: settings.resolveProviderAddresses,
     });
+    const closing = new AbortController();
     const activeSchedules = new Map<string, ReturnType<
         typeof runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], typeof BrokerJobSuccessV1Schema>
     >>();
-    app.addHook('onClose', () => outbound.close());
-    const closing = new AbortController();
     app.addHook('preClose', done => { closing.abort(); done(); });
+    app.addHook('onClose', () => outbound.close());
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
     const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readSignIn, readStream, operatorAppFacts } =
@@ -233,6 +237,7 @@ export function registerPrivateBrokerJobRoutes(
         }
         const { entry, signature, sealedSecret } = parsed.data;
         if (!matchesHome(entry, request)) return reply.code(403).send(brokerUnavailable());
+        if (!('owner' in entry) && isHomeManagedBrokerRentalEntry(entry)) return reply.code(403).send(brokerUnavailable());
         const completion = 'completion' in entry ? entry.completion : undefined;
         const returnValue = 'returnValue' in parsed.data ? parsed.data.returnValue : undefined;
         if (!await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) {
@@ -274,7 +279,10 @@ export function registerPrivateBrokerJobRoutes(
             : reply.code(403).send(brokerUnavailable());
     });
 
-    app.post(BROKER_WITHDRAW_ENTRY_PATH_V1, async (request, reply) => {
+    app.post(BROKER_WITHDRAW_ENTRY_PATH_V1, (request, reply) => withdrawEntry(request, reply, false));
+    app.post(BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, (request, reply) => withdrawEntry(request, reply, true));
+
+    async function withdrawEntry(request: FastifyRequest, reply: FastifyReply, homeManagedProvider: boolean) {
         const parsed = BrokerEntryWithdrawalV1Schema.safeParse(request.body);
         if (!parsed.success) {
             const ended = BrokerScopeEndV1Schema.safeParse(request.body);
@@ -295,7 +303,10 @@ export function registerPrivateBrokerJobRoutes(
         if (!matchesHome(parsed.data.request, request)) return reply.code(403).send(brokerUnavailable());
         const { request: withdrawal, signature } = parsed.data;
         const scope = await store.readWithdrawalScope(withdrawal.entryDigest);
-        if (!scope || 'savedSecret' in scope.ref || !matchesWithdrawal(scope, withdrawal)) return reply.code(403).send(brokerUnavailable());
+        if (!scope || 'savedSecret' in scope.ref || !matchesWithdrawal(scope, withdrawal)
+            || isHomeManagedBrokerRentalEntry(scope) !== homeManagedProvider) {
+            return reply.code(403).send(brokerUnavailable());
+        }
         if (!await verifyBrokerOwnerSignatureV1(scope.ownerSigningPublicKey, signature, createBrokerWithdrawalSigningInputV1(withdrawal))) {
             return reply.code(403).send(signerUnavailable());
         }
@@ -303,6 +314,13 @@ export function registerPrivateBrokerJobRoutes(
         if (!await store.withdrawEntry(withdrawal)) return reply.code(409).send(withdrawn());
         await entriesOfHomeChanged(withdrawal.homeId);
         return { ok: true, entryDigest: withdrawal.entryDigest };
+    }
+
+    registerPrivateBrokerPermissionRoutes(app, store, {
+        ...settings, supportsScopedAction: async actionId => (await readAction(actionId))?.operation.allowsScopedOwner === true
+            || Boolean(oauth && await readSignIn(actionId)),
+        supportsAction: actionId => supportsWrite(actionId)
+            || (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && settings.runBuiltInScheduled !== undefined),
     });
 
     app.register(async route => {
@@ -313,13 +331,6 @@ export function registerPrivateBrokerJobRoutes(
             closing: closing.signal,
         }));
     });
-    registerPrivateBrokerPermissionRoutes(app, store, {
-        ...settings, supportsScopedAction: async actionId => (await readAction(actionId))?.operation.allowsScopedOwner === true
-            || Boolean(oauth && await readSignIn(actionId)),
-        supportsAction: actionId => supportsWrite(actionId)
-            || (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && settings.runBuiltInScheduled !== undefined),
-    });
-
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => executeJob(request, reply, request.body));
     registerPrivateBrokerSocialMedia(app, settings.growthMediaEnv ?? process.env, executeJob);
 

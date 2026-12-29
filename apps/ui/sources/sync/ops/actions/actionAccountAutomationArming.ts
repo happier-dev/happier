@@ -6,6 +6,8 @@ import {
     type PrepareAutomationArmingGrantV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import type { BrokerRentalCloseSigningProjectionV1 } from '@happier-dev/protocol/broker/brokerRentalCloseV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import type { BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEntryV1, BrokerJobV1, BrokerPressV1, BrokerSealedSecretV1, SignedBrokerEntryV1,
     SignedBrokerWithdrawalV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -372,7 +374,21 @@ export async function prepareInstalledBrokerPressForVerifiedEntries(authority: I
     });
 }
 
-async function signInstalledBrokerPress(seed: Uint8Array, fields: Omit<BrokerPressV1, 'entries' | 'inputDigest'>,
+export async function prepareInstalledBrokerRentalClosePress(authority: InstalledBrokerJobAuthority,
+    projection: BrokerRentalCloseSigningProjectionV1): Promise<BrokerJobV1 | null> {
+    const { BrokerRentalCloseInputV1Schema } = await import('@happier-dev/protocol/broker/brokerRentalCloseV1');
+    const { brokerId, expiresAt, rentals } = projection;
+    const input = BrokerRentalCloseInputV1Schema.parse({
+        kind: 'rental-control', command: 'close', managedIds: rentals.map(rental => rental.managedId),
+    });
+    return withInstalledBrokerJobSigningSeed(authority, false, (homeId, seed) =>
+        signInstalledBrokerPress(seed, {
+            v: 1, homeId, brokerId, requester: { accountId: authority.accountId, sessionId: null },
+            operationId: randomUUID(), actionId: ACCOUNT_DELETE_ACTION_ID_V1, issuedAt: Date.now(), expiresAt,
+        }, input, rentals.map(rental => rental.entryDigest)));
+}
+
+export async function signInstalledBrokerPress(seed: Uint8Array, fields: Omit<BrokerPressV1, 'entries' | 'inputDigest'>,
     input: JsonValue, digests: readonly string[]): Promise<BrokerJobV1 | null> {
     const { BrokerPressV1Schema, createBrokerPressSigningInputV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
     const parsed = BrokerPressV1Schema.safeParse({
@@ -577,7 +593,7 @@ export async function prepareScopedAutomationArmingGrant(
     const common = { material: material.data, resources, requesterBinding,
         requesterXWingPublicKey: own.recipient.publicKey, randomBytes: getRandomBytes };
     const prepare = async (placement: Pick<DeviceArm, 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
-        | Pick<HostedWorkflowArm, 'kind' | 'privateBroker' | 'signBrokerArm' | 'now'>) => {
+        | Pick<HostedWorkflowArm, 'kind' | 'privateBroker' | 'brokerRental' | 'signBrokerArm' | 'now'>) => {
         const expected = { scope: material.data.scope, resources, requesterBinding,
             installation: placement.kind === 'hosted-workflow' ? undefined : placement.installation };
         const prepared = await prepareAutomationArmingGrantV1({ ...common, ...placement,
@@ -585,7 +601,7 @@ export async function prepareScopedAutomationArmingGrant(
         return prepared && authority.isCurrent() ? { kind: placement.kind, grant: prepared } : null;
     };
     if (input.kind === 'hosted-workflow') {
-        return await prepare({ kind: input.kind, privateBroker: input.privateBroker, now: Date.now,
+        return await prepare({ kind: input.kind, privateBroker: input.privateBroker, brokerRental: input.brokerRental, now: Date.now,
             signBrokerArm: (message, accountSigningPublicKey) => signInstalledPrivateBrokerProof(authority, accountSigningPublicKey, message),
         });
     }

@@ -305,6 +305,8 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
   } = base;
   return z.strictObject({
     ...structural,
+    /** The originating Account can finish sealed Broker enrollment from another App. */
+    brokerRentalPending: z.optional(z.literal(true)),
     // Keep the union's absent private leaves readable as `undefined` for
     // structural consumers while rejecting every supplied wire value.
     launch: z.optional(z.never()),

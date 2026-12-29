@@ -14,7 +14,7 @@ import {
 import type { HappierJsonExecutor, HappierTextResult } from '../executors/happierJsonExecutor.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedPlainEnrollmentRegistrationV1, ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedPlainEnrollmentRegistrationV1, ManagedHostedRestrictedEnrollmentRegistrationV1, ManagedBrokerSealedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatGuestAuthCarrierFailure, formatRemoteEnrollmentCommandFailure, formatHomeAuthorityMismatchFacts, readGuestCliFailure, readGuestCliFailureOutput,
   type GuestCliFailureFacts } from '@happier-dev/protocol/ssh/commandFailure';
@@ -213,7 +213,8 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   executor: HappierJsonExecutor;
   homeTargetInput: HomeTargetInput;
   managedEnrollment: MachineEnrollmentCorrelationV1;
-  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1 | ManagedHostedPlainEnrollmentRegistrationV1;
+  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1
+    | ManagedHostedPlainEnrollmentRegistrationV1 | ManagedBrokerSealedBootstrapRegistrationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   assertCurrent(): Promise<void>;
@@ -231,8 +232,13 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   if (!('managedId' in managedEnrollment) || ('managedId' in registration && managedEnrollment.managedId !== registration.managedId)) {
     throw new SystemTaskExecutionError('enrollment_retired', 'Registration does not name this managed allocation.');
   }
+  const sealed = 'kind' in registration && registration.kind === 'sealed-registration';
+  if (sealed && (registration.homeId !== managedEnrollment.homeId || registration.operationId !== managedEnrollment.requestId)) {
+    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Sealed registration does not match the admitted enrollment.');
+  }
   const plain = 'kind' in registration && registration.kind === 'hosted-plain';
-  const expected = plain ? { ...registration, homeId: managedEnrollment.homeId, installationXWingPk: installation.data.installationXWingPk }
+  const expected = sealed ? registration
+    : plain ? { ...registration, homeId: managedEnrollment.homeId, installationXWingPk: installation.data.installationXWingPk }
     : (() => {
       const binding = 'kind' in registration && registration.kind === 'hosted'
         ? MachineInstallationBindingV2Schema.safeParse(registration.installationBinding)
@@ -243,7 +249,7 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
       }
       return binding.data;
     })();
-  if (registration.token.length === 0 || installation.data.installationId !== expected.installationId
+  if (('token' in registration && registration.token.length === 0) || installation.data.installationId !== expected.installationId
     || installation.data.installationEd25519Pk !== expected.installationEd25519Pk
     || installation.data.installationXWingPk !== expected.installationXWingPk) {
     throw new SystemTaskExecutionError('machine_identity_mismatch', 'Installed guest keys differ from the admitted registration.');
@@ -259,9 +265,12 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), plain ? 'hostedPlain' : 'restrictedBootstrap') : null;
   if (!result || result.homeServerIdentityId !== expected.homeId || result.machineId !== expected.machineId
     || result.encryptionType !== 'tokenOnly') {
-    const unreachable = delivered.status === 0 ? null
-      : projectGuestHomeReachabilityFailure(params.homeTargetInput, readGuestCliFailureOutput(delivered.stdout, delivered.stderr));
-    throw unreachable ?? new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
+    const failure = delivered.status === 0 ? null : readGuestCliFailureOutput(delivered.stdout, delivered.stderr);
+    if (sealed && failure?.guestCliCode === 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH') {
+      throw new SystemTaskExecutionError('machine_identity_mismatch', 'The guest refused the sealed registration for this enrollment.');
+    }
+    throw projectGuestHomeReachabilityFailure(params.homeTargetInput, failure)
+      ?? new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
   }
   return result;
 }

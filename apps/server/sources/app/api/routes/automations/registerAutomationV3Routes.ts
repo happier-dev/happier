@@ -27,6 +27,9 @@ import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/aut
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { automationRunV3ListItemSelect } from '@/app/automations/automationPersistenceSelect';
+import { isAutomationCauseRow } from '@/app/automations/automationRunCauseCodec';
 import { log } from '@/utils/logging/log';
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type AutomationArmingGrantV1, AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -289,9 +292,9 @@ async function registerPrivateProvisionArm(reply: FastifyReply, accountId: strin
     return 'error' in registered ? reply.code(409).send(registered) : registered;
 }
 
-/** A Workflow its Broker doesn't take would only fail at every due time, so the Broker answers before anything is saved. */
+/** The App registers a rental permission through the Broker permission route before saving. Legacy arms register here. */
 async function refuseUnregisteredArm(reply: FastifyReply, accountId: string, grant: AutomationArmingGrantV1 | undefined): Promise<FastifyReply | null> {
-    if (grant?.issuerMode !== 'private_provision_broker') return null;
+    if (grant?.issuerMode !== 'private_provision_broker' || !grant.brokerArm) return null;
     const registered = await registerPrivateProvisionArm(reply, accountId, grant.brokerArm);
     return 'state' in registered ? null : registered;
 }
@@ -1011,6 +1014,20 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         try {
+            const rental = request.body?.brokerRental;
+            if (rental) {
+                if (!isVerifiedPresentPersonRequest(request)) return reply.code(409).send({ error: 'automation_rearm_required' });
+                // The pressed Workflow admission already consumed the signed rental. Read its exact receipt.
+                const run = await db.automationRun.findFirst({
+                    where: { id: rental.operationId, managedCreationId: rental.managedId, automationId: request.params.id,
+                        accountId: request.userId, originKind: 'automation', causeKind: 'manual', causeInvokedByOwner: true,
+                        assignments: { some: { restrictedRunGrant: jsonPathEquals(['binding', 'restrictedWorkflowStart'], true) } } },
+                    select: automationRunV3ListItemSelect,
+                });
+                if (!run || !isAutomationCauseRow(run)) return reply.code(409).send({ error: 'currentness_conflict' });
+                return reply.send({ run: toAutomationRunV3ListApiDto(run),
+                    workflowRun: { recipeKind: 'workflow-v2', workflowRunId: run.id } } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+            }
             const headers = request.headers;
             const root = request.externalActionExecutionAuthorizationBinding;
             const key = root && 'credentialId' in root
@@ -1217,7 +1234,7 @@ export function registerAutomationV3Routes(
             && publisher.verifiedMachine?.accountId === request.userId;
         const pressedTarget = pressedClaim || fullCustodian ? await selectPressedWorkflowClaimTarget({
             custodianAccountId: request.userId,
-            machineId: body.machineId, claimRequest, includeOwnExecution: fullCustodian,
+            machineId: body.machineId, claimRequest, includeOwnExecution: fullCustodian, rental: pressedClaim?.rental,
         }) : undefined;
         if (pressedTarget?.claimRefusal && !fullCustodian) return reply.code(409).send({ error: pressedTarget.claimRefusal });
         const pressed = pressedClaim || (fullCustodian && pressedTarget?.runId)

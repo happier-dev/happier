@@ -119,6 +119,7 @@ import { DeploymentChildExecutionProofV1Schema } from '../deployments/deployment
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, ManagedResourceTargetV1Schema, ManagedExecInputV1Schema, ManagedInspectInputV1Schema, ManagedMutationInputV1Schema, ManagedBootstrapRetryInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema, ManagedResizeInputV1Schema, isManagedInventoryDeleteInputV1 } from '../machines/managed/actionsV1.js';
+import { BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
 import { readWorkflowStartRunIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { isManagedControlAdmissionActionIdV1, isManagedCreationMutationActionIdV1, MANAGED_CREATION_MUTATION_ACTION_IDS_V1,
@@ -1920,6 +1921,7 @@ export type DeploymentReviewedChildPlanEntryV1 = z.infer<typeof DeploymentReview
 /** Home-authenticated invocation facts. The selected daemon owns plaintext transformation. */
 const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
+  brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   stepActionIds: z.optional(z.array(ExternalActionActionIdV1Schema)),
   requesterDisclosure: z.strictObject({
@@ -2210,6 +2212,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
     || value.handoffPreflight)) {
     context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires exact E2EE requester and installation custody' });
+  }
+  const rental = value.workflowRequesterConfirmation?.brokerRental;
+  if (rental && (!value.restrictedWorkflowStart || rental.operationId !== value.workflowRequesterConfirmation?.runId)) {
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'brokerRental'],
+      message: 'A rented installation accepts only its exact Restricted Workflow start' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'

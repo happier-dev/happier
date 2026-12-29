@@ -244,6 +244,8 @@ export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
     material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential' | 'projectFilesCopySourceRecipient'>;
     authoring: Omit<Extract<Parameters<LazyActionAccountContext['prepareAutomationArmingGrant']>[0],
         { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
+    readPrivateProvision?: (funding: ManagedMachinePresetContentV1['funding']) =>
+        Promise<Pick<PrepareHostedWorkflowAutomationArmV1Input['authoring'], 'privateBroker' | 'brokerRental'>>;
     /** Nobody pressed Save. A connection that is gone is stored as such, so the step stops and names it. */
     renewal: boolean;
     interactiveTerms?: boolean;
@@ -394,12 +396,15 @@ export async function prepareHostedWorkflowAutomationArmV1(
     if (!content) return null;
     const refusal = readHeldWorkflowSetupRefusalV1(content.setup);
     if (refusal) throw Object.assign(new Error(refusal), { code: refusal });
-    if (authoring.privateBroker) {
+    const provision = await input.readPrivateProvision?.(content.funding);
+    assertCurrent();
+    const privateProvision = provision?.privateBroker || provision?.brokerRental || authoring.privateBroker || authoring.brokerRental;
+    if (privateProvision) {
         if (content.hostedProviderSecretRef) return null;
         if (!await ensureHostedTermsOptIn({ account, contexts: ['cloud_machine'], signal,
             interactive: !renewal && input.interactiveTerms === true })) throw hostedTermsDeclined();
     }
-    const wake = authoring.privateBroker
+    const wake = privateProvision
         ? { content, resources: authoring.resources, hostedWakeCredential: undefined }
         : await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
         assertCurrent();
@@ -437,7 +442,7 @@ export async function prepareHostedWorkflowAutomationArmV1(
         });
         if (!projected) return null;
         const prepared = await account.prepareAutomationArmingGrant({
-            ...authoring, kind: 'hosted-workflow', material: projected,
+            ...authoring, ...provision, kind: 'hosted-workflow', material: projected,
             // Named without a revision: each account is read as it is when the Run is due, if its owner still allows it then.
             // So is each key of their Provider connections.
             resources: [...wake.resources, ...(steps?.accounts ?? []).map(ref => ({ kind: 'connectedService' as const, ownerAccountId: account.accountId, ref })),

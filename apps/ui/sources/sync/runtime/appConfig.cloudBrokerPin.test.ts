@@ -1,3 +1,4 @@
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +36,8 @@ describe('Cloud Broker pin from the installed app', () => {
         brokerId: string;
         wrappingKey: { keyId: string; publicKey: string };
     };
-    let updatePin: typeof installedPin;
+    const rentalReceiptPublicKey = encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES), 'base64url');
+    let updatePin: typeof installedPin & { rentalReceiptPublicKey: string };
 
     beforeAll(async () => {
         installedPin = {
@@ -48,6 +50,7 @@ describe('Cloud Broker pin from the installed app', () => {
         updatePin = {
             ...installedPin,
             wrappingKey: { keyId: 'key_update', publicKey: await publicKeyFromFixtureSeed(29) },
+            rentalReceiptPublicKey: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES).fill(1), 'base64url'),
         };
     });
 
@@ -62,8 +65,15 @@ describe('Cloud Broker pin from the installed app', () => {
 
     it.each(['ios', 'android'])('preserves the %s installed pin when an update reports a different key', (os) => {
         platform.os = os;
-        const manifest = appConfigWithPin(installedPin);
+        const pin = { ...installedPin, rentalReceiptPublicKey };
+        const manifest = appConfigWithPin(pin);
         platform.embeddedManifest = os === 'android' ? JSON.stringify(manifest) : manifest;
+
+        expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', pin);
+    });
+
+    it('preserves a wrapping-only installed pin when an update adds a rental receipt key', () => {
+        platform.embeddedManifest = appConfigWithPin(installedPin);
 
         expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', installedPin);
     });
@@ -85,7 +95,16 @@ describe('Cloud Broker pin from the installed app', () => {
 
     it('does not return a key to the Home-served web app', () => {
         platform.os = 'web';
-        platform.embeddedManifest = appConfigWithPin(installedPin);
+        platform.embeddedManifest = appConfigWithPin({ ...installedPin, rentalReceiptPublicKey });
+
+        expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
+    });
+
+    it.each([
+        ['incorrect length', rentalReceiptPublicKey.slice(0, -1)],
+        ['noncanonical encoding', rentalReceiptPublicKey.slice(0, -1) + 'B'],
+    ])('refuses an embedded rental receipt key with %s', (_reason, key) => {
+        platform.embeddedManifest = appConfigWithPin({ ...installedPin, rentalReceiptPublicKey: key });
 
         expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
     });

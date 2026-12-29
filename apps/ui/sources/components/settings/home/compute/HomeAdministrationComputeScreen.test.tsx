@@ -5,10 +5,14 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import type { HomeComputeConnectionInventoryV1, HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { accountDisplayProfileFixture, homeAccountRowFixture, homeGovernanceProjectionFixture, homePlansFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -332,14 +336,14 @@ describe('Cloud computers', () => {
         expect([...new Set(ids(page).filter((id) => order.includes(id)))]).toEqual(order);
     });
 
-    it.each([['with', true], ['without', false]] as const)('says that the key is needed at the private Broker too, only on a Home %s one', async (_which, configured) => {
+    it('does not present a Home-stored key as a Broker key when the Home advertises a Broker', async () => {
         const home = await openHome({ read: { providers: [provider('first', boat)] } });
         harness.answer(home.serverId, '/v1/account/plan', { status: 404, body: { error: 'not_found',
-            offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: configured } } });
+            offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: true } } });
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
         await appears(page, 'home-compute-key');
-        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/account/plan')).toHaveLength(1));
-        await waitForHomeGovernance(() => expect(page.getTextContent().includes('homeGovernance.compute.keyBroker')).toBe(configured));
+        expect(harness.requestsFor('/v1/account/plan')).toHaveLength(0);
+        expect(page.getTextContent()).not.toContain('homeGovernance.compute.brokerStoredKey');
     });
 
     it('drains a provider and saves its limits, a spending limit only with a price', async () => {
@@ -471,6 +475,51 @@ describe('Cloud computers', () => {
         await free.pressByTestIdAsync('home-compute-remove');
         await waitForHomeGovernance(() => expect(routerBoundary.replace).toHaveBeenCalledWith(`/settings/home/${home.serverId}/compute`));
         expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, providerId: 'second' }]);
+    });
+
+    it('asks the person to revoke a lost provider key externally before removing the Home row', async () => {
+        const homeId = 'srv_compute_removal';
+        const accountId = 'account-ada';
+        const brokerId = 'test-compute-broker';
+        const row = provider('9b6b16cc-3eaa-4ac7-a3fd-877a2c865498', boat);
+        const wrappingKey = { keyId: 'test-key',
+            publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+        const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+        const old = await prepareInstalledBrokerEntry({
+            homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') },
+        }, { brokerId, wrappingKey, secret: 'boat-key',
+            entry: { entryId: row.entry.id, entryVersion: 1, authenticationModeId: 'token', destination: null,
+                ref: { service: boat.service, accountId: row.entry.id },
+                settings: { rental: { authority: 'operator', provider: row.entry } } } });
+        if (!old) throw new Error('Expected the old App to enroll a Broker entry');
+        const config = await import('@/sync/runtime/appConfig');
+        const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+            v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+            callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+        } });
+        try {
+            const home = await openHome({ identity: homeId, read: { brokerRequired: true, providers: [{
+                ...row, entry: { ...row.entry, broker: { signedEntry: old.signedEntry, entryDigest: old.entryDigest } },
+            }] } });
+            const screen = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId={row.entry.id} />);
+            await appears(screen, 'home-compute-remove');
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await screen.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(modal.spies.confirm).toHaveBeenCalledWith(
+                expect.stringContaining('homeGovernance.compute.removeProvider'),
+                expect.stringContaining('homeGovernance.compute.removeWithoutBrokerWithdrawalBody'),
+                { confirmText: 'common.remove', destructive: true }));
+            expect(sent('providers/remove')).toEqual([]);
+            await screen.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(routerBoundary.replace).toHaveBeenCalledWith(`/settings/home/${homeId}/compute`));
+            expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, includeProviderPolicy: true,
+                providerId: row.entry.id, removeWithoutBrokerWithdrawal: true }]);
+            expect(harness.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toEqual([]);
+        } finally {
+            pin.mockRestore();
+        }
     });
 
     it('shows Stop for a bound restart and a running computer', async () => {

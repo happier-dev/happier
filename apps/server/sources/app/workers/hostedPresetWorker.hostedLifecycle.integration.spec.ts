@@ -15,7 +15,7 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { AutomationRunAdmissionCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
     HOSTED_SANDBOX_DELETE_AFTER_MS,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -1169,6 +1169,59 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).archivedAt).not.toBeNull();
         } finally {
             await worker.stop();
+        }
+    });
+
+    it('honors an ordinary funded computer’s chosen Stop at time while it is busy', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `stop-time:${account.id}`, accountId: account.id, kind: 'purchased', credits: 10_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        let clockMs = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => clockMs);
+        const stop = vi.fn(async () => undefined);
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            now: () => new Date(clockMs),
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: stop,
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const readHold = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            const initial = await readHold();
+            const chosen = clockMs + 30_000;
+            expect(chosen).toBeLessThan(initial.expiresAt.getTime());
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date(clockMs) } });
+            await db.machine.update({ where: { id: managed.enrolledMachineId! }, data: {
+                active: true, lastActiveAt: new Date(clockMs), managedActivityKind: 'busy',
+            } });
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(),
+                input: { homeId, managedId: managed.id, expectedIntentRevision: managed.intentRevision,
+                    retention: { kind: 'deadline', at: chosen, effect: 'stop' }, wakeOnAcceptedMessage: false },
+            } });
+            clockMs = chosen - 1;
+            worker.wake();
+            await worker.settled();
+            expect(stop).not.toHaveBeenCalled();
+            expect(await readHold()).toMatchObject({ status: 'running', expiresAt: initial.expiresAt });
+            clockMs = chosen + 1;
+            worker.wake();
+            await worker.settled();
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(await readHold()).toMatchObject({ status: 'hibernated', expiresAt: initial.expiresAt });
+        } finally {
+            await worker.stop();
+            clock.mockRestore();
         }
     });
 

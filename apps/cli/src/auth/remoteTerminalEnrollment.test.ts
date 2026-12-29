@@ -49,9 +49,10 @@ describe('managed remote terminal enrollment', () => {
     { matches: false, run: true, hosted: false },
     { matches: false, run: false, hosted: false },
     { matches: true, run: false, hosted: true },
+    { matches: true, run: false, hosted: false, sealed: true },
     { matches: false, run: false, hosted: true },
     { matches: false, run: false, hosted: false, foreignApprover: true },
-  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted, foreignApprover=$foreignApprover)', async ({ matches, run, hosted, foreignApprover }) => {
+  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted, foreignApprover=$foreignApprover, sealed=$sealed)', async ({ matches, run, hosted, foreignApprover, sealed }) => {
     await withTempDir('happier-restricted-enrollment-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
@@ -127,6 +128,15 @@ describe('managed remote terminal enrollment', () => {
         }
         delegateSigningSeed.fill(0);
       }
+      const accountBinding = sealed ? await signMachineInstallationBindingV1({
+        payload: { v: 1, ...payload }, accountMlDsa65Pk, recoverySecret: secret, randomBytes,
+      }) : null;
+      const otherSigner = sealed ? randomBytes(32) : null;
+      const otherSigningKey = otherSigner ? key(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(otherSigner))) : null;
+      const otherAccountBinding = otherSigner && otherSigningKey ? await signMachineInstallationBindingV1({
+        payload: { v: 1, ...payload }, accountMlDsa65Pk: otherSigningKey, recoverySecret: otherSigner, randomBytes,
+      }) : null;
+      otherSigner?.fill(0);
       secret.fill(0);
       if (!installationBinding) throw new Error('Expected a signed installation binding');
       const token = `header.${key(Buffer.from(JSON.stringify({ sub: payload.accountId, sid: 'managed-sign-in',
@@ -136,7 +146,7 @@ describe('managed remote terminal enrollment', () => {
         } })))}.signature`;
       const { default: transport } = await import('axios');
       const { controller: _controller, resource: _resource, ...hostedCorrelation } = correlation;
-      const managedEnrollment = hosted ? hostedCorrelation : correlation;
+      const managedEnrollment = hosted || sealed ? hostedCorrelation : correlation;
       const httpResult = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
       vi.spyOn(transport, 'get').mockImplementation(async (url, options) => {
         expect(String(url)).toBe(`${descriptor.canonicalServerUrl}/v1/machines/${payload.machineId}`);
@@ -156,7 +166,7 @@ describe('managed remote terminal enrollment', () => {
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
           installationBinding, installationProof: expect.anything(), installationXWingKeySignature: expect.any(String) });
-        else expect(body).toMatchObject({ id: payload.machineId, managedEnrollment: correlation, installationBinding,
+        else expect(body).toMatchObject({ id: payload.machineId, managedEnrollment, installationBinding: accountBinding ?? installationBinding,
           dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String) });
         return httpResult({ machine: { id: payload.machineId } });
       });
@@ -164,23 +174,79 @@ describe('managed remote terminal enrollment', () => {
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
       const { readManagedEnrollmentInputFromStdin } = await import('@/cli/commands/auth/enrollRemote');
-      const input = await readManagedEnrollmentInputFromStdin(Readable.from([Buffer.from(JSON.stringify({
-        homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
-        managedEnrollment,
-        bootstrapRegistration: hosted ? { kind: 'hosted', token, installationBinding } : {
-          token, managedId: correlation.managedId, installationId: installation.installationId,
-          installationBinding, accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
-          ...(run ? { restrictedRunGrant } : { kind: 'machine' }) },
-      }))]));
-      const enrollment = { ...input, target, timeoutMs: 5_000,
-        onPairingRequest: () => { throw new Error('Ordinary pairing opened'); },
+      const legacyRegistration = hosted ? { kind: 'hosted' as const, token, installationBinding } : {
+        token, managedId: correlation.managedId, installationId: installation.installationId,
+        installationBinding, accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
+        ...(run ? { restrictedRunGrant } : { kind: 'machine' }) };
+      const renterTrust = { accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey) };
+      const enrollFromStdin = async (bootstrapRegistration: unknown) => {
+        const input = await readManagedEnrollmentInputFromStdin(Readable.from([JSON.stringify({
+          homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+          managedEnrollment, bootstrapRegistration,
+        })]));
+        return await runRemoteTerminalEnrollment({ ...input, target, timeoutMs: 5_000,
+          onPairingRequest: () => { throw new Error('Ordinary pairing opened'); },
+        });
+      };
+      const enroll = async () => {
+        if (!sealed) return await enrollFromStdin(legacyRegistration);
+        if (!accountBinding) throw new Error('Expected the Account-signed installation binding');
+        const { sealBrokerComputerSignIn } = await import('@happier-dev/protocol/machines/enrollmentV1');
+        const expiresAt = Date.now() + 60_000;
+        const receipt = { v: 1 as const, homeId: correlation.homeId, managedId: correlation.managedId, operationId: correlation.requestId,
+          brokerId: 'broker', entryDigest: 'entry-digest', retention: { kind: 'run' as const, endsAt: expiresAt }, size: 'standard' as const, installation };
+        const registration = { kind: 'account-machine' as const, token, managedId: correlation.managedId,
+          installationId: installation.installationId, installationBinding: accountBinding,
+          accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey) };
+        const outer = await sealBrokerComputerSignIn({ receipt, registration, expiresAt, randomBytes });
+        if (!outer) throw new Error('Expected the sealed registration');
+        await expect(enrollFromStdin(registration)).rejects.toThrow();
+        await expect(enrollFromStdin(outer)).rejects.toThrow();
+        const enrollSealed = async (sealed: NonNullable<typeof outer>) => await enrollFromStdin({ ...sealed, renterTrust });
+        if (matches) {
+          if (!otherAccountBinding || !otherSigningKey) throw new Error('Expected another valid Account signature');
+          const otherEncryption = await createXWingDraft11Recipient(randomBytes(32));
+          otherEncryption.secretKey.fill(0);
+          for (const change of [
+            { installationBinding: otherAccountBinding, accountMlDsa65Pk: otherSigningKey },
+            { accountXWingPk: key(otherEncryption.publicKey) },
+          ]) {
+            const forged = await sealBrokerComputerSignIn({ receipt, registration: { ...registration, ...change }, expiresAt, randomBytes });
+            if (!forged) throw new Error('Expected valid ciphertext for the confirmed installation');
+            await expect(enrollSealed(forged)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+            expect(fetch).not.toHaveBeenCalled();
+            expect(post).not.toHaveBeenCalled();
+          }
+        }
+        await expect(enrollSealed({ ...outer, expiresAt: expiresAt + 1 })).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+
+        const otherInstallation = { ...installation, installationId: 'foreign-installation', installationXWingPk: key(recipient.publicKey) };
+        const foreign = await sealBrokerComputerSignIn({ receipt: { ...receipt, installation: otherInstallation },
+          registration: { ...registration, installationId: otherInstallation.installationId,
+            installationBinding: { ...accountBinding, ...otherInstallation } }, expiresAt, randomBytes });
+        if (!foreign) throw new Error('Expected the sealed alternate installation');
+        await expect(enrollSealed(foreign)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+
+        // Anyone with the installation public key can seal valid ciphertext. The old verifier still checks the sign-in scope.
+        const badToken = `header.${key(Buffer.from(JSON.stringify({ sub: payload.accountId, sid: 'managed-sign-in',
+          provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+          restrictedMachine: { v: 1, homeId: payload.homeId, machineId: payload.machineId, installationId: payload.installationId,
+            managedEnrollment: { managedId: correlation.managedId, requestId: 'another-operation' } },
+        })))}.signature`;
+        const unauthorized = await sealBrokerComputerSignIn({ receipt, registration: { ...registration, token: badToken }, expiresAt, randomBytes });
+        if (!unauthorized) throw new Error('Expected the sealed unauthorized sign-in');
+        await expect(enrollSealed(unauthorized)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+        expect(post).not.toHaveBeenCalled();
+        expect((await readdir(homeDir, { recursive: true })).filter(path => path.endsWith('access.key'))).toEqual([]);
+
+        return await enrollSealed(outer);
       };
       if (!matches) {
-        await expect(runRemoteTerminalEnrollment(enrollment)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+        await expect(enroll()).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
         expect(post).not.toHaveBeenCalled();
         expect((await readdir(homeDir, { recursive: true })).filter(path => path.endsWith('access.key'))).toEqual([]);
       } else {
-        const result = await runRemoteTerminalEnrollment(enrollment);
+        const result = await enroll();
         expect(result).toMatchObject({ success: true, machineId: payload.machineId, encryptionType: 'tokenOnly', pairingAuthentication: 'restrictedBootstrap' });
         const { readStoredCredentialsForServerId } = await import('@/persistence');
         expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token, encryption: null });

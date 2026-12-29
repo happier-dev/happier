@@ -983,7 +983,7 @@ export function createDaemonMachineBootstrapRuntime(
             runId: scope.managedEnrollment?.requestId, ...describeRestrictedStartError(error),
           })) satisfies WorkerOptions['reportError'],
         };
-        const worker = scope.managedEnrollment ? createInstalledRestrictedWorkflowFirstStartWorker({
+        const worker = scope.managedEnrollment && !scope.managedEnrollment.pressedWorkflow ? createInstalledRestrictedWorkflowFirstStartWorker({
           ...installed, managedEnrollment: scope.managedEnrollment,
           ...(confirmedInstallation?.hostedDelegation ? {
             hostedDelegation: confirmedInstallation.hostedDelegation,

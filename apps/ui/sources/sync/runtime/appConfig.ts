@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { z } from 'zod/mini';
 
 import { readBrokerOAuthAppCallbackV1, readBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -21,6 +22,8 @@ const cloudBrokerWrappingPin = z.strictObject({
         publicKey: z.string().check(z.refine(value =>
             decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null)),
     }),
+    rentalReceiptPublicKey: z.optional(z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null))),
 });
 
 const installedBrokerOAuthPin = z.extend(cloudBrokerWrappingPin, {
@@ -120,7 +123,7 @@ export function loadAppConfig(): AppConfig {
         if (Constants.expoConfig?.extra?.app) {
             const appConfig = Constants.expoConfig.extra.app;
             if (typeof appConfig === 'object') {
-                // The wrapping key comes from the embedded app config. An update can replace ordinary settings.
+                // The Broker pin comes from the embedded app config. An update can replace ordinary settings.
                 const { happierCloudBrokerPin: _ignoredPin, ...settings } = appConfig;
                 Object.assign(config, settings);
                 if (__DEV__) console.log('[loadAppConfig] Loaded from Constants.expoConfig:', Object.keys(config));

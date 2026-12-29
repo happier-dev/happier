@@ -766,6 +766,7 @@ async function publishAccountNativeCredentialPolicyChangesInTx(tx: Tx, accountId
 
 const pendingErasureSchema = z.object({
     managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions,
+    rentalPress: AccountErasureRequestV1Schema.shape.rentalPress,
     deploymentsMayRemain: z.literal(true).optional(),
     retiringEnvironmentIds: z.array(z.string().min(1)).optional(),
     erasedEnvironmentAudiences: z.array(z.object({
@@ -799,13 +800,14 @@ function readPendingErasure(row: Readonly<{ key: string; value: string }>): Acco
     };
 }
 
-function pendingErasureValue({ actor, managedResourceDispositions, deploymentsMayRemain, retiringEnvironmentIds, erasedEnvironmentAudiences }:
-    Pick<AccountErasureRequest, "actor" | "managedResourceDispositions"> & PendingErasureFacts): string {
-    if (actor?.kind !== "home_administration" && !deploymentsMayRemain && !retiringEnvironmentIds?.length && !erasedEnvironmentAudiences?.length) {
+function pendingErasureValue({ actor, managedResourceDispositions, deploymentsMayRemain, retiringEnvironmentIds, erasedEnvironmentAudiences, rentalPress }:
+    Pick<AccountErasureRequest, "actor" | "managedResourceDispositions" | "rentalPress"> & PendingErasureFacts): string {
+    if (actor?.kind !== "home_administration" && !deploymentsMayRemain && !retiringEnvironmentIds?.length && !erasedEnvironmentAudiences?.length && !rentalPress) {
         return JSON.stringify(managedResourceDispositions ?? []);
     }
     return JSON.stringify({
         managedResourceDispositions: managedResourceDispositions ?? [],
+        rentalPress,
         ...(actor?.kind === "home_administration" ? { actorAccountId: actor.actorAccountId } : {}),
         deploymentsMayRemain,
         retiringEnvironmentIds,
@@ -820,6 +822,7 @@ type AccountErasureRequest = Readonly<{
     actor?: AccountErasureActor;
     managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
     reviewedTeamArtifactIds?: readonly string[];
+    rentalPress?: z.output<typeof AccountErasureRequestV1Schema.shape.rentalPress>;
 }>;
 
 /**
@@ -1009,6 +1012,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         });
         const pendingIntents = pendingRows.map(row => ({ key: row.key, ...readPendingErasure(row) }));
         let dispositions = input.managedResourceDispositions;
+        // Keep the original close decision if a later authenticated request retries retirement.
+        const rentalPress = pendingIntents.find(intent => intent.rentalPress)?.rentalPress
+            ?? (actor.kind === 'self' ? input.rentalPress : undefined);
         if (invocation === "resume") {
             const intent = pendingIntents.find(row => row.key === pendingKey);
             if (!intent) return { status: "already-deleted" as const };
@@ -1083,7 +1089,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         if (invocation === "request") {
             const retiringEnvironmentIds = new Set(pendingIntents.flatMap(intent => intent.retiringEnvironmentIds ?? []));
             const value = pendingErasureValue({
-                actor, managedResourceDispositions: dispositions,
+                actor, managedResourceDispositions: dispositions, rentalPress,
                 ...(deploymentsMayRemain ? { deploymentsMayRemain: true } : {}),
                 ...(retiringEnvironmentIds.size > 0 ? { retiringEnvironmentIds: [...retiringEnvironmentIds] } : {}),
                 ...(erasedEnvironmentAudiences.length > 0 ? { erasedEnvironmentAudiences } : {}),
@@ -1118,6 +1124,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             alreadyRetiring,
             firstRequest,
             dispositions,
+            rentalPress,
             retiringEnvironmentControllerIds: precondition.retiringEnvironmentControllerIds,
             deploymentContentSourceIds: precondition.deploymentContentSourceIds,
             retiringEnvironmentIds: precondition.retiringEnvironmentIds,
@@ -1345,7 +1352,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const retainedEnrollmentIds = new Set(retainedMachines.map(({ enrolledMachineId }) => enrolledMachineId));
         const machines = await tx.machine.findMany({ where: { accountId: input.accountId }, select: { id: true } });
         const removedMachineIds = machines.map(({ id }) => id).filter(id => !retainedEnrollmentIds.has(id));
-        const outside = makeInitialOutsideAccountErasure(brokerOperations.map(({ request }) => request), process.env);
+        const outside = makeInitialOutsideAccountErasure(brokerOperations.map(({ request }) => request), process.env, preflight.rentalPress);
         const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await eraseMachineMaintenancePoliciesForAccountInTx(tx, input.accountId);
         await eraseAutomaticMachineRestartsForAccountInTx(tx, input.accountId);

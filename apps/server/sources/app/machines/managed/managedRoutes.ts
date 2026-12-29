@@ -1,3 +1,5 @@
+import { enrollManagedBrokerRental, ManagedBrokerRentalRefusal } from './managedBrokerRental';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { randomBytes } from 'node:crypto';
 import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { readScheduledEnrollmentRefusalInTx, retireScheduledEnrollmentInTx } from './managedScheduledEnrollment';
@@ -77,7 +79,7 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrenceReportV1Schema,
     ManagedMachineSignInOccurrencesV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, ManagedBrokerRentalEnrollmentActionV1Schema, ManagedBrokerRentalRefusalV1Schema, ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readVerifiedMachineInstallationPairingCandidateV1, MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
@@ -422,6 +424,9 @@ async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
             const { statusCode, ...body } = terminalAuthCompletionFailure(error.outcome);
             return reply.code(statusCode).send(body);
         }
+        if (error instanceof ManagedBrokerRentalRefusal) return reply.code(error.status).send(ManagedBrokerRentalRefusalV1Schema.parse({
+            code: error.code, ...(error.details !== undefined ? { details: error.details } : {}),
+        }));
         // Who pays refused: the App says the plan or the credits, not a broken Home.
         if (error instanceof SandboxCreditError) return reply.code(409).send({ code: error.code });
         if (error instanceof WorkflowRunServiceError) {
@@ -826,6 +831,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             ?? (binding?.actionId === SESSION_HANDOFF_ACTION_ID_V1 ? binding.handoffAdmission?.targetMachineId : undefined);
         return request.externalActionDeploymentChildAdmission?.snapshotManagedMachine
             ?? getManagedMachine({ actorAccountId: request.userId, input: request.body,
+                includeBrokerRental: !request.externalActionExecutionAuthorized && isNonMachinePresentUserSignIn(request),
                 includeForegroundPairing: 'includeForegroundPairing' in request.body && request.body.includeForegroundPairing === true
                     && !request.externalActionExecutionAuthorized
                     && isPairingPresentUserSignIn(request, request.authMachineId ?? null, undefined),
@@ -970,11 +976,15 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             : pressed ? { agentStart: pressed.agentStart } : homeMade ? { required: true as const } : undefined;
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId, homeCreation,
             personStartDigest: request.externalActionManagedPersonStartDigest,
+            ...(pressed && 'brokerRental' in request.body.input && request.body.input.brokerRental
+                ? { brokerRentalPress: { signal: createRequestAbortSignal(reply),
+                    resolveHomeConnectionDescriptor: options.resolveHomeConnectionDescriptor } } : {}),
             ...(reviewedSessionAcquire
                 ? rootBinding?.sessionPresetAcquisition ? { sessionPresetAcquisition: rootBinding.sessionPresetAcquisition }
                     : { machinePolicySandbox: true } : {}),
             ...(workflowRoot ? { workflowRoot } : {}),
-            managedAcquireDelegation: request.externalActionExecutionAuthorizationBinding?.managedAcquireDelegation, authentication: readTeamOperationAuthenticationFromRequest(request), requestEnvelopeDigest, input: request.body });
+            managedAcquireDelegation: rootBinding?.managedAcquireDelegation,
+            authentication: readTeamOperationAuthenticationFromRequest(request), requestEnvelopeDigest, input: request.body });
     }));
     app.post("/v1/machines/managed/controller/context", { preHandler: app.authenticate, schema: { body: ManagedControllerContextInputV1Schema } }, async (request, reply) => respond(reply, async () => {
         return await inReadSnapshot(async tx => {
@@ -1160,8 +1170,17 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         return await createManagedBootstrapCredential(request.body);
     }));
     app.post("/v1/machines/managed/controller/enrollment-context", { preHandler: app.authenticate,
-        schema: { body: z.union([ManagedEnrollmentCorrelationV1Schema, ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema]) } }, async (request, reply) => respond(reply, async () => {
+        schema: { body: z.union([ManagedEnrollmentCorrelationV1Schema, ManagedRestrictedEnrollmentActionV1Schema,
+            ManagedPairingApprovalActionV1Schema, ManagedBrokerRentalEnrollmentActionV1Schema]) } }, async (request, reply) => respond(reply, async () => {
         const body = request.body;
+        if ('brokerRentalEnrollment' in body) {
+            requireManagedPresentUser(request);
+            if (request.externalActionExecutionAuthorized) throw new ManagedMachineError('permission_denied');
+            reply.header('Cache-Control', 'no-store');
+            return enrollManagedBrokerRental({ accountId: request.userId, body, signal: createRequestAbortSignal(reply),
+                resolveEnrollmentExpiry: async () => terminalAuthRequestExpiresAt(new Date(),
+                    resolveTerminalAuthRequestPolicyFromEnv(await readRequestHomeEnv(request))) });
+        }
         if ('pairingApproval' in body) {
             reply.header('Cache-Control', 'no-store');
             const { pairingApproval, ...correlation } = body;

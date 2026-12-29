@@ -36,6 +36,7 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');
         case CONCURRENT_COMPUTER_LIMIT_REACHED: return t('session.startFailure.cause.concurrent_computer_limit_reached');
         // An admin allows only some sizes for new computers.
+        case 'broker_rental_entry_changed': return t('cloudComputers.rentalTermsChanged');
         case 'home_compute_policy_excluded': return t('session.startFailure.cause.home_compute_policy_excluded');
         case 'team_compute_policy_excluded': return t('session.startFailure.cause.team_compute_policy_excluded');
         case 'plan_lapsed': return t('session.startFailure.cause.plan_lapsed');

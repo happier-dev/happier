@@ -1,6 +1,7 @@
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1,
   RetainedDeploymentArtifactContentReferenceV1Schema, type RetainedDeploymentArtifactContentReferenceV1, type OpenedDeploymentArtifactV1 } from '../deployments/deploymentArtifactContentReferenceV1.js';
+import { BrokerRentalClosePreviewV1Schema } from '../broker/brokerRentalCloseV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
@@ -14,12 +15,16 @@ export { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, 
   type AccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from './accountErasureReviewBindingV1.js';
 
 export const ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 = '/v1/auth/account/delete/preview' as const;
+export const ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_QUERY_V1 = { rentalClose: 'v1' } as const;
+export const ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1 =
+  `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?rentalClose=${ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_QUERY_V1.rentalClose}` as const;
 export const ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1 = 'shared-environments-v1' as const;
 export const ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1 = 'v1' as const;
 export const ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1 = 'v1' as const;
 export const ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1 = 'v1' as const;
 export const AccountErasurePreviewQueryV1Schema = lazyZodSchema(() => z.object({
   detail: z.optional(z.string()),
+  rentalClose: z.optional(z.string()),
   teamComputerLoss: z.optional(z.string()),
   teamContentLoss: z.optional(z.string()),
   teamContentItems: z.optional(z.string()),
@@ -33,6 +38,7 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
   storeCancellations: z.optional(z.array(AccountErasureStoreCancellationV1Schema)),
   managedResources: z.optional(z.array(ManagedResourceDependencyV1Schema)),
   erasureBlocked: z.optional(z.boolean()),
+  rentalClose: z.optional(BrokerRentalClosePreviewV1Schema),
   remainingDeployments: z.optional(z.array(z.strictObject({ ...accountErasureRemainingDeploymentFieldsV1,
     /** The Home already stores Project names in plain text; the titles below stay in their Artifacts. */
     projectName: z.string(),

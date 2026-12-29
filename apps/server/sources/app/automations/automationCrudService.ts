@@ -96,7 +96,7 @@ import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } fr
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
-import { ensureAutomationScheduleCursorsTx, readScheduleComputerHolds, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
 import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
@@ -5430,10 +5430,10 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     let hasEnabledRunLifecycleTrigger = false;
     let hasCreatedScheduleCursor = false;
     const createdTriggers: AutomationTriggerItem[] = [];
-    const signedStart = armedWorkflowGrant?.issuerMode === 'private_provision_broker' && armedWorkflowGrant.brokerArm.trigger.schedule.kind === 'interval'
-        ? armedWorkflowGrant.brokerArm : undefined;
+    const signedStart = readBrokerSignedIntervalStart(armedWorkflowGrant);
     for (const { triggerId, trigger: input, intervalStartsAt: reviewedStart } of triggerInputs) {
-        const intervalStartsAt = signedStart?.triggerId === triggerId ? signedStart.startsAt : reviewedStart;
+        const intervalStartsAt = signedStart?.triggerId === triggerId && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === 0)
+            && input.kind === "schedule" && input.schedule.kind === "interval" ? signedStart.startsAt : reviewedStart;
         const normalized = await normalizeAutomationTriggerWriteTx({
             tx,
             accountId: params.accountId,

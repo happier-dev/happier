@@ -38,7 +38,8 @@ import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { captureActionAccountTransport, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { waitForUiBrokerRentalEnrollment } from '@/sync/api/machines/brokerRentalAccountEnrollment';
+import { captureActionAccountTransport, captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { readForegroundCreationRefusal, readManagedMachinePresetAuthorshipRefusal, readManagedMachineReadSnapshotBasis } from '@/sync/ops/machines/managedMachineReadBasis';
 import { openManagedMachineReadSnapshots, readManagedMachinePresetProjectFiles } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { machineUpdateMetadata } from '@/sync/ops/machineFinitePolicy';
@@ -236,12 +237,14 @@ export class ManagedMachineReadError extends Error {
  * Reads and opens one creation's row, by its request where no answer named the machine. That lookup never allocates:
  * null says Home holds none. A row this Account cannot open is still that computer, without its sealed facts.
  */
+type ManagedCreationRead = ManagedMachineReadSnapshotV1 & Readonly<{ brokerRental?: true }>;
+
 export async function readManagedMachineCreation(
     execute: FrontDoorActionExecute,
     target: ManagedMachineActionInputV1<'machines.managed.get'>,
     context: ManagedMachineReadContext,
     observeForegroundPairing?: (pairing: ManagedForegroundPairingV1) => void,
-): Promise<ManagedMachineReadSnapshotV1 | null> {
+): Promise<ManagedCreationRead | null> {
     const result = await execute('machines.managed.get',
         observeForegroundPairing && 'managedId' in target ? { ...target, includeForegroundPairing: true } : target, context);
     const outcome = classifyHomeActionOutcome(result);
@@ -263,6 +266,7 @@ export async function readManagedMachineCreation(
     if (!machine || machine.homeId !== target.homeId || ('managedId' in target && machine.id !== target.managedId)) {
         throw new ManagedMachineReadError('managed_response_invalid');
     }
+    if ('machine' in read && (read.brokerRental || read.machine.brokerRentalPending)) return { ...machine, brokerRental: true };
     if (foregroundPairing) observeForegroundPairing?.(foregroundPairing);
     return machine;
 }
@@ -284,7 +288,7 @@ export async function settleEarlierManagedCreation(
 ): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'leftover' | 'installation' | 'continues'; managedId: string; machine?: ManagedMachineReadSnapshotV1 }>
     | Readonly<{ kind: 'start'; managedId: string; refused: boolean }>> {
     const { homeId } = acquisition.selection;
-    let machine: ManagedMachineReadSnapshotV1 | null;
+    let machine: ManagedCreationRead | null;
     try {
         machine = await readManagedMachineCreation(execute, acquisition.managedId
             ? { homeId, managedId: acquisition.managedId } : { homeId, creationRequestId: acquisition.requestId }, context);
@@ -304,7 +308,7 @@ export async function settleEarlierManagedCreation(
     const own = (machine.enrollmentAccountId ?? machine.custodianAccountId) === context.expectedAccountId;
     if (isManagedMachineCreationEnded(machine)) return { kind: own ? 'leftover' : 'continues', managedId };
     // The Home is making this one now.
-    if (machine.homeCreation?.pending) return { kind: 'continues', managedId };
+    if (machine.homeCreation?.pending || (machine.brokerRental && !machine.enrolledMachineId)) return { kind: 'continues', managedId };
     const unsubmitted = machine.allocation === 'unsubmitted';
     const installs = !unsubmitted && canRetryManagedInstallation(machine);
     // The Home gave this one up, so it never gets ready by waiting for it again. One that signed in stays: this app's list
@@ -504,7 +508,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
         target: ManagedMachineActionInputV1<'machines.managed.get'> | undefined = acquisition.managedId
             ? { homeId: acquisition.selection.homeId, managedId: acquisition.managedId } : undefined,
         observeForegroundPairing?: (pairing: ManagedForegroundPairingV1) => void,
-    ): Promise<ManagedMachineReadSnapshotV1 | null> => {
+    ): Promise<ManagedCreationRead | null> => {
         if (!target || !current()) return null;
         readFailure = undefined;
         try {
@@ -723,7 +727,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
             retryInstallation: canRetryManagedInstallation(scopedMachine) || undefined });
     }
     controller ??= scopedMachine?.controller;
-    let machine: ManagedMachineReadSnapshotV1 | null = null;
+    let machine: ManagedCreationRead | null = null;
     let stopped = false;
     // Enrollment can precede the child Start's settlement. Reopening consumes
     // the same operation receipt, including its already-created Session.
@@ -825,8 +829,35 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
     const handsBackWhenReady = (row: ManagedMachineReadSnapshotV1) => Boolean(foregroundFunded
         && row.homeCreation?.pending && !row.homeCreation.errorCode && row.custodianAccountId === input.scope.accountId
         && row.preset?.contentEncryptionMode === 'e2ee');
-    // The App follows the row while the Home finishes creation.
-    if (machine.homeCreation?.pending && !deletes) {
+    if (machine.brokerRental && !deletes) {
+        const { id: managedId } = machine;
+        input.onProgress({ kind: 'enrollment_pending', managedId });
+        try {
+            const account = await captureLazyActionAccountContext(input.scope.serverId, input.signal, undefined, input.scope);
+            try {
+                const enrolledMachineId = await waitForUiBrokerRentalEnrollment({
+                    account, managedId, operationId: acquisition.requestId, signal: input.signal,
+                });
+                machine = await followHomeWork({ ...machine, enrolledMachineId },
+                    row => !isManagedMachineCreationEnded(row) && row.enrolledMachineId === enrolledMachineId,
+                    () => ({ kind: 'enrollment_pending', managedId }), undefined,
+                    row => row.enrolledMachineId === enrolledMachineId);
+                if (!current()) return fail('continuation_retired');
+                if (!machine) return unread(readFailureCode, readFailure);
+                if (isManagedMachineCreationEnded(machine) || machine.enrolledMachineId !== enrolledMachineId) {
+                    return fail(machine.startRefusal ?? 'enrollment_retired');
+                }
+            } finally { account.dispose(); }
+        } catch (error) {
+            if (!current()) return fail('continuation_retired');
+            const failure = managedCreationThrownFailure(error);
+            input.onProgress({ ...failure, managedId });
+            return { kind: 'failed', code: failure.code, failureCause: failure.failureCause };
+        }
+        if (!current()) return fail('continuation_retired');
+    }
+    // The App follows the row while the Home finishes direct creation.
+    if (machine.homeCreation?.pending && !deletes && !machine.brokerRental) {
         const managedId = machine.id;
         try {
             machine = await followHomeWork(machine, isManagedHomeCreationPending, managedHomeEnrollmentProgress,

@@ -22,7 +22,7 @@ import {
     invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine, type ManagedPairingBinding,
     inManagedMachinePublicationTx, lockManagedCreationResourceInTx,
     projectManagedControllerAccess,
-    readHeldRunStart, readManagedAdmissionState,
+    readHeldRunStart, readManagedAdmissionState, readManagedBrokerRental,
     readManagedEnrollmentAccountId,
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
     resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
@@ -264,7 +264,7 @@ function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): bo
 }
 
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
-    enrolledMachineId?: string; includeForegroundPairing?: boolean }>) {
+    enrolledMachineId?: string; includeForegroundPairing?: boolean; includeBrokerRental?: boolean }>) {
     const { input, actorAccountId } = params;
     return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);
@@ -289,18 +289,23 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
                 throw new ManagedMachineError('managed_not_found');
             }
             const read = await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
-            return { ...withHostedForegroundPairing(read, row, actorAccountId, params.includeForegroundPairing),
+            return { ...withEnrollmentRecovery(read, row),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
         }
         const row = await readManagedMachineInTx(tx, input);
         const read = await readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);
-        return withHostedForegroundPairing(read, row, actorAccountId, params.includeForegroundPairing);
+        return withEnrollmentRecovery(read, row);
     });
-}
 
-function withHostedForegroundPairing(read: ManagedMachineReadV1, row: StoredManagedMachine, accountId: string, include?: boolean) {
-    const foregroundPairing = include && 'machine' in read ? projectHostedForegroundPairing(row, accountId) : undefined;
-    return foregroundPairing ? { ...read, foregroundPairing } : read;
+    function withEnrollmentRecovery(read: ManagedMachineReadV1, row: StoredManagedMachine): ManagedMachineReadV1 {
+        if (!('machine' in read)) return read;
+        const foregroundPairing = params.includeForegroundPairing ? projectHostedForegroundPairing(row, actorAccountId) : undefined;
+        if (foregroundPairing) return { ...read, foregroundPairing };
+        if (!params.includeBrokerRental || readManagedEnrollmentAccountId(row) !== actorAccountId) return read;
+        const admitted = readManagedAdmissionState(row.admittedInput);
+        const job = readManagedBrokerRental(admitted);
+        return job && admitted.brokerRentalAnswer ? { ...read, brokerRental: { job, answer: admitted.brokerRentalAnswer } } : read;
+    }
 }
 
 async function projectManagedMachineReadWithActorFactsInTx(tx: Tx, row: StoredManagedMachine, facts: ManagedMachineActorFacts, actorAccountId: string) {
@@ -323,12 +328,16 @@ type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAcce
 function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManagedMachine, machine: Machine, creator: boolean): Machine {
     if (!creator) return machine;
     if (row.controllerMachineId !== null) return { ...machine, creationRequestId: row.admittedActionRequestId };
-    const runStart = readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart);
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const brokerRentalPending = row.enrolledMachineId === null && row.creationState === 'active' && row.archivedAt === null
+        && row.desired === 'start' && readManagedBrokerRental(admitted);
+    const runStart = readHeldRunStart(admitted.homeCreation?.agentStart);
     const source = runStart?.workflowRun.source;
     const title = runStart?.workflowRun.metadata?.title;
     const workflow = source?.kind === 'saved' ? source.definitionId : source?.kind === 'catalog' || source?.kind === 'repo' ? source.workflow
         : source?.kind === 'inline' ? source.sourceArtifactId : undefined;
-    return { ...machine, creationRequestId: row.admittedActionRequestId, ...(runStart && machine.homeCreation ? { homeCreation: { ...machine.homeCreation,
+    return { ...machine, creationRequestId: row.admittedActionRequestId, ...(brokerRentalPending ? { brokerRentalPending: true as const } : {}),
+        ...(runStart && machine.homeCreation ? { homeCreation: { ...machine.homeCreation,
         run: { runId: runStart.workflowRun.runId, ...(title ? { title } : {}), ...(workflow ? { workflow } : {}) } } } : {}) };
 }
 

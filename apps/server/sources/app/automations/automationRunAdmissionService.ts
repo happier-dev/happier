@@ -118,6 +118,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "idempotencyKeyInvalid"
     | "featureDisabled"
     | "definitionInvalid"
+    | "automation_rearm_required"
     | "account_scoped_write_policy_changed"
     | "observationOnly"
     | "seo_crawl_definition_changed"
@@ -908,7 +909,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const scheduledFor = cause.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : undefined;
     const requestedPress = cause.kind === 'manual' ? request.privateProvisionPress : undefined;
     const storedArm = !terminal && presetTarget && 'hostedAccountId' in presetTarget
-        && (scheduledFor !== undefined || requestedPress) && automation.armedWorkflowGrant !== null
+        && automation.armedWorkflowGrant !== null
         ? AccountArmedWorkflowGrantV1Schema.safeParse(automation.armedWorkflowGrant).data : undefined;
     const arm = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerArm : undefined;
     const matchingArm = arm && presetTarget?.homeId === arm.homeId && presetTarget.presetId === arm.presetId
@@ -917,8 +918,17 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const privateProvisionPress = matchingArm && requestedPress && namesPrivateProvisionBrokerArmV1(requestedPress, matchingArm)
         ? requestedPress : undefined;
     const brokerTime = privateProvisionPress?.pressedAt ?? (matchingArm?.triggerId === triggerId ? scheduledFor : undefined);
+    const rental = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerRental : undefined;
+    if (rental && cause.kind === 'manual') return { kind: 'ineligible', reason: 'automation_rearm_required' };
+    const matchesRental = storedArm && rental && scheduledFor !== undefined && cause.kind === 'trigger'
+        && rental.triggerId === triggerId && rental.triggerRevision === cause.triggerRevision
+        && presetTarget?.homeId === storedArm.homeId && presetTarget.presetId === rental.presetId
+        && storedArm.accountId === params.accountId && storedArm.automationId === automation.id
+        && storedArm.templateVersion === automation.templateVersion;
     const pinnedRunId = matchingArm && brokerTime !== undefined
-        ? derivePrivateProvisionBrokerIdsV1(matchingArm, brokerTime).runId : null;
+        ? derivePrivateProvisionBrokerIdsV1(matchingArm, brokerTime).runId
+        : matchesRental ? derivePrivateProvisionBrokerIdsV1({ homeId: storedArm.homeId, accountId: params.accountId,
+            armId: rental.permission.permissionId }, scheduledFor).runId : null;
     if (pinnedRunId) {
         // A replay, or a press and a schedule at the very same time, shares the Broker's Run.
         const existing = await params.tx.automationRun.findUnique({ where: { id: pinnedRunId }, select: automationRunItemSelect });

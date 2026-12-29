@@ -67,7 +67,7 @@ export async function loadHomeCompute(settings?: NodeJS.ProcessEnv, includeTeamT
         const key = entry.state === 'active' && readHostedMachineProvisionerTargetKey(entry.provider.pluginId, entry.provider.localId);
         return key ? [key] : [];
     }));
-    return { order: slots.map(slot => slot.id), entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
+    return { order: slots.filter(slot => !slot.entry?.broker?.withdrawn).map(slot => slot.id), entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
         payerSpendLimits: readHomeComputePayerSpendLimits(env), providers: readLoadedProviders(keyed, provisioners), provisioners };
 }
 
@@ -121,12 +121,14 @@ type ProviderFallbackRefusal = Readonly<{ refusal: ManagedMachineError['code'] }
  */
 async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     size: HomeComputeSizeV1; now: Date; after?: string; recordInvalid?: boolean; encryptedStart?: boolean;
+    mode?: 'placement' | 'privateBroker';
 }>): Promise<
     | { kind: 'ready'; provider: HomeComputerProvider }
     | { kind: 'refused'; error: ManagedMachineError | SandboxCreditError }
     | { kind: 'count_reached'; error: SandboxCreditError }
 > {
-    const { order, entries, providers, teamId } = home;
+    const { order, entries, teamId } = home;
+    const providers = input.mode === 'privateBroker' ? home.providers : home.providers.filter(({ entry }) => !entry.broker);
     if (input.recordInvalid) {
         for (const id of home.invalidEntries ?? []) {
             await recordHomeProviderRefusalInTx(tx, { provider: id, code: INVALID_COMPUTE_PROVIDER_ENTRY, at: input.now });
@@ -343,7 +345,7 @@ export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Pro
 /** Moves a creation hold once after a definite refusal, or ends it. Returns null when there is no such hold. */
 export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     row: Pick<StoredManagedMachine, 'id' | 'admittedInput'>; size: HomeComputeSizeV1; refusal: string; now: Date;
-    direct?: boolean; encryptedStart?: boolean;
+    direct?: boolean; encryptedStart?: boolean; mode?: 'privateBroker';
 }>): Promise<HomeComputerProvider | ProviderFallbackRefusal | null> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.row.id } });
     if (lease?.status !== 'reserved') return null;
@@ -370,7 +372,7 @@ export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, 
             }
         } else if (!teamProvider) {
             const next = await selectHomeComputeProviderInTx(tx, home, {
-                size: input.size, now: input.now, after: lease.provider, encryptedStart: input.encryptedStart,
+                size: input.size, now: input.now, after: lease.provider, encryptedStart: input.encryptedStart, mode: input.mode,
             });
             if (next.kind === 'ready') {
                 await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });

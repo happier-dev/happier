@@ -1,6 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, type AccountArmedWorkflowGrantV1, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { Prisma } from '@prisma/client';
 
@@ -565,12 +565,21 @@ async function readSignedCadenceAutomationIdsInTx(tx: Tx, schedules: readonly Sc
 }
 
 /** The first due time of an interval is the one the person signed for their private Broker, not one counted from this save. */
+export function readBrokerSignedIntervalStart(grant: AccountArmedWorkflowGrantV1 | undefined) {
+    if (grant?.issuerMode !== "private_provision_broker") return;
+    if (grant.brokerArm?.trigger.schedule.kind === "interval") {
+        return { triggerId: grant.brokerArm.triggerId, triggerRevision: undefined, startsAt: grant.brokerArm.startsAt };
+    }
+    const rental = grant.brokerRental;
+    if (rental?.intervalStartsAt !== undefined) return { triggerId: rental.triggerId, triggerRevision: rental.triggerRevision, startsAt: rental.intervalStartsAt };
+}
+
 export async function startSignedIntervalInTx(tx: Tx, automationId: string, armedWorkflowGrant: unknown): Promise<void> {
-    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(armedWorkflowGrant).data;
-    if (grant?.issuerMode !== "private_provision_broker" || grant.brokerArm.trigger.schedule.kind !== "interval") return;
+    const interval = readBrokerSignedIntervalStart(AccountArmedWorkflowGrantV1Schema.safeParse(armedWorkflowGrant).data);
+    if (!interval) return;
     await tx.automationTrigger.updateMany({
-        where: { id: grant.brokerArm.triggerId, automationId, scheduleKind: "interval", enabled: true, deletedAt: null },
-        data: { nextRunAt: new Date(grant.brokerArm.startsAt) },
+        where: { id: interval.triggerId, ...(interval.triggerRevision === undefined ? {} : { revision: interval.triggerRevision }), automationId, scheduleKind: "interval", enabled: true, deletedAt: null },
+        data: { nextRunAt: new Date(interval.startsAt) },
     });
     afterTx(tx, emitAutomationScheduleWake);
 }

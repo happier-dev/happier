@@ -1,11 +1,12 @@
 import { Dispatcher1Wrapper, getGlobalDispatcher } from 'undici/index.js';
 
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isNodeTlsCertificateErrorCode } from '@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode';
 import type { BROKER_OPERATOR_APPS_PATH } from './privateBrokerOperatorAppFacts';
 import type { BROKER_STREAM_PATH } from './privateBrokerStream';
 import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import { BROKER_ENTRIES_PATH_V1, type BROKER_JOBS_PATH_V1, type BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerSignInCompletedV1Schema, BrokerSignInStartedV1Schema, type BrokerSignInReadV1, type BrokerSignInStartV1,
@@ -117,11 +118,13 @@ export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
     return submitPrivateBrokerRequest(path, signed, resultSchema, signal);
 }
 
-
 type PrivateBrokerBodyPath = typeof import('./privateBrokerSocialMedia').BROKER_SOCIAL_MEDIA_PATH
     | typeof import('./privateBrokerSessionContract').BROKER_SESSIONS_PATH;
 
 type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1
+    | typeof import('./privateBrokerRentalWire').BROKER_RENTAL_HOME_PATH_V1
+    | typeof import('./privateBrokerRentalWire').BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1
+    | typeof import('@happier-dev/protocol/broker/brokerRentalCloseV1').BROKER_RENTAL_CLOSE_PREVIEW_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1
@@ -132,6 +135,8 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
     | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
     | typeof BROKER_PERMISSIONS_PATH_V1 | typeof BROKER_WITHDRAW_PERMISSION_PATH_V1
+    | typeof BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1
+    | typeof import('@happier-dev/protocol/broker/brokerRentalManualCompletionV1').BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
     | typeof BROKER_OPERATOR_APPS_PATH | typeof BROKER_STREAM_PATH
     | typeof BROKER_SESSIONS_PATH;

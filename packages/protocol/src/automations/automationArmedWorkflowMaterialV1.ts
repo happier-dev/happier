@@ -5,6 +5,8 @@ import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnecte
 import { QualifiedConnectedAccountConfigurationRevisionV4Schema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
+import { sealBrokerRentalOperandV1 } from '../broker/brokerRentalStartV1.js';
+import type { BrokerRentalStartV1 } from '../broker/brokerRentalStartV1.js';
 import type { ActionId } from '../actions/actionIds.js';
 import { SessionApprovalProfilePolicyV1Schema, type SessionApprovalProfilePolicyV1 } from '../actions/approvalProfileActionRowV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
@@ -51,7 +53,7 @@ import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workfl
 import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandCommittedV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
-  type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+  type AutomationScheduledBrokerRentalArmV1, type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
 import { openAutomationRunTriggerEvidenceForInstallationV1,
   type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
@@ -453,6 +455,11 @@ export type PrepareAutomationArmingGrantV1Input =
     kind: 'hosted-workflow';
     privateBroker?: Readonly<Pick<PrivateProvisionBrokerArmV1, 'triggerId' | 'trigger' | 'home' | 'withdrawalPublicKey'>
       & { broker: PrivateProvisionBrokerPublicKeyV1 }>;
+    brokerRental?: Readonly<{
+      wrappingKey: Parameters<typeof sealBrokerRentalOperandV1>[0]['wrappingKey'];
+      enroll: (input: Readonly<{ scope: ArmedWorkflowRunMaterialV1['scope']; funding: BrokerRentalStartV1['funding'];
+        renterSigningPublicKey: string; renterEncryptionPublicKey: string; sealedOperand: BrokerRentalStartV1['sealedOperand'] }>) => Promise<AutomationScheduledBrokerRentalArmV1 | null>;
+    }>;
     signBrokerArm: (message: Uint8Array, accountSigningPublicKey: string) => Promise<string | null>;
     now: () => number;
   }>)
@@ -601,6 +608,16 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
       const armingDelegation = await signArmDelegation(input, { ...commonScope, delegate: { kind: 'home', keyId: armingGrantId,
         mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') } });
       if (!armingDelegation) return null;
+      if (input.brokerRental) {
+        if (broker || presetContent?.funding?.kind !== 'home' || presetContent.hostedProviderSecretRef || material.hostedWakeCredential) return null;
+        const { wrappingKey, enroll } = input.brokerRental;
+        const sealedOperand = await sealBrokerRentalOperandV1({ wrappingKey, operandId: armingGrantId,
+          value: { material, armingDelegation, delegateSigningSeed: encodeBase64(seed, 'base64url') }, randomBytes: input.randomBytes });
+        if (!sealedOperand) return null;
+        const brokerRental = await enroll({ scope: material.scope, funding: presetContent.funding,
+          renterSigningPublicKey: requesterBinding.binding.mlDsa65Pk, renterEncryptionPublicKey: requesterBinding.binding.xWingDraft11Pk, sealedOperand });
+        return brokerRental ? readPreparedArm({ ...fields, issuerMode: 'private_provision_broker', brokerRental }) : null;
+      }
       if (!broker) {
         return readPreparedArm({ ...fields, issuerMode: 'hosted_escrow', armingDelegation,
           delegateSigningSeed: encodeBase64(seed, 'base64url'), hostedMaterial: projectNativeJsonValueForTransport(material) });

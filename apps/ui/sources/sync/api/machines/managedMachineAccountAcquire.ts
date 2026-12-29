@@ -11,12 +11,13 @@ import { hasUnsupportedMachineSetupScriptCheckV1, readPrivateCreationSetupRefusa
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedControllerContextOutputV1Schema, ManagedControllerIntentReportV1Schema,
     projectManagedOpaquePresetAcquireResultV1, projectManagedOpaquePresetIntentResultV1,
     projectManagedOpaquePresetResizeResultV1, type ManagedAcquireInputV1, type ManagedControllerResizeReportV1,
-    isManagedPresetAcquireInputV1, type ManagedAdmissionOutputV1,
+    isManagedPresetAcquireInputV1, ManagedBrokerRentalJobV1Schema, type ManagedAdmissionOutputV1,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedConfigurationFactsV1Schema, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineV1, type ManagedMachineFullV1,
@@ -56,6 +57,7 @@ import { createMachinePresetActionClient, MachinePresetActionError } from './man
 import { createUiManagedHostedSsh, usesUiManagedHostedSsh } from './managedMachineHostedSsh';
 import { appManagedCreationSetupRefusal, readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
 import { readManagedCreationSetupSecrets } from './readManagedCreationSetupSecrets';
+import { prepareUiBrokerRentalStart } from './brokerRentalAccountStart';
 
 type UiManagedAccountRecipeParams = Readonly<{
     account: LazyActionAccountContext;
@@ -389,16 +391,19 @@ async function admitUiHomeCreation(params: UiManagedAcquireParams): Promise<Read
     const { input, context } = params;
     if (!isManagedPresetAcquireInputV1(input) || context.externalActionExecutionAuthorization) return null;
     if (!input.homeFunding && (context.managedPresetOrigin ? !context.managedPresetOrigin.homeCreates : !homeCreatesFromPreset(params.presetSnapshot))) return null;
+    let pressedInput = input;
     if (input.homeFunding) {
         const { account, signal } = params;
+        let renterEncryptionPublicKey: string;
         try {
-            await requireTerminalRecoveryDeviceForRental({
+            const binding = await requireTerminalRecoveryDeviceForRental({
                 credentials: account.credentials, homeId: input.selection.homeId,
                 readCurrentness: () => readAccountResourceSealCurrentness({
                     request: account.request, homeId: input.selection.homeId, accountId: account.accountId, signal,
                     assertCurrent: account.assertCurrent,
                 }),
             });
+            renterEncryptionPublicKey = binding.xWingDraft11Pk;
         } catch (error) {
             if (error instanceof AccountRecipientKeyUnavailableError || error instanceof PairingContentRelinkRequiredError
                 || error instanceof AccountEncryptionMaterialUnavailableError) {
@@ -407,13 +412,22 @@ async function admitUiHomeCreation(params: UiManagedAcquireParams): Promise<Read
             throw error;
         }
         await requireUiPrivateCreationSetup(params, input);
+        if (!input.brokerRental && context.surface === 'ui' && isPresentUserHostInvocation(context)) {
+            const job = await prepareUiBrokerRentalStart({ account, funding: input.homeFunding, operationId: params.requestId, renterEncryptionPublicKey, signal });
+            if (job) pressedInput = { ...input, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) };
+        }
         signal?.throwIfAborted();
         account.assertCurrent();
     }
-    const originalActionEnvelope = context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: params.requestId, input });
-    const { machine } = await admitUiManagedAccountHome(params, input, computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), { originalActionEnvelope });
+    const originalActionEnvelope = !pressedInput.brokerRental && context.originalActionEnvelope
+        ? context.originalActionEnvelope
+        : ExternalActionRequestEnvelopeV1Schema.parse({
+            ...context.originalActionEnvelope, v: 1, requestId: params.requestId, input: pressedInput,
+        });
+    const { machine } = await admitUiManagedAccountHome(params, pressedInput,
+        computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), { originalActionEnvelope });
     // A Home that did not take it over made no computer either: this device would have to, with a key it does not hold.
-    if (!machine.homeCreation && !(input.reuse && machine.enrolledMachineId)) throw new ManagedMachineControllerError('managed_response_invalid');
+    if (!pressedInput.brokerRental && !machine.homeCreation && !(input.reuse && machine.enrolledMachineId)) throw new ManagedMachineControllerError('managed_response_invalid');
     return { managedId: machine.id };
 }
 

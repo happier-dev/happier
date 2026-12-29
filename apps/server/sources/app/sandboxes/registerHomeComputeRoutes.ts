@@ -6,38 +6,50 @@ import { HomeComputeAccessSetInputV1Schema, HomeComputeGetInputV1Schema, HomeCom
     TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
     TeamComputeMachineDeleteInputV1Schema } from '@happier-dev/protocol/home/governance';
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamErrorCodeV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { z } from 'zod/mini';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, PRESENT_USER_REQUIRED_ERROR,
+    PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { readTeamOperationAuthenticationFromRequest, type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { readRequestHomeEnvAndSettingsRevision } from '@/app/home/settings/requestHomeEnv';
 
 import { connectHomeComputeProvider, controlComputeMachine, listHomeComputeMachines, readHomeCompute, removeHomeComputeProvider, replaceHomeComputeProviderKey,
-    setHomeComputeAccess, setHomeComputeProviders, type ComputeAdministrationRefusal, type HomeComputeSettingsRead } from './homeComputeAdministration';
+    setHomeComputeAccess, setHomeComputeProviders, type ComputeAdministrationBrokerRefusal, type ComputeAdministrationRefusal,
+    type HomeComputeSettingsRead } from './homeComputeAdministration';
 
 const errors = { 400: HomeGovernanceErrorV1Schema, 403: HomeGovernanceErrorV1Schema, 404: HomeGovernanceErrorV1Schema,
     409: HomeGovernanceErrorV1Schema, 503: HomeGovernanceErrorV1Schema };
 
 function computeRoute(app: Fastify, scope: 'home' | 'team') {
     const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
-    const refusalSchema = scope === 'team' ? TeamComputeErrorV1Schema : HomeGovernanceErrorV1Schema;
-    const responses = Object.fromEntries(Object.keys(errors).map(status => [status, status === '503' ? z.union([refusalSchema, ActionExecuteFailureSchema]) : refusalSchema]));
+    const refusalSchema = z.union([scope === 'team' ? TeamComputeErrorV1Schema : HomeGovernanceErrorV1Schema, ActionExecuteFailureSchema]);
+    const responses = Object.fromEntries(Object.keys(errors).map(status => [status, refusalSchema]));
     return <Input extends z.ZodMiniType, Output extends z.ZodMiniType>(id: HomeDomainActionIdV1, body: Input, result: Output,
         run: (input: z.infer<Input>, caller: Readonly<{ actorAccountId: string; now: Date; signal: AbortSignal; fetch: typeof fetch;
             readSettings: () => Promise<HomeComputeSettingsRead>; authentication: () => Promise<TeamOperationAuthenticationContext> }>) =>
-            Promise<Readonly<{ ok: true; result: z.infer<Output> }> | Readonly<{ ok: false; error: ComputeAdministrationRefusal }> | Readonly<{ ok: false; status: 503; brokerFailure: ActionExecuteFailure }>>) => {
-        const schema: { body: z.ZodMiniType; response: Record<number, z.ZodMiniType> } = { body, response: { 200: result, ...responses } };
+            Promise<Readonly<{ ok: true; result: z.infer<Output> }> | Readonly<{ ok: false; error: ComputeAdministrationRefusal }> | ComputeAdministrationBrokerRefusal>,
+        requiresPresentPerson?: (input: z.infer<Input>) => boolean) => {
+        const schema: { body: z.ZodMiniType; response: Record<number, z.ZodMiniType> } = { body, response: {
+            200: result, ...responses,
+            ...(requiresPresentPerson ? { 403: z.union([refusalSchema, PresentUserRequiredResponseSchema]) } : {}),
+        } };
         app.post(homeDomainActionPathForMethod(id, 'POST'), {
             preHandler: [app.authenticate], attachValidation: true, schema, config,
         }, async (request, reply) => {
             if (request.validationError) return reply.code(400).send({ error: scope === 'team' ? 'invalid_team_input' : 'invalid_home_input' } as never);
+            const input = request.body as z.infer<Input>;
+            if (requiresPresentPerson?.(input) && !(isNonMachinePresentUserSignIn(request) && isVerifiedPresentPersonRequest(request))) {
+                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR } as never);
+            }
             const readSettings = () => readRequestHomeEnvAndSettingsRevision(request);
-            const outcome = await run(request.body as z.infer<Input>, { actorAccountId: request.userId, now: new Date(), signal: new AbortController().signal,
+            const outcome = await run(input, { actorAccountId: request.userId, now: new Date(), signal: createRequestAbortSignal(reply),
                 fetch: globalThis.fetch, readSettings, authentication: async () => readTeamOperationAuthenticationFromRequest(request, (await readSettings()).env) });
             if (outcome.ok) return reply.send(outcome.result as never);
             if ('brokerFailure' in outcome) return reply.code(outcome.status).send(outcome.brokerFailure as never);
@@ -83,7 +95,8 @@ export function registerHomeComputeRoutes(app: Fastify): void {
     route('home.compute.providers.key.replace', HomeComputeProviderKeyReplaceInputV1Schema, HomeComputeReadV1Schema,
         async (input, { readSettings, authentication: _authentication, ...caller }) => replaceHomeComputeProviderKey({ ...caller, ...await readSettings(), ...input }));
     route('home.compute.providers.remove', HomeComputeProviderRemoveInputV1Schema, HomeComputeReadV1Schema,
-        async (input, { readSettings, authentication: _authentication, ...caller }) => removeHomeComputeProvider({ ...caller, ...await readSettings(), ...input }));
+        async (input, { readSettings, authentication: _authentication, ...caller }) => removeHomeComputeProvider({ ...caller, ...await readSettings(), ...input }),
+        input => input.removeWithoutBrokerWithdrawal === true);
     route('home.compute.access.set', HomeComputeAccessSetInputV1Schema, HomeComputeReadV1Schema,
         async (input, { readSettings, authentication: _authentication, ...caller }) => setHomeComputeAccess({ ...caller, ...await readSettings(), ...input }));
     route('home.compute.machines.list', HomeComputeMachinesListInputV1Schema, HomeComputeMachinesListResultV1Schema,

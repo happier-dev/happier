@@ -67,11 +67,20 @@ export type BrokerPressV1 = z.output<typeof BrokerPressV1Schema>;
 export const SignedBrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
     request: BrokerPressV1Schema, signature: z.string().check(base64url),
 }));
+/** Routing supplied by the authenticated Home after admitting the signed acquisition. */
+export const BrokerRentalRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+    entryDigest: digest,
+    managedId: z.uuid(),
+    lease: z.strictObject({ id: z.string().check(z.minLength(1)), endsAt: DeploymentTimestampV1Schema }),
+    holdId: z.string().check(z.minLength(1)),
+}));
+export type BrokerRentalRoutingV1 = z.output<typeof BrokerRentalRoutingV1Schema>;
 export type SignedBrokerPressV1 = z.infer<typeof SignedBrokerPressV1Schema>;
 
 export const BrokerJobV1Schema = lazyZodSchema(() => z.strictObject({
     press: SignedBrokerPressV1Schema,
     input: StrictJsonValueSchema,
+    rentalRouting: z.optional(BrokerRentalRoutingV1Schema),
 }));
 export type BrokerJobV1 = z.output<typeof BrokerJobV1Schema>;
 export const BrokerJobSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), result: StrictJsonValueSchema }));

@@ -10,7 +10,7 @@ import {
     createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionRefV1, type BrokerPermissionV1,
     type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { BrokerPressV1Schema, verifyBrokerOwnerSignatureV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerPressV1Schema, SignedBrokerEntryV1Schema, verifyBrokerOwnerSignatureV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -21,6 +21,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/acquireActionIdV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
@@ -43,6 +44,7 @@ type PreparePermission = Readonly<{
     input: JsonValue;
     withdrawsPredecessor?: true;
     endsAt: number;
+    computer?: Readonly<{ permissionId: string; startsAt?: number; withdrawalPublicKey: string }>;
     sessionId?: BrokerScheduledPermissionSubjectV1['requester']['sessionId'];
 }> | Readonly<{
     subject: Omit<BrokerPersonPermissionSubjectV1, 'rule'>;
@@ -51,7 +53,8 @@ type PreparePermission = Readonly<{
 export async function prepareInstalledBrokerPermission(authority: InstalledBrokerJobAuthority, input: PreparePermission) {
     const { keyId, publicKey } = input.wrappingKey;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-    if (!recipientPublicKey) return null;
+    const computer = 'actionId' in input ? input.computer : undefined;
+    if (!recipientPublicKey || (computer && 'actionId' in input && input.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)) return null;
     const terms = (() => {
         if (!('actionId' in input)) {
             return { subject: { ...input.subject, rule: 'entry_hosted_operations' as const } };
@@ -70,8 +73,13 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
         const { brokerId } = input;
         const accountId = authority.accountId;
         const accountPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
-        const verified = await Promise.all(input.entries.map(selected =>
-            verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId }, accountPublicKey)));
+        const verified = await Promise.all(input.entries.map(selected => {
+            if (!computer) return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId }, accountPublicKey);
+            const signed = SignedBrokerEntryV1Schema.safeParse(selected.signedEntry);
+            if (!signed.success) return null;
+            const entry = signed.data.entry;
+            return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId: entry.accountId }, entry.ownerSigningPublicKey);
+        }));
         if (!verified.length || verified.some(entry => entry === null)) return null;
         const digests = [...new Set(verified.flatMap(entry => entry ? [entry.entryDigest] : []))].sort();
         const receiptSeed = getRandomBytes(32);
@@ -79,12 +87,14 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
         try {
             const issuedAt = Date.now();
             const header = {
-                v: 1 as const, brokerId, homeId, permissionId: randomUUID(), ownerAccountId: accountId,
+                v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? randomUUID(), ownerAccountId: accountId,
                 entries: digests.map(entryDigest => ({ entryDigest })),
                 ...terms,
                 ...(input.replaces ? { replaces: input.replaces } : {}),
-                issuedAt, startsAt: issuedAt,
-                withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url'),
+                ...(computer ? { computer: { renterSigningPublicKey: accountPublicKey } } : {}),
+                issuedAt, startsAt: computer?.startsAt ?? issuedAt,
+                withdrawalPublicKey: computer?.withdrawalPublicKey
+                    ?? encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url'),
                 receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
             };
             const kem = await loadXWingDraft11();
@@ -112,7 +122,7 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
                 enrollment: parsed.data,
                 ref: { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) },
                 receiptPublicKey: permission.receiptPublicKey,
-                withdrawalSeed: encodeBase64(withdrawalSeed, 'base64url'),
+                ...(!computer ? { withdrawalSeed: encodeBase64(withdrawalSeed, 'base64url') } : {}),
             };
         } finally {
             receiptSeed.fill(0);

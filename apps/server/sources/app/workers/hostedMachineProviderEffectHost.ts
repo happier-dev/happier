@@ -287,7 +287,7 @@ type SandboxProvisionInput = Policy & Readonly<{
     brokerDeadlineAt?: number;
     homeCompute?: Readonly<{ homeId: string; connectionId: string }>;
     retainedResult?: AcquireResultV1;
-    recoverUnreportedSubmission?: boolean; requestId?: string;
+    recoverUnreportedSubmission?: boolean | 'lookup-only'; requestId?: string;
     /** Absent when the chosen image is known to hold Happier already. */
     guest?: HostedGuest;
     reportResult(result: AcquireResultV1, execution?: ManagedMachinePresetPreparationExecutionV1): Promise<void>;
@@ -541,11 +541,13 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
             ...(input.homeCompute ? { homeCompute: input.homeCompute } : {}),
             ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
             ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
-    let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
-        ? await recoverByCorrelation(input.retainedResult)
-        : input.retainedResult ?? await acquire();
+    const retained = input.retainedResult;
+    const recover = retained?.kind === 'unknown' || input.recoverUnreportedSubmission === true
+        || (!retained && input.recoverUnreportedSubmission === 'lookup-only');
+    let result = recover ? await recoverByCorrelation(retained) : retained ?? await acquire();
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
+            if (input.recoverUnreportedSubmission === 'lookup-only') throw new PluginError({ code: 'outcome_unknown' });
             // The provider may have created the resource, so a repeated acquire could create a second billable one. Only a
             // provider that continues the same acquire is asked again, or whoever stopped before the create waits for ever.
             const continues = allowContinuation && provisioner.reconciliation?.continueAcquire && result.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1;

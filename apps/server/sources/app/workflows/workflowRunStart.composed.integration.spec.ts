@@ -258,26 +258,28 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'owner-skips-first' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'skip-undeliverable' },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true },
-    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement, Cloud credential: $cloudCredential)", async fixture => {
+        { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true, rentalHistory: true },
+    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, rental history: $rentalHistory, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement, Cloud credential: $cloudCredential)", async fixture => {
         const { mode, miswired, omitCleanup } = fixture;
+        const rentalHistory = 'rentalHistory' in fixture;
         const pressed = 'pressed' in fixture;
         const accessAfterAdmission = 'accessAfterAdmission' in fixture ? fixture.accessAfterAdmission : undefined;
         const teamPlacement = 'teamPlacement' in fixture ? fixture.teamPlacement : undefined;
         const fullWorker = 'fullWorker' in fixture ? fixture.fullWorker : undefined;
         const encryptedPressed = pressed && mode === 'e2ee';
-        const custodianSecret = encryptedPressed ? tweetnacl.randomBytes(32) : undefined;
-        const custodianKeys = custodianSecret ? tweetnacl.box.keyPair() : undefined;
-        const custodian = pressed ? await db.account.create({ data: { encryptionMode: mode,
-            ...(custodianSecret && custodianKeys ? createSignedAccountContentBinding(custodianKeys.publicKey,
-                tweetnacl.sign.keyPair.fromSeed(custodianSecret)) : {}),
-        } }) : undefined;
         const contentKeys = tweetnacl.box.keyPair();
         const recoverySecret = tweetnacl.randomBytes(32);
         const contentRoot = deriveAccountContentRootV2(recoverySecret);
         const account = await db.account.create({ data: { encryptionMode: mode,
             ...createSignedAccountContentBinding(contentKeys.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
         const requesterEnrollment = mode === 'e2ee' ? await enrollE2eeFixtureAccount(account.id, recoverySecret) : undefined;
-        const custodianEnrollment = custodian && custodianSecret
+        const custodianSecret = rentalHistory ? recoverySecret : encryptedPressed ? tweetnacl.randomBytes(32) : undefined;
+        const custodianKeys = rentalHistory ? contentKeys : custodianSecret ? tweetnacl.box.keyPair() : undefined;
+        const custodian = rentalHistory ? account : pressed ? await db.account.create({ data: { encryptionMode: mode,
+            ...(custodianSecret && custodianKeys ? createSignedAccountContentBinding(custodianKeys.publicKey,
+                tweetnacl.sign.keyPair.fromSeed(custodianSecret)) : {}),
+        } }) : undefined;
+        const custodianEnrollment = rentalHistory ? requesterEnrollment : custodian && custodianSecret
             ? await enrollE2eeFixtureAccount(custodian.id, custodianSecret) : undefined;
         const serverId = await getOrCreateServerIdentityId();
         const witness = deriveAutomationAccountCurrentnessWitness(account);
@@ -336,24 +338,24 @@ describe("composed saved Workflow start admission", () => {
             }
             registerAutomationV3Routes(app);
             registerPressedWorkflowStepSessionPlacementRoutes(app);
-            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
+            if (!rentalHistory) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
                 principal: machineTeam ? { kind: 'team', teamId: machineTeam.id } : { kind: 'account', accountId: account.id },
                 level: accessAfterAdmission === 'lower' ? 'admin' : 'view',
                 ...(fullWorker ? { accessClass: 'restricted' } : {}) }))).toMatchObject({ kind: 'saved' });
         }
-        const share = custodian && (async () => {
+        const share = custodian && !rentalHistory && (async () => {
             if (encryptedPressed) await shareEncryptedMachine({
                 machineId, machineDataKey, homeId: serverId, custodianAccountId: custodian.id, requesterAccountId: account.id,
             });
         });
-        if (encryptedPressed && custodian) {
+        if (encryptedPressed && custodian && !rentalHistory) {
             const actor = { actorAccountId: account.id, machineId };
             expect(await inTx(tx => resolveMachineAccessInTx(tx, actor)))
                 .toMatchObject({ role: 'use', accessState: 'key_pending', reason: 'recipient_key_pending' });
             expect(await inTx(tx => readActiveMachineAdmissionInTx(tx, actor)))
                 .toMatchObject({ custodianAccountId: custodian.id, installationId, role: 'use', encryptionMode: 'e2ee' });
         }
-        await share?.();
+        if (share) await share();
         registerAccountEncryptionRoutes(app);
         registerExternalActionRoutes(app);
         machinesRoutes(app);
@@ -689,6 +691,28 @@ describe("composed saved Workflow start admission", () => {
                         await db.account.findUniqueOrThrow({ where: { id: account.id } }),
                     ));
                     const assignment = await db.automationRunAssignment.findFirstOrThrow({ where: { runId } });
+                    // Exercise the HTTP owner with a retained paid Run. The first-press fixture
+                    // above supplies the actual protected Workflow snapshot and installation proof.
+                    const rental = rentalHistory ? { managedId: randomUUID(), operationId: runId } : undefined;
+                    const automation = rental && await db.automation.create({ data: { accountId: account.id, name: 'Paid Workflow',
+                        workflowDefinitionId: sourceId, templateCiphertext: 'retained' } });
+                    if (rental && automation) {
+                        await db.managedMachine.create({ data: { id: rental.managedId, custodianAccountId: account.id,
+                            homeId: serverId, admittedActionRequestId: runId, admittedInput: {}, enrolledMachineId: machineId,
+                            launch: {}, retention: {}, wakeOnAcceptedMessage: false } });
+                        await db.automationRun.update({ where: { id: runId }, data: { automationId: automation.id,
+                            originKind: 'automation', automationScopeCaptured: true, causeKind: 'manual', causeOccurredAt: new Date(),
+                            causeInvokedByOwner: true, managedCreationId: rental.managedId } });
+                        const receipt = (id: string) => app.inject({ method: 'POST', url: `/v3/automations/${automation.id}/run-now`,
+                            headers: { authorization: `Bearer ${token}` }, payload: { brokerRental: { ...rental, managedId: id } } });
+                        const accepted = await receipt(rental.managedId);
+                        expect(accepted.statusCode, accepted.payload).toBe(200);
+                        expect(accepted.json()).toMatchObject({ run: { id: runId, automationId: automation.id, cause: { kind: 'manual' } },
+                            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: runId } });
+                        const forged = await receipt(randomUUID());
+                        expect(forged.statusCode).toBe(409);
+                        expect(forged.json()).toEqual({ error: 'currentness_conflict' });
+                    }
                     if (mode === 'plain') expect(changedProviderKey).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
                     else expect(assignment.restrictedRunGrant).toMatchObject({ requesterAccountContext: proof.requesterAccountContext });
                     expect(assignment.restrictedRunGrant).toMatchObject({ v: proof.v, token: proof.token, binding: proof.binding });
@@ -701,7 +725,10 @@ describe("composed saved Workflow start admission", () => {
                             return await auth.createToken(custodian.id, undefined, { kind: 'terminal', authority: 'account_automation',
                                 signIn: { existing: signIn.id } });
                         }
-                        return await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId: serverId, ...target } },
+                        return await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId: serverId, ...target,
+                            ...(rental && target.machineId === machineId ? { managedEnrollment: {
+                                requestId: runId, managedId: rental.managedId, pressedWorkflow: true as const,
+                            } } : {}) } },
                             { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
                     };
                     const claim = async (identity: { machineId: string; installationId: string; keyPair: tweetnacl.SignKeyPair }, bearer: string, nonce = randomUUID(), issuedAt = Date.now()) => {
@@ -717,7 +744,7 @@ describe("composed saved Workflow start admission", () => {
                     const removeAccess = () => inTx(tx => removeMachineAccessGrantInTx(tx, {
                         actorAccountId: custodian.id, machineId, principal,
                     }));
-                    if (accessAfterAdmission === 'withdraw') {
+                    if (accessAfterAdmission === 'withdraw' && !rentalHistory) {
                         await removeAccess();
                         expect(await db.machineGrant.findFirst({ where: { machineId, accountId: account.id } })).toBeNull();
                     } else if (accessAfterAdmission === 'lower') {
@@ -808,7 +835,7 @@ describe("composed saved Workflow start admission", () => {
                     }
                     expect(claimedRun.run?.id).toBe(runId);
                     expect(claimedRun).toMatchObject({
-                        automation: null, run: { id: runId, machineAdmission: {
+                        automation: automation ? { id: automation.id } : null, run: { id: runId, machineAdmission: {
                             actorAccountId: account.id, custodianAccountId: custodian.id, installationId, encryptionMode: mode,
                         } }, workflowSnapshot: { run: { ownerAccountId: account.id } },
                         pressedWorkflowStart: { token: proof.token, binding: { restrictedWorkflowStart: true } },
@@ -829,13 +856,17 @@ describe("composed saved Workflow start admission", () => {
                     await updateMachineRegistration(current => ({
                         ...current, machineId, accountId: custodian.id, confirmedByServer: true,
                     }));
-                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
+                    if (!rentalHistory) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
                         principal: { kind: 'account', accountId: account.id }, level: 'view',
                         ...(fullWorker ? { accessClass: 'restricted' } : {}) }))).toMatchObject({ kind: 'saved' });
                     const claimedBirth = encryptedPressed && claimedRun.pressedWorkflowStart
                         ? await openClaimedRestrictedWorkflowBirth({ authorization: claimedRun.pressedWorkflowStart,
                             machineId, installationId, serverIdentityId: serverId, loadInstallationXWingSeed: loadSeed }) : null;
                     if (encryptedPressed && !claimedBirth) throw new Error('The claimed Workflow did not carry its sealed start');
+                    if (rentalHistory) {
+                        expect(claimedBirth?.birth).toBeDefined();
+                        return;
+                    }
                     const credentials = bindPressedRestrictedStartToCredentials({ token: workerBearer, encryption: null },
                         runId, account.id, claimedBirth, claimedRun.workflowRunProviderSignIns);
                     const pressedRun = { runId, accountCurrentness,

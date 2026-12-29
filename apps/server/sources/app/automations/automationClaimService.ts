@@ -73,7 +73,7 @@ import {
     workerLeaseActiveWhere,
 } from "@/app/workers/workerLeaseContract";
 
-import { pressedWorkflowRunAssignmentWhere, readPressedWorkflowClaimDelivery, type PressedWorkflowSignInsRefusal } from '@/app/workflows/pressedWorkflowRunAdmission';
+import { isPressedWorkflowRunAssignment, pressedWorkflowRunAssignmentWhere, readPressedWorkflowClaimDelivery, type PressedWorkflowSignInsRefusal } from '@/app/workflows/pressedWorkflowRunAdmission';
 
 type ClaimCandidateState = "queued" | "claimed" | "running" | "pause_requested";
 
@@ -807,7 +807,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     if (!currentAttempt || currentAttempt.attempt !== run.attempt) {
         return { run: null, accountCurrentness: null };
     }
-    const pressedAssignment = params.pressedCustodianAccountId && run.automationId === null ? await params.tx.automationRunAssignment.findUnique({
+    const pressedAssignment = params.pressedCustodianAccountId ? await params.tx.automationRunAssignment.findUnique({
         where: { runId_machineId: { runId: run.id, machineId: params.machineId } },
         select: { admittedMachineInstallationId: true, restrictedRunGrant: true },
     }) : null;
@@ -914,6 +914,7 @@ async function createClaimReceiptTx(params: Readonly<{
 export async function selectPressedWorkflowClaimTarget(params: Readonly<{
     custodianAccountId: string; machineId: string; claimRequest: AutomationClaimRequest;
     includeOwnExecution?: boolean;
+    rental?: Readonly<{ requestId: string; managedId: string }>;
 }>): Promise<Readonly<{ accountId: string; runId?: string; dueOrder?: ClaimDueOrder;
     claimRefusal?: PressedWorkflowSignInsRefusal }>> {
     return await inReadSnapshot(async tx => {
@@ -927,7 +928,7 @@ export async function selectPressedWorkflowClaimTarget(params: Readonly<{
         if (receipt) {
             const result = parseAutomationClaimReceiptResultV2(receipt.claimResultJson);
             const runId = result.ok ? result.result.run?.id : undefined;
-            if (params.includeOwnExecution && receipt.accountId === custodianAccountId) {
+            if (params.rental && runId !== params.rental.requestId || params.includeOwnExecution && receipt.accountId === custodianAccountId) {
                 return { accountId: custodianAccountId };
             }
             return { accountId: receipt.accountId, ...(runId ? { runId } : {}) };
@@ -935,7 +936,8 @@ export async function selectPressedWorkflowClaimTarget(params: Readonly<{
         const assignment = pressedWorkflowRunAssignmentWhere({ machineId, installationId: claimRequest.machineInstallationId });
         const where: Prisma.AutomationRunWhereInput = {
             workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: { not: null },
-            managedCreationId: null,
+            ...(params.rental ? { id: params.rental.requestId, originKind: 'automation', causeKind: 'manual', managedCreationId: params.rental.managedId }
+                : { originKind: 'direct', managedCreationId: null }),
             ...(params.includeOwnExecution ? { accountId: { not: custodianAccountId } } : {}),
             AND: [buildAutomationRunClaimEligibilityBaseWhere({ machineId, now }), { assignments: { some: assignment } }],
         };
@@ -1224,7 +1226,8 @@ export async function claimAutomationRun(params: {
                 continue;
             }
             if (pressedClaim && !pressedDelivery
-                || !pressedClaim && candidate.originKind === 'direct' && candidateAssignment?.restrictedRunGrant != null) continue;
+                || !pressedClaim && (isPressedWorkflowRunAssignment(candidateAssignment?.restrictedRunGrant)
+                    || candidate.originKind === 'direct' && candidateAssignment?.restrictedRunGrant != null)) continue;
             if (candidate.triggerId) {
                 let triggerState = scopedTriggerState.get(candidate.triggerId);
                 if (triggerState === undefined) {

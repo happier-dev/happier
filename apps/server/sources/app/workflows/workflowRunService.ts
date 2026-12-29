@@ -21,6 +21,8 @@ import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readK
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { BrokerRentalWorkflowRunV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { readPressedManualBrokerRentalWorkflowInTx } from '@/app/automations/manualBrokerRentalWorkflow';
 import { readPressedWorkflowSignInsRefusal, storePressedWorkflowRunAssignment, type PressedWorkflowSignInsRefusal } from './pressedWorkflowRunAdmission';
 import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -477,6 +479,7 @@ const workflowRunMutationRowSelect = {
     ...ORIGIN_DELIVERY_SIGNAL_ROW_SELECT,
     workflowCustodyState: true,
     managedCreationId: true,
+    claimedByMachineId: true,
     visibleTeamId: true,
     triggerId: true,
     causeTriggerKind: true,
@@ -588,6 +591,7 @@ export type AdmitWorkflowRunInput = Readonly<{
         & Readonly<{ workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']> }>;
     /** Exact Home-verified start and the requester's optional installation seal from the signed admit request. */
     pressedWorkflowStart?: ExternalActionExecutionAuthorizationV1;
+    brokerRental?: BrokerRentalWorkflowRunV1;
     workflowRunProviderSignIns?: WorkflowRunProviderSignInsV1;
     requireOwnedAdmission?: boolean;
     managedCreation?: SessionManagedCreationV1;
@@ -623,14 +627,16 @@ function assertWorkflowDisplaySummaryEnvelopeForMode(params: Readonly<{ accountI
 }
 
 function isExactWorkflowAdmission(row: WorkflowRunListRow, params: AdmitWorkflowRunInput): boolean {
-    const sameOrigin = row.originKind === "direct"
-        && row.automationId === null
-        && row.originSessionId === (params.origin.originSessionId ?? null);
+    const sameOrigin = row.originSessionId === (params.origin.originSessionId ?? null)
+        && (params.brokerRental
+            ? row.originKind === 'automation' && row.automationId !== null && row.causeKind === 'manual'
+                && params.brokerRental.operationId === params.runId
+            : row.originKind === 'direct' && row.automationId === null);
     const sameDelivery = params.resultDelivery?.kind !== 'originating_session'
         ? row.originDeliveryAckRevision === null
         : row.originDeliveryAckRevision !== null;
     return row.workflowCustodyState !== null
-        && row.managedCreationId === (params.managedCreation?.managedId ?? null)
+        && row.managedCreationId === (params.brokerRental?.managedId ?? params.managedCreation?.managedId ?? null)
         && row.sourceArtifactId === (params.sourceArtifactId ?? null)
         && (params.visibleTeamId === undefined || row.visibleTeamId === params.visibleTeamId)
         && row.workflowAcceptedSnapshotEnvelope === params.acceptedEnvelope
@@ -703,6 +709,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             || pressedWorkflowStart.scmRefineSession || pressedWorkflowStart.providerDescribeCodec
             || pressedWorkflowStart.managedFiniteWake
             || Boolean(pressedWorkflowStart.requesterAccountContext) !== (params.accountCurrentness.mode === 'e2ee'))
+            || params.brokerRental && (!pressed || params.origin.originSessionId || params.origin.discussion)
             || workflowRunProviderSignIns && (!pressed || pressed.accountEncryptionMode !== 'plain'
                 || params.accountCurrentness.mode !== 'plain')) {
             throw new WorkflowRunServiceError('run_access_denied');
@@ -782,6 +789,11 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             && !await settleHeldRunStartInTx(tx, params.machineId, params.runId, params.heldCreation)) {
             throw new WorkflowRunServiceError('currentness_conflict');
         }
+        const rentalWorkflow = params.brokerRental && pressed ? await readPressedManualBrokerRentalWorkflowInTx(tx, {
+            rental: params.brokerRental, runId: params.runId, accountId: params.accountId, machineId: params.machineId,
+            installationId: pressed.installationId, homeId: pressed.serverIdentityId,
+        }) : null;
+        if (params.brokerRental && !rentalWorkflow) throw new WorkflowRunServiceError('currentness_conflict');
         const now = new Date();
         const { assignments: _omitAssignments, workflowInvocations: _omitInvocations, _count: _omitCount, ...workflowRunCreateScalarSelect } = workflowRunSelect;
         const createdScalarRow = await tx.automationRun.create({
@@ -789,16 +801,17 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                     id: params.runId,
                     accountId: params.accountId,
                     linkedAccountId: params.accountId,
-                    managedCreationId: params.managedCreation?.managedId ?? null,
+                    managedCreationId: params.brokerRental?.managedId ?? params.managedCreation?.managedId ?? null,
                     sourceArtifactId: params.sourceArtifactId ?? null,
                     repositoryWorkflowLookupKey: params.sourceArtifactId == null ? params.repositoryWorkflowLookupKey : undefined,
                     visibleTeamId,
-                    originKind: "direct",
-                    automationId: null,
+                    originKind: rentalWorkflow ? "automation" : "direct",
+                    automationId: rentalWorkflow?.automationId ?? null,
+                    ...(rentalWorkflow ? { automationScopeCaptured: true, causeInvokedByOwner: true } : {}),
                     originSessionId: params.origin.originSessionId ?? null,
                     originDiscussionId: params.origin.discussion?.discussion.discussionId ?? null,
-                    causeKind: null,
-                    causeOccurredAt: null,
+                    causeKind: rentalWorkflow ? "manual" : null,
+                    causeOccurredAt: rentalWorkflow ? now : null,
                     state: "queued",
                     scheduledAt: now,
                     dueAt: now,

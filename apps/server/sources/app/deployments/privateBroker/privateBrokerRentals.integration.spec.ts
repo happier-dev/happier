@@ -1,0 +1,811 @@
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
+import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { db } from '@/storage/db';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { createServer } from 'node:https';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import {
+    BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
+    computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSigningInputV1,
+    createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
+    type BrokerEntryHeaderV1, type BrokerPressV1, type BrokerWithdrawalV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import { openBrokerAnswerV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import {
+    HOME_BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
+    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, type BrokerPermissionV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { createBrokerRentalReceiptSigningInputV1, openVerifiedBrokerRentalReceiptV1, SignedBrokerRentalReceiptV1Schema, verifyBrokerRentalReceiptV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
+import { deriveHomeBrokerRentalManagedIdV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveManagedRestrictedMachineIdV1, sealBrokerComputerSignIn } from '@happier-dev/protocol/machines/enrollmentV1';
+import { createMachineInstallationBindingSigningInputV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1 } from '@happier-dev/protocol/broker/brokerRentalManualCompletionV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import {
+    MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
+} from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { openPrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { it, expect, vi } from 'vitest';
+
+import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import * as serverRelease from '@/app/runtime/serverRelease';
+import { BROKER_RENTAL_LEASE_KIND } from '@/app/sandboxes/homeComputeProviderStorage';
+import { reserveHostedSandboxLease, resolveSandboxResourceTier } from '@/app/sandboxes/sandboxLedger';
+import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
+import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
+import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+
+import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+
+import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext, type BrokerRentalStartV1 } from './privateBrokerRentalWire';
+import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
+import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+import { createSignedArm } from './privateProvisionBroker.testFixture';
+
+it('lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', async () => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const brokerId = 'rental-broker';
+    const token = randomBytes(32).toString('base64url');
+    const proofLifetimeMs = 55_000;
+    const home = await createLightSqliteHarness({ tempDirPrefix: 'broker-rental-', initAuth: true, initEncrypt: true,
+        env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId,
+            HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'everyone' }),
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://localhost', HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: token } });
+    const closing: (() => void | Promise<void>)[] = [() => home.close()];
+    try {
+        const account = async (seed: number) => {
+            const { accountId } = await createRotatedE2eeAccount({ seed });
+            const signing = deriveAccountSigningSeedV2(new Uint8Array(32).fill(seed + 12));
+            closing.push(() => { signing.fill(0); });
+            return { accountId, publicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signing), 'base64url'),
+                sign: async (bytes: Uint8Array) => encodeBase64(await signAccountMlDsa65(bytes, signing, randomBytes), 'base64url'),
+                bearer: await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' }) };
+        };
+        const operator = await account(82);
+        const renter = await account(83);
+        const stranger = await account(84);
+        const storage = await createBrokerTestDatabase();
+        closing.push(() => storage.close());
+        const wrapping = await createXWingDraft11Recipient(randomBytes(32));
+        const key = { keyId: 'rental-key', publicKey: wrapping.publicKey, privateKey: wrapping.secretKey };
+        const provider = createBoatWeb(homeId, () => Date.now());
+        const revoked = new Set<string>();
+        const deletionKeys: string[] = [];
+        let blockedRequest: { suffix: string; entered: () => void; released: Promise<void> } | undefined;
+        const enrollmentCommands: Array<{ command: string; stdin: string }> = [];
+        let sealedEnrollment: { machineId: string; oldGuest: boolean } | undefined;
+        const fetchProvider: typeof fetch = async (url, init) => {
+            if (sealedEnrollment && init?.method === 'POST' && String(url).endsWith('/commands')) {
+                const { command, stdin } = JSON.parse(await new Response(init.body).text()) as { command: string; stdin?: string };
+                if (command.includes('enroll-remote')) {
+                    enrollmentCommands.push({ command, stdin: Buffer.from(stdin ?? '', 'base64').toString('utf8') });
+                    const stdout = sealedEnrollment.oldGuest ? '' : JSON.stringify({
+                        kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+                        homeServerIdentityId: homeId, machineId: sealedEnrollment.machineId,
+                        encryptionType: 'tokenOnly', pairingAuthentication: 'restrictedBootstrap', remoteProfileId: 'native-test',
+                    });
+                    return Response.json({ ok: true, exitCode: sealedEnrollment.oldGuest ? 1 : 0, signal: null, stdout, stderr: '' });
+                }
+                if (/service\W+install\b|daemon\W+start\b/u.test(command)) {
+                    return Response.json({ ok: true, exitCode: 0, signal: null, stdout: '{"ok":true}', stderr: '' });
+                }
+            }
+            if (init?.method === 'POST' && blockedRequest && String(url).endsWith(blockedRequest.suffix)) {
+                const { entered, released } = blockedRequest;
+                blockedRequest = undefined;
+                entered();
+                await released;
+            }
+            const credential = new Headers(init?.headers).get('authorization') ?? '';
+            if (init?.method === 'DELETE') deletionKeys.push(credential);
+            return revoked.has(credential)
+                ? Response.json({ ok: false, code: 'unauthorized' }, { status: 401 }) : provider.request(url, init);
+        };
+        const rentalReceiptSeed = randomBytes(32);
+        closing.push(() => { rentalReceiptSeed.fill(0); });
+        const rentalReceiptPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(rentalReceiptSeed), 'base64url');
+        const open = (rentalOperatorSigningPublicKey?: string) => createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, key, proofLifetimeMs,
+            rentalOperatorSigningPublicKey, rentalReceiptSeed,
+            submissionTokens: [{ homeId, token }], fetchProvider, resolveProviderAddresses: async () => ['1.1.1.1'] });
+        let broker = await open(operator.publicKey);
+        closing.push(() => broker.close());
+        const api = createAuthenticatedTestApp({ authentication: 'real' });
+        closing.push(() => api.close());
+        registerHomeBrokerRoutes(api);
+        registerAccountErasureRoute(api);
+        let brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+        const tls = await createEphemeralTlsServerFixture();
+        closing.push(() => tls.cleanup());
+        const previousCas = getCACertificates('default');
+        const [cert, privateKey, ca] = await Promise.all([
+            readFile(tls.leafCertificatePath), readFile(tls.privateKeyPath), readFile(tls.caCertificatePath, 'utf8'),
+        ]);
+        setDefaultCACertificates([...previousCas, ca]);
+        closing.push(() => setDefaultCACertificates(previousCas));
+        let closeUnavailable = false;
+        const https = createServer({ cert, key: privateKey }, (request, response) => {
+            if (closeUnavailable && request.url === DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1) {
+                response.writeHead(503, { 'content-type': 'application/json' });
+                return response.end(JSON.stringify({ ok: false, errorCode: 'broker_operation_unavailable' }));
+            }
+            const upstream = httpRequest(new URL(request.url!, brokerOrigin), { method: request.method, headers: request.headers }, incoming => {
+                response.writeHead(incoming.statusCode!, incoming.headers);
+                incoming.pipe(response);
+            });
+            upstream.on('error', () => response.destroy());
+            request.pipe(upstream);
+        });
+        closing.push(() => { https.closeAllConnections(); return new Promise<void>((resolve, reject) => {
+            https.close(error => error ? reject(error) : resolve());
+        }); });
+        https.listen(0, '127.0.0.1');
+        await once(https, 'listening');
+        const address = https.address();
+        if (!address || typeof address === 'string') throw new Error('Expected the local HTTPS listener');
+        const origin = `https://127.0.0.1:${address.port}`;
+        process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = origin;
+        const toBroker = (path: string, input: object) => fetch(new URL(path, origin), {
+            method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input),
+        });
+        const send = (url: string, payload: object, bearer: string) => api.inject({
+            method: 'POST', url, payload, headers: { authorization: `Bearer ${bearer}` },
+        });
+        const sendRoutedJob = (payload: object) => broker.app.inject({
+            method: 'POST', url: BROKER_JOBS_PATH_V1, payload, headers: { authorization: `Bearer ${token}` },
+        });
+
+        const service = { pluginId: 'happier.machine.boat', localId: 'boat' };
+        const maxStorageMs = 30 * 24 * 60 * 60_000;
+        const header = { v: 1, brokerId, homeId, accountId: operator.accountId, entryId: randomUUID(), entryVersion: 1,
+            ref: { service: { ...service, localId: 'boat-account' }, accountId: 'operator-boat' }, authenticationModeId: 'token', destination: null,
+            ownerSigningPublicKey: operator.publicKey,
+            settings: { rental: { authority: 'operator', maxStorageMs, provider: { id: 'operator-boat', provider: service,
+                state: 'active', allowedSizes: ['small'] } } } } satisfies BrokerEntryHeaderV1;
+        const enrollEntry = async (version: number, token: string, owner = operator) => {
+            const scope = { ...header, entryId: version === 1 && owner === operator ? header.entryId : randomUUID(), entryVersion: version,
+                accountId: owner.accountId, ownerSigningPublicKey: owner.publicKey };
+            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId),
+                { credentialValues: { token }, configurationValues: {} });
+            const entry = { ...scope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+            const signature = await owner.sign(createBrokerEntrySigningInputV1(entry));
+            const registered = await send(HOME_BROKER_ENTRIES_PATH_V1, { entry, sealedSecret, signature }, owner.bearer);
+            expect(registered.statusCode, registered.body).toBe(201);
+            return { entryDigest: registered.json().entryDigest as string, signedEntry: { entry, signature } };
+        };
+        const enroll = async (...params: Parameters<typeof enrollEntry>) => (await enrollEntry(...params)).entryDigest;
+        const offered = await enrollEntry(1, 'key-of-operator');
+        const { entryDigest } = offered;
+        const signed = async (actionId: BrokerPressV1['actionId'], input: object, entries: string[], signer = renter, operationId = randomUUID(), deadline?: number) => {
+            const issuedAt = Date.now();
+            const request = { v: 1, brokerId, homeId, actionId, operationId, issuedAt, expiresAt: deadline ?? issuedAt + proofLifetimeMs,
+                requester: { accountId: signer.accountId, sessionId: null }, entries: entries.toSorted().map(entryDigest => ({ entryDigest })),
+                inputDigest: computeActionInputApprovalDigestV1(actionId, input) } satisfies BrokerPressV1;
+            return { input, press: { request, signature: await signer.sign(createBrokerPressSigningInputV1(request)) } };
+        };
+        const publicOperationId = randomUUID();
+        const callsBeforePublicAcquire = provider.calls.length;
+        const existingProviders = process.env.HAPPIER_COMPUTE_PROVIDERS;
+        process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{ ...header.settings.rental.provider, broker: offered }]);
+        try {
+            const publicStart = await send(HOME_BROKER_JOBS_PATH_V1, await signed(MANAGED_ACQUIRE_ACTION_ID_V1, {
+                kind: 'rental-start',
+                entries: [{ entryDigest, providerId: header.settings.rental.provider.id }],
+                renterSigningPublicKey: renter.publicKey, renterEncryptionPublicKey: encodeBase64(wrapping.publicKey, 'base64url'),
+                funding: { kind: 'home', size: 'small' },
+                retention: { kind: 'computer', storageMs: 300_000 },
+                home: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+                    endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
+                sealedOperand: await sealBrokerEntrySecret(key, brokerRentalOperandContext(publicOperationId, key.keyId),
+                    { answerKey: encodeBase64(randomBytes(32), 'base64url') }),
+            } satisfies BrokerRentalStartV1, [entryDigest], renter, publicOperationId), renter.bearer);
+            expect(publicStart.statusCode).toBe(403);
+            expect(publicStart.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+            expect(provider.calls).toHaveLength(callsBeforePublicAcquire);
+            const unroutedManagedId = deriveHomeBrokerRentalManagedIdV1(homeId, renter.accountId, publicOperationId, 0);
+            expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: unroutedManagedId } })).toBeNull();
+        } finally {
+            if (existingProviders === undefined) delete process.env.HAPPIER_COMPUTE_PROVIDERS;
+            else process.env.HAPPIER_COMPUTE_PROVIDERS = existingProviders;
+        }
+        const start = async (digest: string = entryDigest, renterAccount = renter, storageMs?: number, withdrawalPublicKey?: string,
+            status = 200, nextDigest?: string) => {
+            const operationId = randomUUID();
+            const answerKey = randomBytes(32);
+            const managedId = deriveHomeBrokerRentalManagedIdV1(homeId, renterAccount.accountId, operationId, 0);
+            const lease = await reserveHostedSandboxLease({ accountId: renterAccount.accountId, managedMachineId: managedId,
+                provider: 'operator-boat', resourceTier: resolveSandboxResourceTier('small'), now: new Date(), maxSeconds: 300 });
+            await db.hostedSandboxLease.update({ where: { id: lease.id }, data: {
+                resource: { kind: BROKER_RENTAL_LEASE_KIND, homeId, entryDigest: digest },
+            } });
+            const input = {
+                kind: 'rental-start', entries: [digest, ...(nextDigest ? [nextDigest] : [])].map(entryDigest => ({ entryDigest, providerId: 'operator-boat' })),
+                renterSigningPublicKey: renterAccount.publicKey, renterEncryptionPublicKey: encodeBase64(wrapping.publicKey, 'base64url'),
+                ...(withdrawalPublicKey ? { withdrawalPublicKey } : {}),
+                funding: { kind: 'home', size: 'small' as const },
+                retention: storageMs === undefined ? { kind: 'run' as const, endsAt: lease.expiresAt.getTime() }
+                    : { kind: 'computer' as const, storageMs },
+                home: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+                    endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
+                sealedOperand: await sealBrokerEntrySecret(key, new TextEncoder().encode(createCanonicalJsonSigningInput({
+                    domain: 'happier:broker:rental-operand:v1', operationId, keyId: key.keyId,
+                })), { answerKey: encodeBase64(answerKey, 'base64url') }),
+            };
+            const routing = { entryDigest: digest, managedId, lease: { id: lease.id, endsAt: lease.expiresAt.getTime() }, holdId: lease.fenceToken };
+            const payload = { ...await signed(MANAGED_ACQUIRE_ACTION_ID_V1, input, input.entries.map(entry => entry.entryDigest), renterAccount, operationId), rentalRouting: routing };
+            const response = await sendRoutedJob(payload);
+            expect(response.statusCode, response.body).toBe(status);
+            return { response, payload, input: { ...input, lease: routing.lease }, managedId, operationId, answerKey };
+        };
+        const expectIndependent = async <T>(suffix: string, busy: () => Promise<T>, peer: () => Promise<unknown>) => {
+            const entered = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            blockedRequest = { suffix, entered: entered.resolve, released: release.promise };
+            const first = busy();
+            await Promise.race([entered.promise, first.then(() => { throw new Error('Provider request did not reach the barrier'); })]);
+            const timeout = setTimeout(() => release.resolve(), 30_000);
+            const blocked = Symbol('blocked');
+            try {
+                const second = await Promise.race([peer(), release.promise.then(() => blocked)]);
+                expect(second).not.toBe(blocked);
+            } finally {
+                clearTimeout(timeout);
+                release.resolve();
+                await first;
+            }
+            return first;
+        };
+        const thirdPartyDigest = await enroll(1, 'key-of-stranger', stranger);
+        const callsBeforeRefusal = provider.calls.length;
+        const unauthorised = await start(thirdPartyDigest, renter, undefined, undefined, 403);
+        const deniedAtBroker = await toBroker(BROKER_JOBS_PATH_V1, unauthorised.payload);
+        expect(deniedAtBroker.status, await deniedAtBroker.clone().text()).toBe(403);
+        expect(await deniedAtBroker.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+        expect(unauthorised.response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+        expect(provider.calls).toHaveLength(callsBeforeRefusal);
+        const beforeParallel = provider.state.created;
+        const parallelRenter = Promise.withResolvers<Awaited<ReturnType<typeof start>>>();
+        const startPeer = await expectIndependent('/sandboxes', () => start(entryDigest, operator),
+            async () => parallelRenter.resolve(await start()));
+        expect(provider.state.created - beforeParallel).toBe(2);
+
+        const { response: started, payload, input, managedId, operationId, answerKey } = await start();
+        expect(started.statusCode, started.body).toBe(200);
+        const { result } = started.json();
+        expect(result).toMatchObject({ managedId });
+        expect(started.body).not.toContain('installationXWingPk');
+        expect(started.body).not.toContain('key-of-operator');
+        const schema = SignedBrokerRentalReceiptV1Schema;
+        const installation = openBrokerAnswerV1(answerKey, operationId, 'rental-start', result.sealedAnswer, schema);
+        const expected = { brokerId, homeId, operationId, managedId, entryDigest, size: input.funding.size, retention: input.retention };
+        expect(await verifyBrokerRentalReceiptV1(installation, rentalReceiptPublicKey, expected)).toMatchObject({ managedId });
+        expect(await verifyBrokerRentalReceiptV1(installation, operator.publicKey, expected)).toBeNull();
+        const substituted = { ...installation!, receipt: { ...installation!.receipt, installation: { ...installation!.receipt.installation,
+            installationXWingPk: encodeBase64(wrapping.publicKey, 'base64url') } } };
+        expect(await verifyBrokerRentalReceiptV1(substituted, rentalReceiptPublicKey, expected)).toBeNull();
+        const reopened = { originalJob: structuredClone(payload), sealedAnswer: result.sealedAnswer, answerKey: new Uint8Array(answerKey),
+            accountId: renter.accountId, accountSigningPublicKey: renter.publicKey,
+            pin: { brokerId, homeId, rentalReceiptPublicKey }, managedId };
+        expect(await openVerifiedBrokerRentalReceiptV1(reopened)).toMatchObject({ managedId });
+        const forgedInput = { ...payload.input, funding: { ...input.funding, size: 'medium' } };
+        const forgedPress = { ...payload.press.request,
+            inputDigest: computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, forgedInput) };
+        expect(await openVerifiedBrokerRentalReceiptV1({ ...reopened, originalJob: {
+            input: forgedInput, press: { request: forgedPress, signature: payload.press.signature },
+        } })).toBeNull();
+        expect(await openVerifiedBrokerRentalReceiptV1({ ...reopened,
+            pin: { ...reopened.pin, rentalReceiptPublicKey: operator.publicKey } })).toBeNull();
+        const originalReceipt = installation!.receipt;
+        for (const change of [{ brokerId: 'other-broker' }, { homeId: `srv_${'b'.repeat(32)}` }, { operationId: randomUUID() },
+            { entryDigest: encodeBase64(randomBytes(32), 'base64url') }, { size: 'medium' as const },
+            { retention: { kind: 'computer' as const, storageMs: 1000 } }]) {
+            const receipt = { ...originalReceipt, ...change };
+            const signature = encodeBase64(await signAccountMlDsa65(createBrokerRentalReceiptSigningInputV1(receipt), rentalReceiptSeed, randomBytes), 'base64url');
+            const sealedAnswer = sealBrokerAnswerV1(answerKey, operationId, 'rental-start', { receipt, signature }, randomBytes);
+            expect(await openVerifiedBrokerRentalReceiptV1({ ...reopened, sealedAnswer }), Object.keys(change).join()).toBeNull();
+        }
+        expect(openBrokerAnswerV1(randomBytes(32), operationId, 'rental-start', result.sealedAnswer, schema)).toBeNull();
+        expect(openBrokerAnswerV1(answerKey, randomUUID(), 'rental-start', result.sealedAnswer, schema)).toBeNull();
+        expect(provider.state.created).toBe(beforeParallel + 3);
+        const registrationFacts = originalReceipt.installation;
+        const machineId = deriveManagedRestrictedMachineIdV1({ accountId: renter.accountId, homeId, managedId,
+            installationId: registrationFacts.installationId });
+        const secret = 'fixture sign-in that must stay inside the box';
+        const bindingFacts = { v: 1 as const, homeId, machineId, accountId: renter.accountId, ...registrationFacts };
+        const machineRegistration = {
+            kind: 'account-machine' as const, managedId, token: secret, installationId: registrationFacts.installationId,
+            accountMlDsa65Pk: renter.publicKey, accountXWingPk: encodeBase64(wrapping.publicKey, 'base64url'),
+            installationBinding: { ...bindingFacts, accountSignature: await renter.sign(createMachineInstallationBindingSigningInputV1(bindingFacts)) },
+        };
+        const registration = await sealBrokerComputerSignIn({ receipt: originalReceipt, registration: machineRegistration,
+            expiresAt: Date.now() + proofLifetimeMs, randomBytes });
+        if (!registration) throw new Error('Could not seal the fixture registration to the verified receipt');
+        const completion = { v: 1, brokerId, homeId, operationId, managedId, intentRevision: 0, registration };
+        const complete = (input: object = completion) => toBroker(BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1, input);
+        sealedEnrollment = { machineId, oldGuest: true };
+        try {
+            const callsBeforeMismatches = provider.calls.length;
+            expect((await complete({ ...completion, registration: machineRegistration })).status).toBe(403);
+            expect((await complete({ ...completion, registration: { ...registration, expiresAt: Date.now() - 1 } })).status).toBe(409);
+            const anotherHome = `srv_${'b'.repeat(32)}`;
+            expect((await complete({ ...completion, homeId: anotherHome, registration: { ...registration, homeId: anotherHome } })).status).toBe(403);
+            const otherOperation = randomUUID();
+            expect((await complete({ ...completion, operationId: otherOperation,
+                registration: { ...registration, operationId: otherOperation } })).status).toBe(409);
+            const otherManagedId = randomUUID();
+            expect((await complete({ ...completion, managedId: otherManagedId,
+                registration: { ...registration, managedId: otherManagedId } })).status).toBe(409);
+            const wrong = await complete({ ...completion, registration: { ...registration,
+                installationXWingPk: encodeBase64(wrapping.publicKey, 'base64url') } });
+            expect(wrong.status).toBe(409);
+            expect(await wrong.json()).toMatchObject({ errorCode: 'machine_identity_mismatch' });
+            expect(provider.calls).toHaveLength(callsBeforeMismatches);
+            expect(enrollmentCommands).toEqual([]);
+
+            const unknownOldGuest = await complete();
+            expect(unknownOldGuest.status).toBe(409);
+            expect(await unknownOldGuest.json()).toMatchObject({ errorCode: 'machine_registration_unconfirmed' });
+            sealedEnrollment.oldGuest = false;
+            const completed = await complete();
+            expect(completed.status).toBe(200);
+            expect(await completed.json()).toEqual({ state: 'completed' });
+        } finally {
+            sealedEnrollment = undefined;
+        }
+        expect(enrollmentCommands).toHaveLength(2);
+        for (const { command, stdin } of enrollmentCommands) {
+            expect(command).not.toContain(registration.sealedContent);
+            expect(command).not.toContain(secret);
+            expect(stdin).not.toContain(secret);
+            const delivered = JSON.parse(stdin);
+            expect(delivered.bootstrapRegistration).toEqual({ ...registration, renterTrust: {
+                accountMlDsa65Pk: renter.publicKey, accountXWingPk: encodeBase64(wrapping.publicKey, 'base64url'),
+            } });
+            expect(delivered.managedEnrollment).toMatchObject({ requestId: operationId });
+        }
+        const originalGuestIdentity = serverRelease.readServerGuestCliIdentity();
+        const oldGuest = vi.spyOn(serverRelease, 'readServerGuestCliIdentity').mockReturnValue({ ...originalGuestIdentity, line: '0.2' });
+        const callsBeforeKnownOldGuest = provider.calls.length;
+        try {
+            const refused = await start(entryDigest, renter, undefined, undefined, 409);
+            expect(refused.response.json()).toMatchObject({ errorCode: 'remote_cli_update_required', details: { definiteAbsence: true } });
+            expect(provider.calls).toHaveLength(callsBeforeKnownOldGuest);
+        } finally {
+            oldGuest.mockRestore();
+        }
+        const suppliedHold = await send(HOME_BROKER_JOBS_PATH_V1, payload, renter.bearer);
+        expect(suppliedHold.statusCode).toBe(403);
+        expect(suppliedHold.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+        const replay = await sendRoutedJob(payload);
+        expect(replay.json()).toEqual(started.json());
+        expect(provider.state.created).toBe(beforeParallel + 3);
+        const beforeChangedRoute = provider.calls.length;
+        const changedRoute = await toBroker(BROKER_JOBS_PATH_V1, { ...payload,
+            rentalRouting: { ...payload.rentalRouting, managedId: randomUUID() } });
+        expect(changedRoute.status).toBe(409);
+        expect(await changedRoute.json()).toMatchObject({ errorCode: 'broker_rental_routing_mismatch', details: { firstResult: started.json() } });
+        expect((await toBroker(BROKER_JOBS_PATH_V1, { ...payload, rentalRouting: { ...payload.rentalRouting, entryDigest: thirdPartyDigest } })).status).toBe(403);
+        expect((await toBroker(BROKER_JOBS_PATH_V1, { ...payload, input: { ...payload.input, funding: { kind: 'home', size: 'large' } } })).status).toBe(403);
+        expect(provider.calls).toHaveLength(beforeChangedRoute);
+        const command = async (command: string, action: BrokerPressV1['actionId'], signer = renter) => {
+            const input = { kind: 'rental-control', command, managedIds: [managedId], ...(command === 'wake' ? { lease: payload.rentalRouting.lease } : {}) };
+            const at = Date.now();
+            const request = { ...payload.press.request, requester: { accountId: signer.accountId, sessionId: null },
+                actionId: action, operationId: randomUUID(), issuedAt: at, expiresAt: at + proofLifetimeMs,
+                inputDigest: computeActionInputApprovalDigestV1(action, input) } satisfies BrokerPressV1;
+            const body = { input, press: { request, signature: await signer.sign(createBrokerPressSigningInputV1(request)) } };
+            return signer === renter ? send(HOME_BROKER_JOBS_PATH_V1, body, signer.bearer) : toBroker(BROKER_JOBS_PATH_V1, body);
+        };
+        const before = provider.calls.length;
+        expect((await toBroker(BROKER_JOBS_PATH_V1, { input })).status).toBe(403);
+        expect((await toBroker(BROKER_JOBS_PATH_V1, { ...payload, input: { ...input, retention: { kind: 'computer', storageMs: 1 } } })).status).toBe(403);
+        const unauthorizedWithdrawalAt = Date.now();
+        const unauthorizedWithdrawal = { v: 1, brokerId, homeId, accountId: operator.accountId, entryId: header.entryId, entryVersion: 1,
+            entryDigest, issuedAt: unauthorizedWithdrawalAt, expiresAt: unauthorizedWithdrawalAt + proofLifetimeMs } satisfies BrokerWithdrawalV1;
+        expect((await toBroker(BROKER_WITHDRAW_ENTRY_PATH_V1, { request: unauthorizedWithdrawal,
+            signature: await renter.sign(createBrokerWithdrawalSigningInputV1(unauthorizedWithdrawal)) })).status).toBe(403);
+        for (const signer of [operator, stranger]) {
+            for (const [kind, action] of [['wake', MANAGED_POWER_SET_ACTION_ID_V1], ['delete', MANAGED_DELETE_ACTION_ID_V1]] as const) {
+                const denied = await command(kind, action, signer);
+                expect(await denied.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+            }
+        }
+        expect(provider.calls).toHaveLength(before);
+        const differentLease = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
+            managedIds: [managedId], lease: { ...input.lease, id: randomUUID() } }, [entryDigest]);
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, differentLease)).json()).toMatchObject({ ok: false, errorCode: 'lease_unavailable' });
+        expect(provider.calls).toHaveLength(before);
+        const countOperations = async () => (await storage.database.query<{ count: string }>('SELECT count(*) FROM broker_operation')).rows[0]!.count;
+        const beforeRead = await countOperations();
+        expect((await command('inspect', MANAGED_INSPECT_ACTION_ID_V1)).json()).toMatchObject({
+            ok: true, result: { rentals: [{ managedId, availability: 'present' }] },
+        });
+        expect((await command('lookup', MANAGED_INSPECT_ACTION_ID_V1)).json()).toMatchObject({
+            ok: true, result: { rentals: [{ managedId, availability: 'present' }] },
+        });
+        expect(await countOperations()).toBe(beforeRead);
+        const pause = async (id: string) => {
+            const response = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [id] });
+            expect(await response.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: id, power: 'stopped' }] } });
+        };
+        await expectIndependent('/stop', () => pause(startPeer.managedId), () => pause(managedId));
+        expect(await (await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [managedId] })).json())
+            .toMatchObject({ ok: true, result: { rentals: [{ managedId, deleteAt: input.lease.endsAt }] } });
+        expect(await (await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'run-finished', managedIds: [managedId] })).json())
+            .toMatchObject({ ok: true, result: { rentals: [{ managedId, power: 'stopped' }] } });
+        expect((await command('wake', MANAGED_POWER_SET_ACTION_ID_V1)).json())
+            .toMatchObject({ ok: true, result: { rentals: [{ managedId, power: 'running' }] } });
+        expect((await command('delete', MANAGED_DELETE_ACTION_ID_V1)).json()).toMatchObject({
+            ok: true, result: { rentals: [{ managedId, availability: 'absent' }] },
+        });
+        expect([...provider.sandboxes.values()].some(sandbox => sandbox.managedId === managedId)).toBe(false);
+
+        for (const [extra, owner] of [[startPeer, operator], [await parallelRenter.promise, renter]] as const) {
+            const deletion = await signed(MANAGED_DELETE_ACTION_ID_V1,
+                { kind: 'rental-control', command: 'delete', managedIds: [extra.managedId] }, [entryDigest], owner);
+            expect((await send(HOME_BROKER_JOBS_PATH_V1, deletion, owner.bearer)).json()).toMatchObject({ ok: true });
+        }
+        const switchOff = await start(entryDigest, renter, undefined, stranger.publicKey);
+        const asWithdrawalKey = { ...renter, sign: stranger.sign };
+        const beforeSwitchOff = provider.calls.length;
+        const wakeWithWithdrawal = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
+            managedIds: [switchOff.managedId], lease: switchOff.input.lease }, [entryDigest], asWithdrawalKey);
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, wakeWithWithdrawal)).json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+        const otherTarget = await signed(MANAGED_DELETE_ACTION_ID_V1, { kind: 'rental-control', command: 'delete',
+            authority: 'rental-withdrawal', managedIds: [managedId] }, [entryDigest], asWithdrawalKey);
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, otherTarget)).json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+        expect(provider.calls).toHaveLength(beforeSwitchOff);
+        const endByWithdrawal = await signed(MANAGED_DELETE_ACTION_ID_V1, { kind: 'rental-control', command: 'delete',
+            authority: 'rental-withdrawal', managedIds: [switchOff.managedId] }, [entryDigest], asWithdrawalKey);
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, endByWithdrawal)).json()).toMatchObject({ ok: true,
+            result: { rentals: [{ managedId: switchOff.managedId, availability: 'absent' }] } });
+
+        const thirdPartyRental = await start(entryDigest, stranger);
+        const thirdPartyStoredRental = await start(entryDigest, stranger, 86_400_000);
+        const erasure = { operation: 'account.close', homeId, accountId: stranger.accountId };
+        const target = { kind: 'rental-control', command: 'close', managedIds: [thirdPartyRental.managedId] };
+        const changedClose = await signed(ACCOUNT_DELETE_ACTION_ID_V1, { ...target, managedIds: [managedId] }, [entryDigest], stranger);
+        expect((await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, { ...erasure, rentalPress: changedClose })).status).toBe(403);
+        const beforeClosePreview = provider.calls.length;
+        const preview = (bearer: string, withRentalList: boolean) => api.inject({
+            method: 'GET', url: withRentalList ? ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1 : ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+            headers: { authorization: `Bearer ${bearer}` },
+        });
+        expect((await preview(stranger.bearer, false)).json()).not.toHaveProperty('rentalClose');
+        expect((await preview(operator.bearer, true)).json()).not.toHaveProperty('rentalClose');
+        const reviewedClose = await preview(stranger.bearer, true);
+        expect(reviewedClose.statusCode, reviewedClose.body).toBe(200);
+        const { rentalClose } = AccountErasurePreviewResponseV1Schema.parse(reviewedClose.json());
+        const reviewedIds = [thirdPartyRental.managedId, thirdPartyStoredRental.managedId].sort();
+        expect(rentalClose).toEqual({ kind: 'sign', brokerId, expiresAt: thirdPartyRental.input.lease.endsAt,
+            rentals: reviewedIds.map(managedId => ({ managedId, entryDigest })) });
+        expect(provider.calls).toHaveLength(beforeClosePreview);
+        if (rentalClose?.kind !== 'sign') throw new Error('Expected the Broker signing projection');
+        const rentalPress = await signed(ACCOUNT_DELETE_ACTION_ID_V1,
+            { ...target, managedIds: rentalClose.rentals.map(rental => rental.managedId) },
+            [...new Set(rentalClose.rentals.map(rental => rental.entryDigest))], stranger, randomUUID(), rentalClose.expiresAt);
+        closeUnavailable = true;
+        const closingAccount = await send(ACCOUNT_ERASURE_HTTP_PATH_V1, { confirmation: 'DELETE', rentalPress }, stranger.bearer);
+        expect(closingAccount.statusCode, closingAccount.body).toBe(200);
+        expect(closingAccount.json()).toMatchObject({ status: 'deleted', unconfirmedExternalSteps: expect.arrayContaining(['deployment_access']) });
+        expect(await db.account.findUnique({ where: { id: stranger.accountId } })).toBeNull();
+        expect([...provider.sandboxes.values()].map(sandbox => sandbox.managedId).sort()).toEqual(reviewedIds);
+        closeUnavailable = false;
+        await finishPendingAccountErasures();
+        expect(provider.sandboxes.size).toBe(0);
+        expect(await (await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, { ...erasure, rentalPress })).json())
+            .toMatchObject({ ok: true, rentals: { ok: true, result: { rentals:
+                reviewedIds.map(managedId => ({ managedId, availability: 'absent' })) } } });
+        const afterCloseDeadline = vi.spyOn(Date, 'now').mockReturnValue(rentalClose.expiresAt + 1);
+        try {
+            expect(await (await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, { ...erasure, rentalPress })).json())
+                .toMatchObject({ ok: true, rentals: { ok: true, result: { rentals:
+                    reviewedIds.map(managedId => ({ managedId, availability: 'absent' })) } } });
+        } finally { afterCloseDeadline.mockRestore(); }
+
+        // A Home-only close confirms pause and leaves deletion to the signed end.
+        provider.state.losesCreate = 'after';
+        const first = await start();
+        const second = await start(entryDigest, renter, 86_400_000);
+        const extendAboveLimit = await signed(MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { kind: 'rental-control', command: 'extend',
+            managedIds: [second.managedId], storageMs: maxStorageMs + 1 }, [entryDigest]);
+        const overLimit = await send(HOME_BROKER_JOBS_PATH_V1, extendAboveLimit, renter.bearer);
+        expect(overLimit.json()).toMatchObject({ ok: false, errorCode: 'home_compute_policy_excluded' });
+        const { rows: unchanged } = await storage.database.query('SELECT retention FROM broker_rental WHERE managed_id = $1', [second.managedId]);
+        expect(unchanged).toEqual([{ retention: { kind: 'computer', storageMs: 86_400_000 } }]);
+        const extend = await signed(MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { kind: 'rental-control', command: 'extend',
+            managedIds: [second.managedId], storageMs: maxStorageMs }, [entryDigest]);
+        expect((await send(HOME_BROKER_JOBS_PATH_V1, extend, renter.bearer)).json()).toMatchObject({ ok: true });
+        const replacement = await enroll(2, 'key-of-replacement');
+        const close = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, { operation: 'account.close', homeId, accountId: renter.accountId });
+        expect(close.status, await close.clone().text()).toBe(200);
+        expect(await close.json()).toMatchObject({ ok: true, rentalCleanupPending: true });
+        expect([...provider.sandboxes.values()].map(sandbox => sandbox.state)).toEqual(['archived', 'archived']);
+        const stored = [...provider.sandboxes.values()].find(machine => machine.managedId === second.managedId)!;
+        const stoppedAt = stored.stoppedAt!;
+        const refreshAt = stoppedAt + 10.5 * 24 * 60 * 60_000;
+        const look = () => toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [second.managedId] });
+        const callsBeforeRefresh = provider.calls.length;
+        const clock = Date.now.bind(Date);
+        const nearStorageDeadline = vi.spyOn(Date, 'now').mockReturnValue(refreshAt - 1000);
+        try {
+            const before = await (await look()).json();
+            expect(provider.calls).toHaveLength(callsBeforeRefresh);
+            const deleteAt = before.result.rentals[0].deleteAt;
+            const offset = refreshAt + 1000 - clock();
+            nearStorageDeadline.mockImplementation(() => clock() + offset);
+            expect(await (await look()).json()).toMatchObject({
+                ok: true, result: { rentals: [{ managedId: second.managedId, power: 'stopped', deleteAt }] },
+            });
+            expect(provider.calls.slice(callsBeforeRefresh).filter(call => call.endsWith('/resume') || call.endsWith('/stop')))
+                .toEqual([expect.stringContaining('/resume'), expect.stringContaining('/stop')]);
+            expect(stored.stoppedAt).toBeGreaterThan(stoppedAt);
+        } finally { nearStorageDeadline.mockRestore(); }
+
+        const withdraw = { v: 1, brokerId, homeId, accountId: operator.accountId, entryId: header.entryId, entryVersion: 1,
+            entryDigest, issuedAt: Date.now(), expiresAt: Date.now() + proofLifetimeMs - 1000 } satisfies BrokerWithdrawalV1;
+        const withdrawn = await send(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, { request: withdraw,
+            signature: await operator.sign(createBrokerWithdrawalSigningInputV1(withdraw)) }, operator.bearer);
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        const beforeDue = deletionKeys.length;
+        await broker.close();
+        broker = await open();
+        brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+        const now = vi.spyOn(Date, 'now').mockReturnValue(first.input.lease.endsAt + 1);
+        try {
+            const due = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [first.managedId] });
+            expect(await due.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: first.managedId, availability: 'absent' }] } });
+        } finally { now.mockRestore(); }
+        expect(deletionKeys.slice(beforeDue)).toEqual(['Bearer key-of-operator']);
+
+
+        revoked.add('Bearer key-of-operator');
+        const deleteSecond = await signed(MANAGED_DELETE_ACTION_ID_V1, { kind: 'rental-control', command: 'delete',
+            managedIds: [second.managedId] }, [entryDigest]);
+        expect((await send(HOME_BROKER_JOBS_PATH_V1, deleteSecond, renter.bearer)).json()).toMatchObject({ ok: false });
+
+        const permanent = async (command: 'preview' | 'remove', managedIds?: string[]) => {
+            const press = await signed(DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+                { kind: 'rental-entry-abandon', command, ...(managedIds ? { managedIds } : {}) }, [entryDigest], operator);
+            return (await send(HOME_BROKER_JOBS_PATH_V1, press, operator.bearer)).json();
+        };
+        expect(await permanent('preview')).toMatchObject({ ok: true, result: { managedIds: [second.managedId] } });
+        expect(await permanent('remove', [first.managedId])).toMatchObject({ ok: false, errorCode: 'broker_rental_entry_changed' });
+        expect(await permanent('remove', [second.managedId])).toMatchObject({ ok: true, result: { entryDigest, managedIds: [second.managedId] } });
+        expect(await permanent('preview')).toMatchObject({ ok: true, result: { managedIds: [] } });
+        expect((await send(HOME_BROKER_JOBS_PATH_V1, deleteSecond, renter.bearer)).json()).toMatchObject({ ok: false });
+        const persisted = await storage.database.query<{ entry_digest: string; has_envelope: boolean }>(
+            'SELECT entry_digest, envelope IS NOT NULL AS has_envelope FROM broker_credential_binding WHERE entry_digest IN ($1, $2)',
+            [entryDigest, replacement],
+        );
+        expect(persisted.rows).toEqual(expect.arrayContaining([
+            { entry_digest: entryDigest, has_envelope: false }, { entry_digest: replacement, has_envelope: true },
+        ]));
+        expect(provider.state.created).toBe(8);
+
+        const callsWithoutOperatorPin = provider.calls.length;
+        expect((await start(replacement, renter, undefined, undefined, 403)).response.json())
+            .toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+        expect(provider.calls).toHaveLength(callsWithoutOperatorPin);
+        const crash = await start(replacement, operator);
+        const createOrders = () => provider.calls.filter(call => call === 'POST /api/v1/sandboxes').length;
+        const beforeRestart = createOrders();
+        const originalResource = [...provider.sandboxes].find(([, resource]) => resource.managedId === crash.managedId)?.[0];
+        expect(originalResource).toBeDefined();
+        // Keep the durable consume and the external side effect, as when the process dies
+        // after Boat accepts the order and before the Broker can persist the native result.
+        await broker.close();
+        await storage.database.query(`UPDATE broker_rental SET native_result = NULL, installation = NULL
+            WHERE managed_id = $1`, [crash.managedId]);
+        await storage.database.query(`UPDATE broker_operation SET result = NULL
+            WHERE operation_id = (SELECT start_operation_id FROM broker_rental WHERE managed_id = $1)`, [crash.managedId]);
+        broker = await open();
+        brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+        const recovered = await sendRoutedJob(crash.payload);
+        expect(recovered.statusCode, recovered.body).toBe(200);
+        expect(recovered.json()).toMatchObject({ ok: true, result: { managedId: crash.managedId } });
+        expect(createOrders()).toBe(beforeRestart);
+        expect(provider.sandboxes.get(originalResource!)?.managedId).toBe(crash.managedId);
+        expect((await sendRoutedJob(crash.payload)).json()).toEqual(recovered.json());
+
+        const nextEntry = await enroll(3, 'key-of-next');
+        const useNext = (payload: Awaited<ReturnType<typeof start>>['payload'], managedId = deriveHomeBrokerRentalManagedIdV1(
+            homeId, payload.press.request.requester.accountId, payload.press.request.operationId, 1,
+        )) => toBroker(BROKER_JOBS_PATH_V1, {
+            ...payload, rentalRouting: { ...payload.rentalRouting, entryDigest: nextEntry, managedId, holdId: randomUUID(),
+                lease: { ...payload.rentalRouting.lease, id: randomUUID() } },
+        });
+        const beforeFallback = provider.state.created;
+        provider.state.refusesCreate = { status: 402, code: 'billing_required' };
+        const rejected = await start(replacement, operator, undefined, undefined, 409, nextEntry);
+        expect(rejected.response.json()).toMatchObject({ ok: false, details: { canTryNextEntry: true } });
+        provider.state.refusesCreate = undefined;
+        const callsBeforeWrongManagedId = provider.calls.length;
+        const wrongManagedId = await useNext(rejected.payload, randomUUID());
+        expect(wrongManagedId.status).toBe(403);
+        expect(provider.calls).toHaveLength(callsBeforeWrongManagedId);
+        const fallback = await useNext(rejected.payload);
+        expect(await fallback.json()).toMatchObject({ ok: true });
+        expect(provider.state.created - beforeFallback).toBe(1);
+
+        provider.state.losesCreate = 'after';
+        const uncertain = await start(replacement, operator, undefined, undefined, 200, nextEntry);
+        const beforeUncertain = provider.calls.length;
+        expect(await (await useNext(uncertain.payload)).json()).toMatchObject({ ok: false, errorCode: 'broker_rental_routing_mismatch' });
+        expect(provider.calls).toHaveLength(beforeUncertain);
+
+        const measure = async (count: number) => {
+            const admissions = Number(await countOperations());
+            const calls = provider.calls.length;
+            for (let index = 0; index < count; index++) await start(nextEntry, operator);
+            return { admissions: Number(await countOperations()) - admissions, calls: provider.calls.length - calls };
+        };
+        const two = await measure(2);
+        const twenty = await measure(20);
+        expect(two.admissions).toBe(2);
+        expect(twenty).toEqual({ admissions: 20, calls: two.calls * 10 });
+        process.stdout.write(`Rental scaling: ${JSON.stringify({ two, twenty })}\n`);
+
+        await broker.close();
+        broker = await open(operator.publicKey);
+        brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+        const scheduledAccountSeed = 85;
+        const scheduledRenter = await account(scheduledAccountSeed);
+        const recoverySecret = new Uint8Array(32).fill(scheduledAccountSeed + 12);
+        closing.push(() => { recoverySecret.fill(0); });
+        const periodMs = 60_000;
+        const leaseSeconds = 300;
+        const schedules = [
+            { kind: 'interval', everyMs: periodMs, scheduleExpr: null, timezone: null },
+            { kind: 'cron', scheduleExpr: '* * * * *', everyMs: null, timezone: 'UTC' },
+        ] satisfies BrokerPermissionV1['subject']['schedule'][];
+        for (const schedule of schedules) {
+            const issuedAt = Date.now();
+            const startsAt = (Math.floor(issuedAt / periodMs) + 1) * periodMs;
+            const endsAt = startsAt + periodMs * 3;
+            const scope = { v: 1 as const, homeId, brokerId };
+            const funding = { kind: 'home', size: 'small' } as const;
+            const { arm } = await createSignedArm({ ...key, homeId, brokerId, accountId: scheduledRenter.accountId,
+                recoverySecret, scheduledAt: startsAt, schedule, funding, maxLeaseSeconds: leaseSeconds });
+            const opened = await openPrivateProvisionBrokerArmV1(key, arm);
+            if (!opened) throw new Error('Expected the signed Workflow operand to open');
+            const permissionId = arm.armId;
+            const renterSigningPublicKey = scheduledRenter.publicKey;
+            const recipient = opened.material.runKeyCensus.ownerWriteRecipient;
+            if (recipient?.kind !== 'other') throw new Error('Expected the Account encryption recipient');
+            const renterEncryptionPublicKey = encodeBase64(decodeBase64(recipient.publicKey), 'base64url');
+            const input = {
+                kind: 'rental-start', entries: [{ entryDigest: nextEntry, providerId: 'operator-boat' }], renterSigningPublicKey, renterEncryptionPublicKey,
+                funding, retention: { kind: 'scheduled-run', durationMs: leaseSeconds * 1000 }, home: arm.home,
+                sealedOperand: await sealBrokerEntrySecret(key, brokerRentalOperandContext(permissionId, key.keyId),
+                    { ...opened, armingDelegation: arm.armingDelegation }),
+            } satisfies BrokerRentalStartV1;
+            const receiptSeed = randomBytes(32);
+            const header: Omit<BrokerPermissionV1, 'sealedDelegateDigest'> = {
+                ...scope, permissionId, ownerAccountId: scheduledRenter.accountId, entries: [{ entryDigest: nextEntry }],
+                subject: { kind: 'schedule', requester: { accountId: scheduledRenter.accountId, sessionId: null },
+                    automationId: arm.automationId, triggerId: arm.triggerId, triggerRevision: 0, schedule },
+                actions: [{ actionId: MANAGED_ACQUIRE_ACTION_ID_V1,
+                    rule: { kind: 'exact', inputDigest: computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, input) } }],
+                computer: { renterSigningPublicKey }, issuedAt, startsAt, endsAt,
+                withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(randomBytes(32)), 'base64url'),
+                receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
+            };
+            const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(header, key.keyId),
+                { receiptSeed: encodeBase64(receiptSeed, 'base64url') });
+            receiptSeed.fill(0);
+            const permission = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+            const ref = { permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
+            const enrolled = await send(HOME_BROKER_PERMISSIONS_PATH_V1,
+                { permission, signature: await scheduledRenter.sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate },
+                scheduledRenter.bearer);
+            expect(enrolled.statusCode, schedule.kind + ' enrollment: ' + enrolled.body).toBe(201);
+            expect(enrolled.json()).toEqual({ ok: true, ...ref });
+
+            const route = async (slot: number) => {
+                const operationId = deriveBrokerScheduledJobOperationIdV1({
+                    brokerId, homeId, accountId: scheduledRenter.accountId, permissionId,
+                    triggerId: header.subject.triggerId, triggerRevision: header.subject.triggerRevision,
+                    actionId: MANAGED_ACQUIRE_ACTION_ID_V1, scheduledFor: slot,
+                });
+                const managedId = deriveHomeBrokerRentalManagedIdV1(homeId, scheduledRenter.accountId, operationId, 0);
+                const hold = await reserveHostedSandboxLease({
+                    accountId: scheduledRenter.accountId, managedMachineId: managedId, provider: 'operator-boat',
+                    resourceTier: resolveSandboxResourceTier(funding.size), now: new Date(slot), maxSeconds: leaseSeconds,
+                });
+                return { entryDigest: nextEntry, managedId, holdId: hold.fenceToken,
+                    lease: { id: hold.id, endsAt: hold.expiresAt.getTime() } };
+            };
+            const firstRoute = await route(startsAt);
+            const secondSlot = startsAt + periodMs;
+            const secondRoute = await route(secondSlot);
+            const thirdSlot = secondSlot + periodMs;
+            const thirdRoute = await route(thirdSlot);
+            const due = (scheduledFor: number, rentalRouting = firstRoute) => toBroker(BROKER_JOBS_PATH_V1, {
+                occurrence: { ...scope, kind: 'schedule', ownerAccountId: scheduledRenter.accountId,
+                    permission: ref, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, scheduledFor },
+                input, rentalRouting,
+            });
+            const expectRefusal = async (response: Response, errorCode: string) => {
+                expect(response.status).toBe(403);
+                expect(await response.json()).toMatchObject({ ok: false, errorCode });
+            };
+            const initialCalls = provider.calls.length;
+            const initialCreated = provider.state.created;
+            const scheduleClock = vi.spyOn(Date, 'now').mockReturnValue(startsAt - 1);
+            const advanceTo = (instant: number) => {
+                const offset = instant - clock();
+                scheduleClock.mockImplementation(() => clock() + offset);
+            };
+            try {
+                await expectRefusal(await due(startsAt), 'not_due');
+                scheduleClock.mockReturnValue(startsAt + 1);
+                await expectRefusal(await due(startsAt + 1), 'scheduled_occurrence_mismatch');
+                expect(provider.calls).toHaveLength(initialCalls);
+
+                advanceTo(startsAt + 1);
+                const first = await due(startsAt);
+                const result = await first.json();
+                expect(first.status, JSON.stringify(result)).toBe(200);
+                expect(result).toMatchObject({ ok: true, result: {
+                    managedId: firstRoute.managedId, endsAt: firstRoute.lease.endsAt, hostedRunDelivery: expect.any(Object),
+                } });
+                expect(result.result).not.toHaveProperty('sealedAnswer');
+                expect(provider.state.created).toBe(initialCreated + 1);
+
+                const callsAfterFirst = provider.calls.length;
+                const replay = await due(startsAt);
+                expect(replay.status).toBe(200);
+                expect(await replay.json()).toEqual(result);
+                expect(provider.calls).toHaveLength(callsAfterFirst);
+
+                advanceTo(secondSlot);
+                const next = await due(secondSlot, secondRoute);
+                const nextResult = await next.json();
+                expect(next.status, JSON.stringify(nextResult)).toBe(200);
+                expect(nextResult).toMatchObject({ ok: true, result: { managedId: secondRoute.managedId, endsAt: secondRoute.lease.endsAt } });
+                expect(provider.state.created).toBe(initialCreated + 2);
+
+                scheduleClock.mockReturnValue(endsAt);
+                const callsAtEnd = provider.calls.length;
+                await expectRefusal(await due(thirdSlot, thirdRoute), 'broker_operation_unavailable');
+                expect(provider.calls).toHaveLength(callsAtEnd);
+            } finally { scheduleClock.mockRestore(); }
+        }
+
+        // A Home-only account close pauses the owner's rental and erases their credentials.
+        // The Broker still needs the original envelope to delete that rental at its signed end.
+        const leavingOwner = await account(86);
+        const leavingEntry = await enroll(1, 'key-of-leaving-owner', leavingOwner);
+        const leavingRental = await start(leavingEntry, leavingOwner);
+        const ownerClose = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+            { operation: 'account.close', homeId, accountId: leavingOwner.accountId });
+        expect(await ownerClose.json()).toMatchObject({ ok: true, rentalCleanupPending: true });
+        const beforeOwnerDeletion = deletionKeys.length;
+        const afterOwnerEnd = vi.spyOn(Date, 'now').mockReturnValue(leavingRental.input.lease.endsAt + 1);
+        try {
+            const due = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [leavingRental.managedId] });
+            expect(await due.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: leavingRental.managedId, availability: 'absent' }] } });
+        } finally { afterOwnerEnd.mockRestore(); }
+        expect(deletionKeys.slice(beforeOwnerDeletion)).toEqual(['Bearer key-of-leaving-owner']);
+    } finally {
+        for (const close of closing.reverse()) await close();
+    }
+}, 120_000);

@@ -1,3 +1,4 @@
+import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { approvedWorkflowTriggerAdmissionSelect, approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
@@ -31,6 +32,7 @@ import {
     type AccountArmedWorkflowGrantV1,
     type ArmedWorkflowRunFrozenInputsV1,
     type AutomationArmingGrantV1,
+    type AutomationScheduledBrokerRentalArmV1,
     type AutomationCloudDataViewTarget,
     type AutomationDefinitionDetail,
     type HostedRestrictedRunDeliveryV2,
@@ -94,7 +96,8 @@ async function readGrantAccountBindingInTx(
     const recipientBindingDigest = computeAccountPqBindingDigestV1(signing.proof);
     if ('recipientBindingDigest' in grant && grant.recipientBindingDigest !== undefined
         && grant.recipientBindingDigest !== recipientBindingDigest) return null;
-    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk, recipientBindingDigest, proof: signing.proof };
+    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk,
+        xWingDraft11Pk: signing.binding.xWingDraft11Pk, recipientBindingDigest, proof: signing.proof };
 }
 
 type HostedEscrowArm = Extract<AccountArmedWorkflowGrantV1, { issuerMode: 'hosted_escrow' }>;
@@ -673,12 +676,18 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (grant.issuerMode === 'private_provision_broker') {
         // Home retains this signed arm only as a projection. The broker verifies its signature
         // and every due time before any provider effect. Whose key signed it is for Home to say.
-        if (!preset || preset.controllerMachineId || grant.brokerArm.accountId !== accountId
-            || grant.brokerArm.presetId !== preset.presetId) {
+        const { brokerArm, brokerRental } = grant;
+        const rental = brokerRental && BrokerRentalStartV1Schema.parse(brokerRental.input);
+        if (!preset || preset.controllerMachineId || (brokerArm && brokerArm.accountId !== accountId)
+            || (brokerArm?.presetId ?? brokerRental?.presetId) !== preset.presetId
+            || (brokerRental && !await isHostedMachinePresetTargetInTx(tx, { accountId, ...preset }))) {
             throw new AutomationValidationError('automation_rearm_required');
         }
         const account = await readGrantAccountBindingInTx(tx, accountId, grant);
-        if (account?.mlDsa65Pk !== grant.brokerArm.accountSigningPublicKey) throw new AutomationValidationError('automation_rearm_required');
+        if (!account || account.mlDsa65Pk !== (brokerArm?.accountSigningPublicKey ?? rental?.renterSigningPublicKey)
+            || (rental && account.xWingDraft11Pk !== rental.renterEncryptionPublicKey)) {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
         const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
         if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal.code);
         await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
@@ -923,7 +932,18 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
 /** No start here now, but the Run keeps waiting: it is another computer's to start, or an account it needs isn't settled. */
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 export type PrivateProvisionStart = PrivateProvisionBrokerOccurrenceV1 & Readonly<{ press?: PrivateProvisionBrokerPressV1 }>;
-type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvision?: PrivateProvisionStart }>;
+export type ScheduledBrokerRentalStart = Readonly<{
+    arm: AutomationScheduledBrokerRentalArmV1;
+    scheduledFor: number;
+    automationId: string;
+    templateVersion: number;
+    resources: AccountArmedWorkflowGrantV1['resources'];
+    accountSigningPublicKey: string;
+}>;
+type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{
+    privateProvision?: PrivateProvisionStart;
+    scheduledBrokerRental?: ScheduledBrokerRentalStart;
+}>;
 type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -985,6 +1005,27 @@ export async function readArmedWorkflowStartForRunInTx(
     const grant = parsed.data;
     if (grant.issuerMode === 'private_provision_broker') {
         const arm = grant.brokerArm;
+        if (!arm) {
+            const rental = grant.brokerRental;
+            const scheduledFor = run.causeScheduledFor?.getTime();
+            const placement = readAutomationRunPresetPlacement(run);
+            if (!firstStart || placedTarget || !placement || placement.controllerMachineId
+                || placement.homeId !== grant.homeId || placement.presetId !== rental.presetId
+                || grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
+                || run.causeKind !== 'trigger' || run.causeTriggerKind !== 'schedule'
+                || run.triggerId !== rental.triggerId || run.causeTriggerRevision !== rental.triggerRevision || scheduledFor === undefined
+                || derivePrivateProvisionBrokerIdsV1({ homeId: grant.homeId, accountId,
+                    armId: rental.permission.permissionId }, scheduledFor).runId !== runId) return rearmRequired;
+            const { renterSigningPublicKey: accountSigningPublicKey, renterEncryptionPublicKey } = BrokerRentalStartV1Schema.parse(rental.input);
+            const account = await readCurrentAccountPqBindingInTx(tx, accountId);
+            if (!account || account.binding.mlDsa65Pk !== accountSigningPublicKey
+                || account.binding.xWingDraft11Pk !== renterEncryptionPublicKey) {
+                return rearmRequired;
+            }
+            return { ...privateStartRequired, scheduledBrokerRental: { arm: rental, scheduledFor,
+                automationId: grant.automationId, templateVersion: grant.templateVersion,
+                resources: grant.resources, accountSigningPublicKey } };
+        }
         const press = run.causeKind === 'manual' ? readAdmittedPrivateProvisionPress(run.admittedPresetPlacement) : undefined;
         const scheduledFor = press?.pressedAt ?? (run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
             && arm.triggerId === run.triggerId ? run.causeScheduledFor?.getTime() : undefined);
@@ -1131,15 +1172,18 @@ export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: 
     if (grant.homeId !== target.homeId || grant.accountId !== target.accountId || grant.runId !== target.runId
         || grant.automationRunId !== target.runId || grant.managedId !== target.managedId
         || grant.machineId !== target.machineId || grant.installationId !== target.installationId) return false;
-    const privateReceipt = await readPrivateProvisionBrokerReceiptInTx(tx, { ...target, admittedInput: input.admittedInput });
-    if (privateReceipt.kind !== 'absent') {
-        if (privateReceipt.kind !== 'verified' || !sameManagedInput(privateReceipt.receipt.hostedRunDelivery, grant)) return false;
+    const scheduledRental = readManagedAdmissionState(input.admittedInput).scheduledBrokerRental;
+    const privateReceipt = scheduledRental ? undefined
+        : await readPrivateProvisionBrokerReceiptInTx(tx, { ...target, admittedInput: input.admittedInput });
+    if (scheduledRental || (privateReceipt && privateReceipt.kind !== 'absent')) {
+        const delivery = scheduledRental ?? (privateReceipt?.kind === 'verified' ? privateReceipt.receipt : undefined);
+        if (!delivery || !sameManagedInput(delivery.hostedRunDelivery, grant)) return false;
         const guest = await tx.machine.findFirst({
             where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
                 ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
             select: { installationBinding: true },
         });
-        return guest !== null && sameManagedInput(guest.installationBinding, privateReceipt.receipt.installationBinding);
+        return guest !== null && sameManagedInput(guest.installationBinding, delivery.installationBinding);
     }
     const arm = await readCurrentHostedArmedWorkflowGrantInTx(tx, target, {
         machineId: target.machineId, now, ...(firstAttempt ? { requireClaim: firstAttempt } : {}),
@@ -1228,7 +1272,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         if (!managed || guest?.accessClass !== 'restricted') return undefined;
         const admission = readManagedAdmissionState(managed.admittedInput);
         // The Broker that made this computer sealed its start in the receipt. Binding verifies that receipt.
-        if (admission.privateProvisionBroker?.receipt) return undefined;
+        if (admission.privateProvisionBroker?.receipt || admission.scheduledBrokerRental) return undefined;
 
         const { presetId } = managed;
         if (!presetId || placement.automationRunId !== runId

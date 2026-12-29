@@ -1,0 +1,160 @@
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrokerJobSuccessV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
+    type HomeComputeProviderConnectInputV1, type HomeComputeProviderKeyReplaceInputV1, type HomeComputeReadV1,
+} from '@happier-dev/protocol/home/governance';
+import { HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { z } from 'zod/mini';
+
+import { randomUUID } from '@/platform/randomUUID';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, verifySelectedBrokerEntry,
+    withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+
+type Provider = HomeComputeProviderV1['provider'];
+type BrokerEntry = NonNullable<HomeComputeProviderV1['broker']>;
+export type HomeComputeBrokerRemoval =
+    | Readonly<{ kind: 'withdrawal' }>
+    | Readonly<{ kind: 'abandonment'; managedIds: readonly string[] }>
+    | Readonly<{ kind: 'homeOnly' }>;
+
+export function homeComputeRequiresBroker(scope: ServerAccountScope, read: Pick<HomeComputeReadV1, 'brokerRequired'>): boolean {
+    const profile = getServerProfileById(scope.serverId);
+    return read.brokerRequired === true || !!profile && isHappierCloudHomeOrigin(profile.canonicalServerUrl ?? profile.serverUrl);
+}
+
+export const brokerComputeUnavailable = {
+    kind: 'failed', failure: { kind: 'forbidden', retryable: false, code: 'broker_signer_unavailable' },
+} as const;
+
+async function bindAccount(scope: ServerAccountScope) {
+    try {
+        const binding = bindUiBrokerAccount(await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope));
+        return binding.kind === 'bound' ? binding.broker : null;
+    } catch {
+        return null;
+    }
+}
+
+async function prepareHomeComputeBrokerSave(input: Readonly<{
+    scope: ServerAccountScope; provider: Provider; service: Provider; key: string;
+    configuration?: Record<string, string>; previous?: HomeComputeProviderV1; teamId?: string;
+}>) {
+    const bound = await bindAccount(input.scope);
+    if (!bound) return null;
+    const { brokerId, wrappingKey, proofLifetimeMs } = bound.pin;
+    const authority = await bound.authority();
+    const provider: HomeComputeProviderV1 = input.previous ?? { id: randomUUID(), provider: input.provider, state: 'active' };
+    const { broker: previous, ...terms } = HomeComputeProviderV1Schema.parse(provider);
+    const signedTerms = Object.fromEntries(Object.entries(terms).filter(([, value]) => value !== undefined));
+    const prepared = await prepareInstalledBrokerEntry(authority, {
+        brokerId, wrappingKey,
+        entry: { entryId: terms.id, entryVersion: (previous?.signedEntry.entry.entryVersion ?? 0) + 1,
+            ref: { service: input.service, accountId: terms.id }, authenticationModeId: 'token', destination: null,
+            settings: { ...(input.teamId ? { rentalTeamId: input.teamId } : {}),
+                rental: { authority: input.teamId ? 'team' : 'operator', provider: signedTerms } } },
+        secret: { credentialValues: { token: input.key }, configurationValues: input.configuration ?? {} },
+    });
+    if (!prepared) return null;
+    return prepareInstalledBrokerPress(authority, {
+        brokerId, proofLifetimeMs, entries: [prepared],
+        actionId: input.previous ? HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 : HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1,
+        input: { kind: 'rental-entry-save', enrollment: prepared.enrollment, ...(previous ? { previousEntryDigest: previous.entryDigest } : {}) },
+    });
+}
+
+type ComputeWriteTarget = Readonly<{
+    scope: ServerAccountScope;
+    read: Pick<HomeComputeReadV1, 'revision' | 'choices' | 'providers' | 'brokerRequired'>;
+    teamId?: string;
+}>;
+type DirectConnect = Omit<Extract<HomeComputeProviderConnectInputV1, { key: string }>, 'expectedRevision'>;
+type DirectReplace = Omit<Extract<HomeComputeProviderKeyReplaceInputV1, { key: string }>, 'expectedRevision'>;
+
+export async function prepareComputeProviderConnect({ scope, read, teamId }: ComputeWriteTarget, input: DirectConnect) {
+    const request = { expectedRevision: read.revision, provider: input.provider };
+    if (!homeComputeRequiresBroker(scope, read)) return { ...input, ...request };
+    const { pluginId, localId } = input.provider;
+    const service = read.choices.find(choice => choice.provider.pluginId === pluginId && choice.provider.localId === localId)?.service;
+    const brokerJob = service ? await prepareHomeComputeBrokerSave({ ...input, scope, service, teamId }).catch(() => null) : null;
+    return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+}
+
+export async function prepareComputeProviderReplace({ scope, read, teamId }: ComputeWriteTarget, input: DirectReplace & Readonly<{
+    review?: { revision: number; terms: Pick<HomeComputeProviderV1, 'machinesAtOnce' | 'allowedSizes' | 'monthlySpendUsd' | 'standardHourUsd'> };
+}>) {
+    const { review, ...key } = input;
+    const request = { expectedRevision: read.revision, providerId: input.providerId };
+    const row = read.providers.find(({ entry }) => entry.id === input.providerId);
+    if (review && (!row?.entry.broker || review.revision !== read.revision)) {
+        return { kind: 'failed' as const, failure: homeDomainFailureFromActionFailure({ errorCode: 'home_settings_revision_conflict' }) };
+    }
+    if (!row?.entry.broker && !homeComputeRequiresBroker(scope, read)) return { ...key, ...request };
+    const brokerJob = row?.service ? await prepareHomeComputeBrokerSave({ ...key, scope, teamId,
+        provider: row.entry.provider, service: row.service, previous: { ...row.entry, ...review?.terms } }).catch(() => null) : null;
+    return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+}
+
+export async function prepareHomeComputeBrokerWithdrawal(scope: ServerAccountScope, entry: BrokerEntry) {
+    const bound = await bindAccount(scope);
+    if (!bound) return null;
+    const { brokerId, proofLifetimeMs } = bound.pin;
+    return prepareInstalledBrokerWithdrawal(await bound.authority(), { brokerId, proofLifetimeMs, entry });
+}
+
+async function prepareAbandonment(bound: NonNullable<Awaited<ReturnType<typeof bindAccount>>>, authority: InstalledBrokerJobAuthority,
+    entry: BrokerEntry, managedIds?: readonly string[]) {
+    const { brokerId, proofLifetimeMs } = bound.pin;
+    return prepareInstalledBrokerPress(authority, {
+        brokerId, proofLifetimeMs, entries: [entry], actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+        input: managedIds ? { kind: 'rental-entry-abandon', command: 'remove', managedIds: [...managedIds] }
+            : { kind: 'rental-entry-abandon', command: 'preview' },
+    });
+}
+
+const brokerOperationUnavailable = {
+    kind: 'failed', failure: { kind: 'unreachable', retryable: true, code: 'broker_operation_unavailable' },
+} as const;
+
+export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope, entry: BrokerEntry) {
+    const bound = await bindAccount(scope);
+    if (!bound) return brokerOperationUnavailable;
+    const succeed = (value: HomeComputeBrokerRemoval) => ({ kind: 'succeeded' as const, value });
+    try {
+        const authority = await bound.authority();
+        const { accountId, homeId } = entry.signedEntry.entry;
+        const { brokerId } = bound.pin;
+        const ownerKey = entry.signedEntry.entry.ownerSigningPublicKey;
+        if (homeId !== authority.homeId || !await verifySelectedBrokerEntry(entry, { brokerId, homeId, accountId }, ownerKey)) {
+            return brokerOperationUnavailable;
+        }
+        const signingKey = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) =>
+            encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
+        if (!authority.isCurrent()) return brokerOperationUnavailable;
+        if (accountId !== authority.accountId || signingKey !== ownerKey) return succeed({ kind: 'homeOnly' });
+        if (!entry.withdrawn) return succeed({ kind: 'withdrawal' });
+        const job = await prepareAbandonment(bound, authority, entry);
+        if (!job) return brokerComputeUnavailable;
+        const response = BrokerJobSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
+        const preview = z.strictObject({ managedIds: z.array(z.uuid()) }).safeParse(response.success ? response.data.result : undefined);
+        if (preview.success) return succeed({ kind: 'abandonment', managedIds: preview.data.managedIds });
+    } catch (error) {
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return { kind: 'failed' as const, failure: homeDomainFailureFromActionFailure(refusal) };
+    }
+    return brokerOperationUnavailable;
+}
+
+export async function prepareHomeComputeBrokerAbandonment(scope: ServerAccountScope, entry: BrokerEntry, managedIds: readonly string[]) {
+    const bound = await bindAccount(scope);
+    return bound ? prepareAbandonment(bound, await bound.authority(), entry, managedIds) : null;
+}

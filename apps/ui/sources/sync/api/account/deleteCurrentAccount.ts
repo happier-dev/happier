@@ -32,6 +32,7 @@ export class AccountErasureTeamItemsReviewRequiredError extends HappyError {
 }
 export type DeleteCurrentAccountOptions = Readonly<{
     managedResourceDispositions?: AccountErasureRequestV1['managedResourceDispositions'];
+    rentalPress?: AccountErasureRequestV1['rentalPress'];
     storeCancellationAcknowledged?: true;
     reviewedTeamArtifactIds?: readonly string[];
     signal?: AbortSignal;
@@ -41,7 +42,8 @@ export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 't
     const input = AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1,
         ...(options?.reviewedTeamArtifactIds?.length ? { reviewedTeamArtifactIds: options.reviewedTeamArtifactIds } : {}),
         ...(options?.storeCancellationAcknowledged ? { storeCancellationAcknowledged: true } : {}),
-        ...(options?.managedResourceDispositions ? { managedResourceDispositions: options.managedResourceDispositions } : {}) });
+        ...(options?.managedResourceDispositions ? { managedResourceDispositions: options.managedResourceDispositions } : {}),
+        ...(options?.rentalPress ? { rentalPress: options.rentalPress } : {}) });
     const response = await (options?.request ?? serverFetch)(
         ACCOUNT_ERASURE_HTTP_PATH_V1,
         {

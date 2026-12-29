@@ -1,6 +1,5 @@
 import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { createPrivateDeploymentPress } from './privateDeploymentJobs';
-import { createPrivateBrokerSavedSecretWithdrawal } from './privateBrokerSavedSecretWithdrawal';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
@@ -35,6 +34,12 @@ import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseV1Schema,
     DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema,
     SignedDeploymentBrokerGrantMutationV1Schema, openDeploymentBrokerGrantCredentialV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { createPrivateDeploymentPress } from './privateDeploymentJobs';
+import { BrokerRentalAccountCloseV1Schema } from './privateBrokerRentalWire';
+import { createBrokerRentalAdministration } from './privateBrokerRentalAdministration';
+import { registerBrokerRentalClosePreview } from './privateBrokerRentalControl';
+import { createPrivateBrokerSavedSecretWithdrawal } from './privateBrokerSavedSecretWithdrawal';
+import { createPrivateBrokerRentalPress } from './privateBrokerRentals';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateBrokerStore, type BrokerTargetPin } from './privateBrokerStore';
@@ -77,6 +82,8 @@ type WorkerBrokerSettings = Readonly<{
     growthMediaEnv?: NodeJS.ProcessEnv;
     restoredAt?: number;
     proofLifetimeMs?: number;
+    rentalOperatorSigningPublicKey?: string;
+    rentalReceiptSeed?: Uint8Array;
     hostedContributions?: readonly HostedBrokerContribution[];
     operatorApps?: HostedBrokerOperatorOptions['operatorApps'];
     openOperatorWebSocket?: HostedBrokerOperatorOptions['openOperatorWebSocket'];
@@ -137,6 +144,9 @@ export async function registerPrivateBrokerCredential(databaseUrl: string, raw: 
 }
 
 export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettings) {
+    if (settings.rentalOperatorSigningPublicKey && !decodeCanonicalBase64UrlFixedLength(
+        settings.rentalOperatorSigningPublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
+    )) throw new Error('Invalid Broker rental operator Account signing key');
     const tokens = settings.submissionTokens.map(({ homeId, token }) => ({ homeId, digest: hash(token) }));
     if (new Set(settings.submissionTokens.map(({ token }) => token)).size !== tokens.length) {
         throw new Error('Private deployment broker submission tokens must be unique');
@@ -170,24 +180,29 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     app.setErrorHandler((_error, _request, reply) => reply.code(503).send(unavailable()));
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
     const grant = createPrivateDeploymentGrant(store, settings);
+    registerBrokerRentalClosePreview(app, store, settings.brokerId, authenticatedHome);
     registerPrivateWebhookBroker(app, store, { ...settings, authenticatedHome });
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
         const { proofLifetimeMs } = settings;
+        const rentals = proofLifetimeMs === undefined ? undefined
+            : createPrivateBrokerRentalPress(store, { ...settings, proofLifetimeMs, authenticatedHome });
         let entriesOfHomeChanged: ((homeId: string) => Promise<void>) | undefined;
-        if (proofLifetimeMs !== undefined) {
-            const deploymentSettings = { ...settings, proofLifetimeMs, authenticatedHome };
-            const deployments = createPrivateDeploymentPress(store, deploymentSettings);
+        if (proofLifetimeMs !== undefined && rentals) {
+            rentals.register(app);
+            const deployments = createPrivateDeploymentPress(store, { ...settings, proofLifetimeMs, authenticatedHome });
             app.addHook('preValidation', async request => {
                 if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);
             });
-            const savedSecretWithdrawal = createPrivateBrokerSavedSecretWithdrawal(store, deploymentSettings);
-            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, {
-                ...deploymentSettings,
+            const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome });
+            const savedSecretWithdrawal = createPrivateBrokerSavedSecretWithdrawal(store, { ...settings, proofLifetimeMs, authenticatedHome });
+            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome,
                 runBuiltInPress: (job, request, reply, fetchProvider) => savedSecretWithdrawal(job, request, reply)
-                    ?? deployments.press(job, request, reply, fetchProvider),
-                hostedContributions: settings.hostedContributions ?? [],
-            });
+                    ?? deployments.press(job, request, reply, fetchProvider)
+                    ?? rentalAdministration(job, request, reply, fetchProvider)
+                    ?? rentals.press(job, request, reply, fetchProvider),
+                runBuiltInScheduled: rentals.scheduled,
+                hostedContributions: settings.hostedContributions ?? [] });
         }
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
         registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });
@@ -199,17 +214,30 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             gscOAuth.registerEffects(app, authenticatedHome);
         }
         app.post(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, async (request, reply) => {
-            const parsed = DeploymentBrokerAccountCloseV1Schema.safeParse(request.body);
-            if (!parsed.success) return reply.code(400).send(unavailable());
-            const { homeId, accountId } = parsed.data;
+            const signed = BrokerRentalAccountCloseV1Schema.safeParse(request.body);
+            const plain = signed.success ? undefined : DeploymentBrokerAccountCloseV1Schema.safeParse(request.body);
+            const close = signed.success ? signed.data : plain?.success ? plain.data : undefined;
+            if (!close) return reply.code(400).send(unavailable());
+            const { homeId, accountId } = close;
             if (homeId !== authenticatedHome(request)) return reply.code(403).send(unavailable());
+            const signal = createRequestAbortSignal(reply);
+            const authorized = signed.success ? await rentals?.authorizeClose(signed.data.rentalPress, { homeId, accountId }, signal) : undefined;
+            if (signed.success && !authorized?.ok) return reply.code(403).send(authorized ?? unavailable());
             const closed = await closeBrokerAccount(store.pool, { homeId, accountId }, async client => {
                 await store.eraseAccountCredentials(client, homeId, accountId);
                 await provisionStore.eraseAccountForms(client, homeId, accountId);
             }).then(() => true, () => false);
             if (!closed) return reply.code(503).send(uncertain());
             await entriesOfHomeChanged?.(homeId);
-            return { ok: true as const };
+            const deletion = authorized?.ok ? await authorized.deleteNamed().catch(() => uncertain()) : undefined;
+            const cleanup = await rentals?.closeAccount(homeId, accountId, signal).catch(() => uncertain());
+            if (deletion && (!deletion.ok || !deletion.result.rentals.every(result => 'availability' in result && result.availability === 'absent'))) {
+                return reply.code(503).send(deletion.ok ? unavailable() : deletion);
+            }
+            if (cleanup && !cleanup.ok) return reply.code(503).send(cleanup);
+            const rentalCleanupPending = cleanup?.result.rentals.some(result => !('availability' in result && result.availability === 'absent'));
+            return { ok: true as const, ...(deletion ? { rentals: deletion } : cleanup ? { rentals: cleanup } : {}),
+                ...(rentalCleanupPending ? { rentalCleanupPending: true } : {}) };
         });
     } catch (error) {
         await app.close().catch(() => undefined);

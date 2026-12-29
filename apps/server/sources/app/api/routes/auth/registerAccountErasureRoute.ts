@@ -1,9 +1,11 @@
 import { homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from '@happier-dev/protocol/auth/accountErasure';
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_QUERY_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
     AccountErasurePreviewQueryV1Schema, AccountErasurePreviewResponseV1Schema, type AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { accountErasureFailureResponse, deleteAccountForErasure, readAccountErasureBlockingPreconditionInTx, readManualAccountManagedResourceDependenciesInTx } from "@/app/plugins/data/accountDataErase";
 import { isNonMachinePresentUserSignIn, requireNonMachinePresentUserSignIn, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
+import { readBrokerRentalClosePreview } from '@/app/deployments/privateBroker/deploymentBrokerGrantClose';
 import { inTx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -60,7 +62,14 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
                             ? { teamEnvironmentsLosingOwnComputer: precondition.teamEnvironmentsLosingOwnComputer } : {}) };
                 }),
             ]);
-            return await reply.send({ ...review, ...(storeCancellations.length ? { storeCancellations } : {}) });
+            const query = request.query;
+            const wantsRentalProof = !!query && typeof query === 'object' && 'rentalClose' in query
+                && query.rentalClose === ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_QUERY_V1.rentalClose;
+            const rentalClose = wantsRentalProof && !review.erasureBlocked
+                ? await readBrokerRentalClosePreview(request.userId, await readRequestHomeEnv(request), createRequestAbortSignal(reply))
+                : null;
+            return await reply.send({ ...review, ...(storeCancellations.length ? { storeCancellations } : {}),
+                ...(rentalClose ? { rentalClose } : {}) });
         },
     );
     app.post(
@@ -92,8 +101,8 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
                     storeCancellations,
                 });
             }
-            const { managedResourceDispositions, reviewedTeamArtifactIds } = request.body;
-            const result = await deleteAccountForErasure({ accountId: request.userId, managedResourceDispositions, reviewedTeamArtifactIds });
+            const { managedResourceDispositions, rentalPress, reviewedTeamArtifactIds } = request.body;
+            const result = await deleteAccountForErasure({ accountId: request.userId, managedResourceDispositions, rentalPress, reviewedTeamArtifactIds });
             if (result.status === "failed") {
                 const error = accountErasureFailureResponse(result);
                 return await reply.code(homeGovernanceErrorHttpStatusV1(result.code)).send(error);

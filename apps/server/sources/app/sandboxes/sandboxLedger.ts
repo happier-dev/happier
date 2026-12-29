@@ -19,7 +19,7 @@ import type { ComputePayerSpendLimitsV1 } from '@happier-dev/protocol/home/gover
 import { readStoredTeamComputeMemberLimit, readTeamComputeHoursForMember } from '@/app/teams/storedPolicyDocument';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { isHomeComputeStartAllowedInTx, readHomeComputeAccess, readHomeComputePayerSpendLimits, resolveHomeComputerPlans } from './homeComputeSettings';
-import { countActiveHomeProviderLeasesInTx, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
+import { countActiveHomeProviderLeasesInTx, readBrokerRentalLeaseResource, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import type { ResolvedAllowance } from '@/app/plans/accountLimits';
 
 // Keep the stored names of the first two tiers readable.
@@ -72,7 +72,7 @@ type ComputeSpendingLimitScope = Readonly<{ period: 'day'; teamId?: string } | {
 
 export class SandboxCreditError extends Error {
     constructor(readonly code: 'acquisition_disabled' | 'insufficient_credits' | 'spend_limit_reached'
-        | typeof CONCURRENT_COMPUTER_LIMIT_REACHED | 'lease_unavailable' | 'plan_lapsed',
+        | typeof CONCURRENT_COMPUTER_LIMIT_REACHED | 'lease_unavailable' | 'plan_lapsed' | 'broker_rental_entry_changed',
         readonly spendingLimit?: ComputeSpendingLimitScope & Readonly<{ subject: string }>) {
         super(code);
         this.name = 'SandboxCreditError';
@@ -441,15 +441,22 @@ export async function readStandingComputePayerInTx(
 }
 
 /** Holds the next part for a computer that is still on. Refuses as a start would: then it stops when this hold ends. */
-export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ managedMachineId: string; now: Date; env?: NodeJS.ProcessEnv }>) {
+export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
+    managedMachineId: string; now: Date; env?: NodeJS.ProcessEnv; latestEndAt?: number; ifExpiresAt?: Date;
+}>) {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (!lease || lease.status !== 'running') throw new SandboxCreditError('lease_unavailable');
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     const { kind, entry } = holder;
+    if (readBrokerRentalLeaseResource(lease.resource) && (kind !== 'home' || !entry)) throw new SandboxCreditError('lease_unavailable');
+    if (input.ifExpiresAt && input.ifExpiresAt.getTime() !== lease.expiresAt.getTime()) return { expiresAt: lease.expiresAt };
+    const baseAt = Math.max(lease.expiresAt.getTime(), input.now.getTime());
+    const maxSeconds = input.latestEndAt === undefined ? undefined : Math.floor((input.latestEndAt - baseAt) / 1000);
+    if (maxSeconds !== undefined && maxSeconds <= 0) return { expiresAt: lease.expiresAt };
     if (kind === 'team' && !entry) throw new SandboxCreditError('lease_unavailable');
     const holdInput = { accountId: lease.accountId, teamId: lease.teamId,
-        resourceTier: resolveSandboxResourceTier(lease.resourceTier), now: input.now, env };
+        resourceTier: resolveSandboxResourceTier(lease.resourceTier), now: input.now, env, maxSeconds };
     const payer = await readStandingComputePayerInTx(tx, holder, holdInput);
     const { seconds, ...hold } = kind === 'team' ? await planTeamProviderHoldInTx(tx, holdInput) : await planHoldInTx(tx, holdInput);
     // The computer already has its place. Check the provider's spend before renewing its time.
@@ -462,7 +469,7 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
             });
         }
     }
-    const expiresAt = new Date(Math.max(lease.expiresAt.getTime(), input.now.getTime()) + seconds * 1000);
+    const expiresAt = new Date(baseAt + seconds * 1000);
     const changed = await tx.hostedSandboxLease.updateMany({ where: { id: lease.id, fenceToken: lease.fenceToken, status: 'running' }, data: {
         reservedCredits: { increment: hold.reservedCredits }, includedReservedCredits: { increment: hold.includedReservedCredits },
         purchasedHolds: [...purchasedHoldsSchema.parse(lease.purchasedHolds ?? []),

@@ -24,6 +24,10 @@ import {
   stopHomeComputeMachine,
 } from '@/sync/ops/home/homeComputeOperations';
 import type { HomeGovernanceValueMutationOutcome } from '@/sync/ops/home/homeGovernanceOperations';
+import {
+  brokerComputeUnavailable, prepareComputeProviderConnect, prepareComputeProviderReplace, prepareHomeComputeBrokerAbandonment,
+  prepareHomeComputeBrokerWithdrawal, previewHomeComputeBrokerRemoval,
+} from '@/sync/ops/home/homeComputeBroker';
 import { t } from '@/text';
 
 import { showHomeComputeKeySheet } from './HomeComputeKeySheet';
@@ -84,9 +88,44 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       }),
       setAccess: (change) => write((read) =>
         settle(setHomeComputeAccess({ scope, expectedRevision: read.revision, access: change(read.access), ...asksComputePolicy(read) }))),
-      connect: (input) => write((read) => settle(connectHomeComputeProvider({ scope, expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),
-      replaceKey: (input) => write((read) => settle(replaceHomeComputeProviderKey({ scope, expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),
-      remove: (providerId) => write((read) => settle(removeHomeComputeProvider({ scope, expectedRevision: read.revision, providerId, ...asksComputePolicy(read) }))),
+      connect: (input) => write(async read => {
+        const prepared = await prepareComputeProviderConnect({ scope, read }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : connectHomeComputeProvider({ scope, ...asksComputePolicy(read), ...prepared }));
+      }),
+      replaceKey: (input) => write(async read => {
+        const prepared = await prepareComputeProviderReplace({ scope, read }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : replaceHomeComputeProviderKey({ scope, ...asksComputePolicy(read), ...prepared }));
+      }),
+      previewRemoval: async (entry) => {
+        const result = entry.broker ? await previewHomeComputeBrokerRemoval(scope, entry.broker) : brokerComputeUnavailable;
+        return result.kind === 'succeeded' ? result : {
+          kind: 'failed', failure: { code: result.failure.code, ...homeGovernanceFailureNotice(result.failure, { effect: 'read' }) },
+          isOutdated: isComputeOutdated(result.failure),
+        };
+      },
+      remove: (providerId, confirmation) => write(async (read) => {
+        const { revision, providers } = read;
+        const request = { scope, expectedRevision: confirmation?.revision ?? revision, providerId };
+        const entry = providers.find(({ entry }) => entry.id === providerId)?.entry.broker;
+        if (!confirmation && !entry) return settle(removeHomeComputeProvider({ ...request, ...asksComputePolicy(read) }));
+        if (entry && confirmation) {
+          const brokerRequest = { ...request, ...asksComputePolicy(read), includeProviderPolicy: true } as const;
+          const { removal } = confirmation;
+          if (removal.kind === 'homeOnly') {
+            return settle(removeHomeComputeProvider({ ...brokerRequest, removeWithoutBrokerWithdrawal: true }));
+          }
+          if (removal.kind === 'withdrawal') {
+            const withdrawal = await prepareHomeComputeBrokerWithdrawal(scope, entry).catch(() => null);
+            if (withdrawal) return settle(removeHomeComputeProvider({ ...brokerRequest, withdrawal }));
+          } else {
+            const abandonment = await prepareHomeComputeBrokerAbandonment(scope, entry, removal.managedIds).catch(() => null);
+            if (abandonment) return settle(removeHomeComputeProvider({ ...brokerRequest, abandonment }));
+          }
+        }
+        return settle(Promise.resolve(brokerComputeUnavailable));
+      }),
       subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
       stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),

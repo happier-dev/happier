@@ -18,10 +18,11 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { t } from '@/text';
 
 import type { ComputeKeySheetTarget, ComputeOwner } from './computeOwner';
-import { computeProviderName, type ComputeRead } from './computePresentation';
+import { computeProviderName, formatComputeUsd, type ComputeRead } from './computePresentation';
 
 type Service = ComputeRead['choices'][number]['service'];
 
@@ -54,6 +55,8 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
   const phoneSheet = useIsBottomSheet();
   const { read } = owner.state;
   const replaced = target.kind === 'replace' ? read?.providers.find(({ entry }) => entry.id === target.providerId) : undefined;
+  const broker = !!(replaced?.entry.broker || read?.brokerRequired);
+  const terms = target.kind === 'replace' ? target.review?.terms : undefined;
   const choices = read?.choices ?? [];
   const [chosen, setChosen] = React.useState<string | null>(() => choices.length === 1 ? choiceId(choices[0]!) : null);
   const choice = choices.find((candidate) => choiceId(candidate) === chosen) ?? null;
@@ -75,7 +78,7 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
     setRefusal(null);
     const settings = Object.fromEntries((form?.fields ?? []).flatMap(({ id }) => configuration[id]?.trim() ? [[id, configuration[id].trim()]] : []));
     const credential = { key: key.trim(), ...(Object.keys(settings).length > 0 ? { configuration: settings } : {}) };
-    const result = await (target.kind === 'replace' ? owner.replaceKey({ providerId: target.providerId, ...credential })
+    const result = await (target.kind === 'replace' ? owner.replaceKey({ providerId: target.providerId, ...credential, ...(target.review ? { review: target.review } : {}) })
       : owner.connect({ provider: choice!.provider, ...credential }));
     setIsSaving(false);
     if (result.kind === 'saved' && hasSteps) return setStep('who');
@@ -85,12 +88,14 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
       body: result.failure.body });
   }, [choice, configuration, form, hasSteps, isReady, isSaving, key, onClose, owner, target]);
 
-  const title = target.kind === 'replace' ? t('homeGovernance.compute.replaceTitle', { name }) : owner.words().which;
-  const subtitle = target.kind === 'replace' ? t('homeGovernance.compute.replaceBody')
+  const title = terms ? t('homeGovernance.compute.limits') : target.kind === 'replace' ? t('homeGovernance.compute.replaceTitle', { name }) : owner.words().which;
+  const subtitle = target.kind === 'replace' ? t(broker ? 'homeGovernance.compute.replaceBrokerBody' : 'homeGovernance.compute.replaceBody')
     : owner.words().whichBody;
-  const primary = target.kind === 'replace' ? t('homeGovernance.compute.replaceKey')
+  const primary = terms ? t('common.save') : target.kind === 'replace' ? t('homeGovernance.compute.replaceKey')
     : choice ? t('homeGovernance.compute.connect', { name }) : t('homeGovernance.compute.addProvider');
-  const note = React.useMemo(() => <Text variant="meta" style={styles.secondary}>{t('homeGovernance.compute.keyNote')}</Text>, []);
+  const note = React.useMemo(() => <Text variant="meta" style={styles.secondary}>
+    {t(broker ? 'homeGovernance.compute.brokerStoredKey' : 'homeGovernance.compute.keyNote')}
+  </Text>, [broker]);
   React.useEffect(() => {
     const chrome = { ...COMPUTE_KEY_SHEET.chrome, screenKey: step, testID: `${testID}-key-sheet`,
       ...(hasSteps ? { headerTop: <WizardStepDots kind="flow" currentStepIndex={CONNECT_STEPS.indexOf(step)} stepCount={CONNECT_STEPS.length} /> } : {}) };
@@ -141,6 +146,14 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.body, { paddingHorizontal: gutter }]}>
+        {terms ? (
+          <View style={styles.fields}>
+            <Text variant="body">{t('homeGovernance.compute.atOnce')}: {terms.machinesAtOnce ?? '—'}</Text>
+            <Text variant="body">{t('homeGovernance.compute.hourPrice')}: {terms.standardHourUsd === undefined ? '—' : formatComputeUsd(terms.standardHourUsd)}</Text>
+            <Text variant="body">{t('homeGovernance.compute.spendLimit')}: {terms.monthlySpendUsd === undefined ? '—' : formatComputeUsd(terms.monthlySpendUsd)}</Text>
+            {terms.allowedSizes?.length ? <Text variant="body">{terms.allowedSizes.map(cloudComputerSizeText).join(', ')}</Text> : null}
+          </View>
+        ) : null}
         {target.kind === 'replace' ? fields : (
           <HappierRadioChoiceList<string>
             presentation="rows"

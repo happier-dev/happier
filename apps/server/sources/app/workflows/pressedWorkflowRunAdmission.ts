@@ -63,7 +63,8 @@ export async function readActivePressedWorkflowRunInTx(reader: Pick<Tx, 'automat
 }>) {
     const assignment = pressedWorkflowRunAssignmentWhere(input);
     const active = await reader.automationRun.findFirst({
-        where: { id: input.runId, accountId: input.accountId, originKind: 'direct', workflowCustodyState: 'pending',
+        where: { id: input.runId, accountId: input.accountId, workflowCustodyState: 'pending',
+            OR: [{ originKind: 'direct' }, { originKind: 'automation', causeKind: 'manual', managedCreationId: { not: null } }],
             ...workflowRunHeldByMachineWhere(input.machineId),
             ...(!input.beforeBegin ? { workflowCheckpointEnvelope: { not: null } } : {}),
             ...(input.stepRecordId ? { workflowInvocations: { some: { id: input.stepRecordId, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] } } } } : {}),

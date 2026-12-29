@@ -1,4 +1,4 @@
-import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
+import { matchesRestrictedPressedWorkflowRunV1, readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -44,11 +44,17 @@ export function matchesInstalledRestrictedWorkflowStartScope(
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
   const { binding, requesterAccountContext } = authorization;
+  if (!isRestrictedWorkflowStartBindingV1(binding)) return false;
+  const confirmation = binding.workflowRequesterConfirmation;
+  const enrollment = scope?.managedEnrollment;
   // A Full installation can receive a guest's signed Restricted grant without a Restricted sign-in.
   const restrictedDestination = scope === undefined
     ? binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
-    : scope !== null && !scope.managedEnrollment && isInstalledRestrictedDestination(scope, binding);
-  return Boolean(restrictedDestination && isRestrictedWorkflowStartBindingV1(binding) && !binding.sealsRequesterSignIn
+    : scope !== null && confirmation !== undefined && matchesRestrictedPressedWorkflowRunV1(scope, confirmation.runId)
+      && isInstalledRestrictedDestination(scope, binding);
+  return Boolean(restrictedDestination && confirmation
+    && (enrollment ? confirmation.brokerRental?.managedId === enrollment.managedId : !confirmation.brokerRental)
+    && !binding.sealsRequesterSignIn
     && (binding.accountEncryptionMode === 'e2ee' ? requesterAccountContext?.installationId === binding.installationId
       : !requesterAccountContext));
 }

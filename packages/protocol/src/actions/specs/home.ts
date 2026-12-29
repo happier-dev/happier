@@ -415,7 +415,7 @@ function createHomeComputeActionSpecs() {
   homeDomainActionRow({
     id: 'home.compute.providers.connect', approval: { result: 'required' },
     title: 'Connect a compute provider', description: 'Check a key at its provider and add the provider at the end of the start order.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key', 'configuration', 'brokerJob'),
     inputHints: { description: 'Check the key at the provider and let this Home make computers there.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('provider.pluginId', 'Provider plugin', { required: true }),
@@ -430,7 +430,7 @@ function createHomeComputeActionSpecs() {
   homeDomainActionRow({
     id: 'home.compute.providers.key.replace', approval: { result: 'required' },
     title: 'Replace a compute provider key', description: 'Check a new key at the provider, make sure it knows the computers already there, and use it from now on.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key', 'configuration', 'brokerJob'),
     inputHints: { description: 'Use a new key for this provider. It must belong to the same provider account.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('providerId', 'Provider ID', { required: true }),
@@ -443,6 +443,7 @@ function createHomeComputeActionSpecs() {
   }),
   homeDomainActionRow({
     id: 'home.compute.providers.remove', approval: { result: 'required' }, irreversible: true,
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('withdrawal', 'abandonment'),
     title: 'Remove a compute provider', description: 'Remove a provider that has no computers left and delete its stored key. Nothing changes at the provider.',
     inputHints: { description: 'Remove this provider and delete its stored key. Nothing changes at the provider.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),

@@ -11,6 +11,7 @@ import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happi
 import { readHostedBrokerOperatorApps } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
 import { readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
+import { readPinnedBrokerReceiptSeed } from './privateBrokerReceiptSigning';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateGscOAuth } from './privateGscOAuth';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
@@ -54,6 +55,8 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
     const port = Number(portText);
     const proofLifetimeText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PROOF_LIFETIME_MS?.trim();
     const proofLifetimeMs = proofLifetimeText === undefined ? undefined : DeploymentRevisionV1Schema.parse(Number(proofLifetimeText));
+    const rentalOperatorSigningPublicKey = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY?.trim() || undefined;
+    const rentalReceiptSeedFile = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE?.trim();
     const restoredAtText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RESTORED_AT?.trim();
     const restoredAt = restoredAtText === undefined ? undefined : Number(restoredAtText);
     if (restoredAt !== undefined && (!/^\d+$/u.test(restoredAtText ?? '')
@@ -72,6 +75,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
     const previous = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS?.split(/\s+/u).filter(Boolean) ?? [];
     const key = await readBrokerKey(keyId, keyFile);
     const previousKeys: Awaited<ReturnType<typeof readBrokerKey>>[] = [];
+    let rentalReceiptSeed: Uint8Array | undefined;
     try {
         for (const assignment of previous) {
             const separator = assignment.indexOf('=');
@@ -115,6 +119,20 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         const oauthAppCallbackUrl = env.HAPPIER_PRIVATE_BROKER_OAUTH_APP_CALLBACK_URL?.trim();
         const operatorApps = proofLifetimeMs !== undefined && oauthCallbackUrl && oauthAppCallbackUrl
             ? readHostedBrokerOperatorApps(env) : undefined;
+        const installedPinJson = env.HAPPIER_CLOUD_BROKER_PIN_JSON;
+        if (rentalReceiptSeedFile && installedPinJson) {
+            const receiptPin = z.object({
+                brokerId: DeploymentIdentifierV1Schema,
+                rentalReceiptPublicKey: z.optional(z.string()),
+            }).parse(JSON.parse(installedPinJson));
+            if (receiptPin.rentalReceiptPublicKey !== undefined) {
+                if (receiptPin.brokerId !== brokerId) throw new Error('Broker rental receipt pin has a different Broker ID');
+                rentalReceiptSeed = await readPinnedBrokerReceiptSeed(
+                    (await readFile(rentalReceiptSeedFile, 'utf8')).trim(), receiptPin.rentalReceiptPublicKey,
+                ) ?? undefined;
+                if (!rentalReceiptSeed) throw new Error('Broker rental receipt seed does not match the installed pin');
+            }
+        }
         const broker = await createPrivateDeploymentBroker({
             databaseUrl, brokerId, key, previousKeys, submissionTokens: submissionTokens.data,
             analyticsEnv: {
@@ -127,7 +145,8 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                 HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
             },
             gscOAuth,
-            operatorApps, oauthCallbackUrl, oauthAppCallbackUrl, restoredAt, proofLifetimeMs,
+            operatorApps, oauthCallbackUrl, oauthAppCallbackUrl,
+            restoredAt, proofLifetimeMs, rentalOperatorSigningPublicKey, rentalReceiptSeed,
         });
         try {
             if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });
@@ -143,6 +162,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             unregister();
         }
     } finally {
+        rentalReceiptSeed?.fill(0);
         for (const { privateKey } of [key, ...previousKeys]) privateKey.fill(0);
     }
 }

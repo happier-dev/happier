@@ -13,7 +13,12 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunStartRequestV1Schema, parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { ManagedBrokerRentalJobV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
+import { prepareUiBrokerRentalStart } from '@/sync/api/machines/brokerRentalAccountStart';
+import { waitForUiBrokerRentalEnrollment } from '@/sync/api/machines/brokerRentalAccountEnrollment';
+import { executeUiManagedAccountAcquire } from '@/sync/api/machines/managedMachineAccountAcquire';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ensureHostedTermsOptIn, hostedTermsDeclined } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -56,6 +61,9 @@ import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExec
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CloudComputerOfferV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { prepareBrokerRentalSchedule, withdrawBrokerRentalSchedule } from './actionBrokerRentalSchedule';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { getServerFeaturesSnapshot, observeAuthenticatedServerFeaturesFresh } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
@@ -770,7 +778,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         },
         registerPrivateProvisionArm: (arm, signal) => registerProvisionArm(account, arm, signal),
-        withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
+        withdrawPrivateProvisionArm: (arm, signal) => 'kind' in arm
+            ? withdrawBrokerRentalSchedule(bindUiBrokerAccountCustody(account, signal), account.accountId, arm)
+            : withdrawProvisionArm(account, arm, signal),
         ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
         readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,
         readApprovalProfileVersions: async (ids, signal) => {
@@ -798,6 +808,48 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
         },
         workflowRequesterCustody,
+        runBrokerRentalNow: (input, caller) => withActionAccountRequestSignal(account, caller.signal, async signal => {
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            if (Platform.OS === 'web' || account.credentialAuthorityKind !== 'account'
+                || !hasActiveTerminalRecoveryKey(account.credentials)) {
+                throw Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
+            }
+            const { accountId, automationId, brokerId, homeId, presetId, templateVersion, triggerId } = input;
+            const bound = bindUiBrokerAccountCustody(account, signal);
+            if (!signal || accountId !== account.accountId || bound?.pin.brokerId !== brokerId || bound.pin.homeId !== homeId) {
+                return targetUnavailable();
+            }
+            const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
+            account.assertCurrent();
+            if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
+            const operationId = randomUUID();
+            const job = await prepareUiBrokerRentalStart({ account, funding: input.funding, operationId, signal,
+                workflow: { automationId, templateVersion, triggerId },
+                retention: { kind: 'run', endsAt: Date.now() + input.durationMs } });
+            if (!job) return targetUnavailable();
+            const { managedId } = await executeUiManagedAccountAcquire({ account, context: {
+                    ...caller, signal, originalActionEnvelope: undefined,
+                }, signal, requestId: operationId, presetSnapshot: result.preset,
+                input: { selection: { kind: 'preset', homeId, id: presetId, revision: result.preset.revision },
+                    homeFunding: input.funding, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) },
+            });
+            const machineId = await waitForUiBrokerRentalEnrollment({ account, managedId, operationId, signal });
+            account.assertCurrent();
+            const brokerRental = { managedId, operationId };
+            const start = await execute({
+                actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                input: WorkflowRunStartRequestV1Schema.parse({ ...input.workflow, runId: operationId, brokerRental }),
+                context: { ...caller, originalActionEnvelope: undefined,
+                    externalActionTarget: { kind: 'machine', machineId }, signal },
+                signal,
+            });
+            const refusal = ActionExecuteFailureSchema.safeParse(start);
+            if (refusal.success) throw createActionExecuteFailureError(refusal.data);
+            if (parseWorkflowRunStartActionResultReferenceV1(start)?.runId !== operationId) return targetUnavailable();
+            return current(() => runAutomationDefinitionNow(account.credentials, automationId, { ...account, invocationSignal: signal },
+                { brokerRental, idempotencyKey: input.idempotencyKey }));
+        }),
         prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset,
             readArmedRunContentRoot: async signal => {
                 const current = await resolveEncryption(signal);
@@ -808,7 +860,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             // A browser can't sign for the Broker, so saving there again never helps.
             if (Platform.OS === 'web') throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
             const { homeId, presetId } = input.presetTarget;
-            const { triggerId, trigger, withdrawalPublicKey } = input.scheduled;
+            const reviewed = input.scheduled;
+            const { triggerId, trigger, withdrawalPublicKey } = reviewed;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
             account.assertCurrent();
             if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
@@ -832,11 +885,6 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 const code = !home && !observation.features.capabilities.server.canonicalServerUrl
                     ? 'home_sign_in_address_missing' : 'admission_unavailable';
                 throw Object.assign(new Error(code), { code });
-            }
-            const broker = await readTrustedProvisionBroker(account, signal);
-            if (!broker) {
-                await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
-                throw Object.assign(new Error('automation_broker_changed'), { code: 'automation_broker_changed' });
             }
             const { prepareHostedWorkflowAutomationArmV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
             account.assertCurrent();
@@ -864,7 +912,32 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: current.witness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.recipient.publicKey),
                             bindingFingerprint: owner.recipient.bindingFingerprint } },
-                }, authoring: { resources: input.resources, privateBroker: { broker, home, triggerId, trigger, withdrawalPublicKey } },
+                }, authoring: { resources: input.resources },
+                readPrivateProvision: async funding => {
+                    if (funding?.kind === 'home') {
+                        const response = await account.request(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, { method: 'GET', signal });
+                        account.assertCurrent();
+                        signal?.throwIfAborted();
+                        if (response.status !== 404) {
+                            if (!response.ok) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+                            const offer = CloudComputerOfferV1Schema.parse(await response.json());
+                            const providers = offer.providers?.filter(provider => provider.sizes?.includes(funding.size));
+                            if (providers?.[0]?.entryDigest) {
+                                const bound = bindUiBrokerAccountCustody(account, signal);
+                                if (!bound?.pin.rentalReceiptPublicKey) {
+                                    throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
+                                }
+                                return { brokerRental: prepareBrokerRentalSchedule(bound, home, reviewed, providers) };
+                            }
+                        }
+                    }
+                    const broker = await readTrustedProvisionBroker(account, signal);
+                    if (!broker) {
+                        await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
+                        throw Object.assign(new Error('automation_broker_changed'), { code: 'automation_broker_changed' });
+                    }
+                    return { privateBroker: { broker, home, triggerId, trigger, withdrawalPublicKey } };
+                },
             });
         } }),
         resolveMaterializer: async (target, caller) => {

@@ -1,4 +1,7 @@
-import { HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { z } from 'zod/mini';
+import { computeBrokerEntryDigestV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { BrokerHomeComputeTermsV1Schema, HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { decryptString, encryptString } from '@/modules/encrypt';
 import type { Tx } from '@/storage/inTx';
@@ -11,9 +14,38 @@ export const STANDING_COMPUTE_LEASE_STATUSES = ['reserved', 'running', 'hibernat
 
 export type ComputeProviderOwner = Readonly<{ kind: 'home'; env: NodeJS.ProcessEnv }> | Readonly<{ kind: 'team'; teamId: string }>;
 type ProviderLease = Readonly<{ provider: string; teamId: string | null }>;
+
+export const BROKER_RENTAL_LEASE_KIND = 'broker-rental';
+export const HostedComputeRenewalRefusalSchema = z.strictObject({
+    code: z.enum(['insufficient_credits', 'spend_limit_reached']),
+    heldUntil: z.int().check(z.nonnegative()),
+});
+
+const brokerRentalLeaseResource = z.object({
+    kind: z.literal(BROKER_RENTAL_LEASE_KIND), homeId: z.string(), entryDigest: z.optional(z.string()),
+    start: z.optional(z.object({ operationId: z.uuid(), entryIndex: z.int().check(z.nonnegative()) })),
+    renewalRefusal: z.optional(HostedComputeRenewalRefusalSchema),
+});
+
+export function readBrokerRentalLeaseResource(resource: unknown) {
+    return brokerRentalLeaseResource.safeParse(resource).data;
+}
+
+/** The live state can pause or drain a provider. The signed version owns the economic and machine terms. */
+export function matchesSignedBrokerRentalTerms(entry: HomeComputeProviderV1, entryDigest: string): boolean {
+    const { broker, state: _state, ...current } = entry;
+    if (!broker || broker.withdrawn || broker.entryDigest !== entryDigest) return false;
+    const terms = BrokerHomeComputeTermsV1Schema.safeParse(broker.signedEntry.entry.settings.rental);
+    if (!terms.success || computeBrokerEntryDigestV1(broker.signedEntry.entry) !== entryDigest) return false;
+    const { state: _signedState, ...signed } = terms.data.provider;
+    return sameStrictJsonValue(current, signed);
+}
+
 export function readHomeComputeProviderSlots(env: NodeJS.ProcessEnv): readonly ProviderSlot[] {
-    const keys = readHomeComputeProviderKeys(env);
-    return readHomeComputeProviders(env).map(entry => ({ id: entry.id, entry, hasKey: Object.hasOwn(keys, entry.id), revision: 0 }));
+    const entries = readHomeComputeProviders(env);
+    const keys = entries.some(entry => !entry.broker) ? readHomeComputeProviderKeys(env) : {};
+    return entries.map(entry => ({ id: entry.id, entry,
+        hasKey: entry.broker ? !entry.broker.withdrawn : Object.hasOwn(keys, entry.id), revision: 0 }));
 }
 
 type ProviderSlot = Readonly<{ id: string; entry: HomeComputeProviderV1 | null; hasKey: boolean; revision: number }>;
@@ -32,7 +64,8 @@ export async function readTeamComputeProviderSlotsInTx(tx: Tx, teamIds?: readonl
     });
     for (const row of rows) {
         const slots = byTeam.get(row.teamId) ?? [];
-        slots.push({ id: row.id, entry: parseTeamEntry(row.id, row.entry), hasKey: true, revision: row.revision });
+        const entry = parseTeamEntry(row.id, row.entry);
+        slots.push({ id: row.id, entry, hasKey: !entry?.broker?.withdrawn, revision: row.revision });
         byTeam.set(row.teamId, slots);
     }
     return byTeam;
@@ -77,9 +110,10 @@ export function sealTeamComputeProviderKey(teamId: string, id: string, key: stri
 export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, readHomeEnv: () => Promise<NodeJS.ProcessEnv>, requireTeam = false): Promise<string | null> {
     if (isHappierCloudCredentialDeployment()) return null;
     const row = lease.teamId === null ? null : await tx.teamComputeProvider.findFirst({
-        where: { id: lease.provider, teamId: lease.teamId }, select: { teamId: true, encryptedSecrets: true },
+        where: { id: lease.provider, teamId: lease.teamId }, select: { teamId: true, entry: true, encryptedSecrets: true },
     });
     if (row) {
+        if (parseTeamEntry(lease.provider, row.entry)?.broker) return null;
         try {
             return decryptString(teamSecretPath(row.teamId, lease.provider), row.encryptedSecrets);
         } catch {
@@ -87,7 +121,9 @@ export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, read
         }
     }
     if (requireTeam && lease.teamId !== null) return null;
-    const keys = readHomeComputeProviderKeys(await readHomeEnv());
+    const env = await readHomeEnv();
+    if (readHomeComputeProviders(env).some(entry => entry.id === lease.provider && entry.broker)) return null;
+    const keys = readHomeComputeProviderKeys(env);
     return Object.hasOwn(keys, lease.provider) ? keys[lease.provider]! : null;
 }
 

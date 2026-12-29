@@ -1,4 +1,5 @@
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema, type AutomationRunReadinessHoldV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { parseAutomationStoredDefinitionExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -443,6 +444,7 @@ type AutomationRunApiListInput = Omit<AutomationRunV3ListItem, 'state'> & Readon
 type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state'> & Readonly<{
     state: string;
     events?: readonly AutomationRunEventRow[];
+    admittedPresetPlacement?: unknown;
     hostedDataViewArtifactId?: string;
     retainedReadinessHold?: AutomationRunReadinessHoldV1;
 }>;
@@ -539,8 +541,10 @@ export function toAutomationRunV3DetailApiDto(
     mode: "plain" | "e2ee",
 ) {
     const listItem = toAutomationRunV3ListApiDto(item);
+    const brokerRentalEndsAt = readAutomationRunPresetPlacement({ admittedPresetPlacement: item.admittedPresetPlacement })?.brokerRentalEndsAt;
     const common = {
         ...listItem,
+        ...(brokerRentalEndsAt === undefined ? {} : { brokerRentalEndsAt }),
         replyHandoffRecoverable: isAutomationReplyHandoffRecoverable(item, mode),
         executionNativeRunId: item.executionNativeRunId,
         executionNativeCallId: item.executionNativeCallId,

@@ -3,7 +3,7 @@ import {
     type HomeDomainActionErrorCodeV1,
 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
@@ -65,6 +65,7 @@ export type HomeDomainFailureKind =
 /** The exact codes accepted by the canonical Home domain and HTTP rollback readers. */
 export type HomeDomainErrorCode = HomeDomainActionErrorCodeV1
     | 'credential_scope_denied'
+    | `broker_${string}`
     | NonNullable<ReturnType<typeof readHomeDomainConfirmedRollbackV1>>['code'];
 
 export type HomeDomainFailure<TCode extends string = HomeDomainErrorCode> = Readonly<{
@@ -197,8 +198,16 @@ function classifyAnswer<TCode extends string>(
             metadata,
         );
     }
+    const broker = parseActionExecuteFailure(body);
+    if (broker && isBrokerErrorCode(broker.errorCode)) {
+        return failure(homeDomainFailureKindForHttpStatus(status, broker.errorCode), status >= 500, broker.errorCode, broker.details, status, { ...broker, requestId });
+    }
     const code = readAdditionalTypedErrorCode(body, schema);
     return failure(homeDomainFailureKindForHttpStatus(status, code), status >= 500 || status === 408 || status === 429, code, undefined, status, metadata);
+}
+
+function isBrokerErrorCode(code: string | undefined): code is `broker_${string}` {
+    return code?.startsWith('broker_') === true;
 }
 
 type TeamBatchAnswer = Readonly<{ status: number; body: unknown }>;

@@ -14,6 +14,7 @@ import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsa
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { emitHostedPresetWake } from './automationScheduleWake';
+import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import {
     advanceAutomationScheduleCursorAfterTerminalRunTx,
@@ -244,7 +245,9 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         await publishQueuedAutomationRuleMachineWakesInTx(params.tx, { accountId: params.accountId, automationId: run.automationId, cursor });
     }
     afterTx(params.tx, () => {
-        if (previousState === 'queued') emitHostedPresetWake({ kind: 'run-stopped', runId: params.runId });
+        if (previousState === 'queued' || readAutomationRunPresetPlacement(run)?.brokerRentalEndsAt !== undefined) {
+            emitHostedPresetWake({ kind: 'run-stopped', runId: params.runId });
+        }
         emitAutomationRunTransition({
             accountId: params.accountId,
             run: run as AutomationRunItem,

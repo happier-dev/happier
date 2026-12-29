@@ -1,9 +1,11 @@
 import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
+import { BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
+import { BrokerRentalStartV1Schema, BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1 } from '../actions/externalActionApi.js';
 import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '../plugins/webhooks/endpointV1.js';
-import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorMachineOriginV1Schema, HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckCauseV1Schema, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
@@ -284,9 +286,12 @@ export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
   scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
   socialBrokerPress: z.optional(SignedBrokerPressV1Schema),
-}).check(z.refine(body => body.scheduledSocialPostId !== undefined
-    || (body.scheduledSocialDraftRevision === undefined
-      && (body.privateProvisionPress !== undefined || body.socialBrokerPress !== undefined)))));
+  brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
+}).check(z.refine(body => body.brokerRental
+    ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
+      && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined
+    : body.scheduledSocialPostId !== undefined
+      || (body.scheduledSocialDraftRevision === undefined && (body.privateProvisionPress !== undefined || body.socialBrokerPress !== undefined)))));
 export type AutomationRunNowBodyV1 = z.infer<typeof AutomationRunNowBodyV1Schema>;
 
 /** Older Homes rejected the extended body before admitting a Run. */
@@ -404,9 +409,40 @@ const privateProvisionBrokerArmFields = () => ({
   ...automationArmingGrantFields(),
   issuerMode: z.literal('private_provision_broker'),
   brokerArm: PrivateProvisionBrokerArmV1Schema,
+  brokerRental: z.optional(z.never()),
   armingDelegation: z.optional(z.never()),
   hostedDelivery: z.optional(z.never()),
 });
+
+/** Exact sealed start input for one installed schedule, paired with its Broker Permission. */
+export const AutomationScheduledBrokerRentalArmV1Schema = lazyZodSchema(() => z.strictObject({
+  brokerId: BrokerScheduledJobV1Schema.shape.occurrence.shape.brokerId,
+  permission: BrokerPermissionRefV1Schema,
+  permissionReceiptPublicKey: BrokerPermissionPublicKeyV1Schema,
+  triggerId: AutomationTriggerIdSchema,
+  triggerRevision: AutomationTriggerRevisionSchema,
+  presetId: DeploymentIdentifierV1Schema,
+  input: StrictJsonValueSchema.check(z.refine(value => BrokerRentalStartV1Schema.safeParse(value).success)),
+  intervalStartsAt: z.optional(DeploymentTimestampV1Schema),
+}));
+export type AutomationScheduledBrokerRentalArmV1 = z.infer<typeof AutomationScheduledBrokerRentalArmV1Schema>;
+
+const scheduledBrokerRentalArmFields = () => ({
+  ...automationArmingGrantFields(),
+  issuerMode: z.literal('private_provision_broker'),
+  brokerRental: AutomationScheduledBrokerRentalArmV1Schema,
+  brokerArm: z.optional(z.never()),
+  armingDelegation: z.optional(z.never()),
+  hostedDelivery: z.optional(z.never()),
+  sealedContent: z.optional(z.never()),
+});
+
+function matchesScheduledBrokerRentalArm(grant: Pick<z.infer<typeof RestrictedArmingDelegationV1Schema>,
+  'homeId' | 'armingGrantId'> & Readonly<{ brokerRental: AutomationScheduledBrokerRentalArmV1 }>): boolean {
+  const request = BrokerRentalStartV1Schema.safeParse(grant.brokerRental.input);
+  return grant.armingGrantId === grant.brokerRental.permission.permissionId && request.success
+    && request.data.home.homeServerIdentityId === grant.homeId;
+}
 
 function matchesPrivateProvisionBrokerArm(input: Pick<z.infer<typeof RestrictedArmingDelegationV1Schema>,
   'homeId' | 'automationId' | 'templateVersion' | 'armingGrantId' | 'resources'> & Readonly<{
@@ -445,6 +481,7 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({ ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()) })
     .check(z.refine(matchesPrivateProvisionBrokerArm)),
+  z.strictObject(scheduledBrokerRentalArmFields()).check(z.refine(matchesScheduledBrokerRentalArm)),
 ]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
 
@@ -488,6 +525,8 @@ export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...accountArmedWorkflowGrantFields(), ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()),
   }).check(z.refine(grant => grant.accountId === grant.brokerArm.accountId && matchesPrivateProvisionBrokerArm(grant))),
+  z.strictObject({ ...accountArmedWorkflowGrantFields(), ...scheduledBrokerRentalArmFields() })
+    .check(z.refine(matchesScheduledBrokerRentalArm)),
 ]));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
 
@@ -1423,12 +1462,12 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
 
 function validateAutomationV3WorkerClaimedAutomationRun(
   value: Pick<z.infer<typeof AutomationV3WorkerClaimedAutomationRunBaseSchema>,
-    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'executionInputEnvelope' | 'automationEvidenceEnvelope' | 'machineAdmission'>,
+    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'executionInputEnvelope' | 'automationEvidenceEnvelope' | 'machineAdmission' | 'workflowAcceptedSnapshotEnvelope'>,
   context: z.core.$RefinementCtx,
 ) {
   addRunTriggerCauseCorrespondenceIssue(value, context);
   if (value.recipeKind === 'workflow-v2') {
-    if (value.executionInputEnvelope === null) {
+    if (value.executionInputEnvelope === null && !(value.cause.kind === 'manual' && value.workflowAcceptedSnapshotEnvelope)) {
       context.addIssue({
         code: "custom",
         path: ['executionInputEnvelope'],
@@ -1572,7 +1611,13 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   if (value.workflowRunProviderSignIns && pressed?.binding.accountEncryptionMode !== 'plain') {
     context.addIssue({ code: 'custom', path: ['workflowRunProviderSignIns'], message: 'Readable provider material belongs to the exact Plain Workflow claim' });
   }
-  if (pressed && (restricted || value.run?.automationId !== null || !value.run.workflowAcceptedSnapshotEnvelope
+  const pressedAutomation = value.run && value.run.automationId !== null && value.run.recipeKind === 'workflow-v2'
+    && value.run.executionInputEnvelope === null && value.run.cause.kind === 'manual';
+  if (pressedAutomation && !pressed) {
+    context.addIssue({ code: 'custom', path: ['pressedWorkflowStart'], message: 'A manual Workflow claim without a frozen recipe requires its pressed start' });
+  }
+  if (pressed && (restricted || !value.run || (value.run.automationId !== null && !pressedAutomation)
+    || !value.run.workflowAcceptedSnapshotEnvelope
     || !isRestrictedWorkflowStartBindingV1(pressed.binding) || pressed.binding.workflowRequesterConfirmation.runId !== value.run.id
     || value.run.machineAdmission?.encryptionMode !== pressed.binding.accountEncryptionMode
     || snapshot && pressed.binding.accountId !== snapshot.run.ownerAccountId
@@ -1800,6 +1845,8 @@ export const AutomationV3RunDetailSchema = lazyZodSchema(() => z.strictObject({
   ...AutomationV3RunListItemShape,
   /** The route exposes this only for Runs admitted with a hosted Data View. */
   hostedDataViewRun: z.optional(z.literal(true)),
+  /** Cutoff confirmed by the Broker for this Run’s scheduled rental. */
+  brokerRentalEndsAt: z.optional(TIMESTAMP_SCHEMA),
   /** Saved View behind the Run's exact Account-owned hosted publication. */
   hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
   triggerEvidenceEnvelope: z.nullable(z.string().check(z.minLength(1))),

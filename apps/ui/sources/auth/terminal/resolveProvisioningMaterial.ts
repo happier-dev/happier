@@ -147,14 +147,14 @@ export async function requireTerminalRecoveryDeviceForRental(params: Readonly<{
     credentials: AuthCredentials;
     homeId: string;
     readCurrentness: () => Promise<AccountEncryptionCurrentnessResponse>;
-}>): Promise<void> {
+}>): Promise<AccountPqCurrentBinding> {
     const { credentials, homeId } = params;
     if (!hasActiveTerminalRecoveryKey(credentials)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const currentness = await params.readCurrentness();
     const material = await resolveTerminalProvisioningMaterial(credentials, currentness);
     if (material.type === 'tokenOnly') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     try {
-        await requireRestrictedTerminalPairingAccount({ credentials, homeId, currentness, contentRoot: material.contentRoot });
+        return await requireRestrictedTerminalPairingAccount({ credentials, homeId, currentness, contentRoot: material.contentRoot });
     } finally {
         material.contentRoot.fill(0);
         if (material.type === 'dataKey') material.key.fill(0);

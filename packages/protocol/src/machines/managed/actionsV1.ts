@@ -1,6 +1,8 @@
 import { MachineRepairAccessV1Schema, type MachineRepairAccessV1 } from './repairCredentialV1.js';
 import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
 import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
+import { BrokerRentalRoutingV1Schema, SignedBrokerPressV1Schema } from '../../broker/brokerJobV1.js';
+import { BrokerRentalStartV1Schema } from '../../broker/brokerRentalStartV1.js';
 import { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 export { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -608,6 +610,22 @@ export const MachineSetupReportInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type MachineSetupReportInputV1 = z.infer<typeof MachineSetupReportInputV1Schema>;
 
+/** The Account's original signed, opaque rental input, before the Home adds its routing. */
+export const ManagedBrokerRentalJobV1Schema = lazyZodSchema(() => z.strictObject({
+    press: SignedBrokerPressV1Schema,
+    input: BrokerRentalStartV1Schema,
+}));
+export const ManagedBrokerRentalAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+    managedId: BrokerRentalRoutingV1Schema.shape.managedId,
+    endsAt: z.nullable(BrokerRentalRoutingV1Schema.shape.lease.shape.endsAt),
+    sealedAnswer: z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u)),
+}));
+export const BrokerRentalManagedReadV1Schema = lazyZodSchema(() => z.strictObject({
+    job: ManagedBrokerRentalJobV1Schema,
+    answer: ManagedBrokerRentalAnswerV1Schema,
+}));
+export type BrokerRentalManagedReadV1 = z.output<typeof BrokerRentalManagedReadV1Schema>;
+
 // Classic roots are the actual public Action-spec consumer seam. Internal
 // fields remain one Mini tree; stored projections derive from these owners.
 export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
@@ -629,6 +647,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         reuse: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         workflowRunId: z.ZodMiniOptional<ReturnType<typeof id>>;
         homeFunding: z.ZodMiniOptional<typeof HomeComputerFundingV1Schema>;
+        brokerRental: z.ZodMiniOptional<typeof ManagedBrokerRentalJobV1Schema>;
         keepReady: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
@@ -642,6 +661,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     /** For a Run: the Preset's own free computer, asleep or idle, before a new one; a new one then serves later Runs too. */
     reuse: z.optional(z.literal(true)), homeFunding: z.optional(HomeComputerFundingV1Schema),
     workflowRunId: z.optional(id()),
+    brokerRental: z.optional(ManagedBrokerRentalJobV1Schema),
     /** Asks the Home to fill its current Pool target, including computers still being created. */
     keepReady: z.optional(z.literal(true)) }),
 ]));
@@ -727,17 +747,22 @@ type ManagedReadWithRetainedWorkflowSchema<Schema extends z.ZodMiniObject> = Ret
   Schema,
   { retainedWorkflowRoot: z.ZodMiniOptional<typeof ExternalActionRetainedWorkflowRootV1Schema> }
 >>;
+type ManagedOpaqueReadWithRetainedOperationSchema = ReturnType<typeof z.safeExtend<
+  ManagedReadWithRetainedWorkflowSchema<typeof ManagedOpaquePresetReadV1Schema>,
+  { brokerRental: z.ZodMiniOptional<typeof BrokerRentalManagedReadV1Schema> }
+>>;
 // Preserve the named read contracts when several Action outputs share this extension.
 export const ManagedGetOutputV1Schema: z.ZodMiniUnion<[
   ManagedReadWithRetainedWorkflowSchema<typeof ManagedMachinePublicFullV1Schema>,
-  ManagedReadWithRetainedWorkflowSchema<typeof ManagedOpaquePresetReadV1Schema>,
+  ManagedOpaqueReadWithRetainedOperationSchema,
 ]> = lazyZodSchema(() => z.union([
   z.safeExtend(ManagedMachinePublicFullV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema) }),
-  z.safeExtend(ManagedOpaquePresetReadV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema) }),
+  z.safeExtend(ManagedOpaquePresetReadV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema),
+    brokerRental: z.optional(BrokerRentalManagedReadV1Schema) }),
 ]));
 /** The receiving CLI may open the opaque snapshot locally for the requester. */
 type ManagedGetOpenedOpaqueReadSchema = ReturnType<typeof z.safeExtend<
-  ManagedReadWithRetainedWorkflowSchema<typeof ManagedOpaquePresetReadV1Schema>,
+  ManagedOpaqueReadWithRetainedOperationSchema,
   { opened: z.ZodMiniOptional<typeof ManagedMachinePresetOpenedContentV1Schema> }
 >>;
 export const ManagedGetActionOutputV1Schema: z.ZodMiniUnion<[
@@ -1073,6 +1098,12 @@ export const ManagedAdmissionStructuralMachineV1Schema = lazyZodSchema(() => Man
 export type ManagedAdmissionStructuralMachineV1 = z.infer<typeof ManagedAdmissionStructuralMachineV1Schema>;
 export const ManagedAdmissionMachineV1Schema = lazyZodSchema(() => ManagedMachineV1Schema);
 export type ManagedAdmissionMachineV1 = z.infer<typeof ManagedAdmissionMachineV1Schema>;
+const ManagedBrokerRentalControlV1Schema = lazyZodSchema(() => z.discriminatedUnion('command', [
+    z.strictObject({ command: z.literal('delete'), entryDigest: BrokerRentalRoutingV1Schema.shape.entryDigest }),
+    z.strictObject({ command: z.literal('wake'), entryDigest: BrokerRentalRoutingV1Schema.shape.entryDigest,
+        lease: BrokerRentalRoutingV1Schema.shape.lease }),
+]));
+export type ManagedBrokerRentalControlV1 = z.output<typeof ManagedBrokerRentalControlV1Schema>;
 export const ManagedAdmissionOutputV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         machine: typeof ManagedMachinePublicFullV1Schema;
@@ -1083,6 +1114,7 @@ export const ManagedAdmissionOutputV1Schema: z.ZodMiniUnion<readonly [
         machine: typeof ManagedAdmissionStructuralMachineV1Schema;
         presetContent: typeof ManagedAdmissionPresetContentV1Schema;
         presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
+        brokerRentalControl: z.ZodMiniOptional<typeof ManagedBrokerRentalControlV1Schema>;
         replayed: mini.ZodMiniBoolean<boolean>;
         resizeProvisioner: z.ZodMiniOptional<typeof MachineProvisionerContributionV1Schema>;
     }, z.core.$strict>,
@@ -1091,6 +1123,7 @@ export const ManagedAdmissionOutputV1Schema: z.ZodMiniUnion<readonly [
   z.strictObject({ machine: ManagedAdmissionStructuralMachineV1Schema, presetContent: ManagedAdmissionPresetContentV1Schema,
     /** Retained opaque launch-name replacement for the admitted allocation only. */
     presetContentOverride: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),
+    brokerRentalControl: z.optional(ManagedBrokerRentalControlV1Schema),
     replayed: mini.boolean(), resizeProvisioner: z.optional(MachineProvisionerContributionV1Schema) }),
 ]));
 export type ManagedAdmissionOutputV1 = z.infer<typeof ManagedAdmissionOutputV1Schema>;

@@ -3,7 +3,6 @@ import * as React from 'react';
 import { ComputeProviderPage } from '@/components/settings/compute/ComputeProviderDetail';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
-import { usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
 import { t } from '@/text';
 
 import { HomeComputeDenied } from './HomeComputeDenied';
@@ -23,8 +22,6 @@ export const HomeAdministrationComputeProviderScreen = React.memo(function HomeA
 function ProviderPage(props: Readonly<{ context: HomeAdministrationContext; banners: React.ReactNode; providerId: string }>) {
   const { context } = props;
   const canManage = context.projection.capabilities.manageHomeSettings;
-  const hasBroker = usePrivateBrokerConfigured(context.scope.serverId, canManage);
   return <ComputeProviderPage owner={useHomeComputeOwner(context)} providerId={props.providerId} banners={props.banners}
-    {...(hasBroker ? { keyNote: t('homeGovernance.compute.keyBroker') } : {})}
     {...(canManage ? {} : { denied: <HomeComputeDenied /> })} />;
 }

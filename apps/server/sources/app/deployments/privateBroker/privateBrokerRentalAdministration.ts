@@ -1,0 +1,113 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod/mini';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import {
+    computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySigningInputV1,
+    readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1, type BrokerJobV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
+import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
+
+import { readBrokerEntryWrappingKey } from './privateBrokerEntrySecret';
+import { admitBrokerPress } from './privateBrokerJobs';
+import { openRentalProvider, type BrokerRentalSettings } from './privateBrokerRentals';
+import { isRentalEntrySuccessor, type BrokerPinnedEntryRow, type connectPrivateBrokerStore } from './privateBrokerStore';
+import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
+
+const providerRead = z.strictObject({ kind: z.literal('rental-entry-read'), selectors: z.optional(z.record(z.string(), StrictJsonValueSchema)) });
+type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
+
+export function createBrokerRentalAdministration(store: Store, settings: BrokerRentalSettings) {
+    return (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) => {
+        const { actionId } = job.press.request;
+        const invocation = (): Invocation => ({
+            job, reply, fetch: fetchProvider, signal: createRequestAbortSignal(reply), authenticatedHome: settings.authenticatedHome(request),
+        });
+        if (actionId === HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 || actionId === HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1) {
+            return save(invocation(), actionId);
+        }
+        const role = readManagedProvisionerCredentialRootRoleV1(actionId);
+        if (role !== 'check' && role !== 'options') return;
+        const parsed = providerRead.safeParse(job.input);
+        if (parsed.success) return read(invocation(), role, parsed.data.selectors);
+    };
+
+    type Invocation = Readonly<{ job: BrokerJobV1; reply: FastifyReply; fetch: typeof fetch; signal: AbortSignal; authenticatedHome: string | undefined }>;
+    async function save({ job, reply, fetch, signal, authenticatedHome }: Invocation,
+        actionId: typeof HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 | typeof HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1) {
+        const parsed = BrokerHomeComputeSaveV1Schema.safeParse(job.input);
+        if (!parsed.success) return reply.code(400).send(brokerUnavailable());
+        const { enrollment: { entry, signature, sealedSecret }, previousEntryDigest } = parsed.data;
+        const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry.settings.rental);
+        const digest = computeBrokerEntryDigestV1(entry);
+        const { request } = job.press;
+        const teamId = entry.settings.rentalTeamId;
+        if (!terms.success || (terms.data.authority === 'team' ? typeof teamId !== 'string' || !teamId : teamId !== undefined)
+            || terms.data.provider.id !== entry.entryId || entry.completion
+            || request.entries.length !== 1 || request.entries[0]!.entryDigest !== digest || entry.destination !== null
+            || request.requester.accountId !== entry.accountId || entry.homeId !== authenticatedHome
+            || (actionId === HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 && previousEntryDigest)
+            || !readBrokerEntryWrappingKey(settings, sealedSecret.keyId) || entry.sealedSecretDigest !== computeBrokerSealedSecretDigestV1(sealedSecret)) {
+            return reply.code(403).send(brokerUnavailable());
+        }
+        if (!await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) {
+            return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+        }
+        const candidate: BrokerPinnedEntryRow = { scope: readBrokerEntryHeaderV1(entry), entry_digest: digest, pinned_digest: digest, envelope: sealedSecret,
+            storage_version: null, reauth_required: false, withdrawn: false };
+        const admitted = await admitBrokerPress({ job, settings, authenticatedHome, operation: { actionId },
+            store: { readEntries: async () => [candidate] } });
+        if (!admitted.ok) return reply.code(403).send(admitted);
+
+        const existing = await store.readEntries(previousEntryDigest ? [digest, previousEntryDigest] : [digest]);
+        const replay = existing.find(row => row.entry_digest === digest && !row.withdrawn);
+        if (replay) return { ok: true, result: { entryDigest: digest } };
+        if (previousEntryDigest) {
+            const previous = existing.find(row => row.entry_digest === previousEntryDigest);
+            if (!previous || previous.withdrawn || !isRentalEntrySuccessor(previous.scope, candidate.scope)) {
+                return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
+            }
+        } else if (entry.entryVersion !== 1) {
+            return reply.code(403).send(brokerUnavailable());
+        }
+        const opened = await openRentalProvider(settings, candidate, terms.data.provider.provider);
+        if (!opened) return reply.code(403).send(brokerUnavailable());
+        const { context } = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
+        const health = await opened.readHealth(context);
+        if (health.status === 'reconnectRequired') return reply.code(403).send(brokerFailure('home_compute_key_refused'));
+        if (health.status !== 'connected') return reply.code(503).send(brokerFailure('home_compute_provider_unavailable'));
+        if (!await store.saveRentalEntry(candidate.scope, sealedSecret, digest, previousEntryDigest)) {
+            return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
+        }
+        return { ok: true, result: { entryDigest: digest } };
+    }
+
+    async function read({ job, reply, fetch, signal, authenticatedHome }: Invocation, role: 'check' | 'options',
+        selectors: z.output<typeof providerRead>['selectors']) {
+        const { actionId, entries } = job.press.request;
+        if (entries.length !== 1) return reply.code(403).send(brokerUnavailable());
+        const admitted = await admitBrokerPress({ job, store, settings, authenticatedHome, operation: { actionId } });
+        if (!admitted.ok) return reply.code(403).send(admitted);
+        const [entry] = admitted.entries;
+        const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry!.scope.settings.rental);
+        if (!terms.success) return reply.code(403).send(brokerUnavailable());
+        const opened = await openRentalProvider(settings, entry!, terms.data.provider.provider);
+        if (!opened) return reply.code(403).send(brokerUnavailable());
+        const { provisioner, invoke } = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
+        const leaf = provisioner.actions[role];
+        if (!leaf) return reply.code(403).send(brokerUnavailable());
+        const schema = role === 'check' ? MachineProvisionerCheckResultV1Schema : MachineProvisionerOptionsResultV1Schema;
+        try {
+            const result = schema.safeParse(await invoke(leaf, selectors ?? {}));
+            return result.success ? { ok: true, result: result.data } : reply.code(503).send(brokerFailure('home_compute_provider_unavailable'));
+        } catch (error) {
+            if (isPluginError(error)) return reply.code(409).send(brokerFailure(error.code));
+            throw error;
+        }
+    }
+}

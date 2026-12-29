@@ -540,6 +540,16 @@ it('shows Access when the Home only has base limits, and keeps its values when p
     expect(await home.read()).toMatchObject({ plansDecide: true, access: { machinesAtOncePerPerson: 1 } });
 }, 60_000);
 
+it('does not open a plaintext operator key when the Home routes compute credentials to its Broker', async () => {
+    process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = 'https://broker.example.test';
+    process.env.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY = 'broker';
+    const { connect, read } = await openHome();
+    const response = await connect();
+    expect(response.status, response.text).toBe(400);
+    expect(response.body.error).toBe('invalid_home_input');
+    expect((await read()).providers).toEqual([]);
+});
+
 it.each(['https://api.happier.dev', 'https://api-alpha.happier.dev'])(
     'reports unavailable provider custody at %s without changing compute settings', async url => {
         const home = await openHome();

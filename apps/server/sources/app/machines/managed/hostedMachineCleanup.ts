@@ -243,6 +243,20 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
         managedMachineId: row.id, endedAt, activeStatus: 'settled', confirmedProviderResource: result.providerResource,
     }));
 
+    return await reportHostedPresetProviderAbsence(row, endedAt);
+}
+
+/** Apply a definitive absence through the managed deletion owner without issuing a second provider effect. */
+export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, endedAt: Date): Promise<boolean> {
+    if (row.allocation === 'confirmed-absent') return true;
+    if (row.allocation === 'unsubmitted') {
+        const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
+            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision },
+        }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
+        return machine.allocation === 'confirmed-absent';
+    }
+    const snapshot = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
+    if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
     const target = { homeId: row.homeId, managedId: row.id };
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const requestId = alreadyDeleting ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;

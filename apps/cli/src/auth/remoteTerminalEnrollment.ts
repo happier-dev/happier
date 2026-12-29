@@ -4,7 +4,12 @@ import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminA
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { MachineEnrollmentCorrelationV1Schema, type ManagedBootstrapRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import {
+  MachineEnrollmentCorrelationV1Schema, openManagedSealedBootstrapRegistrationV1,
+  type ManagedBootstrapRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1,
+  type ManagedBrokerSealedBootstrapRegistrationV1,
+} from '@happier-dev/protocol/machines/enrollmentV1';
+import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
@@ -23,6 +28,7 @@ import {
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
+import { readInstallationIdentityIfExists, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { completeFullPairing, completeRestrictedPairing, registerAndPersistRestrictedBootstrapEnrollment, verifyHostedPlainBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
@@ -157,6 +163,27 @@ async function publishWithoutRunningDaemon(publishRoutes: () => Promise<unknown>
   }
 }
 
+async function openSealedBootstrapRegistration(
+  { renterTrust, ...registration }: ManagedBrokerSealedBootstrapRegistrationV1,
+  enrollment: ManagedEnrollmentCorrelationV1,
+) {
+  const mismatch = () => enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Sealed enrollment does not match the admitted Home and installed guest.');
+  if (registration.homeId !== enrollment.homeId || registration.managedId !== enrollment.managedId
+    || registration.operationId !== enrollment.requestId || registration.expiresAt <= Date.now()) throw mismatch();
+  const identity = await readInstallationIdentityIfExists();
+  if (!identity || identity.installationId !== registration.installationId
+    || identity.publicKey !== registration.installationEd25519Pk) throw mismatch();
+  const seed = await readOrCreateInstallationXWingSeed(identity);
+  try {
+    const opened = await openManagedSealedBootstrapRegistrationV1({ registration, recipientXWingSeed: seed });
+    if (!opened || opened.accountMlDsa65Pk !== renterTrust.accountMlDsa65Pk
+      || opened.accountXWingPk !== renterTrust.accountXWingPk) throw mismatch();
+    return opened;
+  } finally {
+    seed.fill(0);
+  }
+}
+
 /**
  * SSH automation's canonical terminal enrollment owner. Ephemeral key, claim,
  * and v3 pairing secrets never leave this process. Only the short-lived v3
@@ -189,10 +216,13 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
       throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Bootstrap registration requires the admitted managed Home.');
     }
-    if ('kind' in bootstrapRegistration && bootstrapRegistration.kind === 'hosted-plain') {
-      return await verifyHostedPlainBootstrapEnrollment({ registration: bootstrapRegistration, enrollment: managedEnrollment });
+    const registration = 'kind' in bootstrapRegistration && bootstrapRegistration.kind === 'sealed-registration'
+      ? await openSealedBootstrapRegistration(bootstrapRegistration, managedEnrollment)
+      : bootstrapRegistration;
+    if ('kind' in registration && registration.kind === 'hosted-plain') {
+      return await verifyHostedPlainBootstrapEnrollment({ registration, enrollment: managedEnrollment });
     }
-    return await verifyRestrictedBootstrapEnrollment({ registration: bootstrapRegistration, enrollment: managedEnrollment });
+    return await verifyRestrictedBootstrapEnrollment({ registration, enrollment: managedEnrollment });
   })() : undefined;
   if (!params.target.descriptor) {
     assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', params.target.canonicalAuthUrl);

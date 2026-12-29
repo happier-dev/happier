@@ -179,6 +179,19 @@ analytics Data Views.
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on the corresponding Home.
    Use the private HTTPS origin without a path. Rotate service tokens
    separately from the broker wrapping key and client Account signer.
+   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY`
+   to the operator's canonical base64url Account signing public key to let
+   their provider entries serve other Accounts. With the setting empty,
+   provider entries serve their owners only.
+   For signed rental Starts, set `rentalReceiptPublicKey` in the existing
+   `HAPPIER_CLOUD_BROKER_PIN_JSON` to the canonical unpadded base64url ML-DSA-65
+   public key. Use the same public pin JSON for the native app build and the Broker
+   worker. The installed iOS and Android app reads the key from its embedded pin.
+   On the worker, set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE`
+   to a file containing the separate canonical base64url 32-byte signing seed.
+   Startup checks that the pin names this Broker and that its public key matches
+   the seed. The worker serves without receipt signing if either setting is absent
+   or the pin omits `rentalReceiptPublicKey`.
    For deployments also set `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker` on
    that Home. Without it, new deployments use a key the person allowed this Home
    to use.

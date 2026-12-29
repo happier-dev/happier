@@ -1,6 +1,7 @@
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { HOSTED_COMPUTE_SIZES } from '../../plans/hostedComputeSizes.js';
+import { SignedBrokerEntryV1Schema, BrokerEntrySuccessV1Schema, BrokerSealedSecretV1Schema } from '../../broker/brokerJobV1.js';
 
 export type HomeComputeSizeV1 = keyof typeof HOSTED_COMPUTE_SIZES;
 export const HomeComputeSizeV1Schema = z.enum(Object.keys(HOSTED_COMPUTE_SIZES) as [HomeComputeSizeV1, ...HomeComputeSizeV1[]]);
@@ -36,9 +37,33 @@ const spendNeedsRate = () => z.refine<{ monthlySpendUsd?: number; standardHourUs
   entry.monthlySpendUsd === undefined || entry.standardHourUsd !== undefined,
   { message: 'A spending limit requires the rate of a standard hour.' });
 
-/** One provider account this Home makes computers with. Its key is never part of it. */
-export const HomeComputeProviderV1Schema = lazyDefinition(() => z.extend(providerEntry(), {
+const providerPolicy = () => z.extend(providerEntry(), {
   allowedSizes: z.optional(z.array(HomeComputeSizeV1Schema)),
+});
+
+export const BrokerHomeComputeCredentialV1Schema = lazyDefinition(() => z.strictObject({
+  signedEntry: SignedBrokerEntryV1Schema,
+  entryDigest: BrokerEntrySuccessV1Schema.shape.entryDigest,
+  withdrawn: z.optional(z.literal(true)),
+}));
+
+export const BrokerHomeComputeTermsV1Schema = lazyDefinition(() => z.strictObject({
+  authority: z.enum(['operator', 'team']),
+  provider: providerPolicy().check(spendNeedsRate()),
+  allowedRegions: z.optional(z.array(z.string().check(z.minLength(1)))),
+  maxRunMs: z.optional(count()),
+  maxStorageMs: z.optional(count()),
+}));
+
+export const BrokerHomeComputeSaveV1Schema = lazyDefinition(() => z.strictObject({
+  kind: z.literal('rental-entry-save'),
+  enrollment: z.extend(SignedBrokerEntryV1Schema, { sealedSecret: BrokerSealedSecretV1Schema }),
+  previousEntryDigest: z.optional(BrokerEntrySuccessV1Schema.shape.entryDigest),
+}));
+
+/** One provider account this Home makes computers with. Its key is never part of it. */
+export const HomeComputeProviderV1Schema = lazyDefinition(() => z.extend(providerPolicy(), {
+  broker: z.optional(BrokerHomeComputeCredentialV1Schema),
 }).check(spendNeedsRate()));
 
 /** Admin writes validate size IDs against the connected provider and return a typed refusal. */
@@ -71,6 +96,7 @@ export const CLOUD_COMPUTER_OFFER_PATH_V1 = '/v1/machines/managed/cloud-computer
 export const DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 = `${CLOUD_COMPUTER_OFFER_PATH_V1}?funding=direct`;
 // Old clients parse a strict offer. Only a client that asks receives the readiness field.
 export const DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1 = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&encryptedStartReadiness=1`;
+export const BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1 = `${DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1}&brokerRentalOffer=1`;
 const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
 /** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
 export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
@@ -92,6 +118,14 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   existingStartRefusal: z.optional(z.literal('acquisition_disabled')),
   /** Missing on older Homes. Only an explicit true allows an encrypted start. */
   encryptedStartReady: z.optional(z.boolean()),
+  /** Presented Home-provider order. Older clients opt out of this projection. */
+  providers: z.optional(z.array(z.strictObject({
+    providerId: providerEntry().shape.id,
+    /** Sizes this entry can start, when projected by the Home. */
+    sizes: z.optional(z.array(HomeComputeSizeV1Schema)),
+    entryDigest: z.optional(BrokerEntrySuccessV1Schema.shape.entryDigest),
+    signedTerms: z.optional(SignedBrokerEntryV1Schema),
+  }))),
   /** What can pay for one. Each has its own hours; those of one never stand in for another's. */
   sources: z.array(z.strictObject({
     /** Without a Team, the person's own hours. */

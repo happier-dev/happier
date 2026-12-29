@@ -115,6 +115,27 @@ function assertMachineReadResponse(response: Response): void {
         { status: response.status, kind: response.status >= 500 ? 'server' : 'config' });
 }
 
+const machineDetailResponse = z.object({ machine: MachinePublishedRowWireV1Schema });
+
+/** Read the narrow projection that includes the public recipient of one named computer. */
+export async function readMachineActionBootstrap(params: Readonly<{
+    request: MachineRowsRequest;
+    machineId: string;
+    signal?: AbortSignal;
+}>): Promise<MachinePublishedRowV1 | null> {
+    const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
+        headers: { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }, signal: params.signal,
+    }, {
+        requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',
+            callSite: 'sync/api/machines/machineRowsApi.ts#readMachineActionBootstrap' },
+    });
+    if (response.status === 404) return null;
+    assertMachineReadResponse(response);
+    const { machine } = machineDetailResponse.parse(await response.json());
+    if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
+    return machine;
+}
+
 /** Exact selected IDs, not ordinary discovery: ephemeral targets retain exact admission. */
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;

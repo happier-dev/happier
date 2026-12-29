@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
     hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1,
     type BrokerPressTimeSettings, type BrokerPressV1, type BrokerSealedSecretV1,
@@ -47,7 +48,6 @@ const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
 const permissionResourceId = (id: string) => `permission:${id}`;
 const delegate = z.strictObject({ receiptSeed: z.string() });
-
 function scheduledOperationId(permission: Extract<BrokerPermissionV1, { endsAt: number }>, scheduledFor: number, actionId: BrokerPressV1['actionId']): string {
     const { subject, homeId, brokerId } = permission;
     return deriveBrokerScheduledJobOperationIdV1({
@@ -141,20 +141,23 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             || ('endsAt' in permission && (
                 subject.kind !== 'schedule'
                 || subject.requester.accountId !== accountId
-                || subject.schedule.kind !== 'once'
                 || permission.endsAt <= now
-                || subject.schedule.scheduledAt < permission.startsAt || subject.schedule.scheduledAt >= permission.endsAt
+                || (subject.schedule.kind === 'once'
+                    ? subject.schedule.scheduledAt < permission.startsAt || subject.schedule.scheduledAt >= permission.endsAt
+                    : permission.actions[0]?.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)
                 || permission.actions.length !== 1 || !settings.supportsAction(permission.actions[0]!.actionId)
             ))) {
             return reply.code(403).send(brokerUnavailable());
         }
         const digests = entries.map(pin => pin.entryDigest);
         const pins = await store.readEntries(digests);
-        const ownerKey = pins[0]?.scope.ownerSigningPublicKey;
+        const computer = 'endsAt' in permission ? permission.computer : undefined;
+        const scheduledActionId = 'endsAt' in permission ? permission.actions[0]!.actionId : undefined;
+        if (Boolean(computer) !== (scheduledActionId === MANAGED_ACQUIRE_ACTION_ID_V1)) return reply.code(403).send(brokerUnavailable());
+        const ownerKey = computer?.renterSigningPublicKey ?? pins[0]?.scope.ownerSigningPublicKey;
         if (!ownerKey || pins.length !== digests.length
             || !pins.every(({ scope }) => scope.homeId === homeId && scope.brokerId === brokerId
-                && sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId })
-                && scope.ownerSigningPublicKey === ownerKey)
+                && (computer || (sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId }) && scope.ownerSigningPublicKey === ownerKey)))
             || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signingBytes)) {
             return reply.code(403).send(signerUnavailable());
         }
@@ -353,12 +356,14 @@ async function readScheduledManualOperationIds(store: Store, { scope, target }: 
 
 export async function admitPrivateBrokerScheduledJob(
     store: Store, { occurrence, input }: BrokerScheduledJobV1, settings: Pick<BrokerPressTimeSettings, 'restoredAt'>,
-    { allowsSessionRequester }: Readonly<{ allowsSessionRequester?: boolean }>,
+    { allowsSessionRequester, computer }: Readonly<{ allowsSessionRequester?: boolean; computer?: { renterSigningPublicKey: string } }>,
 ) {
     const row = await readPermission(store, occurrence.permission.permissionId);
     if (!matchesPermission(row, occurrence.permission, occurrence)) return brokerUnavailable();
+    if (row.withdrawn && computer) return withdrawn();
     const { permission } = row.target;
     if (!('endsAt' in permission)) return signerUnavailable();
+    if (permission.computer?.renterSigningPublicKey !== computer?.renterSigningPublicKey) return signerUnavailable();
     const { subject, startsAt, endsAt, issuedAt } = permission;
     if (subject.kind !== 'schedule' || (subject.requester.sessionId !== null && !allowsSessionRequester)) return signerUnavailable();
     const now = Date.now();
@@ -382,7 +387,7 @@ export async function admitPrivateBrokerScheduledJob(
     const digests = permission.entries.map(pin => pin.entryDigest);
     const entries = await store.readEntries(digests).catch(() => undefined);
     if (!entries || entries.length !== digests.length) return brokerUnavailable();
-    if (entries.some(entry => entry.withdrawn)) return { ...withdrawn(), replay };
+    if (!computer && entries.some(entry => entry.withdrawn)) return { ...withdrawn(), replay };
     const manualOperationIds = await readScheduledManualOperationIds(store, row).catch(() => undefined);
     if (!manualOperationIds) return brokerUnavailable();
     return {

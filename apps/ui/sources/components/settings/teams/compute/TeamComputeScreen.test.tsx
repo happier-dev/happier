@@ -180,6 +180,23 @@ describe('Team › Cloud computers', () => {
     await appears(page, 'team-compute-add');
   });
 
+  it('keeps the typed key on the device when the Team requires a Broker and has no pin', async () => {
+    const team = await openTeam({ read: { brokerRequired: true } });
+    const page = await team.open();
+    await appears(page, 'team-compute-empty');
+    await page.pressByTestIdAsync('team-compute-empty-add');
+    const { component: Sheet, props } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object };
+    const onClose = vi.fn();
+    const setChrome = vi.fn();
+    const sheet = await renderScreen(<Sheet {...props} onClose={onClose} setChrome={setChrome} />);
+    await sheet.pressByTestIdAsync('team-compute-choice:happier.machine.e2b/e2b');
+    await act(async () => { field(sheet, 'team-compute-key-input').props.onChangeText('only-the-device-sees-this-key'); });
+    const footer = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
+    await act(async () => { await footer.findByTestId('team-compute-key-save')?.props.onPress(); });
+    expect(sent('providers/connect')).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('saves a member limit, keeps 0 apart from none, and clears it again', async () => {
     const team = await openTeam({ read: { providers: [provider('first', boat)] } });
     const page = await team.open();

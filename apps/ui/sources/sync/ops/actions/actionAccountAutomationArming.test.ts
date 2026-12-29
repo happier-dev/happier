@@ -445,6 +445,142 @@ describe('installed plaintext Broker device custody', () => {
     });
 });
 
+it('signs the reviewed repeating computer permission with the renter key and exact interval anchor', async () => {
+    const { prepareInstalledBrokerEntry } = await import('./actionAccountAutomationArming');
+    const { prepareInstalledBrokerPermission } = await import('./actionBrokerSchedulePermission');
+    const { MANAGED_ACQUIRE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+    const { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+    const { createBrokerPermissionSigningInputV1 } = await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const { verifyBrokerOwnerSignatureV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { authority, expected: { requesterBinding } } = await fixture();
+    const operator = { ...authority, accountId: 'operator', credentials: {
+        token: createAccountTokenForTests('operator', { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(42), 'base64url'),
+    } };
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(13));
+    const wrappingKey = { keyId: 'installed-broker-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') };
+    const brokerId = 'private-broker';
+    const entry = await prepareInstalledBrokerEntry(operator, { brokerId, wrappingKey,
+        entry: { entryId: 'd2a3d8e1-f208-4c7a-b32b-d924d08f8e9a', entryVersion: 1,
+            ref: { service: { pluginId: 'happier.machine.boat', localId: 'boat-account' }, accountId: 'operator-boat' },
+            authenticationModeId: 'token', destination: null, settings: {} },
+        secret: { credentialValues: { token: 'operator-token' }, configurationValues: {} },
+    });
+    if (!entry) throw new Error('Expected the operator to sign an entry');
+    const permissionId = '70111ae5-2285-4afe-b100-1521de365aae';
+    const startsAt = Date.now() + 60_000;
+    const withdrawalPublicKey = (await enrolledBinding('withdraw', new Uint8Array(32).fill(55))).binding.mlDsa65Pk;
+    const request = { brokerId, wrappingKey, entries: [entry], actionId: MANAGED_ACQUIRE_ACTION_ID_V1,
+        input: { kind: 'rental-start' }, endsAt: Number.MAX_SAFE_INTEGER,
+        subject: { kind: 'schedule', automationId: 'auto_00000000000000000000000000', triggerId: AutomationTriggerIdSchema.parse('trigger-1'),
+            triggerRevision: AutomationTriggerRevisionSchema.parse(3),
+            schedule: { kind: 'interval', everyMs: 60_000, timezone: null, scheduleExpr: null } },
+        computer: { permissionId, startsAt, withdrawalPublicKey },
+    } as const;
+    const saved = await prepareInstalledBrokerPermission(authority, request);
+    expect(saved).toMatchObject({ ref: { permissionId }, enrollment: { permission: { startsAt, withdrawalPublicKey,
+        subject: request.subject, computer: { renterSigningPublicKey: requesterBinding.binding.mlDsa65Pk },
+    } } });
+    if (!saved) throw new Error('Expected a signed computer permission');
+    const { permission, signature } = saved.enrollment;
+    await expect(verifyBrokerOwnerSignatureV1(requesterBinding.binding.mlDsa65Pk, signature,
+        createBrokerPermissionSigningInputV1(permission))).resolves.toBe(true);
+});
+
+it('saves an installed App schedule with the renter’s scoped Workflow delegate sealed to the Broker', async () => {
+    const { account, authoring, credentials, requesterBinding, serverUrl } = await capturedArm('broker-rental');
+    const { prepareInstalledBrokerEntry } = await import('./actionAccountAutomationArming');
+    const { prepareBrokerRentalSchedule } = await import('./actionBrokerRentalSchedule');
+    const { bindUiBrokerAccountCustody } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+    const { BrokerPermissionEnrollmentV1Schema, computeBrokerPermissionDigestV1, HOME_BROKER_PERMISSIONS_PATH_V1 }
+        = await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const { BrokerRentalScheduledOperandV1Schema } = await import('@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1');
+    const { BrokerRentalStartV1Schema, brokerRentalOperandContext } = await import('@happier-dev/protocol/broker/brokerRentalStartV1');
+    const { HomeConnectionDescriptorV1Schema } = await import('@happier-dev/protocol/auth/homeConnectionDescriptorV1');
+    const { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+    const { AutomationScheduleTriggerInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+    const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(13));
+    const wrappingKey = { keyId: 'schedule-broker-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') };
+    const brokerId = 'private-broker';
+    const operator = { homeId, accountId: 'operator', isCurrent: () => true, credentials: {
+        token: createAccountTokenForTests('operator', { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(52), 'base64url'),
+    } };
+    const { scope } = authoring.material;
+    const preset = { homeId, id: scope.presetId, revision: 3, setupRevision: 1,
+        copyDataKey: encodeBase64(new Uint8Array(32).fill(62)), content: {
+            v: 1 as const, name: 'Broker preset', setup: { scripts: [] }, funding: { kind: 'home' as const, size: 'small' as const },
+        },
+    };
+    try {
+        const entry = await prepareInstalledBrokerEntry(operator, { brokerId, wrappingKey,
+            entry: { entryId: 'd2a3d8e1-f208-4c7a-b32b-d924d08f8e9a', entryVersion: 1,
+                ref: { service: { pluginId: 'happier.machine.boat', localId: 'boat-account' }, accountId: 'operator-boat' },
+                authenticationModeId: 'token', destination: null, settings: { rental: { authority: 'operator',
+                    provider: { id: 'boat', state: 'active', provider: { pluginId: 'happier.machine.boat', localId: 'boat' },
+                        allowedSizes: ['small'] }, maxRunMs: 7_200_000 } } },
+            secret: { credentialValues: { token: 'operator-token' }, configurationValues: {} },
+        });
+        if (!entry) throw new Error('Expected the operator to sign an entry');
+        const bound = bindUiBrokerAccountCustody(account, undefined, {
+            v: 1, homeId, homeOrigin: serverUrl, brokerId, wrappingKey, rentalReceiptPublicKey: requesterBinding.binding.mlDsa65Pk,
+        });
+        if (!bound) throw new Error('Expected App and installed pin to name the same Home');
+        const home = HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl,
+            revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] });
+        const reviewed = {
+            triggerId: AutomationTriggerIdSchema.parse('trigger-1'),
+            triggerRevision: AutomationTriggerRevisionSchema.parse(3),
+            trigger: AutomationScheduleTriggerInputSchema.parse({ kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000,
+                timezone: null, scheduleExpr: null } }),
+            withdrawalPublicKey: (await enrolledBinding('withdraw', new Uint8Array(32).fill(55))).binding.mlDsa65Pk,
+        };
+        const enrollments: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse>[] = [];
+        harness.answer(account.serverId, `POST ${HOME_BROKER_PERMISSIONS_PATH_V1}`, { select: (input) => {
+            const enrollment = BrokerPermissionEnrollmentV1Schema.parse(input);
+            enrollments.push(enrollment);
+            return { body: { ok: true, permissionId: enrollment.permission.permissionId,
+                permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) } };
+        } });
+        const prepared = await account.prepareAutomationArmingGrant({ ...authoring, kind: 'hosted-workflow',
+            material: { ...authoring.material, scopedPreset: preset },
+            brokerRental: prepareBrokerRentalSchedule(bound, home, reviewed,
+                [{ providerId: 'boat', sizes: ['small'], entryDigest: entry.entryDigest, signedTerms: entry.signedEntry }]) });
+        expect(prepared).toMatchObject({ kind: 'hosted-workflow', grant: { issuerMode: 'private_provision_broker',
+            brokerRental: { brokerId, triggerId: reviewed.triggerId, triggerRevision: reviewed.triggerRevision,
+                permission: { permissionId: scope.armingGrantId } } } });
+        expect(enrollments).toHaveLength(1);
+        const [{ permission }] = enrollments;
+        expect(permission).toMatchObject({ ownerAccountId: accountId, computer: { renterSigningPublicKey: requesterBinding.binding.mlDsa65Pk },
+            subject: { kind: 'schedule', automationId: scope.automationId, triggerRevision: reviewed.triggerRevision } });
+        const grant = prepared?.grant;
+        if (grant?.issuerMode !== 'private_provision_broker' || !grant.brokerRental) throw new Error('Expected the signed Broker rental arm');
+        const request = BrokerRentalStartV1Schema.parse(grant.brokerRental.input);
+        const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/actionInputApprovalDigestV1');
+        const { MANAGED_ACQUIRE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/acquireActionIdV1');
+        expect(permission.actions).toEqual([{ actionId: MANAGED_ACQUIRE_ACTION_ID_V1, rule: { kind: 'exact',
+            inputDigest: computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, request) } }]);
+        expect(request).toMatchObject({ entries: [{ providerId: 'boat', entryDigest: entry.entryDigest }],
+            funding: { kind: 'home', size: 'small' }, retention: { kind: 'scheduled-run', durationMs: 7_200_000 } });
+        expect(JSON.stringify(prepared)).not.toContain(preset.copyDataKey);
+        expect(JSON.stringify(enrollments)).not.toContain(credentials.secret);
+        const plaintext = await openXWingBoxV1WithPortableKem({
+            envelope: decodeBase64(request.sealedOperand.ciphertext, 'base64url'), recipient, purpose: 'private-deployment-broker',
+            context: brokerRentalOperandContext(scope.armingGrantId, wrappingKey.keyId),
+        });
+        if (!plaintext) throw new Error('Expected the Broker to open the saved Workflow operand');
+        try {
+            const opened = BrokerRentalScheduledOperandV1Schema.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+            expect(opened.material).toMatchObject({ scope, scopedPreset: preset });
+            expect(opened.armingDelegation).toMatchObject({ ...scope, delegate: { kind: 'home', keyId: scope.armingGrantId } });
+            await expect(verifyRestrictedArmingDelegationV1({ delegation: opened.armingDelegation,
+                accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
+        } finally { plaintext.fill(0); }
+    } finally { recipient.secretKey.fill(0); account.dispose(); }
+});
+
 describe('installed Broker provider sign-in', () => {
     it('authenticates the exact provider link and connected identity before returning either', async () => {
         const { prepareInstalledBrokerOAuthEntry } = await import('./actionAccountAutomationArming');

@@ -1,8 +1,9 @@
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1,
+    ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
     ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
-    AccountErasurePreviewResponseV1Schema,
-    openAccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+    AccountErasurePreviewResponseV1Schema, openAccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -21,6 +22,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { SavedListsRemovalError } from '@/sync/domains/state/forgetStoredAccounts';
 import { t } from '@/text';
+import { prepareInstalledBrokerRentalClosePress } from './actionAccountAutomationArming';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 export function createUiAccountErasureReviewReader(
@@ -163,13 +165,27 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 return confirmed ? teamItemsEnding.map(({ artifactId }) => artifactId) : null;
             },
             readManagedResourcePreview: async () => {
-                const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
+                const response = await account.request(ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
                 const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
                 if (!preview || !preview.success || !preview.data.managedResources || preview.data.erasureBlocked === undefined) return null;
                 // The Home refuses an unreviewed store subscription, so nothing may be revoked before that refusal.
                 const storeReviewMissing = Boolean(preview.data.storeCancellations?.length)
                     && !storeCancellationReviewed;
-                return { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked || storeReviewMissing };
+                const { rentalClose } = preview.data;
+                return { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked || storeReviewMissing,
+                    ...(rentalClose ? { prepareRentalPress: async () => {
+                        const refuse = (errorCode: string) => createActionExecuteFailureError({
+                            ok: false, errorCode, error: errorCode, effectAttempted: false,
+                        });
+                        if (rentalClose.kind === 'unavailable') throw refuse(rentalClose.errorCode);
+                        const rentalPress = await prepareInstalledBrokerRentalClosePress({
+                            homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
+                            isCurrent: account.accountLifetime.isCurrent, encryptionMode: await account.resolveAccountMode(context.signal),
+                            signal: context.signal,
+                        }, rentalClose);
+                        if (!rentalPress) throw refuse('broker_signer_unavailable');
+                        return rentalPress;
+                    } } : {}) };
             },
             revokeOauthConnectedAccounts: async () => {
                 const response = await account.request('/v1/account/profile', {

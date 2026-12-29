@@ -34,9 +34,16 @@ export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.st
   homeId: AuthTokenEvidenceString,
   machineId: AuthTokenEvidenceString,
   installationId: AuthTokenEvidenceString,
-  managedEnrollment: z.optional(z.strictObject({ managedId: AuthTokenEvidenceString, requestId: AuthTokenEvidenceString })),
+  managedEnrollment: z.optional(z.strictObject({ managedId: AuthTokenEvidenceString, requestId: AuthTokenEvidenceString,
+    pressedWorkflow: z.optional(z.literal(true)) })),
 }));
 export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
+
+/** A paid pressed rental is confined to the same Run as its installed operation. */
+export function matchesRestrictedPressedWorkflowRunV1(scope: RestrictedMachineCredentialScopeV1, runId: string): boolean {
+  const enrollment = scope.managedEnrollment;
+  return !enrollment || (enrollment.pressedWorkflow === true && enrollment.requestId === runId);
+}
 
 export const COMMUNITY_INDEX_PUBLISH_SCOPE_V1 = 'community_index:publish';
 export const CommunityIndexPublisherCredentialClaimsV1Schema = lazyZodSchema(() => z.strictObject({

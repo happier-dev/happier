@@ -1,14 +1,19 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
 import { randomUUID } from 'node:crypto';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema,
+    computeBrokerEntryDigestV1, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
-import { brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
-import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
-
-import type { HomeComputeMachinesListResultV1, HomeComputeProvidersSetInputV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1, TeamComputeReadV1, TeamComputeProvidersSetInputV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
+    type HomeComputeProviderRemoveInputV1, type HomeComputeMachinesListResultV1, type HomeComputeProvidersSetInputV1,
+    type HomeComputeReadV1, type HomeGovernanceErrorCodeV1, type TeamComputeReadV1, type TeamComputeProvidersSetInputV1,
+    type TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { HomeComputeSizeV1Schema, type HomeComputeAccessV1, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema, HomeComputeSizeV1Schema,
+    type HomeComputeAccessV1, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedRecoveryHintV1Schema } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -19,8 +24,13 @@ import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeS
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, BrokerRentalAbandonmentV1Schema } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
+import { brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
+import { readDeploymentCredentialCustody, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
-import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
+import { buildHomeConfigEnvFromRecord, COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, readHomeConfigSnapshot,
+    setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
 import { admitManagedControl, hasActiveBoundManagedLifecycle } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
@@ -41,7 +51,7 @@ import { HOME_COMPUTE_SETTINGS, isHomeComputeDeploymentLocked, readHomeComputeAc
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx, readTeamProviderMachineUsageInTx, sandboxReserveTx } from './sandboxLedger';
 
 import { readComputeProviderSlotsInTx, sealTeamComputeProviderKey, teamOwnsStandingComputeProviderInTx, teamProviderExistsSql,
-    STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
+    matchesSignedBrokerRentalTerms, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 
 const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND, MONTHLY_SPEND] = HOME_COMPUTE_SETTINGS;
 const MACHINES_QUERY = 'home-compute-machines:v1';
@@ -50,8 +60,13 @@ type Refusal = Extract<HomeGovernanceErrorCodeV1, 'home_governance_forbidden' | 
     | `home_compute_${string}` | 'invalid_home_cursor'>;
 type TeamRefusal = 'team_forbidden' | 'team_authentication_required' | 'team_authentication_unavailable';
 export type ComputeAdministrationRefusal = Refusal | TeamRefusal;
+export type ComputeAdministrationBrokerRefusal = Readonly<{ ok: false; error: string; brokerFailure: ActionExecuteFailure; status: number }>;
 type Outcome<T> = Readonly<{ ok: true; result: T }> | Readonly<{ ok: false; error: ComputeAdministrationRefusal }>;
 const refuse = (error: ComputeAdministrationRefusal) => ({ ok: false as const, error });
+function refuseBroker(brokerFailure: ActionExecuteFailure, status: number): ComputeAdministrationBrokerRefusal {
+    return { ok: false, error: brokerFailure.errorCode ?? brokerFailure.error, brokerFailure, status };
+}
+
 /** The settings one request read, with their revision. */
 export type HomeComputeSettingsRead = Readonly<{ env: NodeJS.ProcessEnv; revision: number }>;
 type ProviderRef = HomeComputeProviderV1['provider'];
@@ -116,12 +131,16 @@ async function listChoices(includeProviderPolicy: boolean): Promise<HomeComputeR
     }] : []).sort((left, right) => left.name.localeCompare(right.name));
 }
 
-export async function readHomeCompute<Scope extends ComputeScope = undefined>(input: ComputeAdministrationInput<Scope>): Promise<Outcome<ComputeRead<Scope>>> {
+export function readHomeCompute<Scope extends ComputeScope = undefined>(input: ComputeAdministrationInput<Scope>): Promise<Outcome<ComputeRead<Scope>>> {
+    return projectHomeCompute(input, false);
+}
+
+async function projectHomeCompute<Scope extends ComputeScope>(input: ComputeAdministrationInput<Scope>, teamAdmitted: boolean): Promise<Outcome<ComputeRead<Scope>>> {
     const choices = await listChoices(input.includeProviderPolicy === true);
     const payerSpendLimits = input.teamId ? undefined : readHomeComputePayerSpendLimits(input.env);
     const dailySpendUsd = payerSpendLimits?.dailySpendUsd;
     return await inReadSnapshot(async (tx): Promise<Outcome<ComputeRead<Scope>>> => {
-        const denied = await authorizeComputeAdministrationInTx(tx, input);
+        const denied = teamAdmitted ? null : await authorizeComputeAdministrationInTx(tx, input);
         if (denied) return refuse(denied);
         const slots = await readSlotsInTx(tx, input);
         const valid = slots.flatMap(slot => slot.entry ? [{ entry: slot.entry, hasKey: slot.hasKey }] : []);
@@ -161,7 +180,7 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
                     failedLeaseCount: failed.get(entry.id) ?? 0,
                 };
             }
-            const { allowedSizes, ...legacyEntry } = entry;
+            const { allowedSizes, broker, ...legacyEntry } = entry;
             providers.push({ entry: input.includeProviderPolicy ? entry : legacyEntry, ...(provider ? { name: provider.name, service: provider.service } : {}),
                 hasKey: valid[index]!.hasKey, running: on, stopped: stopped.get(entry.id) ?? 0,
                 standardHoursThisMonth: millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
@@ -171,7 +190,8 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
         const invalidProviders: NonNullable<TeamComputeReadV1['invalidProviders']> = slots.filter(slot => !slot.entry).map(({ id }) => ({ id, code: INVALID_COMPUTE_PROVIDER_ENTRY }));
         const common = { revision: input.teamId ? readTeamRevision(slots) : input.revision,
             isDeploymentLocked: !input.teamId && isHomeComputeDeploymentLocked(process.env),
-            providers, choices, ...(input.includeOperatorDetails ? { operatorDetails } : {}) };
+            providers, choices, ...(input.includeOperatorDetails ? { operatorDetails } : {}),
+            ...(input.includeProviderPolicy && readDeploymentCredentialCustody() === 'broker' ? { brokerRequired: true as const } : {}) };
         const result = input.teamId ? { ...common, ...(invalidProviders.length ? { invalidProviders } : {}),
             ...projectTeamComputeMemberLimit((await tx.team.findUniqueOrThrow({
                 where: { id: input.teamId }, select: { managedDefaults: true },
@@ -187,6 +207,7 @@ type SettingsChange = Readonly<{
     providers?: readonly HomeComputeProviderV1[]; key?: Readonly<{ id: string; secret: string }>;
     memberLimit?: TeamComputeProvidersSetInputV1['memberLimit'];
     remove?: string; access?: HomeComputeAccessV1; dailySpendUsd?: number | null; monthlySpendUsd?: number | null;
+    clearKey?: string;
 }>;
 type SaveComputeInput<Scope extends ComputeScope = ComputeScope> = ComputeAdministrationInput<Scope> & Readonly<{
     expectedRevision: number;
@@ -194,10 +215,10 @@ type SaveComputeInput<Scope extends ComputeScope = ComputeScope> = ComputeAdmini
     settleInTx?: (tx: Tx) => Promise<void>;
 }>;
 
-async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: string): Promise<ComputeAdministrationRefusal | null> {
+async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: string, teamAdmitted: boolean): Promise<ComputeAdministrationRefusal | null> {
     await acquireTeamMutationAccountAdmissionInTx(tx, { teamId, accountIds: [input.actorAccountId] });
     await acquireTeamMutationLockInTx(tx, teamId);
-    const denied = await authorizeComputeAdministrationInTx(tx, input);
+    const denied = teamAdmitted ? null : await authorizeComputeAdministrationInTx(tx, input);
     if (denied) return denied;
     const slots = await readSlotsInTx(tx, input);
     const revision = readTeamRevision(slots);
@@ -241,10 +262,11 @@ async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: stri
     if (change.providers) {
         for (const [position, entry] of change.providers.entries()) {
             if (retained.has(entry.id)) {
-                await tx.teamComputeProvider.update({ where: { id: entry.id, teamId }, data: { position, entry, revision: revision + 1 } });
-            } else if (change.key?.id === entry.id) {
+                await tx.teamComputeProvider.update({ where: { id: entry.id, teamId }, data: { position, entry, revision: revision + 1,
+                    ...(change.clearKey === entry.id ? { encryptedSecrets: Buffer.alloc(0) } : {}) } });
+            } else if (change.key?.id === entry.id || entry.broker) {
                 await tx.teamComputeProvider.create({ data: { id: entry.id, teamId, position, entry, revision: revision + 1,
-                    encryptedSecrets: sealTeamComputeProviderKey(teamId, entry.id, change.key.secret) } });
+                    encryptedSecrets: change.key ? sealTeamComputeProviderKey(teamId, entry.id, change.key.secret) : Buffer.alloc(0) } });
             }
         }
     }
@@ -260,11 +282,11 @@ async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: stri
 }
 
 /** Every change goes through the Home settings owner: its rights, revision and audit. The answer is the new state. */
-async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<Scope>): Promise<Outcome<ComputeRead<Scope>>> {
+async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<Scope>, teamAdmitted = false): Promise<Outcome<ComputeRead<Scope>>> {
     if (input.teamId) {
         const teamId = input.teamId;
-        const denied = await inTx(tx => saveTeamComputeInTx(tx, input, teamId), sandboxReserveTx);
-        return denied ? refuse(denied) : await readHomeCompute(input);
+        const denied = await inTx(tx => saveTeamComputeInTx(tx, input, teamId, teamAdmitted), sandboxReserveTx);
+        return denied ? refuse(denied) : await projectHomeCompute(input, teamAdmitted);
     }
     let change: SettingsChange = {};
     let keys: Readonly<Record<string, string>> | undefined;
@@ -276,10 +298,11 @@ async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<S
                 if (isHomeComputeDeploymentLocked(process.env)) return { status: 'preparation_refused', error: 'home_compute_deployment_locked' };
                 if (typeof prepared === 'string') return { status: 'preparation_refused', error: prepared };
                 change = prepared;
-                if (change.key || change.remove) {
+                if (change.key || change.remove || change.clearKey) {
                     const current = { ...readHomeComputeProviderKeys(input.env) };
                     if (change.key) current[change.key.id] = change.key.secret;
                     if (change.remove) delete current[change.remove];
+                    if (change.clearKey) delete current[change.clearKey];
                     keys = current;
                 }
                 return { expectedRevision: input.expectedRevision,
@@ -335,7 +358,12 @@ export async function setHomeComputeProviders<Scope extends ComputeScope = undef
                 return 'home_compute_provider_options_invalid';
             }
             const sizes = allowedSizes === undefined ? previous.allowedSizes : HomeComputeSizeV1Schema.options.filter(id => allowedSizes.includes(id));
-            updated.push({ ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}) });
+            if (previous.broker?.withdrawn && entry.state === 'active') return 'invalid_home_input';
+            const next = { ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}), ...(previous.broker ? { broker: previous.broker } : {}) };
+            if (previous.broker && !previous.broker.withdrawn && !matchesSignedBrokerRentalTerms(next, previous.broker.entryDigest)) {
+                return 'invalid_home_input';
+            }
+            updated.push(next);
         }
         return { providers: updated, dailySpendUsd, monthlySpendUsd, memberLimit };
     } });
@@ -363,7 +391,8 @@ async function checkKey(ref: ProviderRef, credential: Credential, input: Readonl
         await invoke(provisioner.actions.inspect, { resource })).availability };
 }
 
-type KeyWrite<T, Scope extends ComputeScope> = Write<T & Credential & Readonly<{ expectedRevision: number; signal: AbortSignal; fetch: typeof fetch }>, Scope>;
+type KeyWrite<T, Scope extends ComputeScope> = Write<T & (Credential | Readonly<{ brokerJob: BrokerJobV1 }>) &
+    Readonly<{ expectedRevision: number; signal: AbortSignal; fetch: typeof fetch }>, Scope>;
 
 /** Someone without the right must not make this server ask a provider anything. */
 async function authorizeComputeAdministration(input: ComputeAdministrationInput) {
@@ -375,7 +404,11 @@ export async function connectHomeComputeProvider<Scope extends ComputeScope = un
     if (denied) return refuse(denied);
     const target = readTarget(input.provider);
     if (!target?.sizes) return refuse('home_compute_provider_not_found');
-    if (isHappierCloudCredentialDeployment()) return { ok: false as const, status: 503 as const, brokerFailure: brokerUnavailable() };
+    if ('brokerJob' in input) {
+        return await saveBrokerComputeProvider(input, input.provider);
+    }
+    if (isHappierCloudCredentialDeployment()) return refuseBroker(brokerUnavailable(), 503);
+    if (readDeploymentCredentialCustody() === 'broker') return refuse('invalid_home_input');
     const checked = await checkKey(input.provider, input, input);
     if (typeof checked === 'string') return refuse(checked);
     return await saveCompute({ ...input, prepareInTx: async (_tx, slots) => {
@@ -391,7 +424,11 @@ export async function replaceHomeComputeProviderKey<Scope extends ComputeScope =
     if (denied) return refuse(denied);
     const entry = await inReadSnapshot(async tx => (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry);
     if (!entry) return refuse('home_compute_provider_not_found');
-    if (isHappierCloudCredentialDeployment()) return { ok: false as const, status: 503 as const, brokerFailure: brokerUnavailable() };
+    if ('brokerJob' in input) {
+        return await saveBrokerComputeProvider(input, entry.provider, entry);
+    }
+    if (isHappierCloudCredentialDeployment()) return refuseBroker(brokerUnavailable(), 503);
+    if (entry.broker || readDeploymentCredentialCustody() === 'broker') return refuse('invalid_home_input');
     const checked = await checkKey(entry.provider, input, input);
     if (typeof checked === 'string') return refuse(checked);
     // One present computer proves access. Only definitive absences indicate another account's key.
@@ -424,9 +461,125 @@ export async function replaceHomeComputeProviderKey<Scope extends ComputeScope =
     } });
 }
 
-export async function removeHomeComputeProvider<Scope extends ComputeScope = undefined>(input: Write<Readonly<{ expectedRevision: number; providerId: string }>, Scope>) {
+type BrokerWrite<Scope extends ComputeScope> = Write<Readonly<{ expectedRevision: number; signal: AbortSignal }>, Scope>;
+
+async function saveAcceptedBrokerComputeChange<Scope extends ComputeScope>(input: SaveComputeInput<Scope>,
+    providerId: string, previous: HomeComputeProviderV1 | undefined, teamAdmitted = false) {
+    const prepareInTx: SaveComputeInput<Scope>['prepareInTx'] = async (tx, slots) => {
+        const current = slots.find(slot => slot.id === providerId)?.entry;
+        if (!!current !== !!previous || current?.broker?.entryDigest !== previous?.broker?.entryDigest
+            || current?.broker?.withdrawn !== previous?.broker?.withdrawn) return 'home_settings_revision_conflict';
+        return input.prepareInTx(tx, slots);
+    };
+    const first = await saveCompute({ ...input, prepareInTx }, teamAdmitted);
+    if (first.ok || first.error !== 'home_settings_revision_conflict') return first;
+    // The Broker already applied the signed mutation. Preserve unrelated edits while applying its result.
+    if (input.teamId) {
+        const expectedRevision = await inReadSnapshot(async tx => readTeamRevision(await readSlotsInTx(tx, input)));
+        return saveCompute({ ...input, prepareInTx, expectedRevision }, teamAdmitted);
+    }
+    const { base, record, policyValues } = await readHomeConfigSnapshot();
+    return saveCompute({ ...input, prepareInTx, revision: record.revision, expectedRevision: record.revision,
+        env: buildHomeConfigEnvFromRecord(base, record, undefined, policyValues) });
+}
+
+async function saveBrokerComputeProvider<Scope extends ComputeScope>(input: BrokerWrite<Scope> & Readonly<{ brokerJob: BrokerJobV1 }>,
+    provider: ProviderRef, previous?: HomeComputeProviderV1) {
+    if (readDeploymentCredentialCustody() !== 'broker') return refuseBroker(brokerUnavailable(), 503);
+    if (!input.teamId && input.revision !== input.expectedRevision) return refuse('home_settings_revision_conflict');
+    if (!input.teamId && isHomeComputeDeploymentLocked(process.env)) return refuse('home_compute_deployment_locked');
+    const parsed = BrokerHomeComputeSaveV1Schema.safeParse(input.brokerJob.input);
+    if (!parsed.success) return refuse('invalid_home_input');
+    const { entry, signature } = parsed.data.enrollment;
+    const { actionId, requester } = input.brokerJob.press.request;
+    const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry.settings.rental);
+    if (actionId !== (previous ? HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 : HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1)
+        || requester.accountId !== input.actorAccountId || entry.accountId !== input.actorAccountId
+        || !terms.success || terms.data.authority !== (input.teamId ? 'team' : 'operator')
+        || entry.settings.rentalTeamId !== input.teamId || entry.entryId !== terms.data.provider.id
+        || terms.data.provider.provider.pluginId !== provider.pluginId || terms.data.provider.provider.localId !== provider.localId
+        || (previous && entry.entryId !== previous.id) || parsed.data.previousEntryDigest !== previous?.broker?.entryDigest) {
+        return refuse('invalid_home_input');
+    }
+    const id = entry.entryId;
+    if (terms.data.provider.allowedSizes?.some(size => !supportedSizes(provider).includes(size) && !previous?.allowedSizes?.includes(size))) {
+        return refuse('home_compute_provider_options_invalid');
+    }
+    const before = await inReadSnapshot(async tx => {
+        const slots = await readSlotsInTx(tx, input);
+        if (input.teamId && readTeamRevision(slots) !== input.expectedRevision) return 'home_settings_revision_conflict';
+        if (!previous && slots.some(slot => slot.id === id)) return 'invalid_home_input';
+        if (!previous?.broker && await tx.hostedSandboxLease.count({ where: { provider: id,
+            ...(previous ? { status: { in: [...STANDING_COMPUTE_LEASE_STATUSES] } } : {}) } })) {
+            return previous ? 'home_compute_provider_has_machines' : 'invalid_home_input';
+        }
+    });
+    if (before) return refuse(before);
+    const result = await submitPrivateBrokerRequestWithStatus(BROKER_JOBS_PATH_V1, input.brokerJob, BrokerJobSuccessV1Schema, input.signal);
+    if (!result.body.ok) return refuseBroker(result.body, result.status);
+    const entryDigest = computeBrokerEntryDigestV1(entry);
+    const accepted = result.body.result;
+    if (!isJsonObject(accepted) || accepted.entryDigest !== entryDigest) return refuse('home_compute_provider_unavailable');
+    const broker = { signedEntry: { entry, signature }, entryDigest };
+    return await saveAcceptedBrokerComputeChange({ ...input, prepareInTx: async (_tx, slots) => {
+        const providers = slots.flatMap(slot => slot.entry ? [slot.entry] : []);
+        return { providers: previous ? providers.map(current => current.id === id ? { ...terms.data.provider, state: current.state, broker } : current)
+            : [...providers, { ...terms.data.provider, broker }], ...(previous && !previous.broker ? { clearKey: id } : {}) };
+    }, settleInTx: previous ? async tx => {
+        await endHomeProviderKeyRefusalInTx(tx, { provider: id, at: input.now });
+        afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
+    } : undefined }, id, previous, Boolean(input.teamId));
+}
+
+async function removeBrokerComputeProvider<Scope extends ComputeScope>(input: BrokerWrite<Scope> & HomeComputeProviderRemoveInputV1,
+    previous: HomeComputeProviderV1 & Readonly<{ broker: NonNullable<HomeComputeProviderV1['broker']> }>) {
+    if (input.revision !== input.expectedRevision) return refuse('home_settings_revision_conflict');
+    if (isHomeComputeDeploymentLocked(process.env)) return refuse('home_compute_deployment_locked');
+    const { withdrawal, abandonment, actorAccountId, providerId } = input;
+    const { broker } = previous;
+    if (input.removeWithoutBrokerWithdrawal) {
+        if (withdrawal || abandonment) return refuse('invalid_home_input');
+        return saveCompute({ ...input, prepareInTx: async (_tx, slots) => ({
+            providers: slots.flatMap(({ id, entry }) => entry && id !== providerId ? [entry] : []),
+        }) });
+    }
+    if (broker.withdrawn ? !!withdrawal || !abandonment : !withdrawal || !!abandonment) return refuse('invalid_home_input');
+    if (withdrawal) {
+        if (withdrawal.request.accountId !== actorAccountId || withdrawal.request.entryDigest !== broker.entryDigest) return refuse('invalid_home_input');
+        const result = await submitPrivateBrokerRequestWithStatus(BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, withdrawal, BrokerEntrySuccessV1Schema, input.signal);
+        if (!result.body.ok) return refuseBroker(result.body, result.status);
+    } else if (abandonment) {
+        const { request } = abandonment.press;
+        const command = BrokerRentalAbandonmentV1Schema.safeParse(abandonment.input);
+        if (request.requester.accountId !== actorAccountId || request.entries.length !== 1
+            || request.entries[0]!.entryDigest !== broker.entryDigest || request.actionId !== DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1
+            || !command.success || command.data.command !== 'remove') {
+            return refuse('invalid_home_input');
+        }
+        const result = await submitPrivateBrokerRequestWithStatus(BROKER_JOBS_PATH_V1, abandonment, BrokerJobSuccessV1Schema, input.signal);
+        if (!result.body.ok) return refuseBroker(result.body, result.status);
+    }
+    return await saveAcceptedBrokerComputeChange({ ...input, prepareInTx: async (_tx, slots) => ({
+        providers: slots.flatMap(({ id, entry }) => !entry ? [] : id !== providerId ? [entry] : withdrawal
+            ? [{ ...entry, state: 'draining', broker: { ...broker, withdrawn: true } }] : []),
+    }), settleInTx: withdrawal ? async tx => {
+        afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
+    } : undefined }, providerId, previous);
+}
+
+export async function removeHomeComputeProvider<Scope extends ComputeScope = undefined>(input: Write<HomeComputeProviderRemoveInputV1 & Readonly<{ signal?: AbortSignal }>, Scope>) {
+    if (!input.teamId) {
+        const denied = await authorizeComputeAdministration(input);
+        if (denied) return refuse(denied);
+        const entry = await inReadSnapshot(async tx => (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry);
+        if (entry?.broker && input.signal) return await removeBrokerComputeProvider({ ...input, signal: input.signal }, { ...entry, broker: entry.broker });
+        if (entry?.broker) return refuse('invalid_home_input');
+    }
+    if (input.withdrawal || input.abandonment || input.removeWithoutBrokerWithdrawal) return refuse('invalid_home_input');
     return await saveCompute({ ...input, prepareInTx: async (tx, slots) => {
-        if (!slots.some(slot => slot.id === input.providerId)) return 'home_compute_provider_not_found';
+        const slot = slots.find(slot => slot.id === input.providerId);
+        if (!slot) return 'home_compute_provider_not_found';
+        if (slot.entry?.broker) return 'invalid_home_input';
         if (await tx.hostedSandboxLease.count({ where: { provider: input.providerId, status: { in: [...STANDING_COMPUTE_LEASE_STATUSES] } } }) > 0) return 'home_compute_provider_has_machines';
         return { providers: slots.flatMap(slot => slot.entry && slot.id !== input.providerId ? [slot.entry] : []), remove: input.providerId };
     } });

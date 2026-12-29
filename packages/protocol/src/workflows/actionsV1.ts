@@ -16,6 +16,7 @@ import { readWorkflowStartRunIdV1 } from './workflowInvocationIdentityV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
+import { BrokerRentalWorkflowRunV1Schema, type BrokerRentalWorkflowRunV1 } from '../broker/brokerRentalStartV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
@@ -251,6 +252,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
   testSelection: z.optional(WorkflowTestSelectionRequestV1Schema),
+  brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
   /** Exact Triage observation address. The Triage admission owner validates the source-owned locator. */
   subject: z.optional(z.strictObject({
     entryRef: asProtocolZod(TriageEntryRefV1Schema),
@@ -292,19 +294,19 @@ export function readWorkflowRunMaterializationSourceV1(
     : source;
 }
 
-
 export function projectWorkflowRequesterConfirmationInputV1(
   binding: Parameters<typeof readWorkflowStartRunIdV1>[0]
     | Readonly<{ actionId: string; target: unknown; requestId: string }>,
   input: unknown,
-): Readonly<{ runId: string; inputDigest: string }> | undefined {
+): Readonly<{ runId: string; inputDigest: string; brokerRental?: BrokerRentalWorkflowRunV1 }> | undefined {
   const { actionId } = binding;
   if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && !isMachineSetupCombinedActionIdV1(actionId)) return undefined;
   const start = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
   if (start && !start.success) return undefined;
   const runId = start?.data.runId
     ?? ('serverIdentityId' in binding ? readWorkflowStartRunIdV1(binding) : undefined);
-  return runId ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, start?.data ?? input) } : undefined;
+  return runId ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, start?.data ?? input),
+    ...(start?.data.brokerRental ? { brokerRental: start.data.brokerRental } : {}) } : undefined;
 }
 
 export const WorkflowRunStartResultV1Schema = lazyZodSchema(() => z.strictObject({

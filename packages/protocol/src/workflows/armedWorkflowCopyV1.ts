@@ -113,7 +113,9 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
 export type ArmedWorkflowVersionsV1 = z.infer<typeof ArmedWorkflowVersionsV1Schema>;
 
 export function readArmedWorkflowHolderV1(grant: AutomationArmingGrantV1): ArmedWorkflowHolderV1 | undefined {
-  if (grant.issuerMode === 'private_provision_broker') return { kind: 'broker', brokerId: grant.brokerArm.brokerId };
+  if (grant.issuerMode === 'private_provision_broker') {
+    return { kind: 'broker', brokerId: grant.brokerRental ? grant.brokerRental.brokerId : grant.brokerArm.brokerId };
+  }
   if (grant.issuerMode === 'hosted_escrow') return { kind: 'home' };
   const delegate = grant.armingDelegation?.delegate;
   return delegate?.kind === 'teamController'

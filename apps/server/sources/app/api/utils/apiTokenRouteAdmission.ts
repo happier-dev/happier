@@ -554,7 +554,7 @@ export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
     publisher: ExactAutomationWorkerPublisher;
     hostedClaim?: HostedRestrictedWorkflowClaimTarget;
-    pressedClaim?: Readonly<{ custodianAccountId: string }>;
+    pressedClaim?: Readonly<{ custodianAccountId: string; rental?: Readonly<{ requestId: string; managedId: string }> }>;
     pressedRun?: Readonly<{ runId: string; binding: ExternalActionExecutionAuthorizationBindingV1 }>;
 }>;
 
@@ -607,7 +607,8 @@ async function resolvePressedMachineRunAdmission(
     if (route === "claim") {
         if (!scope || body.scope !== "workflow" || body.machineId !== scope.machineId || body.restrictedRunGrant !== undefined) return undefined;
         const publisher = await sign(scope.machineId, AUTOMATION_WORKER_CLAIM_HTTP_PATH, true);
-        return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId } };
+        return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId,
+            ...(scope.managedEnrollment ? { rental: scope.managedEnrollment } : {}) } };
     }
     if (route !== "started" && route !== "initialize") return undefined;
     const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
@@ -617,6 +618,7 @@ async function resolvePressedMachineRunAdmission(
     const runId = heartbeat || refusal ? readRecord(request.params)?.runId : step ? step.runId : body.runId;
     const machineId = heartbeat || refusal || step ? body.machineId : body.publisherMachineId;
     if (typeof runId !== "string" || typeof machineId !== "string" || (scope && machineId !== scope.machineId)
+        || (scope?.managedEnrollment && scope.managedEnrollment.requestId !== runId)
         || body.prepareAdmission !== undefined || body.retainedHistory !== undefined
         || body.restrictedRunGrant !== undefined) return undefined;
     if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
@@ -670,7 +672,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     }
     const body = readRecord(request.body);
     if (!body) return undefined;
-    if (!scope.managedEnrollment) {
+    if (!scope.managedEnrollment || scope.managedEnrollment.pressedWorkflow) {
         return resolvePressedMachineRunAdmission(request, route, body, scope);
     }
     const enrollment = scope.managedEnrollment;

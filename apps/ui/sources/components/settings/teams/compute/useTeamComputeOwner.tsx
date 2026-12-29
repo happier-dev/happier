@@ -6,6 +6,7 @@ import { asksComputePolicy } from '@/components/settings/compute/computePresenta
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
+import { prepareComputeProviderConnect, prepareComputeProviderReplace } from '@/sync/ops/home/homeComputeBroker';
 import {
   connectTeamComputeProvider,
   deleteTeamComputeMachine,
@@ -90,8 +91,16 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
           memberLimit: { expectedRevision: read.memberLimit.revision, memberOverride },
         }))),
       }),
-      connect: (input) => write((read) => settle(connectTeamComputeProvider(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read), ...input }))),
-      replaceKey: (input) => write((read) => settle(replaceTeamComputeProviderKey(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read), ...input }))),
+      connect: (input) => write(async read => {
+        const prepared = await prepareComputeProviderConnect({ scope, read, teamId }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : connectTeamComputeProvider(target, { ...asksTeamComputePolicy(read), ...prepared }));
+      }),
+      replaceKey: (input) => write(async read => {
+        const prepared = await prepareComputeProviderReplace({ scope, read, teamId }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : replaceTeamComputeProviderKey(target, { ...asksTeamComputePolicy(read), ...prepared }));
+      }),
       remove: (providerId) => write((read) => settle(removeTeamComputeProvider(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read), providerId }))),
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),

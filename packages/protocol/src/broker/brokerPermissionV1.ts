@@ -10,7 +10,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/
 import { TeamIdSchema } from '../teams/membership.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-    BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
+    BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerRentalRoutingV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
     computeBrokerSealedSecretDigestV1, type BrokerPermissionRefV1, type BrokerPressV1, type BrokerSealedSecretV1,
 } from './brokerJobV1.js';
 
@@ -21,6 +21,7 @@ export const HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 = '/v1/broker/permissions/w
 
 const fixedBytes = (size: number) => z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, size) !== null));
 const publicKey = () => fixedBytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+export const BrokerPermissionPublicKeyV1Schema = lazyZodSchema(publicKey);
 const signature = () => fixedBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
 const scope = () => z.pick(BrokerPressV1Schema, { v: true, brokerId: true, homeId: true });
 const timestamp = DeploymentTimestampV1Schema;
@@ -73,6 +74,8 @@ const scheduledPermission = () => z.strictObject({
         rule: z.strictObject({ kind: z.literal('exact'), inputDigest: BrokerPressV1Schema.shape.inputDigest }),
     })).check(z.minLength(1), z.refine(actions => actions.every((action, index) =>
         index === 0 || actions[index - 1]!.actionId < action.actionId))),
+    /** The exact acquire action digest binds the signed computer request. */
+    computer: z.optional(z.strictObject({ renterSigningPublicKey: publicKey() })),
     endsAt: timestamp,
     /** The enrolling caller owns withdrawal of this one-time permission's predecessor. */
     withdrawsPredecessor: z.optional(z.literal(true)),
@@ -156,6 +159,7 @@ export const BrokerScheduledJobV1Schema = lazyZodSchema(() => z.strictObject({
         scheduledFor: timestamp,
     }),
     input: StrictJsonValueSchema,
+    rentalRouting: z.optional(BrokerRentalRoutingV1Schema),
 }));
 export type BrokerScheduledJobV1 = z.output<typeof BrokerScheduledJobV1Schema>;
 export const BrokerPersonJobV1Schema = lazyZodSchema(() => z.strictObject({

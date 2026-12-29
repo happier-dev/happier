@@ -397,6 +397,19 @@ on it. They never see the key. Only the Home's owners can open this page.
   order. A computer starts on the first active provider that offers and allows its size
   and has room under its limits. If that provider confirms it made nothing, Happier can
   try the next eligible provider.
+  In 0.3 development builds, a scheduled Workflow that starts with Broker-held
+  providers stops trying providers when it reaches the first one whose key the
+  Home holds.
+  On Homes configured for Broker-held rentals in 0.3 development builds, review
+  changes to a connection’s sizes, prices, or limits before saving them. New rentals
+  use the reviewed terms. Computers already rented keep their approved size and
+  provider connection when they renew or start again. Current spending limits
+  still apply. Withdrawing the provider connection ends its existing rentals.
+  Ordinary rentals renew while funding is available. A computer rented for a
+  Workflow Run, whether started by hand or on a schedule, renews up to its approved
+  end. If the Run finishes early, the computer pauses and is deleted at that end.
+  You can also delete the computer before that time. When you stop an ordinary
+  rented computer, its details show when the Broker will delete it.
 - **Sizes**, on a provider's page, says which ones new computers may have: **All sizes**,
   or only those you tick. Existing computers, including stopped ones, keep their size.
   Placement follows the connected provider account or project

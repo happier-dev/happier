@@ -23,6 +23,7 @@ export const appHarnessSpecs = [
     'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/session/sessionManagerDrop.sqlite.composed.integration.spec.ts',
     'sources/app/automations/automationCrudService.composed.integration.spec.ts',
+    'sources/app/machines/managed/brokerComputerFirstStart.composed.integration.spec.ts',
     'sources/app/automations/composerScheduleConflict.sqlite.composed.integration.spec.tsx',
     'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/machines/machinesRoutes.requesterCustody.sqlite.composed.integration.spec.ts',

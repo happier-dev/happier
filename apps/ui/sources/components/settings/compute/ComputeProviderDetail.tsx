@@ -89,20 +89,47 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
   const [isRemoving, setIsRemoving] = React.useState(false);
   const save = (change: (entry: HomeComputeProviderV1) => HomeComputeProviderV1) =>
     owner.setProviders((entries) => entries.map((item) => item.id === entry.id ? change(item) : item));
+  const saveTerms = async (change: (entry: HomeComputeProviderV1) => HomeComputeProviderV1) => {
+    if (!entry.broker) return save(change);
+    if (!entry.broker.withdrawn) {
+      const { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } = change(entry);
+      owner.showKeySheet({ kind: 'replace', providerId: entry.id, review: { revision: read.revision,
+        terms: { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } } });
+    }
+    return { kind: 'saved' } as const;
+  };
   const saveLimit = async (key: LimitKey, value: number | null) => {
     if (key === 'standardHourUsd' && value === null && entry.monthlySpendUsd !== undefined) return t('homeGovernance.compute.spendLimitFirst');
-    return computeRefusal(await save(({ [key]: _previous, ...item }) => ({ ...item, ...(value === null ? {} : { [key]: value }) }) as HomeComputeProviderV1));
+    return computeRefusal(await saveTerms(({ [key]: _previous, ...item }) => ({ ...item, ...(value === null ? {} : { [key]: value }) }) as HomeComputeProviderV1));
   };
   const sizes = computeProviderSizes(read, row);
   const machines = row.running + row.stopped;
+  const isTakingOut = !!entry.broker && !entry.broker.withdrawn;
+  const removeTitle = t(isTakingOut ? 'homeGovernance.compute.takeOutProvider' : 'homeGovernance.compute.removeProvider', { name });
   const remove = async () => {
-    if (!await Modal.confirm(t('homeGovernance.compute.removeProvider', { name }), t('homeGovernance.compute.removeBody', { name }),
-      { confirmText: t('common.remove'), destructive: true })) return;
     setIsRemoving(true);
-    const result = await owner.remove(entry.id);
-    setIsRemoving(false);
-    if (result.kind === 'saved') return router.replace(owner.listPath as Href);
-    await alertComputeFailure(result);
+    try {
+      let confirmation: Parameters<ComputeOwner['remove']>[1];
+      if (entry.broker && owner.previewRemoval) {
+        const preview = await owner.previewRemoval(entry);
+        if (preview.kind !== 'succeeded') return alertComputeFailure(preview);
+        confirmation = { revision: read.revision, removal: preview.value };
+      }
+      const removal = confirmation?.removal;
+      const takingOut = isTakingOut && removal?.kind !== 'homeOnly';
+      const body = removal?.kind === 'homeOnly' ? t('homeGovernance.compute.removeWithoutBrokerWithdrawalBody')
+        : takingOut ? t('homeGovernance.compute.takeOutBody')
+          : removal?.kind === 'abandonment' && removal.managedIds.length
+            ? t('homeGovernance.compute.abandonComputersBody', { computers: removal.managedIds.join('\n') })
+            : t('homeGovernance.compute.removeBody', { name });
+      if (!await Modal.confirm(takingOut ? removeTitle : t('homeGovernance.compute.removeProvider', { name }), body,
+        { confirmText: takingOut ? t('homeGovernance.compute.takeOut') : t('common.remove'), destructive: true })) return;
+      const result = await owner.remove(entry.id, confirmation);
+      if (result.kind === 'saved' && !takingOut) return router.replace(owner.listPath as Href);
+      await alertComputeFailure(result);
+    } finally {
+      setIsRemoving(false);
+    }
   };
   const { lastStart } = row;
   const details = read.operatorDetails?.[entry.id];
@@ -117,7 +144,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           title={t('homeGovernance.compute.takesNew')}
           options={COMPUTE_STATES.map((id) => ({ id, label: computeStateLabel(id), description: computeStateDescription(id) }))}
           value={choosing ?? entry.state}
-          disabled={disabled || choosing !== null}
+          disabled={disabled || choosing !== null || entry.broker?.withdrawn}
           onChange={async (state) => {
             if (state === entry.state) return;
             setChoosing(state);
@@ -140,27 +167,27 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           testID={`${testID}-key`}
           mode="info"
           title={t(row.hasKey ? 'homeGovernance.compute.keyStored' : 'homeGovernance.compute.keyMissing')}
-          subtitle={[t('homeGovernance.compute.keyBody'), props.keyNote].filter(Boolean).join('\n')}
+          subtitle={t(entry.broker ? 'homeGovernance.compute.brokerStoredKey' : 'homeGovernance.compute.keyBody')}
           subtitleLines={0}
           showChevron={false}
           rightElement={row.service ? (
             <RoundButton testID={`${testID}-key-replace`} size="small" display="secondary" title={t('homeGovernance.compute.replaceKey')}
-              disabled={disabled} onPress={() => owner.showKeySheet({ kind: 'replace', providerId: entry.id })} />
+              disabled={disabled || entry.broker?.withdrawn} onPress={() => owner.showKeySheet({ kind: 'replace', providerId: entry.id })} />
           ) : undefined}
         />
       </ItemGroup>
       <ItemGroup title={t('homeGovernance.compute.limits')} description={t('homeGovernance.compute.limitsBody')}>
-        <ComputeLimitRow testID={`${testID}-at-once`} kind="count" disabled={disabled} title={t('homeGovernance.compute.atOnce')}
+        <ComputeLimitRow testID={`${testID}-at-once`} kind="count" disabled={disabled || entry.broker?.withdrawn} title={t('homeGovernance.compute.atOnce')}
           value={entry.machinesAtOnce} onCommit={(value) => saveLimit('machinesAtOnce', value)} />
-        <ComputeLimitRow testID={`${testID}-hour-price`} kind="usd" disabled={disabled} title={t('homeGovernance.compute.hourPrice')}
+        <ComputeLimitRow testID={`${testID}-hour-price`} kind="usd" disabled={disabled || entry.broker?.withdrawn} title={t('homeGovernance.compute.hourPrice')}
           hint={owner.words().hourPriceBody} placeholder={t('homeGovernance.compute.notTracked')}
           value={entry.standardHourUsd} onCommit={(value) => saveLimit('standardHourUsd', value)} />
-        <ComputeLimitRow testID={`${testID}-spend-limit`} kind="usd" disabled={disabled || entry.standardHourUsd === undefined}
+        <ComputeLimitRow testID={`${testID}-spend-limit`} kind="usd" disabled={disabled || entry.broker?.withdrawn || entry.standardHourUsd === undefined}
           title={t('homeGovernance.compute.spendLimit')} hint={entry.standardHourUsd === undefined ? t('homeGovernance.compute.priceFirst') : undefined}
           value={entry.monthlySpendUsd} onCommit={(value) => saveLimit('monthlySpendUsd', value)} />
         {sizes.length > 0 ? (
-          <ComputeSizesRow testID={`${testID}-sizes`} offered={sizes} allowed={entry.allowedSizes} disabled={disabled}
-            onCommit={async (allowedSizes) => alertComputeFailure(await save((item) => ({ ...item, allowedSizes })))} />
+          <ComputeSizesRow testID={`${testID}-sizes`} offered={sizes} allowed={entry.allowedSizes} disabled={disabled || entry.broker?.withdrawn}
+            onCommit={async (allowedSizes) => alertComputeFailure(await saveTerms((item) => ({ ...item, allowedSizes })))} />
         ) : null}
       </ItemGroup>
       {rates.length > 0 || stoppedCost ? (
@@ -178,12 +205,14 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
         <Item
           testID={`${testID}-remove`}
           destructive
-          title={t('homeGovernance.compute.removeProvider', { name })}
-          subtitle={machines > 0 ? t('homeGovernance.compute.removeFirst', { count: machines }) : t('homeGovernance.compute.removeBody', { name })}
+          title={removeTitle}
+          subtitle={isTakingOut ? t('homeGovernance.compute.takeOutBody')
+            : !entry.broker && machines > 0 ? t('homeGovernance.compute.removeFirst', { count: machines })
+              : t('homeGovernance.compute.removeBody', { name })}
           subtitleLines={0}
           showChevron={false}
           loading={isRemoving}
-          disabled={disabled || isRemoving || machines > 0}
+          disabled={disabled || isRemoving || (!entry.broker && machines > 0)}
           onPress={() => { void remove(); }}
         />
       </ItemGroup>

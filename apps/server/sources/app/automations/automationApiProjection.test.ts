@@ -650,6 +650,17 @@ describe("Automation API projections", () => {
             .toThrow("Automation row has no sessionLifecycle status for its declared arm");
     });
 
+    it("reports the Broker-confirmed computer end separately from the Run finish", () => {
+        const base = { ...eventRun(), executionInputEnvelope: null };
+        const run = { ...base, finishedAt: new Date(1_000), admittedPresetPlacement: {
+            kind: "hosted", homeId: "home-1", presetId: "preset-1", brokerRentalEndsAt: 4_000,
+        } };
+        expect(toAutomationRunV3DetailApiDto(run, "plain")).toMatchObject({
+            finishedAt: 1_000, brokerRentalEndsAt: 4_000,
+        });
+        expect(toAutomationRunV3DetailApiDto(base, "plain")).not.toHaveProperty("brokerRentalEndsAt");
+    });
+
     it("keeps a missed occurrence readable without claiming an accepted Workflow body", () => {
         const run = { ...eventRun(), state: "missed", workflowCustodyState: "pending" as const,
             workflowAcceptedSnapshotEnvelope: null, resultEnvelope: null,

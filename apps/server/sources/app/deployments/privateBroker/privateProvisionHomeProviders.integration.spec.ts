@@ -383,6 +383,25 @@ it('ends the Run on the second definite refusal after Home restarts, even with a
         .toMatchObject({ ok: true, result: { providers: [unpaid, unpaid, expect.not.objectContaining({ lastStart: unpaid.lastStart })] } });
 }, 120_000);
 
+it('refuses to enroll a Workflow computer when its provision answer substitutes the installation key', async () => {
+    const { web, transport, asked, row, run, start, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] });
+    const replacement = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
+    transport.firstProvision = async send => {
+        const response = await send();
+        expect(response.status).toBe(200);
+        const receipt = await response.json();
+        const installationXWingPk = encodeBase64(replacement.publicKey, 'base64url');
+        expect(receipt.installation.installationXWingPk).not.toBe(installationXWingPk);
+        return Response.json({ ...receipt, installation: { ...receipt.installation, installationXWingPk } });
+    };
+
+    start();
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required' }); }, soon);
+    expect(await row()).toMatchObject({ enrolledMachineId: null });
+    expect(asked()).not.toContain('managed.provision.complete');
+    expect(web.state.created).toBe(1);
+}, 120_000);
+
 it.each(['after', 'before'] as const)('makes one computer at the first provider when its answer gets lost %s it was made', async losesCreate => {
     const { web, managedId, asked, lease, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     web.state.losesCreate = losesCreate;

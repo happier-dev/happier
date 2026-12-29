@@ -1,3 +1,6 @@
+import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { HostedComputeRenewalRefusalSchema } from '@/app/sandboxes/homeComputeProviderStorage';
+import { BrokerRentalScheduledDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerOperationReceiptV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { ManagedAcquireStartV1Schema, readManagedAcquireRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
@@ -19,7 +22,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ManagedCreationScopeRetentionV1Schema, ManagedHostedLifecycleV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { ManagedForegroundPairingV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedBrokerRentalAnswerV1Schema, ManagedForegroundPairingV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ExternalActionRetainedWorkflowRootV1Schema } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedPolicyAdmissionInputV1Schema, type ManagedMachinePolicyChangeHintV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -168,10 +171,7 @@ export const StoredPrivateProvisionBrokerSchema = z.strictObject({
     arm: PrivateProvisionBrokerArmV1Schema,
     scheduledFor: z.number().check(z.int(), z.nonnegative()),
     receipt: PrivateProvisionBrokerOperationReceiptV1Schema,
-    renewalRefusal: z.optional(z.strictObject({
-        code: z.enum(['insufficient_credits', 'spend_limit_reached']),
-        heldUntil: z.number().check(z.int(), z.nonnegative()),
-    })),
+    renewalRefusal: z.optional(HostedComputeRenewalRefusalSchema),
 });
 export type PrivateProvisionRenewalRefusal = NonNullable<z.infer<typeof StoredPrivateProvisionBrokerSchema>['renewalRefusal']>;
 
@@ -193,6 +193,13 @@ const ManagedPairingBindingSchema = z.union([ManagedControllerPairingBindingSche
 export type ManagedPairingBinding = z.infer<typeof ManagedPairingBindingSchema>;
 
 const StoredManagedAdmissionSchema = z.strictObject({
+    scheduledBrokerRental: z.optional(BrokerRentalScheduledDeliveryV1Schema),
+    brokerRentalAnswer: z.optional(ManagedBrokerRentalAnswerV1Schema),
+    brokerRentalEnrollment: z.optional(z.strictObject({
+        signInId: z.string().check(z.minLength(1)),
+        expiresAt: z.int().check(z.positive()),
+        installationBinding: MachineInstallationBindingV1Schema,
+    })),
     privateProvisionBroker: z.optional(z.extend(StoredPrivateProvisionBrokerSchema, {
         receipt: z.optional(PrivateProvisionBrokerOperationReceiptV1Schema),
     })),
@@ -336,6 +343,10 @@ export function projectManagedAcquisitionComputeInput(input: ManagedAdmissionInp
     // A replay returns the first retained ciphertext even when a retry carries another one.
     const { presetContentOverride: _override, keepReady: _admissionOnly, ...computeInput } = input;
     return computeInput;
+}
+
+export function readManagedBrokerRental(admitted: StoredManagedAdmission) {
+    return admitted.computeInput && 'brokerRental' in admitted.computeInput ? admitted.computeInput.brokerRental : undefined;
 }
 
 export function readManagedAcquisitionIdentity(value: unknown) {
@@ -690,12 +701,12 @@ export async function inManagedMachinePublicationTx<T>(
     target: ManagedPublicationTarget,
     write: (tx: Tx) => Promise<T>,
     admission?: Readonly<{ intent: AccountAdmissionIntent; additionalAccountIds?: readonly string[]; transactionClass?: string;
-        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts }>,
+        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts; isolationLevel?: 'Serializable' }>,
 ): Promise<ResolvedTransactionResult<T>> {
     return inTx(async tx => {
         await acquireManagedMachinePublicationAccountsInTx(tx, target, admission);
         return write(tx);
-    }, { transactionClass: admission?.transactionClass });
+    }, { transactionClass: admission?.transactionClass, isolationLevel: admission?.isolationLevel });
 }
 
 /** The existing unique enrollment association is the ordinary Machine fact owner. */

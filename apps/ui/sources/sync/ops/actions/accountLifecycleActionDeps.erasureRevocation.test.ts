@@ -1,4 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import { ACCOUNT_ERASURE_HTTP_PATH_V1, AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
+import { createBrokerPressSigningInputV1, verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { storage } from '@/sync/domains/state/storage';
 import * as currentAuthModule from '@/auth/context/currentAuth';
@@ -14,6 +22,8 @@ import { createUiAccountLifecycleAction } from './accountLifecycleActionDeps';
 
 const SERVER = 'srv-erasure-revocation';
 const ACCOUNT = 'acc-erasure-revocation';
+const HOME = 'srv_original_home';
+const recoverySecret = new Uint8Array(32).fill(28);
 
 const connectedAccount = (accountId: string, extra: Record<string, unknown> = {}) => ({
   ref: { service: { pluginId: 'example.provider', localId: 'service' }, accountId },
@@ -26,7 +36,8 @@ const connectedAccount = (accountId: string, extra: Record<string, unknown> = {}
 // deletion lifecycle and its revocation decision stay real.
 async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown, machineIds: readonly string[] = ['m-1'],
   preview: Record<string, unknown> = {}, progress: () => unknown = () => ({ pending: () => {}, update: () => {}, close: () => {} }),
-  confirmation: Record<string, unknown> = {}) {
+  confirmation: Record<string, unknown> = {},
+  wire?: (path: string, init?: RequestInit) => Response | undefined) {
   const previous = storage.getState().machineListByServerId;
   storage.setState({ machineListByServerId: { ...previous, [SERVER]: machineIds.map(id => ({ id })) as never } });
   // Device credential store boundary: deletion records native erasure under the Home's stored keys, which this
@@ -41,19 +52,22 @@ async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown,
     return { kind: 'completed' } as never;
   });
   vi.spyOn(openProgressModule, 'openAccountDeletionProgress').mockImplementation(progress as never);
-  vi.spyOn(deleteCurrentAccountModule, 'deleteCurrentAccount').mockResolvedValue({ status: 'deleted', unconfirmedExternalSteps: [] } as never);
+  if (!wire) vi.spyOn(deleteCurrentAccountModule, 'deleteCurrentAccount').mockResolvedValue({ status: 'deleted', unconfirmedExternalSteps: [] } as never);
   const daemon = vi.spyOn(connectedAccountDaemonModule, 'runConnectedAccountControlCommand')
     .mockImplementation(async params => revoke('account' in params.command ? params.command.account : null) as never);
   try {
     const action = createUiAccountLifecycleAction({
       accountId: ACCOUNT, serverId: SERVER, endpointUrl: 'https://erasure-revocation.example.test',
-      credentials: { token: 't', secret: 's' },
+      credentials: { token: createAccountTokenForTests(ACCOUNT, { currentAccount: true }),
+        secret: encodeBase64(recoverySecret, 'base64url') },
+      serverIdentityId: HOME,
+      resolveAccountMode: async () => 'e2ee',
       accountLifetime: { serverId: SERVER, accountId: ACCOUNT, scope: { serverId: SERVER, accountId: ACCOUNT }, isCurrent: () => true },
       assertCurrent: () => {},
-      request: async (path: string) => path.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)
+      request: async (path: string, init?: RequestInit) => wire?.(path, init) ?? (path.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)
         ? Response.json({ sharedEnvironments: [], erasureBlocked: false, managedResources: [], ...preview })
         : path === '/v1/account/profile' ? Response.json({ id: ACCOUNT, timestamp: 1, connectedAccountsV4: rows })
-        : new Response('{}', { status: 404 }),
+        : new Response('{}', { status: 404 })),
     } as never, async () => {});
     const result = await action({ actionId: 'account.delete' as never, input: { serverId: SERVER, accountId: ACCOUNT } as never,
       context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: SERVER, expectedAccountId: ACCOUNT, ...confirmation } as never });
@@ -114,6 +128,40 @@ describe('Account deletion upstream revocation notice', () => {
 
 describe('Account deletion questions', () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('sends one proof over the exact Broker rental set and deadline in the existing deletion request', async () => {
+    const first = '4b9e8ba0-7154-42f3-af0d-3e799c2bf0b1';
+    const second = 'b17961a7-6adb-4d01-a1a2-d78907f6048f';
+    const lowDigest = encodeBase64(new Uint8Array(32).fill(1), 'base64url');
+    const highDigest = encodeBase64(new Uint8Array(32).fill(2), 'base64url');
+    const expiresAt = Date.now() + 60 * 60_000;
+    const asks = vi.spyOn(Modal, 'confirm');
+    const posts: unknown[] = [];
+    const { result } = await eraseWith([], () => null, [], {}, undefined, {}, (path, init) => {
+      if (path === `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?rentalClose=v1`) {
+        return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false, rentalClose: {
+          kind: 'sign', brokerId: 'private-broker', expiresAt,
+          rentals: [{ managedId: first, entryDigest: highDigest }, { managedId: second, entryDigest: lowDigest }],
+        } });
+      }
+      if (path !== ACCOUNT_ERASURE_HTTP_PATH_V1) return;
+      posts.push(JSON.parse(String(init?.body)));
+      return Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
+    });
+    expect(result).toMatchObject({ ok: true, result: { status: 'deleted' } });
+    expect(asks).not.toHaveBeenCalled();
+    expect(posts).toHaveLength(1);
+    const { rentalPress } = AccountErasureRequestV1Schema.parse(posts[0]);
+    expect(rentalPress?.input).toEqual({ kind: 'rental-control', command: 'close', managedIds: [first, second] });
+    if (!rentalPress) throw new Error('Expected the installed Account to sign its rentals');
+    const { request, signature } = rentalPress.press;
+    expect(request).toMatchObject({ actionId: ACCOUNT_DELETE_ACTION_ID_V1, brokerId: 'private-broker', homeId: HOME, expiresAt,
+      requester: { accountId: ACCOUNT, sessionId: null }, entries: [{ entryDigest: lowDigest }, { entryDigest: highDigest }],
+      inputDigest: computeActionInputApprovalDigestV1(ACCOUNT_DELETE_ACTION_ID_V1, rentalPress.input),
+    });
+    const key = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url');
+    await expect(verifyBrokerOwnerSignatureV1(key, signature, createBrokerPressSigningInputV1(request))).resolves.toBe(true);
+  });
 
   // The Home that asks about a cloud resource, in its preview or in its refusal.
   it.each([

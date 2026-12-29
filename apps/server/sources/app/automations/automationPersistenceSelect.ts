@@ -153,7 +153,7 @@ export const automationRunItemSelect = {
     ...automationRunUpdateSelect,
     originKind: true, originSessionId: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true, claimedByWorkerId: true,
-    workflowAcceptedSnapshotEnvelope: true, managedCreationId: true,
+    workflowAcceptedSnapshotEnvelope: true, managedCreationId: true, admittedPresetPlacement: true,
     accountId: true,
     legacyManualIdempotencyKey: true, occurrenceEvidenceEqualityTag: true,
     triggerEvidenceEnvelope: true, executionInputEnvelope: true,

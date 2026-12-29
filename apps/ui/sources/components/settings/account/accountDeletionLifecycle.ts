@@ -39,6 +39,7 @@ export async function completeAccountDeletion(params: Readonly<{
     readManagedResourcePreview?: () => Promise<Readonly<{
         resources: readonly ManagedResourceDependencyV1[];
         erasureBlocked: boolean;
+        prepareRentalPress?: () => Promise<NonNullable<DeleteCurrentAccountOptions['rentalPress']>>;
     }> | null>;
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
@@ -71,6 +72,7 @@ export async function completeAccountDeletion(params: Readonly<{
                     if (deleteRemotely) {
                         let reviewedTeamArtifactIds = params.reviewedTeamArtifactIds;
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];
+                        let rentalPress: DeleteCurrentAccountOptions['rentalPress'];
                         if (params.revokeOauthConnectedAccounts) {
                             const preview = await params.readManagedResourcePreview?.().catch(() => null) ?? null;
                             if (preview) {
@@ -80,6 +82,7 @@ export async function completeAccountDeletion(params: Readonly<{
                                     if (!reviewed || !params.target.isCurrent()) throw abortError();
                                     managedResourceDispositions = reviewed;
                                 }
+                                if (!preview.erasureBlocked) rentalPress = await preview.prepareRentalPress?.();
                                 manualRevokeRequired = preview.erasureBlocked
                                     || !await params.revokeOauthConnectedAccounts().catch(() => false);
                             } else {
@@ -92,6 +95,7 @@ export async function completeAccountDeletion(params: Readonly<{
                                 erasure = await params.deleteCurrentAccount({
                                     ...(reviewedTeamArtifactIds?.length ? { reviewedTeamArtifactIds } : {}),
                                     ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
+                                    ...(rentalPress ? { rentalPress } : {}),
                                 });
                                 break;
                             } catch (cause) {

@@ -394,6 +394,8 @@ import { migratePendingSetupIntentScopes } from './domains/pending/pendingSetupI
 import { migratePendingTerminalConnectScopes } from './domains/pending/pendingTerminalConnect';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import { log } from '@/log';
+import { loadAppConfig } from '@/sync/runtime/appConfig';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutationIngestionRuntime';
 import { projectManager } from './runtime/orchestration/projectManager';
@@ -1851,6 +1853,19 @@ class Sync {
         });
         installSyncPerformanceTelemetryGlobal(syncPerformanceTelemetry);
         installSyncReliabilityTelemetryGlobal(syncReliabilityTelemetry);
+        if (!isEmbedWindowContext()) {
+            const rentalPin = loadAppConfig().happierCloudBrokerPin;
+            if (rentalPin?.rentalReceiptPublicKey) subscribeHomeAccountChange(event => {
+                if (!event.managedMachineChangedIds?.length && event.managedMachineInventoryAffect !== true
+                    && event.source !== 'connected' && event.source !== 'snapshot') return;
+                const scope = selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId);
+                if (!scope || resolvePortableServerIdentityForRoutingId(scope.serverId) !== rentalPin.homeId) return;
+                void import('@/sync/api/machines/brokerRentalAccountResume').then(({ resumeUiBrokerRentals }) =>
+                    resumeUiBrokerRentals(scope, event.managedMachineChangedIds)).catch(() => {
+                    log.log('Retained Broker rental enrollment is unavailable');
+                });
+            });
+        }
         if (!isEmbedWindowContext()) subscribeHomeAccountChange(event => {
             if (event.workflowTriggersAffect !== true
                 || !selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId)) return;

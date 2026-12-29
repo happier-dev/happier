@@ -14,7 +14,7 @@ import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/ses
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js';
-import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '../../automations/automationApiV3.js';
+import { AutomationArmingGrantV1Schema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
@@ -26,7 +26,7 @@ import { resolveWorkflowDefinitionRefV1 } from '../../workflows/workflowDefiniti
 import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
 import { WorkflowSubjectsListResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
-import { WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, WorkflowTriggerRemoveResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
+import { WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, type WorkflowTriggerUpdateRequestV1, WorkflowTriggerWriteResultV1Schema, WorkflowTriggerRemoveResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { resolveUsagePageAggregation } from '../../usage/resolveUsagePageAggregation.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
@@ -55,7 +55,7 @@ import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js'
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema, type AutomationStoredWorkflowDefinitionRecipeV2, openAutomationStoredWorkflowDefinitionV2 } from '../../automations/automationWorkflowRecipeV2.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { readAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
-import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '../../automations/automationApiV3.js';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '../../automations/automationApiV3.js';
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -788,8 +788,18 @@ describe('a Workflow a Broker may start while every device is off', () => {
 
   /** Signing and the Broker are the boundary; the Broker answers only while `reachable`. */
   async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'> = { target: { kind: 'inline', definition: listed } },
-    readRequesterRoles?: WorkflowTriggerActionsDependencies['readRequesterRoles']) {
+    readRequesterRoles?: WorkflowTriggerActionsDependencies['readRequesterRoles'], rental = false,
+    host?: Readonly<{ runBrokerRentalNow: (input: Readonly<{ automationId: string }>) => Promise<AutomationV3RunMutationResponse> }>) {
     const f = fixture(listed);
+    const actor = rental ? { ...caller, runtimeAccountId: 'owner' } : caller;
+    const keyBytes = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
+    const open = (ciphertext: string) => {
+      const bytes = Buffer.from(ciphertext, 'base64url');
+      const clear = tweetnacl.secretbox.open(bytes.subarray(tweetnacl.secretbox.nonceLength),
+        bytes.subarray(0, tweetnacl.secretbox.nonceLength), keyBytes);
+      if (!clear) throw new Error('Cannot open test Workflow');
+      return JSON.parse(Buffer.from(clear).toString());
+    };
     const broker = { reachable: true, refuses: false, armed: [] as string[], taken: [] as string[], off: [] as string[], asked: [] as string[] };
     const key = { held: true };
     const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async input => {
@@ -798,6 +808,25 @@ describe('a Workflow a Broker may start while every device is off', () => {
       broker.armed.push(armId);
       broker.asked.push(JSON.stringify(input));
       const { triggerId, trigger: schedule, withdrawalPublicKey } = input.scheduled;
+      if (rental) {
+        const { triggerRevision } = input.scheduled;
+        expect(triggerRevision).toEqual(expect.any(Number));
+        const { homeId, presetId } = input.presetTarget;
+        const permissionId = '00000000-0000-4000-8000-' + String(broker.armed.length).padStart(12, '0');
+        const digest = Buffer.alloc(32, 1).toString('base64url');
+        const url = 'https://home.example';
+        return AutomationArmingGrantV1Schema.parse({ v: 1, issuerMode: 'private_provision_broker',
+          automationId: input.automationId, templateVersion: input.templateVersion, homeId, armingGrantId: permissionId, resources: [],
+          brokerRental: { brokerId: 'broker', triggerId, triggerRevision, presetId,
+            permission: { permissionId, permissionDigest: digest },
+            permissionReceiptPublicKey: Buffer.alloc(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, 2).toString('base64url'),
+            input: { kind: 'rental-start', entries: [{ entryDigest: digest, providerId: 'provider' }],
+              renterSigningPublicKey: withdrawalPublicKey, withdrawalPublicKey, funding: { kind: 'home', size: 'small' },
+              retention: { kind: 'scheduled-run', durationMs: 300_000 },
+              home: { v: 1, homeServerIdentityId: homeId, revision: 1, canonicalServerUrl: url, endpoints: [{ kind: 'https', url }] },
+              sealedOperand: { keyId: 'key', ciphertext: 'sealed' } } },
+        });
+      }
       // The fields the owner holds against its own request; the sealed rest is the material builder's.
       return { issuerMode: 'private_provision_broker', automationId: input.automationId, templateVersion: input.templateVersion,
         homeId: input.presetTarget.homeId, brokerArm: { v: 1, brokerId: 'broker', homeId: input.presetTarget.homeId, accountId: 'owner', armId,
@@ -805,31 +834,93 @@ describe('a Workflow a Broker may start while every device is off', () => {
           triggerId, trigger: schedule, withdrawalPublicKey, armingDelegation: { delegate: { mlDsa65Pk: withdrawalPublicKey } } },
       } as unknown as Awaited<ReturnType<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>>;
     });
-    const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, readRequesterRoles, holdsEveryAccountKey: async () => key.held,
-      openContext: row => f.deps.openContext(row),
-      sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion,
-        workflow: { t: 'plain', v: context }, triggerEvidence: null, presetTarget: { homeId: draft.project.sessionPlacement.homeId, presetId: 'preset' },
-        ...(context.privateProvisionArm ? { privateProvisionArm: true } : {}) }),
+    const runNow = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['automations']['runNow']>>();
+    const actions = createWorkflowTriggerActions({ ...f.deps, ...(rental ? { automations: { ...f.deps.automations, runNow,
+      reconcile: (id, input, ...args) => f.deps.automations.reconcile(id, AutomationDefinitionReconcileRequestSchema.parse(input), ...args),
+    } } : {}), ...host, prepareArm, readRequesterRoles, holdsEveryAccountKey: async () => key.held,
+      openContext: row => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'encrypted'
+        ? Promise.resolve(open(row.executionRecipe.workflow.c)) : f.deps.openContext(row),
+      sealContext: async ({ templateVersion, context }) => {
+        const nonce = tweetnacl.randomBytes(tweetnacl.secretbox.nonceLength);
+        const workflow = rental ? { t: 'encrypted', c: Buffer.concat([nonce,
+          tweetnacl.secretbox(Buffer.from(JSON.stringify(context)), nonce, keyBytes)]).toString('base64url') } : { t: 'plain', v: context };
+        return AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion, workflow, triggerEvidence: null,
+          presetTarget: { homeId: draft.project.sessionPlacement.homeId, presetId: 'preset' },
+          ...(context.privateProvisionArm ? { privateProvisionArm: true } : {}) });
+      },
       registerPrivateProvisionArm: async arm => {
         if (!broker.reachable) throw new Error('broker_unavailable');
         if (broker.refuses) throw Object.assign(new Error('refused'), { code: 'broker_operation_unavailable' });
         broker.taken.push(arm.armId);
       },
       withdrawPrivateProvisionArm: async arm => {
-      if (!broker.reachable) throw new Error('broker_unavailable');
-      broker.off.push(arm.armId);
-    } });
-    const saved = await actions.add({ ...draft, ...source }, caller);
+        if (!broker.reachable) throw new Error('broker_unavailable');
+        broker.off.push('kind' in arm ? arm.permission.permissionId : arm.armId);
+      },
+    });
+    const saved = await actions.add({ ...draft, ...source }, actor);
     const read = () => f.rows.get(saved.set.automationId);
     const reference = () => {
       const recipe = read()?.executionRecipe;
-      return recipe?.v === 2 && recipe.workflow.t === 'plain'
-        ? AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v).privateProvisionArm : undefined;
+      return recipe?.v === 2 ? AutomationStoredWorkflowDefinitionV2ReadSchema.parse(
+        recipe.workflow.t === 'plain' ? recipe.workflow.v : open(recipe.workflow.c)).privateProvisionArm : undefined;
     };
     const update = (patch: Parameters<typeof actions.update>[0]['patch']) => actions.update({ automationId: saved.set.automationId,
-      triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, caller);
-    return { f, actions, broker, key, prepareArm, read, reference, update, saved };
+      triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, actor);
+    return { f, actions, actor, broker, key, prepareArm, read, reference, update, saved, runNow };
   }
+
+  it('enrolls a rental at the committed schedule revision and withdraws it with the key kept by the Workflow', async () => {
+    const { actions, broker, prepareArm, read, reference, update, saved, runNow } = await signed(undefined, undefined, true);
+    expect(prepareArm.mock.lastCall?.[0].scheduled?.triggerRevision).toBe(0);
+    const first = reference();
+    expect(first).toMatchObject({ kind: 'broker-rental', accountId: 'owner', triggerId: saved.triggerId,
+      permission: { permissionId: '00000000-0000-4000-8000-000000000001' } });
+    const seed = Buffer.from(first!.withdrawalSigningSeed, 'base64url');
+    expect(prepareArm.mock.lastCall?.[0].scheduled?.withdrawalPublicKey)
+      .toBe(Buffer.from(await deriveAccountMlDsa65PublicKey(seed)).toString('base64url'));
+    expect(saved.set.context).not.toHaveProperty('privateProvisionArm');
+    expect(read()!.executionRecipe).toMatchObject({ workflow: { t: 'encrypted' }, privateProvisionArm: true });
+    await expect(actions.runNow({ automationId: saved.set.automationId }, caller)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(runNow).not.toHaveBeenCalled();
+
+    await update({ display: { name: 'Rent overnight', description: null } });
+    expect(prepareArm.mock.lastCall?.[0].scheduled?.triggerRevision).toBe(read()!.triggers[0]!.revision);
+    expect(read()!.triggers[0]!.revision).toBe(1);
+    expect(broker.taken).toEqual([]);
+    expect(broker.off).toEqual(['00000000-0000-4000-8000-000000000001']);
+
+    await update({ enabled: false });
+    expect(broker.off).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
+    expect(reference()).toBeUndefined();
+    expect(read()!.triggers[0]!.enabled).toBe(false);
+    expect(prepareArm).toHaveBeenCalledTimes(2);
+  });
+
+  it('admits a rental schedule Run now through the person’s App and returns that exact Run', async () => {
+    const runBrokerRentalNow = vi.fn(async ({ automationId }: Readonly<{ automationId: string }>) => {
+      const receipt = manualReceipt(automationId);
+      return { ...receipt, workflowRun: { recipeKind: 'workflow-v2' as const, workflowRunId: receipt.run.id } };
+    });
+    const { actions, actor, saved, read, runNow } = await signed(undefined, undefined, true, { runBrokerRentalNow });
+    const input = { automationId: saved.set.automationId, idempotencyKey: 'person-pressed' };
+    const refusal = { code: 'automation_rearm_required' };
+    await expect(actions.runNow(input, { ...actor, authority: 'account_automation' })).rejects.toMatchObject(refusal);
+    await expect(actions.runNow(input, { ...actor, surface: 'cli' })).rejects.toMatchObject(refusal);
+    await expect(actions.runNow(input, { ...actor, surface: 'agent', authority: 'account_automation' })).rejects.toMatchObject(refusal);
+    expect(runBrokerRentalNow).not.toHaveBeenCalled();
+
+    await expect(actions.runNow(input, actor)).resolves.toMatchObject({
+      run: { id: 'run-manual', automationId: input.automationId, cause: { kind: 'manual' } },
+      workflowRun: { workflowRunId: 'run-manual' },
+    });
+    expect(runBrokerRentalNow).toHaveBeenCalledWith({ ...input, accountId: 'owner',
+      brokerId: 'broker', homeId: draft.project.sessionPlacement.homeId, presetId: 'preset',
+      templateVersion: read()!.templateVersion, triggerId: saved.triggerId,
+      funding: { kind: 'home', size: 'small' }, durationMs: 300_000,
+      workflow: expect.objectContaining({ source: expect.objectContaining({ kind: 'inline' }) }) }, actor);
+    expect(runNow).not.toHaveBeenCalled();
+  });
 
   it('refuses to save a Broker schedule that would need a private Session Preset', async () => {
     const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
@@ -901,7 +992,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
       f.saveSourceAs({ kind: 'person', accountId: 'owner' }, 100);
       let answered = false;
       const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' }, registerPrivateProvisionArm: async () => undefined, withdrawPrivateProvisionArm: async arm => {
-        if (answered || arrived) broker.off.push(arm.armId);
+        if (answered || arrived) broker.off.push('kind' in arm ? arm.permission.permissionId : arm.armId);
         if (!answered) throw new Error('broker_unavailable');
       } });
       const before = read();

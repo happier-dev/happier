@@ -25,8 +25,11 @@ import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/mach
 import { randomBytes, randomUUID } from 'node:crypto';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { admitHostedWakeStartInTx, reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readHeldRunStart, readManagedAdmissionState, readManagedBrokerRental, readManagedCurrentRequestId, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { resolveHostedStoppedStorageRenewalAt } from './hostedStoppedStorageRenewal';
 import { destroyHostedPresetMachine, HostedMachineGoneError, readHostedNativeTarget, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
+import { routeHomeBrokerRentalHold } from '@/app/deployments/privateBroker/admitHomeBrokerRental';
+import { BROKER_COMPUTER_RENEWAL_LEAD_MS, recordHomeBrokerRentalLease, sweepHomeBrokerRentalLeases } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
 import {
     createHostedForegroundPairingInTx, prepareHostedForegroundPairingInTx, readHostedForegroundPairingBinding,
@@ -67,7 +70,14 @@ import {
     type PrivateProvisionBrokerOperationCompletionV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledDeliveryV1Schema,
+    type BrokerRentalScheduledCompletionV1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
+import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createHostedMachineMaterializer, readDeclaredHostedRetentionForProvider, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { retireHostedBootstrapLogin } from './hostedBootstrapLogin';
 import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
@@ -115,20 +125,20 @@ import {
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { readMachinePoolSpareComputers, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
-import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
+import { decideHostedMachineLifecycle, observedRunningAt, readHostedMachineActivity } from './hostedMachineLifecycleDecision';
 import { recordPrivateProvisionRenewalRefusalInTx, recordRenewedPrivateProvisionReceiptInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { automationRunCustodyTerminalWhere } from '@/app/automations/automationCrudService';
 import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1, type WorkflowRunMachineEndCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { setQueuedWorkflowRunWaitInTx } from '@/app/workflows/workflowRunService';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import { renewPrivateProvisionBrokerReceipt, submitPrivateProvisionLifecycle, throwPrivateProvisionRefusal } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { prepareHostedRestrictedWorkflowReadyGrant } from '@/app/automations/automationArmingGrant';
-import { subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
+import { emitHostedPresetWake, subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
 
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
     job: HostedPresetControllerJobCapability;
@@ -229,7 +239,7 @@ type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[nu
  * A Session whose Agent asks its person isn't answering: the Run it asked for is over.
  * A Run that the person stopped waits for nothing: the computer may not hear of it, and only its deletion settles that Run.
  */
-async function readBrokerComputersOfEndedRuns(rows: readonly HostedLifecycleRow[]): Promise<ReadonlyMap<string, 'answering' | 'finished'>> {
+export async function readBrokerComputersOfEndedRuns(rows: readonly Pick<HostedLifecycleRow, 'id' | 'admittedActionRequestId' | 'enrolledMachineId' | 'custodianAccountId'>[]): Promise<ReadonlyMap<string, 'answering' | 'finished'>> {
     const ended = new Map<string, 'answering' | 'finished'>();
     for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 1, fixedBindings: 20 })) {
         const runs = new Map((await db.automationRun.findMany({ where: { id: { in: chunk.map(row => row.admittedActionRequestId) },
@@ -729,15 +739,7 @@ async function canStopHostedMachine(row: Parameters<typeof readHostedNativeTarge
 async function readStoppedStorageRenewalAt(row: Parameters<typeof readHostedNativeTarget>[0], stoppedAt: number, deleteAt: number,
     readRetention = readDeclaredHostedRetention): Promise<number | undefined> {
     if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker) return undefined;
-    const keptMs = Math.min(...((await readRetention(row))?.deletionNotices ?? []).flatMap(({ kind, rule }) =>
-        kind === 'stopped-storage' && rule?.kind === 'after-stop' ? [rule.afterMs] : []));
-    // The last quarter is for trying again when the provider doesn't answer.
-    return stoppedAt + keptMs < deleteAt ? stoppedAt + keptMs * 3 / 4 : undefined;
-}
-
-function observedRunningAt(row: Pick<StoredManagedMachine, 'observation'>): number {
-    const observation = row.observation as { power?: unknown; observedAt?: unknown } | null;
-    return observation?.power === 'running' && typeof observation.observedAt === 'number' ? observation.observedAt : 0;
+    return resolveHostedStoppedStorageRenewalAt((await readRetention(row))?.deletionNotices, stoppedAt, deleteAt);
 }
 
 /**
@@ -758,8 +760,6 @@ function silenceOf(row: Pick<StoredManagedMachine, 'intentRevision'> & Readonly<
     return `${row.intentRevision}:${row.enrolledMachine?.lastActiveAt.getTime()}`;
 }
 
-/** A Broker's computer gets its next time when this much of the present one is left, so there is room to try again. */
-const PRIVATE_RENEWAL_LEAD_MS = 30 * 60_000;
 /** Providers count in whole seconds, so the last deadline can end a little before the signed longest time. */
 const PRIVATE_TIME_LIMIT_ROOM_MS = 60_000;
 
@@ -768,7 +768,7 @@ async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow;
     const { row, now } = input;
     const { arm, scheduledFor, receipt, renewalRefusal } = readManagedAdmissionState(row.admittedInput).privateProvisionBroker!;
     let heldUntil = input.leaseExpiresAt;
-    if (heldUntil - now.getTime() <= PRIVATE_RENEWAL_LEAD_MS) {
+    if (heldUntil - now.getTime() <= BROKER_COMPUTER_RENEWAL_LEAD_MS) {
         const extension = await inTx(async tx => {
             let expiresAt: Date;
             try {
@@ -789,7 +789,7 @@ async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow;
     }
     let endsAt = receipt!.expiresAt;
     const wanted = Math.min(heldUntil, readPrivateProvisionLatestEndV1({ arm, scheduledFor }));
-    if (endsAt - now.getTime() <= PRIVATE_RENEWAL_LEAD_MS && wanted > endsAt) {
+    if (endsAt - now.getTime() <= BROKER_COMPUTER_RENEWAL_LEAD_MS && wanted > endsAt) {
         const renewed = await renewPrivateProvisionBrokerReceipt(row, wanted, input.signal);
         await inTx(tx => recordRenewedPrivateProvisionReceiptInTx(tx, row.id, renewed));
         endsAt = renewed.expiresAt;
@@ -833,7 +833,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     changePower(enrolledMachineId: string, change: () => Promise<void>): Promise<void>;
     powering: ReadonlyMap<string, Promise<void>>;
     /** False for every failure except a computer that no longer exists. */
-    settleIfGone(error: unknown): Promise<boolean>;
+    settleIfGone(error: unknown, signal?: AbortSignal): Promise<boolean>;
     onSlotFreed(): void;
     refillReleasedPool(row: StoredManagedMachine): Promise<void>;
     onMachineReady?: (row: Readonly<{
@@ -947,6 +947,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const stoppedFilesNotices: StoppedComputerFilesDeletion[] = [];
         const deleteIds: string[] = [];
         const readyCandidateRunIds: string[] = [];
+        const scheduledReady: Array<{ managedId: string; runId: string; requesterAccountId: string; presetId: string }> = [];
         for (const row of eligible) {
             seen.add(row.id);
             if (!row.enrolledMachine || input.signal.aborted) continue;
@@ -954,6 +955,15 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const isFunded = fundedByRowId.get(row.id) === true;
                 const admission = readManagedAdmissionState(row.admittedInput);
                 const hostedLifecycle = admission.hostedLifecycle;
+                if (readManagedBrokerRental(admission)) continue;
+                if (admission.scheduledBrokerRental) {
+                    if (row.desired === 'start' && row.presetId && isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })) {
+                        readyCandidateRunIds.push(row.admittedActionRequestId);
+                        scheduledReady.push({ managedId: row.id, runId: row.admittedActionRequestId,
+                            requesterAccountId: row.custodianAccountId, presetId: row.presetId });
+                    }
+                    continue;
+                }
                 const privateExpiresAt = admission.privateProvisionBroker?.receipt?.expiresAt;
                 // Until its first start is recorded, the Run that makes it owns its start; afterwards this sweep does.
                 const runMakesIt = hostedLifecycle === undefined && input.activeRunIds?.has(row.admittedActionRequestId) === true;
@@ -973,10 +983,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     || (row.desired === 'start' && (!isFunded || isHomeProvidedMachine(row)) && isManagedMachineObservedAsleep(row)
                         && input.activeRunIds?.has(row.admittedActionRequestId))
                     || (row.desired === 'start' && admission.homeCreation?.pending && isNeverReportedMachine(machine) && isManagedMachineObservedAsleep(row))) continue;
-                const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
-                    ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
-                    : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
-                        ? { kind: machine.managedActivityKind } : null;
+                const activity = readHostedMachineActivity(machine);
                 const update = input.guestUpdates.running.get(row.id);
                 // Work ends the quiet time that the update belongs to.
                 if (update?.restarted && (activity?.kind === 'busy' || row.desired !== 'start')) input.guestUpdates.running.delete(row.id);
@@ -1016,10 +1023,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         const left = deadline - leaseNow;
                         // A turn that never says it ended gets no further hours once its Run is over.
                         const renewable = row.desired === 'start' && lease?.status === 'running' && !reachedTimeLimit && !brokerRunsEnded.has(row.id);
-                        const due = renewable && left <= PRIVATE_RENEWAL_LEAD_MS;
+                        const due = renewable && left <= BROKER_COMPUTER_RENEWAL_LEAD_MS;
                         // A computer that is silent, or that nobody can pay for just now, is looked at again when half of its time is left.
                         decision = { kind: 'retain', nextAt: now + (due ? Math.min(left, Math.max(left / 2, input.retryDelayMs))
-                            : renewable ? left - PRIVATE_RENEWAL_LEAD_MS : left) };
+                            : renewable ? left - BROKER_COMPUTER_RENEWAL_LEAD_MS : left) };
                         if (due && machine.active) renewsHold = lease.expiresAt.getTime();
                         if (row.desired === 'start' && lapseState && !lapseState.lapsed && lapseState.planEndsAt !== null) {
                             leaseWakeAt = now + Math.max(0, lapseState.planEndsAt.getTime() - leaseNow);
@@ -1160,6 +1167,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 : Promise.resolve(null),
             readQueuedUnassignedHostedRunIds(db, readyCandidateRunIds),
         ]);
+        for (const ready of scheduledReady) {
+            if (queuedUnassignedRunIds.has(ready.runId)) await input.onMachineReady?.(ready).catch(input.onError);
+        }
         const stopHostedMachineAndCommit = async (
             row: HostedLifecycleRow,
             stopOptions: Readonly<{
@@ -1533,8 +1543,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     // A Broker that doesn't answer is asked again when half of the time is left, like one that has no more to give.
                     const endsAt = await renewPrivateAllocation({ row, leaseExpiresAt: renewsHold, now: new Date(leaseNow), signal: input.signal })
                         .catch((error: unknown) => { input.onError(error); return leaseNow; });
-                    if (endsAt - leaseNow > PRIVATE_RENEWAL_LEAD_MS) {
-                        consider(now + endsAt - leaseNow - PRIVATE_RENEWAL_LEAD_MS);
+                    if (endsAt - leaseNow > BROKER_COMPUTER_RENEWAL_LEAD_MS) {
+                        consider(now + endsAt - leaseNow - BROKER_COMPUTER_RENEWAL_LEAD_MS);
                         return;
                     }
                 }
@@ -1672,6 +1682,106 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     };
 }
 
+/** The Home chooses and holds capacity. Only the Broker runs this admitted occurrence and seals the guest's Run. */
+async function provisionScheduledBrokerRental(
+    job: HostedPresetControllerJobCapability,
+    signal: AbortSignal,
+    onAdmitted: (managedId: string) => Promise<void>,
+    onError: (error: unknown) => void,
+): Promise<string> {
+    if (!job.scheduledBrokerRental) throw new ManagedMachineError('automation_rearm_required');
+    const { arm, scheduledFor } = job.scheduledBrokerRental;
+    const { homeId, requestId: runId, requesterAccountId: accountId, presetId } = job;
+    const { brokerId, permission, triggerId, triggerRevision } = arm;
+    const actionId = MANAGED_ACQUIRE_ACTION_ID_V1;
+    const recorded = await db.managedMachine.findUnique({
+        where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: runId } },
+        select: { id: true, admittedInput: true },
+    });
+    const admission = recorded ? readManagedAdmissionState(recorded.admittedInput) : undefined;
+    let delivery = admission?.scheduledBrokerRental;
+    if (delivery && admission?.hostedLifecycle) return delivery.managedId;
+    if (!delivery) {
+        const input = BrokerRentalStartV1Schema.safeParse(arm.input);
+        if (!input.success || input.data.retention.kind !== 'scheduled-run') throw new ManagedMachineError('automation_rearm_required');
+        const { entries, funding, retention: { durationMs } } = input.data;
+        const operationId = deriveBrokerScheduledJobOperationIdV1({
+            brokerId, homeId, accountId, permissionId: permission.permissionId, triggerId, triggerRevision, actionId, scheduledFor,
+        });
+        const occurrence = { v: 1, kind: 'schedule', brokerId, homeId,
+            ownerAccountId: accountId, permission, actionId, scheduledFor } satisfies BrokerScheduledJobV1['occurrence'];
+        const routed = await routeHomeBrokerRentalHold({ homeId, accountId, operationId, entries, funding,
+            retention: { kind: 'run', endsAt: scheduledFor + durationMs } }, signal, {
+            async admitInTx(tx, managedId) {
+                await assertHostedPresetRunStillQueuedInTx(tx, { homeId, runId, requesterAccountId: accountId, presetId });
+                await admitHostedPresetSandbox({ job, brokerRentalManagedId: managedId, fundingTransaction: tx });
+            },
+            async submit(rentalRouting) {
+                await onAdmitted(rentalRouting.managedId);
+                signal.throwIfAborted();
+                const request = { occurrence, input: arm.input, rentalRouting } satisfies BrokerScheduledJobV1;
+                return submitPrivateBrokerRequestWithStatus(BROKER_JOBS_PATH_V1, request, BrokerJobSuccessV1Schema, signal);
+            },
+            async onDefiniteAbsenceInTx(tx, failedId) {
+                const row = await tx.managedMachine.findFirst({ where: { id: failedId, homeId, admittedActionRequestId: runId,
+                    allocation: 'unsubmitted', archivedAt: null, enrolledMachineId: null } });
+                if (!row) throw new ManagedMachineError('intent_changed');
+                // The Broker's refusal established absence for this exact placement. Retire only that unused Home admission.
+                await tx.managedMachine.update({ where: { id: row.id }, data: { allocation: 'confirmed-absent',
+                    creationState: 'canceled', archivedAt: new Date(), admittedActionRequestId: randomUUID() } });
+                await invalidateManagedMachineInTx(tx, row);
+            },
+        });
+        const result = BrokerJobSuccessV1Schema.safeParse(routed.response.body);
+        const confirmed = result.success ? BrokerRentalScheduledDeliveryV1Schema.safeParse(result.data.result).data : undefined;
+        if ('hold' in routed && (routed.response.status === 200 || routed.response.status === 503
+            || readActionErrorCodeV1(routed.response.body) === 'broker_operation_outcome_uncertain')) {
+            await recordHomeBrokerRentalLease(homeId, routed.hold, confirmed?.managedId === routed.hold.managedMachineId).catch(onError);
+            emitHostedPresetWake({ kind: 'lifecycle' });
+        }
+        if (!confirmed || !('hold' in routed) || confirmed.managedId !== routed.hold.managedMachineId) {
+            const failure = ActionExecuteFailureSchema.safeParse(routed.response.body);
+            if (failure.success) throwPrivateProvisionRefusal(failure.data);
+            throw new ManagedMachineError('automation_rearm_required');
+        }
+        delivery = confirmed;
+    }
+
+    const admittedDelivery = delivery;
+    const { managedId } = admittedDelivery;
+    const run = { homeId, runId, requesterAccountId: accountId, presetId };
+    signal.throwIfAborted();
+    const enrolled = await inTx(async tx => {
+        const retained = await assertHostedPresetRunStillQueuedInTx(tx, run);
+        const result = await enrollHostedPresetSandboxInTx(tx, {
+            job, managedId, nativeResource: { brokerManagedId: managedId }, scheduledBrokerRental: admittedDelivery,
+            installationPublicKey: decodeBase64(admittedDelivery.installationBinding.installationEd25519Pk, 'base64url'),
+        });
+        const placement = retained.admittedPresetPlacement;
+        if (isJsonObject(placement) && placement.brokerRentalEndsAt !== admittedDelivery.endsAt) {
+            await tx.automationRun.update({ where: { id: runId }, data: {
+                admittedPresetPlacement: { ...placement, brokerRentalEndsAt: admittedDelivery.endsAt },
+            } });
+        }
+        return result;
+    });
+    if (!enrolled.nativeRegistration || enrolled.nativeRegistrationIntentRevision === undefined) {
+        throw new ManagedMachineError('automation_rearm_required');
+    }
+    const completion = { v: 1, brokerId, homeId, managedId, token: enrolled.nativeRegistration.token,
+        intentRevision: enrolled.nativeRegistrationIntentRevision } satisfies BrokerRentalScheduledCompletionV1;
+    const result = await submitPrivateBrokerRequest(BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, completion,
+        PrivateProvisionBrokerOperationCompletionAcceptedV1Schema, signal);
+    if ('ok' in result) throwPrivateProvisionRefusal(result);
+    await inTx(async tx => {
+        await assertHostedPresetRunStillQueuedInTx(tx, run);
+        const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        if (row.desired !== 'start' || row.archivedAt !== null) throw new ManagedMachineError('intent_changed');
+        await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null }, { hostedStartSettled: true });
+    });
+    return managedId;
+}
+
 async function provisionPrivateHostedPreset(
     job: HostedPresetControllerJobCapability,
     lease: Readonly<{ id: string; fenceToken: string; provider: string; expiresAt: Date; providerResourceId: string | null }>,
@@ -1700,7 +1810,7 @@ async function provisionPrivateHostedPreset(
                 homeId: job.homeId, runId, requesterAccountId: job.requesterAccountId, presetId: job.presetId,
             });
             const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { id: true, admittedInput: true } });
-            return await moveHoldToNextHomeProviderInTx(tx, home, { row, size: arm.funding.size, refusal: receipt.code, now: clockNow() });
+            return await moveHoldToNextHomeProviderInTx(tx, home, { row, size: arm.funding.size, refusal: receipt.code, now: clockNow(), mode: 'privateBroker' });
         }, sandboxReserveTx);
         if (!next || 'refusal' in next) throw new ManagedMachineNativeRefusal(next?.refusal ?? 'provider_unavailable');
         return await provisionPrivateHostedPreset(job, { ...lease, provider: next.id }, clockNow, signal);
@@ -2341,7 +2451,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     homeId, requesterAccountId: candidate.requesterAccountId,
                     requestId: candidate.runId, presetId: candidate.presetId, poolId: candidate.poolId, workflowRun: true,
                 });
-                const reusable = issuedJob.workflowComputer || issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvision ? null
+                const reusable = issuedJob.workflowComputer || issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvision || issuedJob.scheduledBrokerRental ? null
                     : await findReusableHostedPresetMachineCandidateInTx(tx, {
                         homeId,
                         requesterAccountId: candidate.requesterAccountId,
@@ -2361,7 +2471,7 @@ export function startHostedPresetWorker(options: Readonly<{
             // One that is still shutting down goes off first: started now, it would go off under this Run.
             if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
-            if (!reusableCandidate && !job.workflowComputer && !job.hostedEscrowArmingGrantId && !job.privateProvision && await waitsForSilentComputer({
+            if (!reusableCandidate && !job.workflowComputer && !job.hostedEscrowArmingGrantId && !job.privateProvision && !job.scheduledBrokerRental && await waitsForSilentComputer({
                 homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, poolId: candidate.poolId, runId: candidate.runId })) {
                 retryPending = true;
                 scheduleRecovery();
@@ -2480,6 +2590,17 @@ export function startHostedPresetWorker(options: Readonly<{
                         return;
                     }
                 }
+            }
+            if (job.scheduledBrokerRental) {
+                managedId = await provisionScheduledBrokerRental(job, signal, async brokerRentalManagedId => {
+                    managedId = brokerRentalManagedId;
+                    await setWait(null);
+                }, onError);
+                if (await tryEmitReadyPlacementAndBind({ homeId, managedId, runId: candidate.runId,
+                    requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, job, signal }) === 'bound') {
+                    wake();
+                }
+                return;
             }
             const admitted = await admitHostedPresetSandbox({ job }).catch(async (error: unknown) => {
                 if (!signal.aborted && error instanceof ManagedMachineError && error.code === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1
@@ -2899,6 +3020,12 @@ export function startHostedPresetWorker(options: Readonly<{
         } else {
             for (const tryAt of await Promise.all(stoppedOrphanIds.map(id => reap(id)))) considerLifecycleAt(tryAt);
             if (machineIds.size > 0) considerLifecycleAt(await sweep([...machineIds]));
+        }
+        if (scanLifecycle || stoppedIds.length > 0 || machineIds.size > 0) {
+            considerLifecycleAt(await sweepHomeBrokerRentalLeases({ homeId, signal: controller.signal,
+                now: clockNow(), hearingSince, retryDelayMs: recoveryDelayMs, onSlotFreed: wakeForFreedSlot, onError,
+                readRunEnds: readBrokerComputersOfEndedRuns,
+                ...(scanLifecycle ? {} : { scope: { runIds: stoppedIds, machineIds: [...machineIds] } }) }));
         }
         if (scanLifecycle || machineIds.size > 0) {
             const now = Date.now();

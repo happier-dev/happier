@@ -11,11 +11,12 @@ const presetPlacement = z.object({
     poolId: z.string().optional(),
 });
 const storedPlacement = z.discriminatedUnion('kind', [
-    presetPlacement.extend({ kind: z.literal('hosted') }),
+    presetPlacement.extend({ kind: z.literal('hosted'), brokerRentalEndsAt: z.number().int().positive().optional() }),
     presetPlacement.extend({ kind: z.literal('controller'), controllerMachineId: z.string(), controllerInstallationId: z.string() }),
     z.object({ kind: z.literal('none') }),
 ]);
 type PresetPlacement = z.infer<typeof presetPlacement> & {
+    brokerRentalEndsAt?: number;
     controllerMachineId?: string;
     controllerInstallationId?: string;
 };

@@ -194,6 +194,15 @@ on the device with the arm's existing withdrawal key. Home keeps the proof with
 the admitted Run so a restarted Worker can submit it. An older Home or Broker
 returns the existing `automation_rearm_required` refusal to the person.
 
+A Home-funded Workflow can save a signed rental arm for its reviewed schedule.
+The arm binds the Workflow revision and the renter's authority over the due
+occurrence. A direct **Run now** on that arm returns
+`automation_rearm_required`. Older Homes refuse the new arm. Load the matching
+App, Home, Broker and guest CLI together. A confirmed rental Run can include the
+optional `brokerRentalEndsAt` field, so earlier strict Run readers need a
+matching App to open that Run. The deadline is retained with the existing Run
+data and requires no database migration.
+
 The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
 Machine. Updated clients send Stop to Home without opening the provider or
 preset credentials. Earlier strict development clients require an update to

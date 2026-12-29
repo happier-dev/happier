@@ -1,18 +1,18 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
-import type { MachineInstallationBindingV2, MachineInstallationBindingV3, MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineInstallationBindingV1, MachineInstallationBindingV2, MachineInstallationBindingV3, MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { auth } from '@/app/auth/auth';
-import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
+import { createAccountSignInInTx, revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
-import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedBrokerRental, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
 import { isHomeProvidedMachine, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
@@ -115,6 +115,46 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
     });
     await retainRestrictedKeySelfBindingInTx(tx, row, { machineId, installationId, seal: input.installationKeySelfBindingV1 });
     return { token };
+}
+
+/** A present Account approves one exact installation of its retained Broker rental. */
+export async function issueRestrictedBrokerRentalEnrollmentInTx(tx: Tx, input: Readonly<{
+    row: StoredManagedMachine;
+    accountBinding: AccountPqCurrentBindingProof;
+    installationBinding: MachineInstallationBindingV1;
+    installationKeySelfBindingV1: string;
+    expiresAt: number;
+}>) {
+    const { row, installationBinding, accountBinding, expiresAt } = input;
+    const { id: managedId, homeId, admittedActionRequestId: requestId, custodianAccountId: accountId } = row;
+    const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
+    const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
+    const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+    if (!await verifyRestrictedMachineProof({ binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk })) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const previous = admitted.brokerRentalEnrollment;
+    const rental = readManagedBrokerRental(admitted);
+    if (previous && (previous.installationBinding.machineId !== machineId
+        || previous.installationBinding.installationId !== installationId
+        || previous.installationBinding.installationEd25519Pk !== installationEd25519Pk
+        || previous.installationBinding.installationXWingPk !== installationXWingPk)) {
+        throw new ManagedMachineError('resource_mismatch');
+    }
+    const { token, signInId } = await mintRestrictedControllerEnrollmentInTx(tx, {
+        homeId, accountId, managedId, requestId, installationBinding, armingGrantId: null, freshSignIn: true,
+        ...(rental?.input.workflow ? { pressedWorkflow: true as const } : {}),
+    });
+    const updated = await tx.managedMachine.updateMany({
+        where: { id: row.id, enrolledMachineId: null, intentRevision: row.intentRevision,
+            admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+        data: { admittedInput: { ...admitted, brokerRentalEnrollment: { signInId, expiresAt, installationBinding },
+            restrictedKeySelfBinding: { machineId, installationId, seal: input.installationKeySelfBindingV1 } } },
+    });
+    if (updated.count !== 1) throw new ManagedMachineError('enrollment_retired');
+    if (previous) await revokeAccountSignInInTx(tx, accountId, previous.signInId);
+    return { token, expiresAt };
 }
 
 /** Registration writes it once, for exactly this computer. */
@@ -220,6 +260,10 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
         || guest.accessClass !== 'restricted' || guest.signInId !== signInId || guest.revokedAt || guest.replacedByMachineId
         || !guest.installationDataEncryptionKey || guest.installationId !== scope.installationId
         || !sameManagedInput(guest.installationBinding, binding)) return 'credential_scope_denied';
+    const rental = readManagedAdmissionState(managed.admittedInput).scheduledBrokerRental;
+    if (rental) {
+        return sameManagedInput(rental.installationBinding, binding) ? 'confirmed' : 'automation_rearm_required';
+    }
     const privateReceipt = await readPrivateProvisionBrokerReceiptInTx(tx, {
         accountId, homeId: enrollment.homeId, runId: enrollment.requestId, presetId: managed.presetId,
         managedId: enrollment.managedId, admittedInput: managed.admittedInput,
@@ -237,12 +281,12 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
 async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     homeId: string; accountId: string; managedId: string; requestId: string;
     installationBinding: EnrolledInstallation; armingGrantId: string | null;
-    boundSignInId?: string | null;
+    boundSignInId?: string | null; freshSignIn?: true; pressedWorkflow?: true;
 }>) {
     const { homeId, accountId, managedId, requestId, installationBinding, armingGrantId } = input;
     const { machineId, installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
     // Replayed issuance for the same attempt and immutable recipient reuses the sign-in.
-    const signInId = `managed_restricted_${createHash('sha256').update(JSON.stringify([homeId, accountId, requestId,
+    const signInId = input.freshSignIn ? randomUUID() : `managed_restricted_${createHash('sha256').update(JSON.stringify([homeId, accountId, requestId,
         managedId, armingGrantId, machineId, installationId, installationEd25519Pk, installationXWingPk])).digest('hex')}`;
     const retained = await tx.accountSignIn.findUnique({ where: { id: signInId }, select: { id: true } });
     if (input.boundSignInId !== undefined && (input.boundSignInId !== signInId || !retained)) {
@@ -253,7 +297,8 @@ async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
         if (await tx.machine.findUnique({ where: { id: machineId }, select: { id: true } })) throw new ManagedMachineError('enrollment_retired');
         await createAccountSignInInTx(tx, { id: signInId, accountId, kind: 'terminal', method: 'restricted_managed_enrollment' });
     }
-    const token = await auth.createTokenInTx(tx, accountId, { restrictedMachine: { v: 1, homeId, machineId, installationId, managedEnrollment: { managedId, requestId } } }, {
+    const managedEnrollment = { managedId, requestId, ...(input.pressedWorkflow ? { pressedWorkflow: input.pressedWorkflow } : {}) };
+    const token = await auth.createTokenInTx(tx, accountId, { restrictedMachine: { v: 1, homeId, machineId, installationId, managedEnrollment } }, {
         signIn: { existing: signInId }, kind: 'restricted_machine', authority: 'account_automation',
     });
     return { token, signInId };
