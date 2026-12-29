@@ -261,7 +261,7 @@ function ToolCallDetailsView(props: Readonly<{
             : undefined),
         [autoRecipient],
     );
-    const targetPending = useSessionPendingMessages(props.sessionId, executionRunRecipient);
+    const targetPending = useSessionPendingMessages(props.sessionId, executionRunRecipient, accountScope);
 
     const composer = shouldShowComposer ? (
         <SessionParticipantComposer

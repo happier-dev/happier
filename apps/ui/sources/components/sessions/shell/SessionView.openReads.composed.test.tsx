@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -16,6 +16,7 @@ import { PaneColumnsHost } from '@/components/appShell/panes/PaneColumnsHost';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionRouteServerScope, listSessionRouteHomeServerIds } from '@/hooks/session/sessionRouteServerScope';
 import { sync } from '@/sync/sync';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { hasCurrentSessionTurnsProjection } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { getSessionSurfaceVisibilitySnapshot } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { buildSessionTurnsProjectionV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -68,6 +69,8 @@ vi.mock('react-native-safe-area-context', async () => ({
 const reads: string[] = [];
 const httpRequests: string[] = [];
 const pendingReadPaths: string[] = [];
+const otherPendingHomeUrl = 'https://other-pending-home.test';
+const otherPendingHome = createHomeGovernanceHarness();
 let recoveringDetails: { id: string; readable: boolean } | null = null;
 let sentPendingInput = false;
 let pendingRecoveryPhase: 'partial' | 'unavailable' | 'ready' = 'ready';
@@ -134,6 +137,7 @@ const socketRequests: string[] = [];
 const physicalSockets = new Set<Socket>();
 const recordSocketRequest = (event: string) => { socketRequests.push(event); };
 const runtime = installSessionPaneRuntimeTestHarness({
+    additionalRequestOrigins: [otherPendingHomeUrl],
     rpc: async method => { machineRequests.push(method); return null; },
     onHttpRequest: (input, init) => {
         httpRequests.push(String(input));
@@ -173,6 +177,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
     request: async (input, init) => {
         const url = new URL(String(input));
+        if (url.origin === otherPendingHomeUrl) return otherPendingHome.request(input, init);
         // A Home answers its Agent catalog; one that doesn't is asked again at each show of the Session.
         if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
             status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
@@ -259,6 +264,13 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     status: 'queued', position: 0, createdAt: 1, updatedAt: 2 };
                 const second = { ...row, localId: 'second-input', position: pendingRecoveryPhase === 'partial' ? null : 1 };
                 return Response.json({ pendingVersion: 1, pending: pendingSessionId === 'pending-open-partial' ? [row, second] : [row] });
+            }
+            if (pendingSessionId === 'pending-open-other-home') {
+                return Response.json({ pendingVersion: 1, pending: [{
+                    localId: 'focused-home-input',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Waiting on the focused Home' } } },
+                    status: 'queued', position: 0, createdAt: 1, updatedAt: 2,
+                }] });
             }
             const send = url.pathname.includes('pending-open-send');
             const discarded = url.pathname.includes('pending-open-recovery') || (send && sentPendingInput);
@@ -540,8 +552,7 @@ it('opens a cold linked list row with one Session snapshot and no hosted transcr
     expect(linkedOpenTranscripts).toEqual([null]);
 });
 
-function mountPendingSession(id: string) {
-    const serverId = runtime.serverId;
+function mountPendingSession(id: string, serverId = runtime.serverId) {
     return renderScreen(
         <DestinationInstanceHost tabId={id}
             ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
@@ -554,6 +565,59 @@ function mountPendingSession(id: string) {
 function pendingReadCount(id: string): number {
     return pendingReadPaths.filter(path => path === `/v2/sessions/${id}/pending`).length;
 }
+
+it('loads the waiting message cold from the qualified Home while another Home stays focused', async () => {
+    const id = 'pending-open-other-home';
+    const focusedScope = getActiveServerAccountScope();
+    const previousViewport = legendViewport.renderAllRows;
+    legendViewport.renderAllRows = true;
+    const pendingPath = `/v2/sessions/${id}/pending`;
+    const before = httpRequests.length;
+    try {
+        const serverId = await otherPendingHome.addHome({
+            serverUrl: otherPendingHomeUrl, name: 'Other Pending Home', accountId: 'account-b', active: false,
+        });
+        otherPendingHome.answer(serverId, `/v2/sessions/${id}`, { body: { session: {
+            ...createPlainSessionWithDisplayRecordFixture({ id, seq: 0 }),
+            pendingCount: 1, pendingVersion: 1,
+        } } });
+        otherPendingHome.answer(serverId, `/v1/sessions/${id}/turns`, {
+            body: buildSessionTurnsProjectionV1({ sessionId: id, updatedAt: 1, turns: [] }),
+        });
+        otherPendingHome.answer(serverId, pendingPath, { body: { pendingVersion: 1, pending: [{
+            localId: 'other-home-input',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Waiting on the other Home' } } },
+            status: 'queued', position: 0, createdAt: 1, updatedAt: 2,
+        }] } });
+        for (const homeId of [runtime.serverId, serverId]) {
+            storage.getState().applyServerScopedSessionListRows(homeId, [
+                createSessionListRenderableSessionFixture({ id, serverId: homeId }),
+            ], { source: 'ordinary', mode: 'append' });
+        }
+        storage.getState().applySessions([createSessionFixture({
+            id, serverId: runtime.serverId, pendingCount: 1, pendingVersion: 1,
+        })]);
+        expect(storage.getState().sessionPending[id]).toBeUndefined();
+
+        const screen = await mountPendingSession(id, serverId);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(ChatList)).toHaveLength(1));
+            const reads = () => httpRequests.slice(before).map(value => new URL(value))
+                .filter(url => url.pathname === pendingPath).map(url => url.origin);
+            await waitForHomeGovernance(() => expect(reads()).toContain(otherPendingHomeUrl));
+            expect(reads()).toEqual([otherPendingHomeUrl]);
+            await waitForHomeGovernance(() => expect(
+                screen.findAllHostsByTestId('pendingMessages.message:other-home-input').length,
+            ).toBeGreaterThan(0));
+            expect(getActiveServerAccountScope()).toEqual(focusedScope);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        legendViewport.renderAllRows = previousViewport;
+        await otherPendingHome.reset();
+    }
+});
 
 it.each([
     { kind: 'empty', pendingCount: 0, pendingVersion: 0, reads: 0 },

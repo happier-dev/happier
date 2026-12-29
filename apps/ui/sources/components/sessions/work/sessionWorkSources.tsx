@@ -51,7 +51,8 @@ import {
     captureServerProfileScopeResolver,
     resolveServerProfileScopeIdForIdentifier,
 } from '@/sync/domains/server/serverProfiles';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 
@@ -216,6 +217,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     serverId: string | null;
     ownerMetadata: unknown;
     agentActivity: SessionAgentActivityState;
+    accountScope?: ServerAccountScope | null;
     runningWorkCount?: number;
     enabled?: boolean;
 }>): SessionWorkSources {
@@ -339,7 +341,8 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             readSessionPresentationInputSource({ record, baseSession: 'record' in input ? input.baseSession : undefined, serverId: params.serverId ?? undefined }),
             // A report kept for the lead's next turn is no message that waits for it.
             { hasPendingUserMessages: hasPendingUserMessagesFromSource(record,
-                countNextTurnHostInputs(state.sessionPending[params.sessionId]?.messages ?? [])) }),
+                countNextTurnHostInputs((state.sessionPending[params.sessionId]?.messages ?? []).filter(message =>
+                    isPendingOutboxProjectionVisible(message, params.accountScope)))) }),
         });
     }), leadSessionScope);
     const transcriptScope = React.useMemo<StorageSubscriptionScope>(

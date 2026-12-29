@@ -286,6 +286,7 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
         source: 'local_outbound',
         deliveryStatus: params.deliveryStatus,
         pendingOutboxScope: params.pendingOutboxScope,
+        ...(params.authorScope && !params.pendingOutboxScope ? { localAuthorScope: params.authorScope } : {}),
         ...(params.recipient ? { recipient: params.recipient } : {}),
         ...(authorScope && params.rawRecord.role === 'user'
             ? { accountActor: buildLocalOutboundAccountActor(authorScope) }

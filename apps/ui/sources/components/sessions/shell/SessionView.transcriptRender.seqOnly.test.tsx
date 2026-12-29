@@ -1826,7 +1826,11 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await flushHookEffects({ cycles: 5, turns: 5 });
 
         expect(chatListRenderSpy).not.toHaveBeenCalled();
-        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, { reason: 'session_open' });
+        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, {
+            reason: 'session_open', accountLifetime: expect.objectContaining({ scope: expect.objectContaining({
+                serverId: runtime.accountScope?.serverId,
+            }) }),
+        });
 
         await screen.unmount();
     });

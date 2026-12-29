@@ -2463,7 +2463,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
 
         // Home could no longer hand the last message to the Run: it had just finished.
         const refused = createPendingMessageFixture({ id: 'refused-1', localId: 'refused-1',
-            recipient: { kind: 'execution_run', runId: 'run_1' }, text: 'Keep it short' });
+            pendingOutboxScope: { serverId, accountId: 'account-1' }, recipient: { kind: 'execution_run', runId: 'run_1' }, text: 'Keep it short' });
         pendingRows.push({ localId: refused.localId!, recipient: { kind: 'execution_run', runId: 'run_1' },
             messageRole: 'user', content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
                 role: 'user', content: { type: 'text', text: refused.text }, meta: {},

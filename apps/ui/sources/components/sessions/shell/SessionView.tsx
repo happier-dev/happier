@@ -62,6 +62,7 @@ import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, selectComposerApprovalAttention, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
 import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import type { StorageState } from "@/sync/store/types";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
@@ -416,20 +417,24 @@ const SessionContentOverrideViewedLifecycle = React.memo(function SessionContent
 const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessagesRefresh({
     sessionId,
     sessionAccepted,
+    accountLifetime,
 }: Readonly<{
     sessionId: string;
     sessionAccepted: boolean;
+    accountLifetime: ServerAccountScopeLifetime | null;
 }>) {
-    const pendingVersion = useStorage((state) => state.sessions[sessionId]?.pendingVersion ?? null, { sessions: [sessionId] });
+    const pendingVersion = useSessionSelector(sessionId, accountLifetime?.scope.serverId ?? null,
+        session => session?.pendingVersion ?? null);
 
     React.useEffect(() => {
-        if (!sessionAccepted) return;
+        if (!sessionAccepted || !accountLifetime) return;
         return runAfterInteractionsWithFallback(() => {
-            fireAndForget(sync.fetchPendingMessages(sessionId, undefined, undefined, { reason: 'session_open' }), {
-                tag: 'SessionView.fetchPendingMessages',
-            });
+            if (!accountLifetime.isCurrent()) return;
+            fireAndForget(sync.fetchPendingMessages(sessionId, undefined, undefined, {
+                reason: 'session_open', accountLifetime,
+            }), { tag: 'SessionView.fetchPendingMessages' });
         });
-    }, [sessionAccepted, sessionId, pendingVersion]);
+    }, [accountLifetime, sessionAccepted, sessionId, pendingVersion]);
 
     return null;
 });
@@ -1410,7 +1415,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionPath: cloudSession ? null : ownerMetadata?.path ?? null,
         sessionAccepted: session != null,
     });
-    const { messages: pendingMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } = useSessionPendingMessages(sessionId);
+    const { messages: pendingMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } =
+        useSessionPendingMessages(sessionId, undefined, sessionAccountBinding?.scope ?? null);
     const managedWakePresentation = useSessionManagedWakePresentation({
         session: !headerBlockedSurface ? session : null,
         active: surfacePresentedSignal,
@@ -1482,6 +1488,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionId: acceptedSessionId,
         serverId: expectedRouteServerId ?? session?.serverId ?? null,
         ownerMetadata,
+        accountScope: sessionAccountBinding?.scope ?? null,
         runningWorkCount,
         agentActivity: sessionAgentActivity,
         enabled: acceptedSessionId !== '',
@@ -2115,6 +2122,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 <SessionPendingMessagesRefresh
                     sessionId={sessionId}
                     sessionAccepted={session != null}
+                    accountLifetime={sessionAccountBinding}
                 />
             ) : null}
             {session ? (

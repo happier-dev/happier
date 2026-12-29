@@ -8,6 +8,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
+import { isPendingOutboxProjectionVisible } from '../engine/pending/pendingOutboxProjectionIdentity';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields, subscribeServerScopedMachineRecords, type ServerScopedMachineRecordTarget } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
@@ -2502,12 +2503,14 @@ export function useSessionTailContiguousBoundary(sessionId: string): SessionMess
 }
 
 /** Key-scoped presentation facts; unrelated transcript arrivals retain the selected array's identity. */
-export function useSessionReturnedAnswers(sessionId: string, requestKeys: readonly string[]): readonly ReturnedAnswerEntry[] {
+export function useSessionReturnedAnswers(
+  sessionId: string, requestKeys: readonly string[], accountScope?: ServerAccountScope | null,
+): readonly ReturnedAnswerEntry[] {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(useShallow((state) => {
     if (!requestKeys.length) return [];
     const committed = state.sessionMessages[normalizedSessionId]?.returnedAnswersByRequest;
-    const queued = readQueuedSessionReturnedAnswers(state.sessionPending[normalizedSessionId]?.messages);
+    const queued = readQueuedSessionReturnedAnswers(state.sessionPending[normalizedSessionId]?.messages, accountScope);
     return requestKeys.flatMap(key => committed?.[key] ?? queued[key] ?? []);
   }), { sessionMessages: [normalizedSessionId], sessionPending: [normalizedSessionId] });
 }
@@ -2878,19 +2881,20 @@ function hasTerminalPrimaryTurnStatus(status: PrimaryTurnStatusV1 | null | undef
 export function useSessionPendingMessages(
   sessionId: string,
   recipient?: PendingMessage['recipient'],
+  accountScope?: ServerAccountScope | null,
 ): { messages: PendingMessage[]; discarded: DiscardedPendingMessage[]; isLoaded: boolean; readState?: 'loading' | 'error' } {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const scope = React.useMemo<StorageSubscriptionScope>(
     () => ({ sessionPending: [normalizedSessionId] }),
     [normalizedSessionId],
   );
+  const isVisible = (message: PendingMessage) =>
+    isPendingMessageForRecipient(message, recipient) && isPendingOutboxProjectionVisible(message, accountScope);
   const messages = useStorage(useShallow((state) =>
-    (state.sessionPending[normalizedSessionId]?.messages ?? emptyArray)
-      .filter((message) => isPendingMessageForRecipient(message, recipient))
+    (state.sessionPending[normalizedSessionId]?.messages ?? emptyArray).filter(isVisible)
   ), scope);
   const discarded = useStorage(useShallow((state) =>
-    (state.sessionPending[normalizedSessionId]?.discarded ?? emptyArray)
-      .filter((message) => isPendingMessageForRecipient(message, recipient))
+    (state.sessionPending[normalizedSessionId]?.discarded ?? emptyArray).filter(isVisible)
   ), scope);
   const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false, scope);
   const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState, scope);

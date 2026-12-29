@@ -474,7 +474,7 @@ export function SessionAskRecord(props: SessionAskRecordProps) {
     return entry?.invocation.targets.flatMap(row => row.localId
       ? [sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId })] : []) ?? [];
   }, [props.message, props.sessionId, scope?.serverId]);
-  const returned = useSessionReturnedAnswers(props.sessionId, requestKeys);
+  const returned = useSessionReturnedAnswers(props.sessionId, requestKeys, scope);
   const returnedAnswers = React.useMemo(
     () => returned.map((entry) => entry.answer),
     [returned],

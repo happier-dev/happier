@@ -711,7 +711,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         kind: 'execution_run' as const,
         runId: props.runId,
     }), [props.runId]);
-    const targetPending = useSessionPendingMessages(props.sessionId ?? '', executionRunRecipient);
+    const targetPending = useSessionPendingMessages(props.sessionId ?? '', executionRunRecipient, pendingOutboxScope);
     const hasTargetPending = targetPending.messages.length > 0 || targetPending.discarded.length > 0;
     // The direct Run composer mounts before any transcript tool marker exists, so it composes the
     // same recipient/routing controls the tool-marker branch reaches through

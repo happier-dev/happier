@@ -12,6 +12,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
+import { useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
@@ -464,8 +465,9 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         },
         useWaitingAnswer: (request) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
-            return useStorage((state) => readWaitingSessionAnswer(state.sessionPending[normalizedSessionId]?.messages, request),
-            { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
+            const scope = useSessionViewerSourceAccountScope();
+            return useStorage((state) => readWaitingSessionAnswer(state.sessionPending[normalizedSessionId]?.messages, request, scope),
+                { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
         },
         useWaitingAnswerIds: (requests) => useSessionWaitingAnswerIds(sessionId, requests),
         useSleepingComputer: (enabled) => useSessionMachineReachability(enabled ? sessionId : '', serverId).sleepingComputer,

@@ -58,10 +58,10 @@ function TurnFailureRecoveryActions({ issue, address, failed, newest }: Readonly
     const picker = useSessionModelPickerEntry(address);
     // The Home took no turn for these words, so they still wait as the message its refusal blocked.
     const agentsLimit = isAgentsAtOnceLimitIssue(issue);
-    const pending = useSessionPendingMessages(agentsLimit ? address.sessionId : '').messages;
+    const scope = useSessionMessageViewerScope(address.sessionId, address.serverId);
+    const pending = useSessionPendingMessages(agentsLimit ? address.sessionId : '', undefined, scope).messages;
     const waiting = agentsLimit ? pending.find(message => message.pendingRecovery?.canSendAsNew === true
         && isAgentsAtOnceLimitIssue(message.pendingDeliveryRuntimeIssue)) : undefined;
-    const scope = useSessionMessageViewerScope(address.sessionId, address.serverId);
     // The refusal counts the owner's agents, which only the owner sees and stops.
     const guest = useSessionSelector(address.sessionId, address.serverId, session => session?.owner !== undefined);
     // A later queued input can already be in history. Only the failed turn's own anchors select its input.

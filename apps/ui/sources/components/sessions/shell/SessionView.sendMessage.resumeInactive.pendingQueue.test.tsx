@@ -646,7 +646,7 @@ async function setComposerAttachmentProjection(entriesById: Readonly<Record<stri
 }
 function durablePendingRow(localId: string, action: 'send_now' | 'enqueue' = 'send_now'): PendingMessage {
     return { id: `pending-${localId}`, localId, createdAt: 200, updatedAt: 200, source: 'server_pending', messageRole: 'user',
-        pendingDeliveryStatus: 'server_queued', pendingRequestedAction: { v: 1, kind: action }, text: 'parked input',
+        pendingOutboxScope: scope(), pendingDeliveryStatus: 'server_queued', pendingRequestedAction: { v: 1, kind: action }, text: 'parked input',
         rawRecord: { role: 'user', content: { type: 'text', text: 'parked input' } } };
 }
 const conversationGone = {
@@ -1672,7 +1672,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         updateSession({ active: false, presence: 0, ...(pendingLaunch.state === 'failed' ? { archivedAt: 1 } : {}) });
         storage.getState().upsertPendingMessage('s1', {
             id: 'launch-first-turn', localId: 'launch-first-turn', createdAt: 1, updatedAt: 1,
-            source: 'local_outbound', pendingLaunch, text: 'Start here', rawRecord: {},
+            source: 'local_outbound', localAuthorScope: scope(), pendingLaunch, text: 'Start here', rawRecord: {},
         });
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
@@ -2305,7 +2305,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
         const { buildLocalOutboundAccountActor } = await import('@/sync/domains/messages/outgoingUserMessage');
         storage.getState().upsertPendingMessage('s1', { id: localId, localId, createdAt: 1, updatedAt: 1, source: 'local_outbound',
-            sendState: 'failed', pendingLaunch: { state: 'unresolved' }, text, accountActor: buildLocalOutboundAccountActor(scope()),
+            sendState: 'failed', pendingLaunch: { state: 'unresolved' }, text,
+            localAuthorScope: scope(), accountActor: buildLocalOutboundAccountActor(scope()),
             rawRecord: { role: 'user', content: { type: 'text', text } } });
         const notice = () => storage.getState().sessionPending.s1?.messages.filter(message => message.pendingLaunch) ?? [];
         const screen = await renderSessionView({ routeServerId: runtime.serverId });

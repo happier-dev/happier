@@ -28,6 +28,7 @@ import { createWorkflowInvocationRoute, createWorkflowRunRoute } from "@/sync/do
 import { readCurrentPromptLibraryCatalogValue } from "@/sync/engine/settings/promptLibraryCatalogEngine";
 import { usePromptLibraryCatalogSelection } from "@/sync/store/usePromptLibraryCatalog";
 import { areServerAccountScopesEqual } from "@/sync/domains/scope/serverAccountScope";
+import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import { mergeOptionPickerProbes } from "@/components/sessions/pickers/mergeOptionPickerProbes";
 import { buildSessionModelDiscoveryContext } from "@/sync/ops/sessionModelDiscovery";
 import type { SessionModelOptionsContext } from "@/sync/domains/models/modelOptions";
@@ -991,7 +992,7 @@ export function useSessionComposerController({
     const isHiddenSystemSessionSession = isHiddenSystemSession({ metadata: ownerMetadata });
     const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);
     const modelMode = liveComposerState.modelMode;
-    const sessionRuntimeStatusSource = useSessionRuntimeStatusSource(session);
+    const sessionRuntimeStatusSource = useSessionRuntimeStatusSource(session, sessionAccountScope);
     const sessionStatus = useSessionStatus(sessionRuntimeStatusSource, {
         subscribeToSession: false,
         subscribeToTranscript: false,
@@ -6718,7 +6719,8 @@ export function useSessionComposerController({
             // The move answers only this latest input. An input still in Home custody can need Continue.
             return newestInput?.notDelivered?.reason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1
                 && !state.sessionPending[sessionId]?.discarded.some(message =>
-                    isPendingMessageForRecipient(message, undefined) && isRetainedContinuationRefusal(message));
+                    isPendingMessageForRecipient(message, undefined) && isRetainedContinuationRefusal(message)
+                    && isPendingOutboxProjectionVisible(message, sessionAccountScope));
         }, canReadMovedInput ? { sessionMessages: [sessionId], sessionPending: [sessionId] } : {});
         const startFailureNotice = refusedInputMoved ? null : startFailureCandidate;
         // The account the person chose after the refusal; the Session's own sign-in has no name here.

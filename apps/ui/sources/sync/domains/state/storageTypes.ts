@@ -247,6 +247,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
         | Readonly<{ state: 'failed'; message: string; draftId: string | null;
             /** The producer's refusal, including its recovery remedy; never inferred from display copy. */
             failure?: Extract<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1, { type: 'error' }> }>));
+    /** The captured author of a local display row that has no durable outbox operation. */
+    localAuthorScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable-outbox authority for local outbound rows; never inferred from the active server. */
     pendingOutboxScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable local outbox operation; `cancel` must never be presented or retried as a send. */

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const SessionViewerSourceAccountScope = React.createContext<ServerAccountScopeLifetime | null | undefined>(undefined);
 
@@ -18,4 +18,9 @@ export function useSessionViewerSourceAccountLifetime(): ServerAccountScopeLifet
 
 export function useSessionViewerSourceAccountAuthority(): ServerAccountScopeLifetime | null | undefined {
     return React.useContext(SessionViewerSourceAccountScope);
+}
+
+export function useSessionViewerSourceAccountScope(): ServerAccountScope | null | undefined {
+    const authority = useSessionViewerSourceAccountAuthority();
+    return authority === null ? null : authority?.scope;
 }

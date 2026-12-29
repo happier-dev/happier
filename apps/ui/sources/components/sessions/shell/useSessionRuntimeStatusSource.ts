@@ -1,6 +1,10 @@
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -90,21 +94,26 @@ export type SessionRuntimeStatusSource = Omit<Session, 'meaningfulActivityAt'> &
     waitingForRunSetupAnswer?: true;
 }>;
 
-export function useSessionRuntimeStatusSource(session: Session): SessionRuntimeStatusSource;
-export function useSessionRuntimeStatusSource(session: null): null;
-export function useSessionRuntimeStatusSource(session: Session | null): SessionRuntimeStatusSource | null;
-export function useSessionRuntimeStatusSource(session: Session | null): SessionRuntimeStatusSource | null {
+export function useSessionRuntimeStatusSource(session: Session, accountScope?: ServerAccountScope | null): SessionRuntimeStatusSource;
+export function useSessionRuntimeStatusSource(session: null, accountScope?: ServerAccountScope | null): null;
+export function useSessionRuntimeStatusSource(session: Session | null, accountScope?: ServerAccountScope | null): SessionRuntimeStatusSource | null;
+export function useSessionRuntimeStatusSource(session: Session | null, accountScope?: ServerAccountScope | null): SessionRuntimeStatusSource | null {
     const sessionId = session?.id ?? '';
     const activeServerId = useActiveServerSnapshot().serverId;
+    const viewerScope = useSessionViewerSourceAccountScope();
+    const pendingScope = accountScope === undefined ? viewerScope : accountScope;
     const archiving = useSessionArchivePending(normalizeSessionAddress(session?.serverId ?? activeServerId, sessionId));
     const openApproval = useSessionOpenApproval(session?.serverId ?? activeServerId, sessionId);
     const openApprovalObservedAt = openApproval?.observedAt ?? null;
     const waitingForRunSetupAnswer = openApproval?.waitingForRunSetupAnswer;
     const runtimeFields = useStorage(
         useShallow((state) => {
-            const liveSession = sessionId.length > 0 ? state.sessions[sessionId] ?? null : null;
+            const liveSession = sessionId.length > 0
+                ? selectHomeQualifiedSession(state, sessionId, pendingScope?.serverId ?? session?.serverId, activeServerId) ?? session
+                : null;
             const pendingMessages = sessionId.length > 0
-                ? state.sessionPending[sessionId]?.messages ?? []
+                ? (state.sessionPending[sessionId]?.messages ?? []).filter(message =>
+                    isPendingOutboxProjectionVisible(message, pendingScope))
                 : [];
             return liveSession ? selectSessionRuntimeStatusFields(liveSession, pendingMessages) : null;
         }),

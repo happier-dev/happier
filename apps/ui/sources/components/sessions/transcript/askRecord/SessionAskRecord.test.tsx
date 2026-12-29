@@ -223,6 +223,7 @@ describe('Ask record row', () => {
         const admission = buildTrustedHostSessionInputAdmissionV1('agent');
         const pending = (requestSessionId: string, localId: string) => createPendingMessageFixture({
             id: localId, localId, source: 'server_pending', text: 'Here is the answer.',
+            pendingOutboxScope: { serverId, accountId: 'alice' },
             rawRecord: buildProtectedSessionInputTextRecordV1({
                 text: 'Here is the answer.',
                 admission: { ...admission, request: { ...admission.request, returnedAnswer: {

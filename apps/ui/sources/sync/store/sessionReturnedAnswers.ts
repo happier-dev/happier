@@ -3,6 +3,8 @@ import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/session
 import { sessionMessageReplyKey } from '@/sync/domains/session/input/sessionMessageReplyKey';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { readPendingReturnedAnswer, readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { areSessionValuesDeepEqual } from './domains/areStoredSessionsEqual';
 import type { SessionMessageChange } from './sessionMessageChanges';
@@ -70,21 +72,31 @@ export function applySessionReturnedAnswerChanges(input: Readonly<{
     return projected;
 }
 
-const queuedAnswersByQueue = new WeakMap<readonly PendingMessage[], SessionReturnedAnswersByRequest>();
+const queuedAnswersByQueue = new WeakMap<readonly PendingMessage[], Map<string | undefined, SessionReturnedAnswersByRequest>>();
 
-/** One projection per queue snapshot, shared across every Ask in the transcript. */
-export function readQueuedSessionReturnedAnswers(messages: readonly PendingMessage[] | undefined): SessionReturnedAnswersByRequest {
-    if (!messages?.length) return EMPTY_SESSION_RETURNED_ANSWERS;
-    const cached = queuedAnswersByQueue.get(messages);
-    if (cached) return cached;
+/** One projection per queue snapshot and Home Account, shared across every Ask in the transcript. */
+export function readQueuedSessionReturnedAnswers(
+    messages: readonly PendingMessage[] | undefined,
+    accountScope?: ServerAccountScope | null,
+): SessionReturnedAnswersByRequest {
+    if (!messages?.length || accountScope === null) return EMPTY_SESSION_RETURNED_ANSWERS;
+    const key = accountScope && serverAccountScopeKeySuffix(accountScope);
+    let cached = queuedAnswersByQueue.get(messages);
+    if (!cached) {
+        cached = new Map();
+        queuedAnswersByQueue.set(messages, cached);
+    }
+    const existing = cached.get(key);
+    if (existing) return existing;
     const projected: Record<string, ReturnedAnswerEntry[]> = {};
     for (const message of messages) {
-        if (message.source !== 'server_pending' || !isPendingMessageForRecipient(message, undefined)) continue;
+        if (message.source !== 'server_pending' || !isPendingMessageForRecipient(message, undefined)
+            || !isPendingOutboxProjectionVisible(message, accountScope)) continue;
         const answer = readPendingReturnedAnswer(message);
         if (answer?.outcome !== 'answer') continue;
         const entry = { messageId: message.id, answer, snippet: '' };
         (projected[entryKey(entry)] ??= []).push(entry);
     }
-    queuedAnswersByQueue.set(messages, projected);
+    cached.set(key, projected);
     return projected;
 }

@@ -5741,6 +5741,7 @@ class Sync {
             // This prevents “ghost” optimistic transcript items when the send fails, and it lets the UI
             // show a pending bubble while we await ACK / catch-up.
             const createdAt = pendingMessageBeforeSend?.createdAt ?? nowServerMs();
+            const authorScope = exactAccountLifetime?.scope ?? this.getAppliedTransportAccountScope() ?? undefined;
             if (!preserveExistingPendingProjection) {
                 storage.getState().upsertPendingMessage(sessionId, buildLocalOutboundPendingUserMessage({
                     localId,
@@ -5750,6 +5751,7 @@ class Sync {
                     text,
                     displayText,
                     rawRecord: content,
+                    authorScope,
                 }));
                 options?.onLocalPendingProjectionCreated?.({ localId });
             }
@@ -5824,6 +5826,7 @@ class Sync {
                                 text,
                                 displayText,
                                 rawRecord: content,
+                                authorScope,
                             }));
                         }
                         return { localId, persistence: 'provider_direct', providerAcceptancePending: true };
@@ -5853,6 +5856,7 @@ class Sync {
                                         text,
                                         displayText,
                                         rawRecord: content,
+                                        authorScope,
                                     }),
                                     sendState: 'unconfirmed',
                                 });
@@ -7501,16 +7505,24 @@ class Sync {
         expectedOutboxScope?: ServerAccountScope,
         options?: Parameters<Sync['fetchPendingMessages']>[3],
     ): Promise<void> {
+        const openedLifetime = options?.accountLifetime;
+        // A Session open on the applied Account keeps its existing outbox replay and socket reader.
+        const appliedScope = options?.reason === 'session_open' && openedLifetime?.isCurrent()
+            && this.isAppliedTransportAccountScopeCurrent(openedLifetime.scope)
+            ? openedLifetime.scope
+            : undefined;
+        const accountLifetime = appliedScope ? undefined : openedLifetime;
+        const expectedScope = expectedOutboxScope ?? appliedScope;
         if (
-            !options?.accountLifetime && expectedOutboxScope
-            && !areServerAccountScopesEqual(this.embedSessionScope ? this.getAppliedTransportAccountScope() : getActiveServerAccountScope(), expectedOutboxScope)
+            !accountLifetime && expectedScope
+            && !areServerAccountScopesEqual(this.embedSessionScope ? this.getAppliedTransportAccountScope() : getActiveServerAccountScope(), expectedScope)
         ) {
             return;
         }
         await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption, readBinding }) => {
-            if (expectedOutboxScope && !areServerAccountScopesEqual(outboxScope, expectedOutboxScope)) return;
-            // An Action replay hydrates the retained input without rearming the mounted Session's outbox.
-            if (!options?.accountLifetime) {
+            if (expectedScope && !areServerAccountScopesEqual(outboxScope, expectedScope)) return;
+            // A separately scoped read hydrates the retained input without rearming the applied Account's outbox.
+            if (!accountLifetime) {
                 for (const localId of await replayPersistedPendingOutboxForSession(sessionId, outboxScope)) {
                     if (shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                         this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
@@ -7530,8 +7542,9 @@ class Sync {
                     isOutboxScopeCurrent: isCurrent,
                 });
             }
-        }, expectedOutboxScope, undefined, options?.accountLifetime);
-        if (recipients.includes(undefined) && !options?.accountLifetime) {
+        }, expectedScope, undefined, accountLifetime);
+        if (recipients.includes(undefined) && !accountLifetime
+            && (!appliedScope || (openedLifetime?.isCurrent() && this.isAppliedTransportAccountScopeCurrent(appliedScope)))) {
             this.requestTranscriptReconciliationForUncommittedLocalOutbound(sessionId, 'pending_snapshot');
         }
     }

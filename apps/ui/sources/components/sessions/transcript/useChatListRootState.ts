@@ -13,6 +13,7 @@ import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/stor
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
+import { useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import {
     EMPTY_MESSAGE_IDS,
     EMPTY_MESSAGES_BY_ID,
@@ -126,7 +127,9 @@ export function useChatListRootState(props: ChatListProps) {
         messageIdsOldestFirst,
         messagesById,
     } = useTranscriptRootMessages(props.session.id, { turns: props.session.sessionTurns?.turns });
-    const { messages: pendingMessages, discarded: discardedPendingMessages } = useSessionPendingMessages(props.session.id);
+    const pendingScope = useSessionViewerSourceAccountScope();
+    const { messages: pendingMessages, discarded: discardedPendingMessages } =
+        useSessionPendingMessages(props.session.id, undefined, pendingScope);
     const sessionServerId = usePreferredServerIdForSession({
         serverId: props.session.serverId,
         sessionId: props.session.id,
