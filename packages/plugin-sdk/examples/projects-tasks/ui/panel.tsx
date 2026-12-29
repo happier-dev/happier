@@ -128,14 +128,14 @@ function OpenTaskItem({
     React.useEffect(() => {
         let mounted = true;
         void tasks.get(rowId, { signal }).then((opened) => {
-            if (mounted && !signal.aborted) setOpenedTitle(opened?.value.title);
+            if (mounted && !signal.aborted) setOpenedTitle(readText(opened?.value.title, rowId));
         }).catch(() => {
             // The existing query metadata remains useful if opening a row fails.
         });
         return () => { mounted = false; };
     }, [rowId, revision, signal, tasks]);
 
-    const title = readText(openedTitle, rowId);
+    const title = openedTitle ?? rowId;
     const dueDate = readText(row.fields.dueAt, 'date unavailable');
     return (
         <List.Item
