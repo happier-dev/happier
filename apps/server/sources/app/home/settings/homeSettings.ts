@@ -869,6 +869,9 @@ export async function setHomeSettings(
         }).catch((error: unknown) => {
             log({ module: "iroh", level: "warn" }, "Home connection descriptor publication after saving the public address failed", error);
         });
+        await eventRouter.announceHomePublicAddressChange().catch((error: unknown) => {
+            log({ module: "iroh", level: "warn", error }, "Home public address cluster wake failed");
+        });
     }
     return outcome;
 }

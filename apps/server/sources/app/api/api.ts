@@ -421,7 +421,10 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
     // Socket relay services must be available before route composition so
     // server HTTP routes can open PMS relay tunnels without a test-only seam.
     const localServiceRuntimes = createLocalServiceRouteRuntimes(process.env);
-    startSocket(typed, { resolveLocalServicePreviewContext: localServiceRuntimes.preview.resolvePreviewContext });
+    startSocket(typed, {
+        resolveLocalServicePreviewContext: localServiceRuntimes.preview.resolvePreviewContext,
+        homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
+    });
 
     // Home search is I/O-free until an authenticated search demands its visible Session scopes.
     const homeSearchConfig = resolveHomeSearchRuntimeConfig(process.env);

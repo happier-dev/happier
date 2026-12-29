@@ -10,11 +10,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Server as SocketServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 
 import { auth } from "@/app/auth/auth";
-import { createFileHomeConnectionDescriptorContinuityStore, type HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
-import { resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
+import { createFileHomeConnectionDescriptorContinuityStore, createSimpleCacheHomeConnectionDescriptorContinuityStore, HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY, type HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
 import { featuresRoutes } from "../features/featuresRoutes";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
@@ -47,7 +48,7 @@ import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute'
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { resolveRateLimitEnvKeysForId } from '../../utils/apiRateLimitDefaults';
 import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
-import { startSocket } from '../../socket';
+import { registerHolderHomeDescriptorRefresh, startSocket } from '../../socket';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
@@ -316,6 +317,75 @@ describe("Home settings routes", () => {
             expect(store.write).toHaveBeenCalledTimes(2);
         } finally {
             resetHomeConnectionDescriptorRevisionOwnerForTests();
+        }
+    });
+
+    it("publishes an address saved on a Redis Streams follower with the holder's Iroh endpoint", async () => {
+        const addressA = "https://old.example.test";
+        const addressB = "https://next.example.test";
+        const identity = "srv_testFollowerPublicAddress";
+        const canonical = "https://identity.example.test";
+        const endpoint = { endpointId: "a".repeat(64), relayUrls: ["https://relay.example.test"] };
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", identity);
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", canonical);
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        vi.stubEnv("HAPPIER_SOCKET_ADAPTER", "redis-streams");
+        vi.stubEnv("HAPPIER_HOME_IROH_HOLDER", "");
+        const store = createSimpleCacheHomeConnectionDescriptorContinuityStore();
+        const owner = await createAccount("owner");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressA } } });
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        const holderEnv = {
+            HAPPIER_SERVER_IDENTITY_ID: identity, HAPPIER_CANONICAL_SERVER_URL: canonical,
+            HAPPIER_PUBLIC_SERVER_URL: addressA, HAPPIER_SOCKET_ADAPTER: "redis-streams", HAPPIER_HOME_IROH_HOLDER: "1",
+        };
+        const resolveIrohEndpointState = () => ({ status: "active", failureReason: null, snapshot: { endpoint } }) as const;
+        const holderSocket = new SocketServer();
+        const followerSocket = new SocketServer();
+        const holderRefresh = registerHolderHomeDescriptorRefresh({
+            io: holderSocket,
+            env: holderEnv,
+            continuityStore: store,
+            resolveEnv: async () => ({ ...await readHomeConfigEnv(), HAPPIER_HOME_IROH_HOLDER: "1" }),
+            resolveIrohEndpointState,
+        });
+        const deliveries: Promise<unknown>[] = [];
+        // Replace the cross-node Redis transport only. Each receiver and publication stays real.
+        eventRouter.setIo(followerSocket, { broadcastServerSideEvent(event, payload) {
+            for (const receive of holderSocket.listeners(event)) deliveries.push(Promise.resolve(receive(payload)));
+        } });
+        try {
+            expect(holderRefresh).not.toBeNull();
+            const first = await readHomeConnectionDescriptor({
+                env: holderEnv, continuityStore: store, visibility: "authenticated", resolveIrohEndpointState,
+            });
+            expect(first).toMatchObject({ endpoints: [{ kind: "https", url: addressA }, { kind: "iroh", ...endpoint }] });
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            const follower = createTestApp("ordinary", store);
+            const probe = async () => {
+                const response = await follower.inject({ method: "GET", url: "/v1/features" });
+                expect(response.statusCode).toBe(200);
+                return response.json().homeConnectionDescriptor;
+            };
+            expect(await probe()).toEqual(first);
+
+            const saved = await post(follower, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+                { expectedRevision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressB } });
+            expect(saved.statusCode).toBe(200);
+            await Promise.all(deliveries);
+            const updated = await probe();
+            expect(updated).toMatchObject({
+                canonicalServerUrl: canonical,
+                endpoints: [{ kind: "https", url: addressB }, { kind: "iroh", ...endpoint }],
+            });
+            expect(updated.revision).toBeGreaterThan(first!.revision);
+        } finally {
+            eventRouter.clearIo();
+            holderRefresh?.close();
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            await db.simpleCache.deleteMany({ where: { key: { in: [
+                HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY,
+            ] } } });
         }
     });
 

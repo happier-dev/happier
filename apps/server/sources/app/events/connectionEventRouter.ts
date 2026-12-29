@@ -12,6 +12,7 @@ import {
 import {
     ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT,
     CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT,
+    HOME_PUBLIC_ADDRESS_CHANGED_EVENT,
     parseAccountChangeRowsDelivery,
     parseCredentialQualifiedSessionDelivery,
     type AccountChangeRowsDeliveryV1,
@@ -266,6 +267,11 @@ export class EventRouter {
     announceSignInPolicyChange(): void {
         this.receiveSignInPolicyChange();
         this.broadcastServerSideEvent?.(SIGN_IN_POLICY_CHANGED_EVENT, { v: 1 });
+    }
+
+    /** The holder re-reads the committed Home settings after a Save on another API replica. */
+    async announceHomePublicAddressChange(): Promise<void> {
+        await this.broadcastServerSideEvent?.(HOME_PUBLIC_ADDRESS_CHANGED_EVENT, { v: 1 });
     }
 
     private readonly sessionInputReplyChangeListeners = new Set<(change: SessionInputReplyChange | null) => void>();

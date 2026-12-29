@@ -214,7 +214,9 @@ and keep the Iroh identity pin.
 Followers serve the holder's saved descriptor when its revision and content
 match the shared record and its Home identity, canonical address, and HTTPS
 endpoint match their current configuration. They omit a stale or unreadable
-copy. Public features omit Iroh direct addresses. If the holder stops, followers
+copy. Saving a public address through any API replica wakes the holder to
+publish the saved address with its existing Iroh endpoint. Public features omit
+Iroh direct addresses. If the holder stops, followers
 keep serving the last valid descriptor without expiry. Iroh connections need the
 holder to become reachable again. When the holder returns, it publishes from the
 current shared record. After the holder retires Iroh, replicas can publish new
