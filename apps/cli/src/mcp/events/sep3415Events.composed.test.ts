@@ -2271,6 +2271,57 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it.each([
+    { scenario: 'a replay at the same cursor', cursor: 'current', differentName: false },
+    { scenario: 'an unselected event from a cursorless peer', cursor: null, differentName: true },
+  ])('honors the peer delay after $scenario', async ({ cursor, differentName }) => {
+    const event = {
+      eventId: 'stock-1',
+      name: 'stock.changed',
+      timestamp: '2026-12-09T10:00:00.000Z',
+      data: { count: 3 },
+    };
+    const stalledEvent = differentName
+      ? { ...event, eventId: 'delivery-1', name: 'delivery.arrived' }
+      : event;
+    const pollCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: event.name, delivery: ['poll'] }],
+      pollEvents(request) {
+        pollCursors.push(request.cursor);
+        const events = pollCursors.length === 1 ? [event] : pollCursors.length === 2 ? [stalledEvent] : [];
+        return { events, ...(cursor === null ? {} : { cursor }), hasMore: events.length > 0, nextPollMs: 10_000 };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    if (cursor !== null) await checkpointStore.saveCursor('stock', cursor);
+    const admittedEventIds: string[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => createMcpClientSep3415Transport(pair.client),
+      checkpointStore,
+      admitOccurrence: async ({ eventId }) => {
+        admittedEventIds.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: event.name, mode: 'poll', enabled: true },
+      ]);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(pollCursors).toEqual([cursor, cursor]);
+      expect(admittedEventIds).toEqual([event.eventId]);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(pollCursors).toEqual([cursor, cursor, cursor]);
+      expect(admittedEventIds).toEqual([event.eventId]);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])('MCP-C1/R4: wires SEP-3415 discovery and checkpoint settlement with a configured admission callback: %s', async (withAdmission) => {
     const subscribeRequests: unknown[] = [];
     const server = new Server(

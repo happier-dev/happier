@@ -947,13 +947,17 @@ export function createSep3415EventObserverManager(
     async function processInboundEvent(
       event: McpEventEnvelopeV1,
       processOptions?: Readonly<{ deferCursorSave?: boolean; haltCursorAdvance?: boolean }>,
-    ): Promise<Sep3415EventSettlementDisposition & { cursor?: string | null }> {
+    ): Promise<
+      | { kind: 'checkpointSafe'; cursor: string | null | undefined; newlyHandled: boolean }
+      | Extract<Sep3415EventSettlementDisposition, { kind: 'unsettled' }>
+    > {
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
 
       const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
 
       const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
-      if (!recentOccurrences.has(subscriptionOccurrence)) {
+      const newlyHandled = !recentOccurrences.has(subscriptionOccurrence);
+      if (newlyHandled) {
         const receivedAtMs = now();
         let wrapped: McpUntrustedExternalEventEnvelopeV1;
         try {
@@ -1020,7 +1024,7 @@ export function createSep3415EventObserverManager(
         await options.checkpointStore.saveCursor(spec.subscriptionId, event.cursor);
         lastCursor = event.cursor;
       }
-      return { kind: 'checkpointSafe', cursor: event.cursor };
+      return { kind: 'checkpointSafe', cursor: event.cursor, newlyHandled };
     }
 
     let currentStreamHandle: Sep3415EventStreamHandle | null = null;
@@ -1285,6 +1289,7 @@ export function createSep3415EventObserverManager(
 
               let batchCursor: string | null = lastCursor;
               let batchCheckpointSafe = true;
+              let batchHandledEvent = false;
               try {
                 for (const rawEvent of result.events) {
                   if (signal.aborted) {
@@ -1298,6 +1303,7 @@ export function createSep3415EventObserverManager(
                     batchCheckpointSafe = false;
                     break;
                   }
+                  batchHandledEvent ||= disposition.newlyHandled;
                   if (disposition.cursor !== undefined && disposition.cursor !== null) {
                     batchCursor = disposition.cursor;
                   }
@@ -1320,7 +1326,7 @@ export function createSep3415EventObserverManager(
               }
 
               const nextDelayMs = batchCheckpointSafe && result.hasMore
-                && (result.events.length > 0 || lastCursor !== requestedCursor)
+                && (batchHandledEvent || lastCursor !== requestedCursor)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
                     ? result.nextPollMs
