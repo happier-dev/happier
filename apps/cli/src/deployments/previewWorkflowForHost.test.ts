@@ -18,7 +18,10 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
-import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { normalizeGithubWebhookDelivery } from '../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { ScmHostingPullRequestLifecycleV1ProtocolSchema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { PLUGIN_MANIFEST as neon } from '../../../../packages/plugins/deployment-neon/src/manifest';
 import { PLUGIN_MANIFEST as supabase } from '../../../../packages/plugins/deployment-supabase/src/manifest';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -30,6 +33,7 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { resolvePreviewWorkflowForHost, type PreviewLifecycleEventForHost } from './previewWorkflowForHost';
+import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { preparePreviewDomainForHost, readPreviewDomainForHost } from './previewDomainForHost';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DeploymentBackupRestoreInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
@@ -86,6 +90,24 @@ const event: PreviewLifecycleEventForHost = { id: '77', number: 12, action: 'ope
     baseRepository: repository, headRepository: repository, author: { id: '19', login: 'alice', kind: 'human' }, authorAssociation: 'unknown' };
 const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'automation-1',
     triggerId: 'preview-trigger', triggerRevision: 7, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
+
+function githubPreviewDelivery(action: 'opened' | 'synchronize' | 'closed' | 'reopened', headSha = event.headSha) {
+    const repo = { id: 501, full_name: 'acme/widgets' };
+    const timestamp = '2026-04-04T12:00:00Z';
+    const rawBody = new TextEncoder().encode(JSON.stringify({
+        action, repository: repo, pull_request: {
+            id: 435, number: 87, title: 'Preview change', user: { id: 92, login: 'chris', type: 'User' },
+            base: { ref: 'main', repo }, head: { sha: headSha, ref: 'topic/new-preview', repo },
+            created_at: timestamp, updated_at: timestamp, closed_at: timestamp,
+        },
+    }));
+    const delivery = normalizeGithubWebhookDelivery({ rawBody, eventType: 'pull_request',
+        providerDeliveryId: `delivery-${action}`, receivedAtMs: Date.parse(timestamp) });
+    const occurrence = delivery.automationEvents.find(value =>
+        value.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    if (!occurrence || !('pullRequest' in occurrence.payload)) throw new Error('Expected GitHub to produce a preview lifecycle occurrence');
+    return { occurrenceKey: occurrence.occurrenceId, event: ScmHostingPullRequestLifecycleV1ProtocolSchema.parse(occurrence.payload.pullRequest) };
+}
 
 function fixture(manifest: Parameters<typeof normalizePluginManifestV2>[0]) {
     const parsed = normalizePluginManifestV2(manifest);
@@ -494,11 +516,13 @@ describe('saved deployment preview Workflow composition', () => {
         const current = fixture(neon);
         current.detail.content.previewTemplate!.data = [];
         const latestSha = 'c'.repeat(40);
+        const delivered = githubPreviewDelivery('synchronize');
+        const live = githubPreviewDelivery('synchronize', latestSha).event;
         const child = createDeploymentEnvironmentHeaderV1({ id: 'existing-child', runtimeTargetLinkId: 'existing-runtime', purpose: 'preview',
-            previewTemplateEnvironmentId: current.detail.environment.id, previewRepositoryId: 'repository-1',
-            previewPullRequestId: event.id, previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
-        const updated = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
+            previewTemplateEnvironmentId: current.detail.environment.id, previewRepositoryId: '501',
+            previewPullRequestId: '435', previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
+        const updated = await resolvePreviewWorkflowForHost({ ...current.input, ...delivered,
+            readCurrentPullRequest: async () => live,
             readServingHead: async () => event.headSha ?? null,
             readExistingPreview: async () => ({ environment: child }) });
         expect(updated.kind).toBe('available');
@@ -508,8 +532,8 @@ describe('saved deployment preview Workflow composition', () => {
         expect(await bindings(deploy.input)).toMatchObject({
             environmentId: 'existing-child', targetLinkId: 'existing-runtime', sha: latestSha, whenBusy: 'supersede',
         });
-        const alreadyServing = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
+        const alreadyServing = await resolvePreviewWorkflowForHost({ ...current.input, ...delivered,
+            readCurrentPullRequest: async () => live,
             readServingHead: async () => latestSha,
             readExistingPreview: async () => { throw new Error('Already serving current head must skip before reading existing child'); } });
         expect(alreadyServing).toEqual({ kind: 'skipped', reason: 'already_deployed' });
@@ -535,10 +559,32 @@ describe('saved deployment preview Workflow composition', () => {
 
     it('skips a stale closed delivery when the exact PR reader reports the PR was reopened', async () => {
         const current = fixture(neon);
-        const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'closed' },
-            readCurrentPullRequest: async () => ({ ...event, action: 'reopened' }),
+        const result = await resolvePreviewWorkflowForHost({ ...current.input, ...githubPreviewDelivery('closed'),
+            readCurrentPullRequest: async () => githubPreviewDelivery('reopened').event,
             readCloseDefinition: async () => { throw new Error('Reopened PR must not compose close teardown'); } });
         expect(result).toEqual({ kind: 'skipped', reason: 'pull_request_reopened' });
+        expect(current.reads()).toBe(0);
+    });
+
+    it('composes teardown and deletion of the persisted child from a confirmed GitHub close', async () => {
+        const current = fixture(neon);
+        const closed = githubPreviewDelivery('closed');
+        const child = createDeploymentEnvironmentDetailV1();
+        child.environment.id = 'preview-child';
+        child.environment.purpose = 'preview';
+        const result = await resolvePreviewWorkflowForHost({
+            ...current.input, ...closed,
+            readCloseDefinition: ({ event }) => readPreviewCloseWorkflowForHost({
+                readEnvironments: async () => [child.environment],
+                readEnvironment: async id => id === child.environment.id && event.id === '435' ? child : null,
+                readInvocations: async () => { throw new Error('This child has no captured creation Run'); },
+            }),
+        });
+        const childBinding = { kind: 'literal', value: child.environment.id };
+        expect(result).toMatchObject({ kind: 'available', definition: { blocks: [
+            { actionId: 'deployments.teardown', input: { environmentId: childBinding } },
+            { actionId: 'deployments.environments.delete', input: { environmentId: childBinding } },
+        ] } });
         expect(current.reads()).toBe(0);
     });
 
@@ -565,13 +611,18 @@ describe('saved deployment preview Workflow composition', () => {
     it('creates a fresh request identity when a deleted PR child reopens at the same head', async () => {
         const current = fixture(neon);
         current.detail.content.previewTemplate!.data = [];
-        const opened = await resolvePreviewWorkflowForHost(current.input);
-        const reopened = await resolvePreviewWorkflowForHost({ ...current.input, occurrenceKey: 'delivery-reopened', event: { ...event, action: 'reopened' } });
+        const opened = await resolvePreviewWorkflowForHost({ ...current.input, ...githubPreviewDelivery('opened') });
+        const reopened = await resolvePreviewWorkflowForHost({ ...current.input, ...githubPreviewDelivery('reopened') });
         if (opened.kind !== 'available' || reopened.kind !== 'available') throw new Error('Expected preview creation');
         const first = opened.definition.blocks[0];
         const next = reopened.definition.blocks[0];
         if (first?.kind !== 'action' || next?.kind !== 'action') throw new Error('Expected create Actions');
-        expect((await bindings(first.input)).requestKey).not.toBe((await bindings(next.input)).requestKey);
+        const firstCreate = await bindings(first.input);
+        const reopenedCreate = await bindings(next.input);
+        expect(firstCreate).toMatchObject({ preview: { headSha: event.headSha,
+            provenance: { pullRequestId: '435', pullRequestNumber: 87 } } });
+        expect(reopenedCreate).toMatchObject({ preview: firstCreate.preview });
+        expect(reopenedCreate.requestKey).not.toBe(firstCreate.requestKey);
     });
     it('uses the bundled Neon declaration to save the preview connection during branch Create', async () => {
         const manifest = readBundledPluginManifestInput(

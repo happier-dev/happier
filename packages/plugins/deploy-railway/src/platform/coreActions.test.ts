@@ -1,5 +1,5 @@
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
+import { DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { expect, it } from 'vitest';
 import * as plugin from '../index.js';
@@ -50,14 +50,60 @@ it.each([true, false])('inspects the selected service and reports Railway GitHub
       expect(requests[0]?.variables).toMatchObject({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId });
     }));
 
-it('uses retained repository readiness and triggers the exact reviewed SHA once', () => withVendor(() => ({ data:
-  { serviceInstanceDeployV2: nativeDeploymentId } }),
-async (kit, requests) => {
-  await expect(kit.invokeAction('deploy', deploy)).resolves.toMatchObject({ state: 'queued', providerDeploymentId: nativeDeploymentId });
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.query).toContain('serviceInstanceDeployV2');
-  expect(requests[0]?.variables).toEqual({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId, commitSha: reviewedSha });
-}));
+it('deploys an exact reviewed commit through the inspected Railway link and observes the returned deployment', () => {
+  const inspectedCoordinates = { projectId: 'other-project', environmentId: 'other-environment', serviceId: 'other-service' };
+  const inspectedService = { ...railwayServiceInstance, ...inspectedCoordinates,
+    service: { projectId: inspectedCoordinates.projectId }, serviceName: 'Renamed backend' };
+  const providerAttemptId = 'new-provider-attempt';
+  const deployed = { ...providerObservation, ...inspectedCoordinates, id: providerAttemptId };
+  return withVendor(({ query }) => {
+    if (query.includes('InspectRepository')) return { data: {
+      serviceInstance: inspectedService, gitHubRepoAccessAvailable: { hasAccess: true, isPublic: false },
+    } };
+    if (query.includes('DeployReviewedCommit')) return { data: { serviceInstanceDeployV2: providerAttemptId } };
+    if (query.includes('ObserveDeployment')) return { data: {
+      deployment: deployed, serviceInstance: { ...inspectedService, latestDeployment: { id: providerAttemptId },
+        activeDeployments: [{ id: providerAttemptId }],
+        domains: { serviceDomains: [{ domain: 'renamed-backend.up.railway.app', syncStatus: 'ACTIVE' }] } },
+    } };
+    throw new Error('Unexpected Railway query');
+  }, async (kit, requests) => {
+    const selection = {
+      v: base.v, serverId: base.serverId, environmentId: base.environmentId, expectedRevision: base.expectedRevision,
+      credentialRef: base.credentialRef, credentialPrincipal: base.credentialPrincipal,
+      providerAccountId: inspectedCoordinates.projectId,
+      providerEnvironment: { kind: 'native', selection: inspectedCoordinates },
+    };
+    const inspected = DeploymentTargetLinkProviderContentV1ProtocolSchema.parse(await kit.invokeAction('targets-inspect-v1', {
+      ...selection, repository,
+    }));
+    const link = DeploymentTargetLinkProviderContentV1ProtocolSchema.parse(await kit.invokeAction('service-link', {
+      ...selection, ...inspected,
+    }));
+    expect(link).toMatchObject({ providerIdentity: { providerAccountId: 'other-project', providerResourceId: 'other-service' },
+      sourceMethod: 'gitIntegration', preparedNative: { projectName: 'Renamed backend' },
+      repositoryAccess: { status: 'ready', repository } });
+    const { sourceMethod, ...linked } = link;
+    const observation = {
+      v: base.v, serverId: base.serverId, environmentId: base.environmentId, expectedRevision: base.expectedRevision,
+      credentialRef: base.credentialRef, targetLinkId: lifecycle.targetLinkId, expectedTargetLinkRevision: lifecycle.expectedTargetLinkRevision,
+      deploymentId: lifecycle.deploymentId, expectedDeploymentRevision: lifecycle.expectedDeploymentRevision,
+      actionOperationId: lifecycle.actionOperationId, ...linked,
+    };
+    const accepted = DeploymentTargetRoleResultV1ProtocolSchema.parse(await kit.invokeAction('deploy', {
+      ...observation, sourceMethod, sourceIntent: deploy.sourceIntent,
+    }));
+    expect(accepted).toMatchObject({ state: 'queued', providerDeploymentId: providerAttemptId });
+    await expect(kit.invokeAction('observe', { ...observation, operation: 'deploy', providerDeploymentId: accepted.providerDeploymentId }))
+      .resolves.toMatchObject({ state: 'succeeded', builtSha: reviewedSha, providerDeploymentId: providerAttemptId,
+        urls: ['https://renamed-backend.up.railway.app'] });
+    expect(requests.map(({ variables }) => variables)).toEqual([
+      { environmentId: 'other-environment', serviceId: 'other-service', repo: repository.repository },
+      { environmentId: 'other-environment', serviceId: 'other-service', commitSha: reviewedSha },
+      { environmentId: 'other-environment', serviceId: 'other-service', id: providerAttemptId },
+    ]);
+  });
+});
 
 it.each([
   'restored', 'empty baseline', 'missing service', 'missing latest deployment', 'malformed latest deployment',

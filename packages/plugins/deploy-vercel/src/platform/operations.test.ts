@@ -171,18 +171,23 @@ describe('Vercel internal platform producer', () => {
   });
 
   it('keeps an accepted finished build pending when its address cannot be read yet', async () => {
-    const h = boundary([{ body: project },
-      { body: { id: 'dpl_exact', projectId: project.id, readyState: 'READY', target: 'production', url: 'app-exact.vercel.app' } },
+    const deploymentId = 'dpl_new_after_rename';
+    const renamed = { ...project, name: 'renamed-app' };
+    const h = boundary([{ body: renamed }, { body: gitAccess }, { body: renamed },
+      { body: { id: deploymentId, projectId: project.id, readyState: 'READY', target: 'production', url: 'app-exact.vercel.app' } },
       { status: 502, body: {} },
-      { body: { id: 'dpl_exact', projectId: project.id, readyState: 'READY', target: 'production', aliasAssigned: true, alias: ['app.vercel.app'] } },
-      { body: serving }]);
-    const input = { ...preparation, sourceIntent: source };
-    const accepted = await provider.deployVercelCommit(input, h.context);
-    expect(DeploymentTargetRoleResultV1Schema.parse(accepted)).toMatchObject({ state: 'running', providerDeploymentId: 'dpl_exact' });
+      { body: { id: deploymentId, projectId: project.id, readyState: 'READY', target: 'production', aliasAssigned: true, alias: ['app.vercel.app'] } },
+      { body: { ...renamed, targets: { production: { id: deploymentId, aliasAssigned: true } } } }]);
+    const prepared = await provider.prepareVercelProject(selection, h.context);
+    if ('code' in prepared) throw new Error('Expected renamed project preparation');
+    const accepted = DeploymentTargetRoleResultV1Schema.parse(await provider.deployVercelCommit({ ...prepared, sourceIntent: source }, h.context));
+    expect(accepted).toMatchObject({ state: 'running', providerDeploymentId: deploymentId });
     expect(accepted).not.toHaveProperty('urls');
-    expect(await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context))
-      .toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact' });
-    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+    expect(await provider.observeVercelDeployment({ ...prepared, providerDeploymentId: accepted.providerDeploymentId }, h.context))
+      .toMatchObject({ state: 'succeeded', providerDeploymentId: deploymentId, urls: ['https://app.vercel.app'] });
+    const writes = h.requests.filter(request => request.method === 'POST');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(writes[0].body))).toMatchObject({ name: renamed.name, project: project.id });
   });
 
   it('settles a structured create 503 by exact observation once the deployment id is known', async () => {
