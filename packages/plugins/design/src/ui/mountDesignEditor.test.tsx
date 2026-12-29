@@ -4283,6 +4283,58 @@ describe('Studio tools on a brand-new Work', () => {
         expect(DESIGN_MIX_ATTACHMENT.value.parse(request.seed.attachments![0]!.value.value)).toMatchObject(basis);
     }
 
+    it('reopens the refused checkout reply for the same guest and checkout', async () => {
+        const work = createPricingWork();
+        const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'web', path: '.happier/designs/one/work.json' } as const;
+        const drafts = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const value = drafts.get(request.key) ?? null;
+            if (request.operation === 'read') return { status: 'ready' as const, value };
+            if (request.operation === 'update') drafts.set(request.key, { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set });
+            return { status: 'ready' as const, value: null };
+        };
+        const executeAction = vi.fn(async (id: string, _input: unknown) => {
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 1 }] };
+            if (id === 'artifact.public_link.list') return { unsplashPhotoDelivery: 'embedded', publicShares: [{
+                id: 'public', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 1,
+                commentMode: 'open', isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1',
+            }] };
+            if (id === 'artifact.public_link.comments.list') return { discussionId: 'guests', nextBeforeSeq: null, comments: [
+                ...['A', 'B'].map((name, index) => ({ id: name, createdAt: index + 1, hidden: false, author: 'guest',
+                    content: { v: 1, parts: [{ t: 'text', text: `Guest ${name} suggests a change.` }], publicReview: { name } } })),
+            ] };
+            if (id === 'artifact.public_link.comments.reply') throw new PluginError({ code: 'forbidden', message: 'Not posted.' });
+            if (id === 'account.profile.get') return { id: 'self', name: 'Owner' };
+            throw new Error(id);
+        });
+        const mountCheckout = async (checkout: Omit<typeof ref, 'path'> & { path: string }) => {
+            const studio = await mountBlank({ opened: { ref: checkout, repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} },
+                title: 'Checkout', work, canEdit: true, diagnostics: [], breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] } },
+                selfAccountId: 'self', executeAction, hostApi: { deviceState, openSideChat: async () => {}, publishCurrentUiContext() {} } });
+            await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(button => button.textContent?.includes('Comments'))!.click());
+            const row = [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
+                .find(button => button.textContent?.includes('Guest B suggests a change.'))!;
+            await act(async () => row.click());
+            await chooseAudience(studio.host, 'comment');
+            return studio;
+        };
+        const editor = await mountCheckout(ref);
+        const field = editor.host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Reply for B');
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => editor.host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        const firstReply = executeAction.mock.calls.find(([id]) => id === 'artifact.public_link.comments.reply')?.[1];
+        expect(firstReply).toMatchObject({ comment: { replyTo: 'B' } });
+        const other = await mountCheckout({ ...ref, path: '.happier/designs/two/work.json' });
+        expect(other.host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe('');
+        const reopened = await mountCheckout(ref);
+        expect(reopened.host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe('Reply for B');
+        await act(async () => reopened.host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply').at(-1)?.[1]).toEqual(firstReply);
+    });
+
     it('the Work menu duplicates the Work once and opens the copy', async () => {
         const openWork = vi.fn(async () => undefined);
         const studio = await mountBlank({ openWork });

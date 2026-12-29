@@ -28,8 +28,9 @@ function markupKey(device: DesignDraftDevice, scene: string): string {
   return `${device.key}:${scene}`;
 }
 
-export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref']): string {
-  return `designFeedback:${JSON.stringify([ref.serverId, ref.artifactId])}`;
+export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref'] | Readonly<{ serverId: string; checkoutId: string }>): string {
+  const identity = 'artifactId' in ref ? [ref.serverId, ref.artifactId] : [ref.serverId, 'repo', ref.checkoutId];
+  return `designFeedback:${JSON.stringify(identity)}`;
 }
 
 export type DesignFeedbackDraftDevice = DesignDraftDevice & Readonly<{

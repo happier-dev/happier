@@ -3013,8 +3013,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}
           {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
           markupDraftDevice={markupDraftDevice}
-          {...(artifact && !input.frozenPreview && draftDevice ? {
-            commentDraftDevice: { request: draftDevice, key: designFeedbackDraftKey(artifact.ref) },
+          {...(!input.frozenPreview && draftDevice && (artifact || linkReviewDemand.openLinkReview) ? {
+            commentDraftDevice: { request: draftDevice,
+              key: designFeedbackDraftKey(artifact?.ref ?? { serverId: input.serverId, checkoutId: recordId }) },
           } : {})}
           commentItemEncryptionMode={artifact?.storageMode}
           commentAccountEncryptionMode={input.accountEncryptionMode}
