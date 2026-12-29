@@ -25,7 +25,7 @@ describe('composer start command → Action admission', () => {
       navigateToRuns: vi.fn(), modalAlert: vi.fn(),
     })).toBe(true);
     expect(openExecutionRunDraft).toHaveBeenCalledWith({
-      scope: accountScope, sessionId, actionId: 'review.start',
+      scope: accountScope, sessionId, actionId: 'review.start', appendInstructions: true,
       input: expect.objectContaining({ instructions: 'Save and reload.', steps: [
         { kind: 'try', instructions: '', reviewers: [], tryIt: { targets: [expect.objectContaining({ kind: 'browser' })] } },
       ] }),

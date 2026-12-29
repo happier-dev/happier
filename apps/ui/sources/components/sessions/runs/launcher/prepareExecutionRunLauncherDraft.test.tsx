@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
-import { deleteSessionDraft, getSessionDraftSnapshot, readSessionLauncherDraftPreviewFromDraft, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { deleteSessionDraft, executionRunLauncherDraftFieldPath, getSessionDraftSnapshot, readSessionLauncherDraftPreviewFromDraft, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
 import { executeSessionComposerResolution } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
@@ -22,13 +22,14 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const scope = { serverId: 'seed-home', accountId: 'seed-account' };
 afterEach(async () => { await standardCleanup(); resetSessionDraftRepositoryForTests(); });
 
-it('hands /qa to the Review sheet without deleting the Session draft', async () => {
+it.each([undefined, 'Check keyboard focus.'])('hands /qa to the Review sheet without deleting the Session draft (existing Review: %s)', async existingReviewText => {
     const sessionId = 's1';
     const address = { kind: 'session' as const, sessionId };
     const write = (patch: Parameters<typeof writeExistingSessionDraft>[0]['patch']) =>
         writeExistingSessionDraft({ scope, sessionId, patch });
     const input = '/qa Save and reload.';
     write({ text: input, executionRunLauncher: { key: 'plan', patch: { text: 'Keep my plan draft' } } });
+    if (existingReviewText) write({ executionRunLauncher: { key: 'review', patch: { text: existingReviewText } } });
     const deletions: Promise<boolean>[] = [];
     const action = { execute: vi.fn() };
     expect(await executeSessionComposerResolution({
@@ -48,7 +49,9 @@ it('hands /qa to the Review sheet without deleting the Session draft', async () 
     })).toBe(true);
     await Promise.all(deletions);
     const draft = getSessionDraftSnapshot(scope, address)?.document;
-    expect(readSessionLauncherDraftPreviewFromDraft(draft, 'review')).toBe('Save and reload.');
+    expect(getSessionDraftDocumentField(draft ?? null, executionRunLauncherDraftFieldPath('review', 'text'))?.value).toBe(
+        existingReviewText ? `${existingReviewText}\n\nSave and reload.` : 'Save and reload.',
+    );
     expect(readSessionLauncherDraftPreviewFromDraft(draft, 'plan')).toBe('Keep my plan draft');
     expect(getSessionDraftDocumentField(draft ?? null, { kind: 'composer', field: 'text' })?.value ?? '').toBe('');
 });

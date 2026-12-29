@@ -317,8 +317,12 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const qa = args.resolved.reviewMode === 'qa';
     if (qa || instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
-      args.openExecutionRunDraft(qa ? reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions })
-        : { scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      if (qa) {
+        const seed = reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions });
+        args.openExecutionRunDraft(seed.sessionId === null ? seed : { ...seed, appendInstructions: true });
+      } else {
+        args.openExecutionRunDraft({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      }
       // The launcher shares the Session draft; consume only the parent composer's command.
       args.setMessage('');
       return true;
