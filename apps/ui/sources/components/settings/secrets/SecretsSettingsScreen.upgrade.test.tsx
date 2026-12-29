@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 
@@ -8,6 +7,9 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
+import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { updateSavedSecretResourceInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { refreshSavedSecretCatalog, resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
@@ -58,20 +60,6 @@ async function openSecrets() {
     return renderScreen(<SecretsSettingsScreen />);
 }
 
-async function expectOneImportedCopy(mode: 'plain' | 'e2ee') {
-    const rows = home!.resources.filter(row => 'resourceId' in row && row.entry.ref === importedRef());
-    expect(rows).toHaveLength(1);
-    const row = rows[0]!;
-    if (!('resourceId' in row) || !row.storedContent) throw new Error('Expected the imported secret');
-    expect(row.encryptionMode).toBe(mode);
-    const key = row.recipientEnvelope && home!.encryption
-        ? await home!.encryption.decryptEncryptionKey(row.recipientEnvelope.encryptedDataKey,
-            { ...home!.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : null;
-    const stored = { resourceId: row.resourceId, storedContent: row.storedContent };
-    expect(openSavedSecretResourceStoredContentV1(key ? { ...stored, mode: 'e2ee', resourceDataKey: key } : { ...stored, mode: 'plain' }))
-        .toMatchObject({ name: OLD_SECRET.name, kind: 'apiKey', value: OLD_SECRET.encryptedValue.value });
-    expect(home!.persistedRawSettings?.secrets ?? []).toEqual([]);
-}
 
 /** What the App's opening does with the stored document, before the person reaches any page. */
 async function openApp(mode: 'plain' | 'e2ee') {
@@ -94,13 +82,27 @@ it.each([
 
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(OLD_SECRET.name));
     if (added) expect(screen.getTextContent()).toContain(added.name!);
-    await expectOneImportedCopy(mode);
     expect(home.resources).toHaveLength(alsoNew ? 2 : 1);
+    expect(home.persistedRawSettings?.secrets ?? []).toEqual([]);
+    const ref = importedRef();
+    const row = home.resources.find(row => 'resourceId' in row && row.entry.ref === ref);
+    if (!row || !('resourceId' in row)) throw new Error('Expected the imported secret');
+    expect(row.encryptionMode).toBe(mode);
+    expect(row.entry.name).toBe(mode === 'e2ee' ? null : OLD_SECRET.name);
 
-    // Opening and reading the list converts nothing and asks for no value.
+    // Refreshing the list does not reimport anything. Encrypted labels are read from sealed content.
     await refreshSavedSecretCatalog(home.scope, { includeMaterial: false });
     expect(requests(PROMOTE)).toBe(1);
-    expect(requests(MATERIALS)).toBe(0);
+    if (mode === 'plain') expect(requests(MATERIALS)).toBe(0);
+
+    const scope = home.scope;
+    const read = () => withProfileAccount(scope, undefined, context => readSavedSecretReferenceInContext(context, ref));
+    await expect(read()).resolves.toEqual({ ok: true, value: OLD_SECRET.encryptedValue.value, revision: 1 });
+    const nextValue = 'updated-synthetic-value';
+    await expect(withProfileAccount(scope, undefined, context =>
+        updateSavedSecretResourceInContext(context, { resourceId: row.resourceId, nextValue })))
+        .resolves.toMatchObject({ ok: true });
+    await expect(read()).resolves.toEqual({ ok: true, value: nextValue, revision: 2 });
 });
 
 /** Built by the same 0.2 code, for the same recovery secret; the first value was sealed by a key this Account no longer has. */

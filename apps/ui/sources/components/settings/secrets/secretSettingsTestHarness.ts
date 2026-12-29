@@ -333,7 +333,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                     recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
                     entry: { ref: `happier:shared-secret:v1:${resource.resourceId}`, source: 'shared_resource',
-                        relationship: 'owner', ownerAccountId: accountId, name: resource.displayName, kind: resource.kind,
+                        relationship: 'owner', ownerAccountId: accountId,
+                        name: resource.storedContent.t === 'plain' ? resource.storedContent.v.name : null, kind: resource.kind,
                         encryptionMode: mode, revision: 1, materialStatus: 'ready',
                         audience: { accounts: [], teams: [], groups: [] },
                         capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } },
@@ -377,7 +378,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             const revision = body.expectedRevision + 1;
             resources[index] = SavedSecretResourceMaterialV1Schema.parse({ ...current,
                 encryptionMode: nextMode, storedContent: body.storedContent,
-                entry: { ...current.entry, encryptionMode: nextMode, name: body.displayName, kind: body.kind, revision },
+                entry: { ...current.entry, encryptionMode: nextMode,
+                    name: body.storedContent.t === 'plain' ? body.storedContent.v.name : null, kind: body.kind, revision },
                 recipientEnvelope: nextMode === 'plain' ? null : ownerEnvelope ? {
                     encryptedDataKey: ownerEnvelope.encryptedDataKey,
                     recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
