@@ -19,6 +19,7 @@ import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareShe
 import {
   confirmSharedFolderAccessChange,
   listSharedFolderPeople,
+  presentSharedFolderDestinations,
   presentSharedFolderFailure,
   useSharedFolderKeyPreparationNotice,
   useSharedFolderMoveNotice,
@@ -169,10 +170,10 @@ function useSharedFolderParentSection(
         disabled: busy,
         onSelect: () => void moveTo(null),
       },
-      ...destinations.map((entry) => ({
+      ...presentSharedFolderDestinations(destinations, folders).map(({ folder: entry, label }) => ({
         id: `folder-parent:destination:${entry.id}`,
         testID: `shared-folder-share.parent.${entry.id}`,
-        label: entry.name,
+        label,
         selected: folder.parentId === entry.id,
         disabled: busy,
         onSelect: () => void moveTo(entry.id),

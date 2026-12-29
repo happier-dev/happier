@@ -15,7 +15,7 @@ import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { sharedFolderGrantLevelLabel, sharedFolderKeyPreparationOption, showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { confirmSharedFolderAccessChange, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
+import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -244,8 +244,8 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         rightAccessory: () => <RoundButton display="inverted" size="small" title={t('common.remove')}
           testID="document-shared-folder.remove" disabled={busy} onPress={() => void moveTo(null)} /> }] : []),
       ...inherited,
-      ...destinations.map((folder): SelectionListOption => ({ id: `shared-folder-option:${folder.id}`,
-        testID: `document-shared-folder.option.${folder.id}`, label: folder.name, icon: folderMark,
+      ...presentSharedFolderDestinations(destinations, folders.items).map(({ folder, label }): SelectionListOption => ({
+        id: `shared-folder-option:${folder.id}`, testID: `document-shared-folder.option.${folder.id}`, label, icon: folderMark,
         disabled: busy, onSelect: () => void moveTo(folder.id) })),
       ...(!currentFolder ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
         icon: createFolderMark, disabled: busy, disclosure: true, onSelect: () => setNamingFolder((open) => !open),

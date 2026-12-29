@@ -3,6 +3,7 @@ import {
   ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1,
   presentArtifactSharedFolderGrantLevelV1,
   type ArtifactSharedFolderGrantsV1,
+  type ArtifactSharedFolderV1,
   type ArtifactSharedFolderPersonV1,
   type ArtifactSharedFolderPlacementPreviewV1Schema,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
@@ -38,6 +39,28 @@ import type {
 const NO_TEAMS: readonly [] = [];
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const EMPTY_OPERATIONS: Readonly<Record<string, ShareOperationModel>> = {};
+
+/** Use readable ancestors to distinguish destinations with the same leaf name. */
+export function presentSharedFolderDestinations(
+  destinations: readonly ArtifactSharedFolderV1[],
+  folders: readonly ArtifactSharedFolderV1[],
+) {
+  const foldersById = new Map(folders.map(folder => [folder.id, folder]));
+  const nameCounts = new Map<string, number>();
+  for (const folder of destinations) nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
+  return destinations.map(folder => {
+    if (nameCounts.get(folder.name) === 1) return { folder, label: folder.name };
+    const names = [folder.name];
+    const visited = new Set([folder.id]);
+    let parent = folder.parentId === null ? undefined : foldersById.get(folder.parentId);
+    while (parent && !visited.has(parent.id)) {
+      names.push(parent.name);
+      visited.add(parent.id);
+      parent = parent.parentId === null ? undefined : foldersById.get(parent.parentId);
+    }
+    return { folder, label: names.reverse().join(' / ') };
+  });
+}
 
 /** One sentence per typed folder refusal; the API owner keeps the codes. */
 export function presentSharedFolderFailure(

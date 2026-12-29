@@ -145,7 +145,10 @@ describe('DocumentSharedFolderSection', () => {
   it('offers a Project folder every folder the person can use as its parent', async () => {
     const base = { parentId: null, ownerAccountId: accountId, access: 'owner' } as const;
     const inProject = { ...base, id: 'launch', name: 'Launch', projectKey: 'project-checkout' };
-    const plain = { ...base, id: 'designs', name: 'Designs', projectKey: null };
+    const studio = { ...base, id: 'studio', name: 'Studio', projectKey: null };
+    const field = { ...base, id: 'field', name: 'Field', projectKey: null };
+    const plain = { ...base, id: 'designs', name: 'Designs', parentId: studio.id, projectKey: null };
+    const other = { ...plain, id: 'designs-other', parentId: field.id };
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
       route: request => {
@@ -153,7 +156,7 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: inProject });
         // The Home answers a Project query with that Project's folders only.
         if (request.path === '/v1/artifact-folders') return Response.json({ folders:
-          request.url.searchParams.has('projectKey') ? [inProject] : [inProject, plain] });
+          request.url.searchParams.has('projectKey') ? [inProject] : [inProject, plain, other, studio, field] });
         if (request.path === '/v1/artifact-folders/launch/access/grants') return Response.json({ folder: inProject, grants: [] });
         return undefined;
       },
@@ -162,11 +165,24 @@ describe('DocumentSharedFolderSection', () => {
       scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable /></ModalProvider>);
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId('document-shared-folder.option.designs')).not.toBeNull();
+        expect(screen.findHostByTestId('document-shared-folder.option.designs-other')).not.toBeNull();
+      });
+      const documentPickerNames = screen.getTextContent();
       const control = { getBoundingClientRect: () => ({ left: 900, top: 320, width: 80, height: 32 }) };
       const manage = screen.tree.findAll(node => node.props?.testID === 'document-shared-folder.change-on-folder'
         && typeof node.props.onPress === 'function')[0]!;
       await act(async () => manage.props.onPress({ currentTarget: control }));
-      await vi.waitFor(() => expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull());
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull();
+        expect(screen.findHostByTestId('shared-folder-share.parent.designs-other')).not.toBeNull();
+      });
+      const names = ['Studio / Designs', 'Field / Designs'];
+      for (const name of names) {
+        expect.soft(documentPickerNames).toContain(name);
+        expect.soft(screen.getTextContent()).toContain(name);
+      }
       // The sheet hangs from the pressed control, as it does from a Project, and adds people as every share sheet does.
       const chrome = vi.mocked(Modal.show).mock.lastCall?.[0].chrome;
       expect(chrome?.kind === 'card' && chrome.anchor?.kind === 'view' ? chrome.anchor.ref.current : null).toBe(control);
