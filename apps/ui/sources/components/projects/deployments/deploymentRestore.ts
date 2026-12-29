@@ -247,7 +247,9 @@ export async function loadDeploymentRestoreChoices(input: DeploymentRestoreChoic
       for (const header of page.value.items) {
         if (signal.aborted) break;
         if (header.targetLinkId !== input.target.targetLinkId || header.operation === 'teardown') continue;
-        const lastAtMs = deploymentReceiptAtMs(header);
+        // A restore can publish its completed safety copy and lose the computer before settling.
+        const lastAtMs = header.operation === 'rollback' && header.settledAtMs === undefined
+          ? Infinity : deploymentReceiptAtMs(header);
         if (!Array.from(unknown.values()).some(time => time >= header.requestedAtMs && time <= lastAtMs)) continue;
         const lease = controller.acquireReceipt(input.target.environmentId, header.id, demand);
         release = () => { lease.release(); history.release(); };
