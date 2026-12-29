@@ -38,8 +38,8 @@ function runCliDispatchProbe(source: string, args: readonly string[] = []): stri
   delete environment.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE;
   try {
     return execFileSync(process.execPath, ['--conditions=happier-source', '--import',
-      './scripts/testing/process/registerCliSourceRuntime.mjs', '--input-type=module', '-e', source, ...args],
-    { cwd: root, encoding: 'utf8', env: environment });
+      './scripts/testing/process/registerCliSourceRuntime.mjs', '--input-type=module', '-', ...args],
+    { cwd: root, encoding: 'utf8', env: environment, input: source });
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
@@ -67,7 +67,7 @@ export function readCurrentSetupActionRegistrations(ids: ReadonlySet<string>): {
       import { formatQualifiedPluginActionId } from './packages/protocol/src/plugins/actions/qualifiedActionId.ts';
       import { resolveBuiltInContributions } from './apps/cli/src/plugins/projection/registry/resolveBuiltInContributions.ts';
 
-      const ids = new Set(JSON.parse(process.argv[1]));
+      const ids = new Set(JSON.parse(process.argv[2]));
       const missing = [];
       const catalog = createActionToolCatalog();
       const agent = createHappierToolInventory({ surface: 'agent', actionsSettings: null });
