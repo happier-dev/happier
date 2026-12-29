@@ -762,8 +762,8 @@ export async function resolveMachinePool(params: Readonly<{
     existingOnly?: boolean;
     request?: object;
 }> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
-    // Worker selection needs exact target status at the Action caller, not server presence alone.
-    if (params.input.purpose !== undefined && params.input.purpose !== 'session') {
+    // Connected workers need exact target status from the Action caller.
+    if (params.input.purpose === 'service-start' || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "unsupported_action", message: "Worker placement requires the Action resolver." } };
     }
     const stored = await readOwnedPool(db, params.accountId, params.input.poolId);
@@ -793,6 +793,20 @@ export async function resolveMachinePool(params: Readonly<{
     if (availableMachineIds.size === 0 && presets.length === 0) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "no_available_machine" } };
     }
+    const placement = {
+        accountId: params.accountId, authentication: params.authentication,
+        poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
+        computers: eligibleComputers, availableMachineIds, presets,
+    };
+    if ('workspace' in params.input) {
+        // The finite caller already checked connected workers. If one reconnected, its
+        // worker status belongs to that same caller on retry.
+        if (availableMachineIds.size > 0) {
+            return { ok: true, value: { kind: 'unavailable', poolId, reason: 'no_available_machine' } };
+        }
+        const value = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, { ...placement, existingOnly: true, sleepingProjectWorkers: true }));
+        return { ok: true, value };
+    }
     let locality = params.input.localRepositoryMachineIds;
     if (locality === undefined && params.input.repository) {
         const serverId = await initializeServerIdentityCache();
@@ -816,9 +830,7 @@ export async function resolveMachinePool(params: Readonly<{
     }) : undefined;
     const homeCompute = home && env ? { env, home } : undefined;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
-        accountId: params.accountId, authentication: params.authentication,
-        poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers: eligibleComputers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
+        ...placement, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
         existingOnly: params.existingOnly, homeCompute,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };

@@ -27,7 +27,7 @@ import { isManagedReferenceCensusActionIdV1 } from '@happier-dev/protocol/machin
 import { MachineDeploymentReferencesInputV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MACHINE_POOL_RESOLVE_ACTION_ID_V1, MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
-import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolResolveInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionSharingIds,
@@ -144,7 +144,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     type DeploymentRolloutRecoveryScope, declaresEnvironmentScopedRead } from '@/app/deployments/deploymentPreparationAuthorization';
 import { isScmRefineInputRpcPurposeV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
-import { isProjectCheckoutRemovalActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { isProjectCheckoutRemovalActionIdV1, isProjectWorkerExecutionActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -2461,17 +2461,20 @@ function isProjectPrepareReviewEffect(rootActionId: string, effectActionId: stri
     return rootActionId === PROJECT_PREPARE_ACTION_ID_V1 && effectActionId === ACTION_OPERATION_GET_ACTION_ID_V1;
 }
 
-/** Finite Project execution verifies worker pool membership under its containing Action's authority. */
-function isProjectExecutionPoolReadEffect(rootActionId: string, effectActionId: string,
+/** Project execution reads worker placement under the containing Action's requester. */
+function isProjectExecutionPoolReadEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
     proof: ExternalActionExecutionRequestProof): boolean {
-    return (rootActionId === 'projects.compute.exec'
-        || rootActionId === 'projects.script.run'
-        || rootActionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1)
-        && effectActionId === 'machines.pools.get'
-        && proof.method.toUpperCase() === 'POST'
-        && proof.path === machinePoolActionEndpointPathV1('machines.pools.get')
-        && MachinePoolGetInputV1Schema.safeParse(proof.body).success
-        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
+    const finite = isProjectWorkerExecutionActionIdV1(binding.actionId);
+    if (proof.method.toUpperCase() !== 'POST'
+        || (proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body))) return false;
+    if (effectActionId === 'machines.pools.get') {
+        return (finite || binding.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1)
+            && proof.path === machinePoolActionEndpointPathV1(effectActionId)
+            && MachinePoolGetInputV1Schema.safeParse(proof.body).success;
+    }
+    if (!finite || effectActionId !== 'machines.pools.resolve' || proof.path !== machinePoolActionEndpointPathV1(effectActionId)) return false;
+    const input = MachinePoolResolveInputV1Schema.safeParse(proof.body);
+    return input.success && input.data.purpose === 'finite' && input.data.workspace.serverId === binding.serverIdentityId;
 }
 
 /** An installed exec controller can spend one exact reviewed wake before native command IO. */
@@ -2657,7 +2660,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         deploymentRead: isDeploymentReadPreparation(binding, effectActionId),
         spawnTeamCredentialCatalog: isSpawnTeamCredentialCatalogRead(binding, effectActionId, proof),
         projectPrepareReview: isProjectPrepareReviewEffect(binding.actionId, effectActionId),
-        projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding.actionId, effectActionId, proof),
+        projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding, effectActionId, proof),
         reviewScmPreparation: isReviewScmPreparationEffectV1(binding.actionId, effectActionId),
         reviewTeamVisibility: !isRestrictedDetachedReviewStart(binding) && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
         reviewWorkflowAction: !isRestrictedDetachedReviewStart(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
@@ -2700,7 +2703,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || domainAlertsDefaults || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
-        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
+        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     // A child the Run start already names keeps its own rule.
     // Detail's signed URL names the read operand. The signed target still names the Run's computer.
     const tokenMachineDetail = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1

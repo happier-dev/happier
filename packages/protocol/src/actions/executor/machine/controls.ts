@@ -21,7 +21,7 @@ import { MachineAccessHttpActionIdSchema } from '../../specs/machine/access.js';
 import { resolveMachinePoolWorkerCandidateV1 } from '../../../machines/pools/machinePoolWorkerPlacement.js';
 import { MachinePoolActionIdV1Schema, MachinePoolActionInputSchemasV1, prepareMachinePoolWriteActionInputV1, type MachinePoolWireInputV1 } from '../../../machines/pools/actionsV1.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
-import { MachinePoolRoutingViewV1Schema, MachinePoolViewV1Schema, type MachinePoolCreateActionInputV1, type MachinePoolUpdateActionInputV1 } from '../../../machines/pools/v1.js';
+import { MachinePoolResolveResultV1Schema, MachinePoolRoutingViewV1Schema, MachinePoolViewV1Schema, type MachinePoolCreateActionInputV1, type MachinePoolUpdateActionInputV1 } from '../../../machines/pools/v1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, type LocalDaemonServiceActionId } from '../../specs/localDaemonService.js';
 import { completeActionResult } from '../resultProjection.js';
 import { HomeConnectInputSchema, MachineAddCommandInputSchema, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_ADD_SSH_INPUT_SCHEMAS, MACHINE_PAGE_ACTION_IDS, MACHINE_PAGE_ACTION_INPUT_SCHEMAS, type MachineAddSshActionId, type MachinePageActionId } from '../../specs/machineConnection.js';
@@ -228,7 +228,8 @@ export async function dispatchMachineControls2(inv: Pick<CoreInvocation, 'deps' 
 }>): Promise<ActionExecuteResult | null> {
   const { machinePoolActionId, deps, actionId, parsed, ctx, isSameHome, executeHostChild } = inv;
       if (machinePoolActionId !== null) {
-        if (!deps.machinePoolAction) {
+        const machinePoolAction = deps.machinePoolAction;
+        if (!machinePoolAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         if (machinePoolActionId === 'machines.pools.resolve') {
@@ -243,13 +244,21 @@ export async function dispatchMachineControls2(inv: Pick<CoreInvocation, 'deps' 
             const result = await resolveMachinePoolWorkerCandidateV1({ request,
               pool: MachinePoolRoutingViewV1Schema.parse(pool.result),
               status: (input) => executeHostChild('projects.worker.status', input, workerContext),
+              resolveSleeping: async () => {
+                const response = await machinePoolAction({ actionId: machinePoolActionId, input: request,
+                  context: workerContext, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+                const failure = readActionFailureEnvelope(response);
+                if (failure?.errorCode === 'unsupported_action') return undefined;
+                if (failure) throw createActionExecuteFailureError(failure);
+                return MachinePoolResolveResultV1Schema.parse(response);
+              },
               ...(ctx.signal ? { signal: ctx.signal } : {}),
             });
             return { ok: true, result };
           }
         }
         const input = parsed.data as z.infer<(typeof MachinePoolActionInputSchemasV1)[typeof machinePoolActionId]>;
-        const result = await deps.machinePoolAction({
+        const result = await machinePoolAction({
           actionId: machinePoolActionId,
           input: machinePoolActionId === 'machines.pools.create' || machinePoolActionId === 'machines.pools.update'
             ? await prepareMachinePoolWriteActionInputV1({ actionId: machinePoolActionId,

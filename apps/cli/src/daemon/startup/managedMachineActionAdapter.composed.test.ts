@@ -1852,7 +1852,8 @@ describe('daemon managed Machine Action factory', () => {
         }
     });
     it.each([
-        { command: 'a command that starts no computer by itself', actionId: 'projects.script.run', home: 'none', outcome: 'refused' },
+        { command: 'a command that starts no computer by itself', actionId: 'projects.prepare', home: 'none', outcome: 'refused' },
+        { command: 'a Project script the Home accepts', actionId: 'projects.script.run', home: 'accepts', outcome: 'started' },
         { command: 'a terminal the Home accepts', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started' },
         { command: 'a Run the Home accepts', actionId: 'execution.run.start', home: 'accepts', outcome: 'started' },
         { command: 'a Session they resume, which the Home accepts', actionId: 'session.open', home: 'accepts', outcome: 'started' },
@@ -1879,7 +1880,7 @@ describe('daemon managed Machine Action factory', () => {
         const actionOrigin = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-bob-finite-origin', binding: {
             accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'srv_home', actionId,
-            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' }),
+            ...(actionId === 'projects.prepare' || actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' }),
             requestId: 'original-finite', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'guest' },
         } });
         const target = { homeId: machine.homeId, managedId: machine.id, enrolledMachineId: 'guest', expectedIntentRevision: machine.intentRevision,

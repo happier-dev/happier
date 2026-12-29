@@ -2896,7 +2896,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 } : {}),
                 timeoutMs,
                 ...(finiteWake?.kind === 'ready' && cancellation
-                    ? { callerLifetime: { signal: cancellation.controller.signal, isCurrent: finiteWake.isCurrent } } : {}),
+                    ? { callerLifetime: { ...finiteWake, signal: cancellation.controller.signal } } : {}),
                 authorization,
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(machineAdmission ? { machineAdmission } : {}),

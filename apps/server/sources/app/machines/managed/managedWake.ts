@@ -15,6 +15,7 @@ import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/autom
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -71,7 +72,7 @@ import { pendingNativeAnswerWhere } from '@/app/session/pending/pendingQueueVisi
 import { readRetainedPendingNativeAnswerReceipt } from '@/app/session/pending/retainedPendingNativeAnswerReceipt';
 import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
 
-type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean> }>
+type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean>; readFailureCause?(): ActionFailureCauseV1 | undefined }>
     | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'] | Extract<PendingActivationHoldReasonV1, 'waits_for_person' | 'managed_power_required'>;
         /** The installed controller's own refusal code, so the Action result names why it could not wake. */
         controllerErrorCode?: string; failureCause?: ActionFailureCauseV1 }>
@@ -103,8 +104,8 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     if (!row) return null;
     try { await assertManagedWakeOriginCurrentInternalInTx(tx, { row, target, actionOrigin: input.actionOrigin }, binding); }
     catch (error) { if (error instanceof ManagedMachineError) return null; throw error; }
-    // A terminal, a Run or a new Session of somebody who doesn't manage the computer takes no sign-in along: with it they would answer the
-    // question about the start themselves. The controller asks Home under its own Account instead, and Home decides.
+    // For these commands a Use requester carries no sign-in to the controller. The controller asks Home under its
+    // installed Account, and Home decides whether to start.
     if (isManagedWakeStartedForRequesterActionId(binding.actionId)
         && await resolveManagedMachineRoleInTx(tx, row, binding.accountId) !== 'manage') return null;
     const controller = input.controller && input.controller.custodianAccountId === row.custodianAccountId
@@ -188,7 +189,10 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
 async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: string, signal: AbortSignal): Promise<FiniteWakePreparation | null> {
     const row = await db.managedMachine.findUnique({ where: { id: target.managedId } });
     if (!row || !canHomeStartManagedMachine(row)) return null;
-    if (row.desired !== 'start' || row.desiredWhen !== 'now') {
+    const starting = row.desired === 'start' && row.desiredWhen === 'now';
+    const startRevision = starting ? row.intentRevision : row.intentRevision + 1;
+    let failureCause: ActionFailureCauseV1 | undefined;
+    if (!starting) {
         try {
             await admitManagedControl({ actorAccountId, custodianAccountId: row.custodianAccountId, admittedWake: true,
                 input: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(), input: { homeId: target.homeId,
@@ -196,11 +200,25 @@ async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: 
         } catch (error) {
             if (!(error instanceof ManagedMachineError)) throw error;
             // Somebody else's Start may have been first; any other new wish wins over this one.
+            if (error.code !== 'intent_changed') failureCause = projectManagedFiniteWakeFailureCause({ kind: 'unavailable', controllerErrorCode: error.code });
         }
     }
-    const isCurrent = async () => !signal.aborted && (await db.managedMachine.findUnique({
-        where: { id: target.managedId }, select: { desired: true } }))?.desired === 'start';
-    return await isCurrent() ? { kind: 'ready', isCurrent } : { kind: 'unavailable' };
+    const isCurrent = async () => {
+        if (signal.aborted) return false;
+        const current = await db.managedMachine.findUnique({
+            where: { id: target.managedId }, select: { desired: true, intentRevision: true, admittedInput: true },
+        });
+        if (current?.desired === 'start') return true;
+        if (current?.desired === 'stop' && current.intentRevision === startRevision + 1) {
+            const refused = readManagedAdmissionState(current.admittedInput).refusedStart;
+            if (refused?.intentRevision === current.intentRevision) {
+                failureCause = projectManagedFiniteWakeFailureCause({ kind: 'unavailable', controllerErrorCode: refused.errorCode });
+            }
+        }
+        return false;
+    };
+    return await isCurrent() ? { kind: 'ready', isCurrent, readFailureCause: () => failureCause }
+        : { kind: 'unavailable', failureCause };
 }
 
 /** The HTTP or verified socket invocation owns this entire wait; no request/content is persisted or replayed. */
@@ -376,7 +394,8 @@ function projectManagedWakeTarget(input: ManagedWakeTargetInput,
     binding: Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>): ManagedWakeTargetV1 | undefined {
     if (binding?.inputLifecycle && (input.origin.kind === 'session-input' || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)) return undefined;
     if (input.requireInspection && !(binding?.inspectionRequired || binding?.homeStarting
-        && (input.finiteActionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1))) return undefined;
+        && (input.finiteActionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+            || input.finiteActionId !== undefined && isProjectFiniteActionIdV1(input.finiteActionId)))) return undefined;
     if (input.requireAcceptedInputWake && !(binding?.wakeOnAcceptedMessage
         && (binding.inspectionRequired || binding.homeStarting || input.acceptWhilePoweringOff && binding.poweringOff))) return undefined;
     return binding && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, input.origin.kind, input.finiteActionId)

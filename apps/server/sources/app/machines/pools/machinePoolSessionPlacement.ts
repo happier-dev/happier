@@ -4,6 +4,7 @@ import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines
 
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import type { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { readWakeableProjectPoolMachineIdsInTx } from '@/app/machines/managed/managedWakeBinding';
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
@@ -50,6 +51,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     busyMachineIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
     existingOnly?: boolean;
+    sleepingProjectWorkers?: boolean;
 }>): Promise<MachinePoolResolveResultV1> {
     const { poolId, presets } = params;
     const sessionCounts = await readActiveSessionCountsInTx(tx, params.accountId);
@@ -70,7 +72,9 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         const eligible = (member: MachinePoolSelectableMemberV1) => member.priorityTier === tier && hasRoom(member) && !avoid?.has(member.machineId);
         const ready = select(running.filter(eligible));
         if (ready || !presets.some(preset => preset.priorityTier === tier)) return ready;
-        wakeable ??= await readWakeableMachineIdsInTx(tx, stoppedIds);
+        wakeable ??= params.sleepingProjectWorkers
+            ? await readWakeableProjectPoolMachineIdsInTx(tx, params.accountId, stoppedIds)
+            : await readWakeableMachineIdsInTx(tx, stoppedIds);
         return select(params.computers.filter(member => eligible(member) && wakeable!.has(member.machineId)));
     };
     let maximumReached = false;

@@ -10,6 +10,7 @@ import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed
 import { isManagedStartV1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
@@ -20,6 +21,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, hasBoundManagedLifecycle, hasManagedProviderPowerAction, projectManagedMachine, readManagedController,
     readManagedAdmissionState, readManagedEnrollmentAccountId, requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
+import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
 import { requireCapturedMachinePresetAccessInTx } from './machinePresetService';
 
 type WakeActor = Readonly<{ actorAccountId: string; machineId: string }>;
@@ -33,6 +35,7 @@ const WAKE_MACHINE_SELECT = {
     lastActiveAt: true,
     revokedAt: true,
     replacedByMachineId: true,
+    replacedAt: true,
     account: { select: { status: true } },
 } as const;
 type WakeMachine = Prisma.MachineGetPayload<{ select: typeof WAKE_MACHINE_SELECT }>;
@@ -48,8 +51,7 @@ export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null,
     if (origin === 'finite-command' && finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
         return wakeOnAcceptedMessage;
     }
-    // Whoever may use the computer has it start for every kind of accepted work. Of single commands, only for a message,
-    // a terminal or a Run.
+    // Use can wake for accepted work, including finite commands classified as messages or the requester's own press.
     return controllerRole === 'manage' || wakeOnAcceptedMessage && (origin !== 'finite-command'
         || finiteActionId !== undefined && (isManagedWakeMessageActionId(finiteActionId) || isManagedWakeOwnPressActionId(finiteActionId)));
 }
@@ -160,7 +162,8 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
 }
 
 /** Point admission and publication use one eligibility projection over exact current facts. */
-export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonly WakeActor[]) {
+export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonly WakeActor[],
+    options: Readonly<{ requireWakeAvailability?: boolean }> = {}) {
     if (targets.length === 0) return [];
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return targets.map(() => undefined);
@@ -178,7 +181,7 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     const machines: WakeMachine[] = [];
     if (dialect === 'postgres') machines.push(...await tx.$queryRawUnsafe<WakeMachine[]>(
         `SELECT m."id", m."accountId", m."kind", m."installationId", m."installationPublicKey",
-                m."active", m."lastActiveAt", m."revokedAt", m."replacedByMachineId",
+                m."active", m."lastActiveAt", m."revokedAt", m."replacedByMachineId", m."replacedAt",
                 jsonb_build_object('status', a."status") AS "account"
          FROM "Machine" m
          JOIN "Account" a ON a."id" = m."accountId"
@@ -186,6 +189,10 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     else for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         machines.push(...await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: WAKE_MACHINE_SELECT }));
     }
+    const available = options.requireWakeAvailability
+        ? new Set((await withManagedWakeAvailabilityInTx(tx, rows.map(managedResource => ({ managedResource })), machines))
+            .flatMap(({ managedResource, managedWakeAvailability }) => managedWakeAvailability.kind === 'available' ? [managedResource.id] : []))
+        : undefined;
     const byMachine = new Map(machines.map(machine => [machine.id, machine]));
     const roles = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,
         accountIds: [...new Set(targets.map(target => target.actorAccountId))] });
@@ -194,6 +201,7 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     for (const row of rows) if (row.wakeOnAcceptedMessage && !await mayMemberStillStartInTx(tx, row)) ended.set(row.id, readManagedEnrollmentAccountId(row));
     return targets.map(target => {
         const row = byGuest.get(target.machineId);
+        if (available && (!row || !available.has(row.id))) return undefined;
         const binding = projectWakeBinding(homeId, row, byMachine.get(target.machineId),
             row?.controllerMachineId ? byMachine.get(row.controllerMachineId) : undefined,
             roles.get(target.machineId)?.get(target.actorAccountId) ?? null,
@@ -202,6 +210,16 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
         return binding && { ...binding, memberStartEnded: endedFor === target.actorAccountId,
             wakeOnAcceptedMessage: binding.wakeOnAcceptedMessage && endedFor === undefined };
     });
+}
+
+export async function readWakeableProjectPoolMachineIdsInTx(tx: Tx, actorAccountId: string,
+    machineIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const targets = machineIds.map(machineId => ({ machineId, actorAccountId }));
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, targets, { requireWakeAvailability: true });
+    // Both Project commands share finite wake authority. Placement offers opted-in computers.
+    return new Set(bindings.flatMap(binding => binding?.wakeState && binding.wakeOnAcceptedMessage
+        && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'finite-command', PROJECT_SCRIPT_RUN_ACTION_ID_V1)
+        ? [binding.binding.enrolledMachineId] : []));
 }
 
 /** Accepted-origin correlation only; this never admits a power Action or changes desired intent. */

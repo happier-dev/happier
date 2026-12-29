@@ -191,9 +191,12 @@ describe("machinePoolService (SQLite integration)", () => {
             input: { poolId, name: "Worker", members: [{ machineId: "m-fast", priorityTier: 0, enabled: true }] },
             io: io(["m-fast"]),
         });
-        await expect(resolveMachinePool({ accountId: ownerId, io: io(["m-fast"]), input: {
-            poolId, requestKey: "worker", purpose: "finite", workspace: { serverId: "home", refId: "checkout" },
-        } })).resolves.toMatchObject({ ok: false, error: { code: "unsupported_action" } });
+        const worker = { poolId, requestKey: "worker", workspace: { serverId: "home", refId: "checkout" } };
+        await expect(resolveMachinePool({ accountId: ownerId, io: io(["m-fast"]), input: { ...worker, purpose: "service-start" } }))
+            .resolves.toMatchObject({ ok: false, error: { code: "unsupported_action" } });
+        // The caller places a finite job on a connected computer itself; the Home only offers one that sleeps.
+        await expect(resolveMachinePool({ accountId: ownerId, io: io(["m-fast"]), input: { ...worker, purpose: "finite" } }))
+            .resolves.toMatchObject({ ok: true, value: { kind: "unavailable", reason: "no_available_machine" } });
     });
 
     it("atomically creates, replays, conflicts, mutates by revision, and marks actual changes", async () => {

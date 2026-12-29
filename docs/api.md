@@ -3238,7 +3238,7 @@ Pool target, the Home asks the same resolver at each admission, for the Automati
 own Account only: an existing computer becomes the Run's Machine, a new one is
 acquired for the Run with `poolId`, and a refusal is recorded as a failed Run with its
 code. On an encrypted Account it never offers a new computer, because nobody is there
-to hand it the Account's keys. Project jobs don't start a computer from a Pool. When every computer is full and no other may start, Resolve returns the least
+to hand it the Account's keys. When every computer is full and no other may start, Resolve returns the least
 busy one with `overfull: true`; with none running it returns `maximum_reached`, or
 `no_available_machine` with `code: 'preset_limit_reached'` when the preset's own
 limit is what is full.
@@ -3259,6 +3259,15 @@ policy and declared memory demand. An eligible finite worker that must wait can
 still be selected and queue the request. Service starts use their own admission
 policy. A missing `canStartNow` supplies no immediate-start preference. The
 resolved Machine rechecks admission when the caller dispatches the work.
+
+When no Pool member is connected, a finite Project job asks the Home to choose an
+existing sleeping computer in the requester's Pool using the scheduled Run order.
+The computer must have waking enabled and the requester must still have wake
+access, including the applicable Team Preset access. Resolve returns the exact
+computer. Dispatch wakes it through the existing
+managed Action wake. The guest checks for the Project folder after wake. If the
+folder is missing, the job reports that refusal and the computer follows its
+ordinary retention policy. The Home does not provision new capacity for this job.
 
 Session resolution optionally accepts `repository` and `localRepositoryMachineIds`.
 Clients derive the hint from already decrypted workspace entries using

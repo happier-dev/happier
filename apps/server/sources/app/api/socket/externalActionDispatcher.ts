@@ -1336,7 +1336,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 onSubmittedUnknown: () => {
                     submittedUnknown = true;
                 },
-                ...(finiteWake?.kind === 'ready' ? { callerLifetime: { signal: finiteSignal, isCurrent: finiteWake.isCurrent } } : {}),
+                ...(finiteWake?.kind === 'ready' ? { callerLifetime: { ...finiteWake, signal: finiteSignal } } : {}),
                 ...(cancellation ? { cancellation } : {}),
                 ...(options.continuation ? { continuationReturn: options.continuation.returnTo } : {}),
             }), request.envelope.requestId);

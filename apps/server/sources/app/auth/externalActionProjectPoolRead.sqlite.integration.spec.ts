@@ -382,6 +382,19 @@ describe('Project finite execution read-only Machine Pool lookup (SQLite)', () =
             expect(sessionOriginPoolGet.statusCode, sessionOriginPoolGet.body).toBe(200);
             expect(sessionOriginPoolGet.json()).toMatchObject({ pool: { id: requesterPoolId } });
 
+            const finiteResolvePath = machinePoolActionEndpointPathV1('machines.pools.resolve');
+            const finiteResolve = { poolId: requesterPoolId, requestKey: 'agent-job', purpose: 'finite',
+                workspace: { serverId: homeId, refId: 'checkout' } };
+            const ownFiniteResolve = await callPoolRoute(sessionOriginAuth, 'machines.pools.resolve', finiteResolvePath, finiteResolve);
+            expect(ownFiniteResolve.statusCode, ownFiniteResolve.body).toBe(200);
+            const otherPoolResolve = await callPoolRoute(sessionOriginAuth, 'machines.pools.resolve', finiteResolvePath,
+                { ...finiteResolve, poolId: custodianPrivatePoolId });
+            expect(otherPoolResolve.statusCode, otherPoolResolve.body).toBe(404);
+            expect(otherPoolResolve.json()).toEqual({ code: 'pool_not_found' });
+            const otherHomeResolve = await callPoolRoute(sessionOriginAuth, 'machines.pools.resolve', finiteResolvePath,
+                { ...finiteResolve, workspace: { ...finiteResolve.workspace, serverId: randomUUID() } });
+            expect(otherHomeResolve.statusCode, otherHomeResolve.body).toBe(401);
+
             // (c2) Restricted API token granted only projects.compute.exec reads requester's pool,
             // and stops working if its root grant is withdrawn.
             const patAuth = await mint('projects.compute.exec', computeExecInput, { bearer: restrictedPat.token });

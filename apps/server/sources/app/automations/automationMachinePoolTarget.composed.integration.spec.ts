@@ -1,6 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
+import { readStoredPresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
+import { createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
+import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@/app/api/socket/externalActionDispatcher';
+import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
+import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { machinePoolActionEndpointPathV1, openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { AutomationTriggerIdSchema, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -472,4 +484,187 @@ describe('a schedule that runs on a Machine Pool', () => {
                 : [{ state: 'failed', errorCode: 'pool_no_available_machine', assignments: [] }]);
         });
     });
+
+    const stopPoolComputer = async (id: string, presetId: string) => {
+        online.delete(id);
+        const setup = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+        await db.machine.update({ where: { id }, data: { active: false } });
+        await db.managedMachine.updateMany({ where: { enrolledMachineId: id }, data: {
+            desired: 'stop', launch: setup.launch as NonNullable<typeof setup.launch>,
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: randomUUID(), resourceRevision: 1 },
+            observation: { observedAt: 2, availability: 'present', power: 'stopped', storage: 'retained' },
+        } });
+    };
+    const poolActionTransport = (calls: string[]): NonNullable<ActionExecutorDeps['machinePoolAction']> => async ({ actionId, input }) => {
+        calls.push(actionId);
+        const response = await app.inject({ method: 'POST', url: machinePoolActionEndpointPathV1(actionId),
+            headers: { 'x-test-user-id': owner }, payload: input });
+        if (response.statusCode !== 200) {
+            const { code, message } = response.json<{ code: string; message?: string }>();
+            return { ok: false, errorCode: code, error: message ?? code };
+        }
+        return await openMachinePoolActionOutputV1(response.json(), view => ({
+            ...view, pool: { ...view.pool, name: 'Builders', description: null },
+        }));
+    };
+    const locateProjectJob = (executor: ReturnType<typeof createActionExecutor>, poolId: string, requestKey: string) =>
+        executor.execute('machines.pools.resolve', {
+            poolId, requestKey, purpose: 'finite', workspace: { serverId: homeId, refId: 'checkout' },
+        }, { surface: 'ui', serverId: homeId });
+
+    it('places a finite Project job on the same sleeping Pool computer as a schedule and Run now', async () => {
+        const presetId = await savePreset();
+        const lowerPresetId = await savePreset();
+        const ownMachineId = await computer();
+        const poolId = await savePool([
+            { machineId: ownMachineId, priorityTier: 0, enabled: true },
+            { ...presetMember(lowerPresetId), priorityTier: 2 },
+            { ...presetMember(presetId), priorityTier: 1 },
+        ]);
+        const sleepingMachineId = await poolComputer(poolId, presetId, 'full');
+        const lowerMachineId = await poolComputer(poolId, lowerPresetId, 'full');
+        await stopPoolComputer(sleepingMachineId, presetId);
+        await stopPoolComputer(lowerMachineId, lowerPresetId);
+        const calls: string[] = [];
+        const machinePoolAction = poolActionTransport(calls);
+        const projectWorkerAction: NonNullable<ActionExecutorDeps['projectWorkerAction']> = async ({ actionId, input }) => {
+            calls.push(actionId);
+            expect(input).toMatchObject({ destination: { kind: 'machine', machineId: ownMachineId } });
+            return { eligible: true, candidate: { serverId: homeId, machineId: ownMachineId },
+                load: { kind: 'unknown' }, explanation: 'load_unknown' };
+        };
+        const executor = createActionExecutor({ machinePoolAction, projectWorkerAction } as ActionExecutorDeps);
+        const locate = () => locateProjectJob(executor, poolId, 'project-job');
+
+        expect(await locate()).toEqual({ ok: true, result: { kind: 'resolved', poolId, machineId: ownMachineId, priorityTier: 0 } });
+        expect(calls.splice(0)).toEqual(['machines.pools.get', 'projects.worker.status']);
+        await expect(db.managedMachine.count({ where: { machinePoolId: poolId, desired: 'start' } })).resolves.toBe(0);
+
+        online.delete(ownMachineId);
+        await db.machine.update({ where: { id: ownMachineId }, data: { active: false } });
+        expect(await locate()).toEqual({ ok: true, result: { kind: 'resolved', poolId, machineId: sleepingMachineId, priorityTier: 1 } });
+        expect(calls.splice(0)).toEqual(['machines.pools.get', 'machines.pools.resolve']);
+        await expect(db.managedMachine.count({ where: { machinePoolId: poolId, desired: 'start' } })).resolves.toBe(0);
+
+        const automationId = await schedule(poolId);
+        expect((await fire(automationId)).run).toMatchObject({ state: 'queued', assignments: [{ machineId: sleepingMachineId }] });
+        const manual = await runAutomationNow({ accountId: owner, automationId, io, idempotencyKey: randomUUID() });
+        expect(manual?.state).toBe('queued');
+        await expect(db.automationRunAssignment.findFirstOrThrow({ where: { runId: manual?.id } }))
+            .resolves.toMatchObject({ machineId: sleepingMachineId });
+
+        await createRotatedE2eeAccount({ existingAccountId: owner });
+        const census = await readMachinePresetRecipientCensus({ accountId: owner,
+            input: { homeId, owner: { kind: 'account', accountId: owner } } });
+        if (census?.kind !== 'ready') throw new Error('Expected the encrypted Account recipient census');
+        for (const id of [presetId, lowerPresetId]) {
+            const preset = await db.managedMachinePreset.findUniqueOrThrow({ where: { id } });
+            const { content } = readStoredPresetLaunch(preset);
+            if (content.t !== 'plain') throw new Error('Expected the plain launch fixture');
+            const sealed = await sealManagedMachinePresetContentV1({ presetId: id, homeId, mode: 'e2ee', actor: null,
+                randomBytes: tweetnacl.randomBytes, content: content.v, recipientCensus: census.recipients });
+            await db.managedMachine.updateMany({ where: { machinePoolId: poolId, presetId: id }, data: {
+                launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }),
+            } });
+        }
+        await expect(locate()).resolves.toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'no_available_machine' } });
+        expect(calls).toEqual(['machines.pools.get', 'machines.pools.resolve']);
+    });
+
+    it.each(['ready', 'refused'] as const)('joins an admitted Home wake for concurrent Pool Project jobs (%s)', async outcome => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId)]);
+        const sourceMachineId = await computer();
+        const machineId = await poolComputer(poolId, presetId, 'full');
+        await stopPoolComputer(machineId, presetId);
+        const machine = await db.machine.update({ where: { id: machineId }, data: {
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: {
+                externalActionExecutionAuthorization: { protocolVersions: [1] },
+                projectFiniteExecution: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] },
+            },
+        } });
+        const account = await db.account.findUniqueOrThrow({ where: { id: owner } });
+        const calls: string[] = [];
+        const executor = createActionExecutor({ machinePoolAction: poolActionTransport(calls) } as ActionExecutorDeps);
+        const requestIds = [randomUUID(), randomUUID()];
+        const placements = await Promise.all(requestIds.map(id => locateProjectJob(executor, poolId, id)));
+        expect(calls.sort()).toEqual(['machines.pools.get', 'machines.pools.get', 'machines.pools.resolve', 'machines.pools.resolve']);
+        const method = `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+        const guestRequests: string[] = [];
+        const guest = { id: 'guest', data: { clientType: 'machine-scoped', userId: owner,
+            machineId, verifiedMachineInstallationId: machine.installationId }, timeout: () => ({
+            emitWithAck: async (_event: string, request: { method: string; params: unknown }) => {
+                expect(request.method).toBe(method);
+                const { envelope } = ExternalActionDaemonDispatchRequestSchema.parse(request.params);
+                if (!envelope.requestId) throw new Error('Missing Action request id');
+                guestRequests.push(envelope.requestId);
+                return createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: 'projects.script.run', requestId: envelope.requestId, execution: { ok: true, result: { ran: true } },
+                }));
+            },
+        }) };
+        qualifyCurrentAccountStoredContentSocket(guest);
+        const sockets = createSocketRoomDiscoveryHarness(async room =>
+            online.has(machineId) && (room === `rpc:${owner}:${method}` || room === guest.id) ? [guest] : []);
+        let callsWaiting = 0;
+        const firstWaiting = Promise.withResolvers<void>();
+        const bothWaiting = Promise.withResolvers<void>();
+        const cancellation = new AbortController();
+        const powerStarts: string[] = [];
+        const workerErrors: unknown[] = [];
+        const dispatch = createExternalActionDaemonDispatcher({ io: sockets, forwardRpc: async request => {
+            if (++callsWaiting === 1) firstWaiting.resolve();
+            if (callsWaiting === requestIds.length) {
+                const worker = startHostedPresetWorker({
+                    readMachinePresence: async () => ({ state: 'known', machineIds: online }),
+                    wakeStoppedMachine: async ({ enrolledMachineId }) => {
+                        powerStarts.push(enrolledMachineId);
+                        if (outcome === 'refused') throw new ManagedMachineNativeRefusal('credential_unavailable');
+                        await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+                        online.add(machineId);
+                    },
+                    onError: error => workerErrors.push(error),
+                });
+                try { await worker.settled(); bothWaiting.resolve(); }
+                catch (error) { bothWaiting.reject(error); }
+                finally { await worker.stop(); }
+            }
+            await bothWaiting.promise;
+            return forwardRpcCall(request);
+        } });
+        const results = await Promise.all(placements.map(async (placement, i) => {
+            if (i !== 0) await firstWaiting.promise;
+            expect(placement).toMatchObject({ ok: true, result: { kind: 'resolved', machineId } });
+            if (!placement.ok) throw new Error('Expected the Pool to choose a computer');
+            const selected = placement.result as { machineId: string };
+            return dispatch({ actionId: 'projects.script.run', principal: { accountId: owner, authority: 'present_user',
+                authentication: { kind: 'account', tokenEpoch: account.tokenEpoch } },
+                envelope: { v: 1, requestId: requestIds[i]!, target: { kind: 'machine', machineId: selected.machineId },
+                    input: { workspace: { serverId: homeId, machineId: sourceMachineId, workspaceId: 'checkout', rootPath: '/workspace' },
+                        selection: { kind: 'named', name: 'test' },
+                        choice: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } } } },
+            }, { signal: cancellation.signal }).then(result => {
+                if (callsWaiting < requestIds.length) {
+                    cancellation.abort();
+                    firstWaiting.resolve();
+                    bothWaiting.resolve();
+                }
+                return result;
+            });
+        }));
+        expect(powerStarts, JSON.stringify({ results, workerErrors })).toEqual([machineId]);
+        if (outcome === 'ready') {
+            expect(workerErrors).toEqual([]);
+            expect(guestRequests.sort()).toEqual([...requestIds].sort());
+            expect(results).toMatchObject([{ kind: 'response' }, { kind: 'response' }]);
+        } else {
+            expect(guestRequests).toEqual([]);
+            for (const result of results) expect(result).toMatchObject({
+                kind: 'placement_error', code: 'target_unavailable',
+                failureCause: { phase: 'machines.managed.wake', nativeErrorReason: 'credential_unavailable' },
+            });
+        }
+    }, 20_000);
 });

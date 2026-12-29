@@ -9,11 +9,18 @@ export async function resolveMachinePoolWorkerCandidateV1(input: Readonly<{
   request: Extract<MachinePoolResolveInputV1, { purpose: 'finite' | 'service-start' }>;
   pool: MachinePoolRoutingViewV1;
   status(request: ProjectWorkerStatusInputV1): Promise<ActionExecuteResult>;
+  resolveSleeping?(): Promise<MachinePoolResolveResultV1 | undefined>;
   signal?: AbortSignal;
 }>): Promise<MachinePoolResolveResultV1> {
   const { request, pool } = input;
   input.signal?.throwIfAborted();
-  const members = machinePoolComputersV1(pool.pool.members).filter((member) => member.enabled && member.state === 'connected');
+  const enabled = machinePoolComputersV1(pool.pool.members).filter(member => member.enabled);
+  const members = enabled.filter(member => member.state === 'connected');
+  if (request.purpose === 'finite' && members.length === 0 && pool.availability.state === 'known'
+    && enabled.some(member => member.presetId !== undefined && member.state === 'offline')) {
+    const sleeping = await input.resolveSleeping?.();
+    if (sleeping) return sleeping;
+  }
   let eligibilityUnknown = false;
   for (const tier of machinePoolMembersByTier(members)) {
     const observations = new Map<string, MachinePoolWorkerObservationV1>();

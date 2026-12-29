@@ -307,7 +307,8 @@ async function executeRpcForwardCall(params: Readonly<{
     onSubmittedUnknown?: () => void;
     onSessionRunnerAbsent?: () => void;
     /** Accepted wake discovery consumes the original invocation's budget and currentness. */
-    callerLifetime?: Parameters<typeof waitForRpcTargetAvailability>[0]['callerLifetime'];
+    callerLifetime?: NonNullable<Parameters<typeof waitForRpcTargetAvailability>[0]['callerLifetime']>
+        & Readonly<{ readFailureCause?(): ActionFailureCauseV1 | undefined }>;
 }>): Promise<RpcForwardResult> {
     const callStartedAt = Date.now();
     const lookupStartedAt = Date.now();
@@ -385,6 +386,10 @@ async function executeRpcForwardCall(params: Readonly<{
     }
 
     if (selection.type === "not-available") {
+        const wakeFailure = params.callerLifetime?.readFailureCause?.();
+        if (wakeFailure) {
+            return { ...recordMethodUnavailable({ scope: params.scope, callStartedAt, targetUnavailable: true }), failureCause: wakeFailure };
+        }
         if (params.observationReconnectGraceMs !== undefined && params.observationReconnectGraceMs !== null
             && !params.cancellation?.signal.aborted && Date.now() - callStartedAt >= params.observationReconnectGraceMs) {
             return { ok: false, error: 'operation has timed out', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE };
