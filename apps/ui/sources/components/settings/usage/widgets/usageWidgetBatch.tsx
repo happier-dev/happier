@@ -1,10 +1,9 @@
 import * as React from 'react';
 import { UsageWidgetBodyBatchContext, UsageWidgetPageHeaderContext, UsageWidgetPageAuthorityContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
-import { isUsageCoachGlance } from './usageWidgetFirstRead';
-export { isUsageCoachGlance, useUsageWidgetPageHasCoverageDetail };
+export { useUsageWidgetPageHasCoverageDetail };
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { useWidgetPresentation, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui';
+import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext, type WidgetFrameDemand } from '@/components/widgets/frame/widgetFrameDemand';
 import { isJsonObject, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readBuiltinWidgetDescriptorV1, proposeWidgetInputDefaultBindingsV1 } from '@happier-dev/protocol/widgets';
@@ -79,7 +78,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_project_ledger: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_session_value: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_outcomes: { includeSessionEvidence: false, includeWorkEvidence: true },
-  usage_coach: { includeSessionEvidence: true, includeCoach: true, includeQuota: true, includeTranscriptEvidence: true, includeWorkEvidence: false },
+  usage_coach: { includeSessionEvidence: true, includeCoach: true, includeQuota: true, includeTranscriptEvidence: false, includeWorkEvidence: false, deferUnconvertedTranscripts: true },
   // Rhythm's declared default metric is Busy time, which only witnessed intervals can answer.
   usage_rhythm: { includeActivity: true, includeInsights: true, includeSessionEvidence: true, includeWorkEvidence: false },
   usage_parallel: { includeActivity: true, includeSessionEvidence: true, includeWorkEvidence: false },
@@ -334,12 +333,13 @@ export function readStandaloneUsageWidgetClauses(): UsageWidgetQueryOverrides {
 
 type HowYouWork = NonNullable<UsageQueryResultSlice['howYouWork']>;
 /** Source state follows the accounting, activity and Work facts admitted for these chart styles. */
-function projectUsageWidgetHowSources(slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined): UsageQueryResultSlice {
-  const { quota: _quota, sharedQuota: _sharedQuota, pools: _pools, pooledHeadline: _headline, planInsights: _planInsights, coach: _coach, ...facts } = slice;
+function projectUsageWidgetHowSources(slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined, includeOwnQuota = false): UsageQueryResultSlice {
+  const { quota, sharedQuota: _sharedQuota, pools: _pools, pooledHeadline: _headline, planInsights: _planInsights, coach: _coach, ...facts } = slice;
   const sources = retainShallow(previous?.sources, readUsageSourceStates(slice, [
     'accounting', ...readUsageChartSources(slice), ...(slice.shownQuery.includeWorkEvidence ? ['work'] : []),
+    ...(includeOwnQuota ? ['quota'] : []),
   ]));
-  return retainShallow(previous, { ...facts, sources,
+  return retainShallow(previous, { ...facts, ...(includeOwnQuota && quota ? { quota } : {}), sources,
     pending: sources.some(source => source.status === 'pending' || source.status === 'not_loaded') });
 }
 /** These chart presentations consume a subset of the shared private projection, never its other facts.
@@ -347,8 +347,8 @@ function projectUsageWidgetHowSources(slice: UsageQueryResultSlice, previous: Us
  * exposing an old full slice after an equality bailout. Source state follows the consumed facts.
  * This is a UI view, not a usage.query transport result. */
 function projectUsageWidgetHowFacts(slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined,
-  facts: Partial<HowYouWork>): UsageQueryResultSlice {
-  if (!slice.howYouWork) return projectUsageWidgetHowSources(slice, previous);
+  facts: Partial<HowYouWork>, includeOwnQuota = false): UsageQueryResultSlice {
+  if (!slice.howYouWork) return projectUsageWidgetHowSources(slice, previous, includeOwnQuota);
   // These styles do not draw the calendar's separate day/night activity share.
   // Daylight and the other night-window consumers retain their full projection.
   const agentCalendar = facts.agentCalendar;
@@ -359,14 +359,14 @@ function projectUsageWidgetHowFacts(slice: UsageQueryResultSlice, previous: Usag
     intervals: null, todayInParallel: null, nightShift: null, activity: null, permissions: null, inputs: null, footprint: null,
     ...selected,
   });
-  return projectUsageWidgetHowSources({ ...slice, howYouWork }, previous);
+  return projectUsageWidgetHowSources({ ...slice, howYouWork }, previous, includeOwnQuota);
 }
 const projectCalendarFacts: UsageWidgetSliceProjection = (slice, previous) =>
   projectUsageWidgetHowFacts(slice, previous, { agentCalendar: slice.howYouWork?.agentCalendar });
 const projectRunLengthFacts: UsageWidgetSliceProjection = (slice, previous) =>
   projectUsageWidgetHowFacts(slice, previous, { runLengths: slice.howYouWork?.runLengths });
 const projectRecordFacts: UsageWidgetSliceProjection = (slice, previous) =>
-  projectUsageWidgetHowFacts(slice, previous, { agentCalendar: slice.howYouWork?.agentCalendar, runLengths: slice.howYouWork?.runLengths });
+  projectUsageWidgetHowFacts(slice, previous, { agentCalendar: slice.howYouWork?.agentCalendar, runLengths: slice.howYouWork?.runLengths }, true);
 const projectIntervalCalendarFacts: UsageWidgetSliceProjection = (slice, previous) => {
   const intervals = slice.howYouWork?.intervals;
   return projectUsageWidgetHowFacts(slice, previous, { agentCalendar: slice.howYouWork?.agentCalendar,
@@ -399,7 +399,6 @@ export function resolveUsageWidgetQuery(
   input: Readonly<Record<string, JsonValue>>,
   widgetId: UsageQueryWidgetId,
   includeQuotaExactHistory: boolean,
-  coachGlance = false,
   hasPrivatePriceOverrides = false,
 ): BoundRegistration | null {
   try {
@@ -443,7 +442,6 @@ export function resolveUsageWidgetQuery(
       ...demand,
       includePriceCatalog: readsAccounting && hasPrivatePriceOverrides,
       includeQuotaPendingWork: widgetId !== 'usage_resets' && 'includeQuota' in USAGE_WIDGET_DEMAND[widgetId] ? false : undefined,
-      ...(widgetId === 'usage_coach' && coachGlance ? { includeTranscriptEvidence: false, deferUnconvertedTranscripts: true } : {}),
       ...(typeof queryInput.includeQuotaHistory === 'boolean' ? { includeQuotaHistory: queryInput.includeQuotaHistory } : {}),
       // Ranked rows consume accounting totals and selected breakdowns. Crew
       // also consumes the Agent calendar; neither style reads quota, series or timelines.
@@ -462,7 +460,8 @@ export function resolveUsageWidgetQuery(
       } : {}),
       ...(timeline ? { includeActivity: false } : {}),
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
-        ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary' }
+        ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary',
+          includeQuota: true, includeQuotaHistory: true, includeQuotaExactHistory: true, includeQuotaPendingWork: false }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
         : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true,
           // Aggregate reports and local Story playback use retained facts.
@@ -500,7 +499,6 @@ export function resolveUsageWidgetQuery(
 export function useUsageWidgetDemand(
   input: Readonly<Record<string, JsonValue>>,
   widgetId: UsageQueryWidgetId,
-  coachGlance = false,
 ): Readonly<{
   id: string;
   registration: BoundRegistration | null;
@@ -522,8 +520,8 @@ export function useUsageWidgetDemand(
     batch ? undefined : PRICE_OVERRIDE_SETTINGS);
   const hasPrivatePriceOverrides = batch?.hasPrivatePriceOverrides ?? ownPrivatePriceOverrides;
   const registration = React.useMemo(
-    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, coachGlance, hasPrivatePriceOverrides),
-    [clauses, inputKey, widgetId, includeQuotaExactHistory, coachGlance, hasPrivatePriceOverrides],
+    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, hasPrivatePriceOverrides),
+    [clauses, inputKey, widgetId, includeQuotaExactHistory, hasPrivatePriceOverrides],
   );
   const register = batch?.register;
   React.useLayoutEffect(
@@ -533,22 +531,8 @@ export function useUsageWidgetDemand(
   return React.useMemo(() => ({ id, registration, acquireExactHistory }), [id, registration, acquireExactHistory]);
 }
 
-/** Coach changes query shape with size. Frame measurements belong to the renderers of other widgets. */
-export function UsageCoachGlanceDemand(props: Readonly<{ children: (coachGlance: boolean) => React.ReactElement }>) {
-  return props.children(isUsageCoachGlance(useWidgetPresentation()));
-}
-
 const UsageWidgetPageDemandHost = React.memo(function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
-  if (props.id === 'usage_coach') return (
-    <UsageCoachGlanceDemand>
-      {coachGlance => <UsageWidgetPageDemand {...props} coachGlance={coachGlance} />}
-    </UsageCoachGlanceDemand>
-  );
-  return <UsageWidgetPageDemand {...props} />;
-});
-
-const UsageWidgetPageDemand = React.memo(function UsageWidgetPageDemand(props: UsageWidgetQueryDemandHostProps & Readonly<{ coachGlance?: boolean }>) {
-  const demand = useUsageWidgetDemand(props.input, props.id, props.coachGlance);
+  const demand = useUsageWidgetDemand(props.input, props.id);
   const presentationReady = React.useContext(UsageWidgetBodyPresentationReadyContext);
   return props.children(demand, presentationReady || !demand.registration?.query.includeAccounting);
 });
@@ -578,8 +562,8 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
 }
 
 /** Standalone or synchronously rendered bodies use the same registration and Resource. */
-export function useUsageWidgetModel(input: Readonly<Record<string, JsonValue>>, widgetId: UsageQueryWidgetId, coachGlance?: boolean) {
-  const demand = useUsageWidgetDemand(input, widgetId, coachGlance);
+export function useUsageWidgetModel(input: Readonly<Record<string, JsonValue>>, widgetId: UsageQueryWidgetId) {
+  const demand = useUsageWidgetDemand(input, widgetId);
   const model = useUsageWidgetDemandModel(demand);
   return { model, query: demand.registration?.query ?? null, acquireExactHistory: demand.acquireExactHistory };
 }

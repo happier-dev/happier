@@ -16173,6 +16173,7 @@ settingsSession: {
 
     usage: {
         board: { charts: {
+            recordBestUsedWeek: "額度利用最好的一週",
             ...usageChartInputTranslations['zh-Hant'],
             ...usageChartPlanetFamilyTranslations['zh-Hant'],
             riverCaption: "每週的比例按該週用量計算。",
@@ -16308,6 +16309,9 @@ settingsSession: {
             firstUseReason: "教練會讀取你的工作階段。代理在此期間完成一些工作後，檢查就會開始。",
             workedReason: "此期間已有工作，但還不足以讓教練的檢查得出結論。",
             firstUseAction: "開始工作階段",
+            sessionGoalOpen: "目標尚未完成",
+            sessionStepsOpen: ({ open, total }: { open: number; total: number }) => `還有 ${open}/${total} 步未完成`,
+            pickerUnusedAllowance: ({ share, day }: { share: string; day: string }) => `到${day}預計剩餘 ${share}`,
             digestTitle: "定期摘要",
             why: "為什麼？",
             methodTitle: "方法",

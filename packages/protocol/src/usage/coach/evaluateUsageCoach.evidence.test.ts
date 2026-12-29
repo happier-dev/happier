@@ -2,7 +2,7 @@ import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { evaluateUsageCoach } from './evaluateUsageCoach.js';
-import { projectUsageCoachUnusedAllowance } from './usageCoachUnusedAllowance.js';
+import { projectUsageAccountUnusedAllowance, projectUsageCoachUnusedAllowance } from './usageCoachUnusedAllowance.js';
 import { projectProviderAccountUsageQuotaReadV1 } from '../../connect/providerAccountUsageHistory.js';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { UsageCoachEvaluationSchema, UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coachFinding.js';
@@ -59,6 +59,16 @@ const allowanceRow = (...input: Parameters<typeof allowance>) =>
     allowance(...input).evaluations.find(row => row.detectorId === 'unused_allowance');
 
 describe('allowance that would go unused', () => {
+    it('agrees with the account picker for a qualified current meter and omits the expired window', () => {
+        const quota = quotaRead('work', [{ id: 'weekly', hours: 168, usedPct: 31, resetInHours: 84 }]);
+        const current = quota.current!;
+        const fromAccount = projectUsageAccountUnusedAllowance(current, current.observedAtMs)!;
+        const finding = allowance([quota]).findings.find(row => row.detectorId === 'unused_allowance')!;
+        expect(finding.allowance).toMatchObject({ meterId: fromAccount.meterId, resetAtMs: fromAccount.resetAtMs,
+            qualification: fromAccount.qualification });
+        expect(finding.measurements).toEqual([{ metric: 'unused_allowance_share', value: fromAccount.unusedFraction, unit: 'count' }]);
+        expect(projectUsageAccountUnusedAllowance(current, fromAccount.resetAtMs)).toBeUndefined();
+    });
     it('ranks only readings from Today even when yesterday’s plan had more room', () => {
         const nowMs = 1_010 * HOUR;
         const query = normalizeUsageQuery({ period: { relative: 'today' }, timeZoneOffsetMinutes: 0 });

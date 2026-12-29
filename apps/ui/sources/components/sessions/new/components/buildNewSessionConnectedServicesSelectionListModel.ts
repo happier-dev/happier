@@ -7,6 +7,10 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedServiceBindingSelectionV2, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { TeamCredentialResourceCatalogEntryV1, TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { projectUsageAccountUnusedAllowance } from '@happier-dev/protocol/usage/coach/usageCoachUnusedAllowance';
+import { formatUsageSharePercent } from '@happier-dev/protocol/usage/usageFormatting';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
     type SelectionListOption,
@@ -68,6 +72,7 @@ export type ConnectedServicesSelectionListTranslationKey =
     | 'teams.credentials.delivery.direct'
     | 'connectedServices.defaultAuth.warning.connected_service_unsupported'
     | 'connectedServices.detail.connectSetupTokenSubtitle'
+    | 'usage.board.coach.pickerUnusedAllowance'
     | 'common.unavailable';
 
 /**
@@ -123,6 +128,7 @@ export type BuildNewSessionConnectedServicesSelectionListModelParams = Readonly<
     /** Exact-binding consumers can prevent stale selections from visually adopting a different default profile. */
     allowDefaultProfileFallback?: boolean;
     quotaSnapshotsByKey?: Readonly<Record<string, PoolQuotaSnapshot | null | undefined>>;
+    quotaPaceReadingsByKey?: Readonly<Record<string, ProviderAccountUsagePaceReading | undefined>>;
     quotaErrorsByKey?: Readonly<Record<string, string | null | undefined>>;
     renderPoolFreshness?: (freshness: PoolUsageFreshness, subtitle: string, serviceTitle: string) => React.ReactNode;
     setBindingForService: (serviceId: string, binding: ConnectedServiceBindingSelectionV2) => void;
@@ -484,12 +490,20 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
             const name = presentProfile(option, serviceTitle);
             const label = name.primaryLabel;
+            const pace = params.quotaPaceReadingsByKey?.[connectedServiceProfileKey({ serviceId, profileId })];
+            const unused = pace ? projectUsageAccountUnusedAllowance(pace, now) : undefined;
+            const allowance = unused && unused.unusedFraction > 0
+                ? params.translate('usage.board.coach.pickerUnusedAllowance', {
+                    share: formatUsageSharePercent(unused.unusedFraction),
+                    day: formatWithCachedDateTimeFormatter(unused.resetAtMs, undefined, { weekday: 'short' }),
+                })
+                : undefined;
 
             options.push({
                 id: optionId,
                 label,
-                subtitle: [name.identityLabel, availability.subtitle, usageSubtitle([profileId])].filter(Boolean).join(' · ') || undefined,
-                accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, name.identityLabel, availability.subtitle) }),
+                subtitle: [name.identityLabel, availability.subtitle, usageSubtitle([profileId]), allowance].filter(Boolean).join(' · ') || undefined,
+                accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, name.identityLabel, availability.subtitle, allowance) }),
                 icon: params.renderRowIcon({ kind: 'account', variant: availability.disabled ? 'warning' : 'default' }),
                 selected,
                 disabled: availability.disabled === true,

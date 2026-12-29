@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { GestureResponderEvent } from 'react-native';
 import { buildConnectedServiceAccountGroupOptionsByServiceId } from '../modules/connectedServicesNewSessionBindings';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 
 import {
     buildNewSessionConnectedServicesSelectionListModel,
@@ -62,6 +64,27 @@ function buildModel(overrides: Partial<Parameters<typeof buildNewSessionConnecte
 }
 
 describe('buildNewSessionConnectedServicesSelectionListModel', () => {
+    it('adds qualified unused allowance to the existing account line without moving the row', () => {
+        const now = Date.UTC(2026, 11, 12);
+        const day = 86_400_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const reading: ProviderAccountUsagePaceReading = {
+                recordId: buildProviderAccountUsageRecordId({ providerId: 'claude', accountSubjectId: 'work', subjectKind: 'account', quotaScope: 'account' }),
+                fetchedAtMs: now, observedAtMs: now, staleAfterMs: day, state: 'loaded_data', confidence: 'confirmed',
+                meters: [{ meterId: 'weekly', label: 'Weekly', used: 31, limit: 100, unit: 'requests', utilizationPct: 31,
+                    resetsAt: now + 3.5 * day, windowDurationMs: 7 * day, status: 'ok', details: {} }],
+            };
+            const inputs = { translate: t, quotaPaceReadingsByKey: { 'anthropic/work': reading } };
+            const complete = firstStaticSection(buildModel(inputs)).options;
+            const baseline = firstStaticSection(buildModel({ translate: t })).options;
+            expect(complete.map(row => row.id)).toEqual(baseline.map(row => row.id));
+            const account = createConnectedServiceOptionId('anthropic', 'work');
+            expect(complete.find(row => row.id === account)?.subtitle).toContain('38%');
+            expect(baseline.find(row => row.id === account)?.subtitle ?? '').not.toContain('38%');
+        } finally { clock.mockRestore(); }
+    });
+
     it('offers the future requester’s own account without offering the editor’s personal account', () => {
         const setup = { accountChoice: 'session_setup' as const };
         const model = buildModel({

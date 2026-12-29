@@ -33,7 +33,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -74,6 +75,7 @@ import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
 export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageDisclosureCommand } from './usageMountedControls';
+import { UsageCoachAllowanceSessions } from './UsageCoachAllowanceSessions';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const STRIP_FINDINGS = 3;
@@ -269,6 +271,7 @@ function useUsageCoachController(
 ): Readonly<{
   controller: UsageCoachController | null;
   snapshot: UsageCoachSnapshot;
+  lifetime: ServerAccountScopeLifetime | null;
 }> {
   const pageAuthority = React.useContext(UsageWidgetPageAuthorityContext);
   const focusedAuthority = useActiveServerAccountScopeLifetime(pageAuthority === undefined);
@@ -307,7 +310,7 @@ function useUsageCoachController(
     [controller],
   );
   const snapshot = React.useSyncExternalStore(subscribe, read, read);
-  return { controller, snapshot };
+  return { controller, snapshot, lifetime };
 }
 
 /** A finding's own outcome line: a failed Action says so (announced), a waiting approval says it is waiting. */
@@ -347,7 +350,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const presentation = useWidgetPresentation();
   const coach = props.slice.coach;
   const { refresh } = props.model;
-  const { controller, snapshot } = useUsageCoachController(refresh);
+  const { controller, snapshot, lifetime } = useUsageCoachController(refresh);
   const openNewSession = useOpenNewSession();
   // Anywhere but its own view (size Large) the Coach is a glance: up to three findings, the rest of
   // the Coach (hidden, checks, digest, preferences) stays on the Coach view.
@@ -452,6 +455,8 @@ export function UsageCoachWidget(props: UsageBodyProps) {
       }
       controller={controller}
       snapshot={snapshot}
+      allowanceLifetime={finding.allowance && lifetime
+        && areServerProfileIdentifiersEquivalent(props.serverId, lifetime.scope.serverId) ? lifetime : undefined}
       query={props.slice.requestedQuery}
       slice={finding.allowance ? props.slice : undefined}
       refresh={refresh}
@@ -702,6 +707,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     applied: UsageCoachAppliedEntry | null;
     controller: UsageCoachController | null;
     snapshot: UsageCoachSnapshot;
+    allowanceLifetime?: ServerAccountScopeLifetime;
     query: UsageBodyProps['query'];
     /** Only a finding about a plan reads the page's plans. */
     slice?: UsageBodyProps['slice'];
@@ -876,6 +882,9 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
             subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
         {/* A narrow row keeps its trend under the measured line (lab d2coach-P); the Overview strip stays text. */}
         {!wide && props.layout === 'row' ? <UsageCoachFindingTrend finding={finding} layout="below" testID={`${props.testID}.trend`} /> : null}
+        {finding.allowance && props.allowanceLifetime && !action
+          ? <UsageCoachAllowanceSessions allowance={finding.allowance} lifetime={props.allowanceLifetime}
+            testID={`${props.testID}.sessions`} /> : null}
         {/* These have no Apply by design: the next step is the page where the person decides it. */}
         {(finding.detectorId === 'approval_friction' || finding.detectorId === 'unused_allowance') && !action
           ? <UsageCoachNextStep detectorId={finding.detectorId} testID={`${props.testID}.nextStep`} /> : null}

@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { Text } from '@/components/ui/text/Text';
 import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
+import { createUsageBestWeekHarnessQuota } from '@/dev/usage/usageBestWeekHarnessQuota';
 import { createUsageWorkFlowHarnessSlice } from '@/dev/usage/usageWorkFlowHarnessSlice';
 import { UsageProjectLedgerWidget } from '@/components/settings/usage/widgets/UsageProjectLedgerWidget';
 import type { UsageBodyProps } from '@/components/settings/usage/widgets/usageBodyKit';
@@ -23,6 +24,7 @@ const FULL_WIDTH = { size: 'full', footprint: { columns: 4, columnSpan: 4, rowSp
  */
 export default function UsageChartsHarness() {
   const { slice, query } = React.useMemo(() => createUsageChartHarnessSlice(), []);
+  const records = React.useMemo(() => ({ ...slice, quota: createUsageBestWeekHarnessQuota(Date.UTC(2026, 11, 15)) }), [slice]);
   const quietWeek = React.useMemo(() => createUsageChartHarnessSlice(28, [4, 5]), []);
   const workFlow = React.useMemo(() => createUsageWorkFlowHarnessSlice(), []);
   const model = React.useMemo(() => ({ refresh: async () => {} }), []);
@@ -42,7 +44,7 @@ export default function UsageChartsHarness() {
     </View>
     <View style={styles.row}>
       {card('Run length', <UsageRunLengthBody {...props('usage_run_length', 'h.run')} />, true)}
-      {card('Personal records', <UsageRecordsStyleBody {...props('usage_recap', 'h.records', { style: 'personalRecords' })} />, true)}
+      {card('Personal records', <UsageRecordsStyleBody {...props('usage_recap', 'h.records', { style: 'personalRecords' })} slice={records} />, true)}
     </View>
     <View style={styles.row}>
       {card('Week tide', <UsageWeekTideStyleBody {...props('usage_rhythm', 'h.tide', { style: 'weekTide' })} />, true)}

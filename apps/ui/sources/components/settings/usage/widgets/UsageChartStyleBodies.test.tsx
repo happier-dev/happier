@@ -19,6 +19,7 @@ import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtur
 import { UsageChartPending, UsageConstellationBody, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageRecordsStyleBody, UsageRiverStyleBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
 import { UsageAtmosphereBody } from './UsagePlanetFamilyBodies';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
+import { createUsageBestWeekHarnessQuota } from '@/dev/usage/usageBestWeekHarnessQuota';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -120,6 +121,24 @@ it.each([['EUR', 'EUR', 390], ['USD', 'USD', 720], ['EUR', 'USD', 720]] as const
     else expect.soft(screen.getTextContent(), Body.name).not.toContain(formatUsageCost(5, first));
     await screen.unmount();
   }
+});
+
+it('shows the witnessed allowance week only in Personal records', async () => {
+  const query = normalizeUsageQuery({ period: { startMs: Date.UTC(2026, 11, 1), endMs: Date.UTC(2026, 11, 23) },
+    timeZoneOffsetMinutes: 0 });
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [] }, bundledUsageModelPriceCatalog).results[0]!;
+  const quota = createUsageBestWeekHarnessQuota(Date.UTC(2026, 11, 15));
+  const props = { id: 'usage_recap', query, serverId: null, testID: 'record', model: { refresh: async () => {} } } as const;
+  const personal = await renderScreen(<UsageRecordsStyleBody {...props} slice={{ ...slice, quota }} />);
+  expect.soft(personal.getTextContent()).toContain('94%');
+  expect.soft(personal.getTextContent()).toContain('Weekly requests');
+  expect.soft(personal.getTextContent()).toContain('Studio');
+  await personal.unmount();
+  const empty = await renderScreen(<UsageRecordsStyleBody {...props} slice={slice} />);
+  expect.soft(empty.getTextContent()).not.toContain('Weekly requests');
+  await empty.unmount();
+  const recap = await renderScreen(<UsageRecapWidget {...props} slice={{ ...slice, quota }} />);
+  expect(recap.getTextContent()).not.toContain('Weekly requests');
 });
 
 it('keeps gaps in the private Atmosphere ring and exact values', async () => {

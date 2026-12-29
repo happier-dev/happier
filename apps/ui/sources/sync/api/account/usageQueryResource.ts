@@ -3033,7 +3033,11 @@ export async function readUiUsageHistory(context: UsageQueryAccountContext, inpu
             await readUiUsageQueryBatch(context, { queries: [input.query] }, signal, undefined,
                 { readUnconvertedHistory: true, retainAllowance: true });
         },
-        onReadSettled: () => invalidateUsageQueryResources(resolveUsageOwnerLifetime(context)),
+        onReadSettled: () => {
+            // A refused read with no conversions has no new facts to publish. Keep its typed outcome for the view.
+            if (entry.state.progress.completed === 0 && readUsageAuthorityRefusalCode(entry.state.errorCode)) return;
+            invalidateUsageQueryResources(resolveUsageOwnerLifetime(context));
+        },
         errorCode: error => readUsageHistoryFailure(error).errorCode,
     });
 }
