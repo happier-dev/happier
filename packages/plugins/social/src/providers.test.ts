@@ -71,13 +71,13 @@ describe('social provider publication', () => {
         const adapter = social.blueskyAdapter({ http, signal }, 'https://bsky.social', {
             did: 'did:plc:alice', handle: 'alice.bsky.social', accessJwt: 'access', refreshJwt: 'refresh',
         });
-        const text = '🌱 Read (https://example.com/a), then https://example.org/b.';
+        const text = '🌱 Read (https://example.test/bed_(red)?lang=en#plant), then https://example.org/b.';
         await adapter.publish({ text });
         const { record } = body(calls[0]!);
         expect(record.facets).toHaveLength(2);
         expect(record.facets.map(({ index, features }: { index: { byteStart: number; byteEnd: number }; features: unknown }) => ({
             text: Buffer.from(text).subarray(index.byteStart, index.byteEnd).toString(), features,
-        }))).toEqual(['https://example.com/a', 'https://example.org/b'].map(uri => ({
+        }))).toEqual(['https://example.test/bed_(red)?lang=en#plant', 'https://example.org/b'].map(uri => ({
             text: uri, features: [{ $type: 'app.bsky.richtext.facet#link', uri }],
         })));
     });
