@@ -203,7 +203,7 @@ function readSharedBrowserDraft(selection: VoiceVisualSelection) {
 function readSharedBrowserObservation(
     selection: VoiceVisualSelection, label: string, snapshot: boolean,
     readPictureConcealment: OptionalVoiceVisualModule['readComputerPictureConcealment'],
-    sentDrawings?: WeakSet<ImageMarksDocumentV1>,
+    sentDrawings?: WeakSet<object>,
     delivery?: SharedPictureDelivery,
     held?: VoiceVisualBrowserPictures | null,
 ): SharedVoiceObservation | null {
@@ -216,24 +216,32 @@ function readSharedBrowserObservation(
     const flatten = sessionAttachment || (localVoice && !!concealment);
     if (concealment === 'blur' && !flatten) return null;
     const marked = draft && (draft.document.crop || draft.document.marks.length) && !sentDrawings?.has(draft.document) ? draft : null;
-    if (!marked && (!snapshot || concealment === 'crop')) return null;
+    const heldGuidance = draft && sentDrawings && held?.readGuidance(draft);
+    const guidance = heldGuidance && (marked || !sentDrawings?.has(heldGuidance)) ? heldGuidance : null;
+    if (!marked && !guidance && (!snapshot || concealment === 'crop')) return null;
     let isCapturedPageCurrent: (() => boolean) | undefined;
     const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted
         && (isCapturedPageCurrent?.() ?? true)
-        && (readSharedBrowserDraft(selection)?.document ?? null) === (draft?.document ?? null);
-    async function preparePicture(image: VoiceMediaImagePart, size: ImageMarksImageV1, navigation: number, signal: AbortSignal) {
+        && (readSharedBrowserDraft(selection)?.document ?? null) === (draft?.document ?? null)
+        && (!guidance || (!!draft && held?.readGuidance(draft) === guidance));
+    async function preparePicture(
+        image: VoiceMediaImagePart, size: ImageMarksImageV1, navigation: number, signal: AbortSignal, sourceUri?: string,
+    ) {
         const picture = await prepareVoicePicture(image);
         if (signal.aborted || !isCurrent()) return null;
         // The person sees the page's own pixels. Voice counts in thousandths, so a smaller encoding names the same places.
-        const uri = `data:${image.mimeType};base64,${encodeBase64(image.bytes)}`;
-        const id = randomUUID();
-        return held?.present({ id, uri, image: size }, navigation) ? { ...picture, captureId: id } : picture;
+        const target = guidance?.picture ?? { id: randomUUID(), image: size,
+            uri: sourceUri ?? `data:${image.mimeType};base64,${encodeBase64(image.bytes)}` };
+        return held?.present(target, navigation) ? { ...picture, captureId: target.id } : picture;
     }
     return {
         label,
         signal: shareSignal,
         isCurrent,
-        ...(marked && sentDrawings ? { didSendImage: () => { sentDrawings.add(marked.document); } } : {}),
+        ...(sentDrawings && (marked || guidance) ? { didSendImage() {
+            if (draft) sentDrawings.add(draft.document);
+            if (guidance) sentDrawings.add(guidance);
+        } } : {}),
         async readImage(signal) {
             const { readSharedBrowserView } = await import('./sharedBrowserView');
             const { browserSessionId, viewId } = selection.target;
@@ -241,32 +249,32 @@ function readSharedBrowserObservation(
             const view = readView();
             if (signal.aborted || !isCurrent() || !view) return null;
             // The page this shared tab shows now, and still shows when the picture is ready.
-            const target = { browserSessionId, viewId, navigationGeneration: marked?.navigationGeneration ?? view.navigationGeneration };
+            const drawing = marked || (guidance && draft);
+            const target = { browserSessionId, viewId, navigationGeneration: drawing?.navigationGeneration ?? view.navigationGeneration };
             isCapturedPageCurrent ??= () => readView()?.navigationGeneration === target.navigationGeneration;
             const prefix = 'data:image/png;base64,';
-            if (marked) {
+            if (drawing) {
                 if (!isCurrent()) return null;
-                const { uri, width, height, scale } = marked.source;
+                const { source, document } = drawing;
+                const { uri, width, height, scale } = source;
                 if (localVoice && !concealment && uri.startsWith(prefix)) {
                     const voiceMarks = held?.readGuidance(marked)?.voice;
                     return preparePicture({
-                        kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)), marks: marked.document,
+                        kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)), marks: document,
                         ...(voiceMarks ? { voiceMarks } : {}),
                     }, { width, height, scale }, target.navigationGeneration, signal);
                 }
-                const [{ flattenAnnotatedImage }, { focusMarkedImage, omitCoveredWords }] = await Promise.all([
+                const [{ flattenAnnotatedImage }, { omitCoveredWords }] = await Promise.all([
                     import('@/components/ui/media/annotation/flattenImage'),
                     import('@/components/ui/media/annotation/imageMarkDisclosure'),
                 ]);
-                const result = await flattenAnnotatedImage(
-                    marked.source, flatten ? omitCoveredWords(marked.document) : focusMarkedImage(marked.document),
-                    { opaqueRedaction: flatten },
-                );
+                const composite = guidance ? { ...document, marks: [...document.marks, ...guidance.voice.marks] } : document;
+                const result = await flattenAnnotatedImage(source, flatten ? omitCoveredWords(composite) : composite, { opaqueRedaction: flatten });
                 if (!result.ok || signal.aborted || !isCurrent()) return null;
                 const image = { kind: 'image', mimeType: 'image/png', bytes: result.png } as const;
                 if (flatten) return image;
                 return preparePicture(image, { width: result.width, height: result.height, scale },
-                    target.navigationGeneration, signal);
+                    target.navigationGeneration, signal, concealment ? undefined : uri);
             }
             if (!sessionAttachment && draft?.navigationGeneration === view.navigationGeneration
                 && !draft.document.crop && !draft.document.marks.length && draft.source.uri.startsWith(prefix)) {
@@ -867,7 +875,7 @@ export async function registerVoiceVisualFeature(
         presentRecordingStopOutcome(result.result);
     };
     // Drawings remain open in the Browser. The call carries each unchanged document with one Voice turn.
-    const sentBrowserDrawings = new WeakSet<ImageMarksDocumentV1>();
+    const sentBrowserDrawings = new WeakSet<object>();
     const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
         canStopSharedWork() {

@@ -43,8 +43,10 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
     const viewer: VoiceVisualBrowserPictures = {
         present(picture, navigationGeneration) {
             if (selection.signal.aborted || host?.readNavigation(selection) !== navigationGeneration) return false;
-            if (navigation === navigationGeneration && marks.read()?.voice.marks.length) newer = picture;
-            else show(picture);
+            const current = marks.read();
+            if (navigation === navigationGeneration && current?.voice.marks.length && current.picture.id !== picture.id) {
+                newer = picture;
+            } else show(picture);
             navigation = navigationGeneration;
             return true;
         },

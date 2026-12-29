@@ -1,6 +1,6 @@
 import { formatStepNotes, type ImageMarksDocumentV1, type ImageMarkV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { boundsOfPoints, getMarkGeometry, stepMarkRadius } from './markGeometry';
+import { getMarkGeometry, stepMarkRadius } from './markGeometry';
 import { measureMarkText } from './markTextFont';
 
 /** The raster includes every pixel touched by the crop or cover. */
@@ -41,24 +41,6 @@ function drawnRects(mark: ImageMarkV1, image: ImageMarksDocumentV1['image']): Im
     const stroke = Math.max(0, ...paths.map(path => path.strokeWidth ?? 0)) / 2;
     return [{ x: bounds.x - stroke, y: bounds.y - stroke, width: bounds.width + 2 * stroke, height: bounds.height + 2 * stroke },
         ...(labelBounds ? [labelBounds] : [])];
-}
-
-/** Keep the surroundings of the marks. A person's crop sets the frame when present. */
-export function focusMarkedImage(document: ImageMarksDocumentV1): ImageMarksDocumentV1 {
-    if (document.crop || !document.marks.length) return document;
-    const { image } = document;
-    const points = document.marks.flatMap(mark => drawnRects(mark, image).flatMap(rect => [
-        { x: rect.x, y: rect.y },
-        { x: rect.x + rect.width, y: rect.y + rect.height },
-    ]));
-    const bounds = clipImageRect(boundsOfPoints(points), image);
-    const width = Math.max(bounds.width, Math.ceil(image.width / 2));
-    const height = Math.max(bounds.height, Math.ceil(image.height / 2));
-    // Keep the whole view when the frame would save less than half its area.
-    if (width * height > image.width * image.height / 2) return document;
-    const x = Math.min(image.width - width, Math.max(0, bounds.x + Math.round((bounds.width - width) / 2)));
-    const y = Math.min(image.height - height, Math.max(0, bounds.y + Math.round((bounds.height - height) / 2)));
-    return { ...document, crop: { x, y, width, height } };
 }
 
 /** Marks beside a picture without the words a cover touches. A box or arrow says nothing about what is covered, so it stays. */

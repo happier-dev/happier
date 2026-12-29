@@ -220,6 +220,176 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
+    it.each([
+        ['auto', 'open draft'],
+        ['live_watch', 'open draft'],
+        ['auto', 'voice-only arrow'],
+        ['live_watch', 'voice-only arrow'],
+    ] as const)('uses the %s Browser policy for a %s in Hosted Voice', async (observationMode, drawing) => {
+        const { EventEmitter, once } = await import('node:events');
+        const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+        const { createGeminiLlm } = await import('../../../../../packages/voice-realtime-bridge/src/adapters');
+        const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+        const { encodeOpenAiInputImage } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishRegisteredBrowserViews } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView, navigate } = await mountBrowserControl(selection);
+        const width = 120;
+        const height = 80;
+        let stopAnnotation: (() => void) | undefined;
+        const canvas = installImageAnnotationCanvasBoundary({ width, height, pixels: new Uint8ClampedArray(width * height * 4) });
+        const storage = getStorage();
+        const previous = storage.getState();
+        const personMark = { id: 'my-mark', kind: 'rectangle', rect: { x: 10, y: 10, width: 20, height: 15 },
+            color: 'blue', size: 'm' } as const;
+        const arrow = { id: 'voice-arrow', kind: 'arrow', from: { x: 600, y: 600 }, to: { x: 900, y: 900 },
+            color: 'red', size: 'm' } as const;
+        const moved = { ...arrow, to: { x: 800, y: 700 } };
+        type ProviderPart = { inlineData?: { data: string }; text?: string };
+        const requests: { contents: { parts: ProviderPart[] }[] }[] = [];
+        vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+            requests.push(JSON.parse(String(init.body)));
+            return new Response('data: ' + JSON.stringify({
+                candidates: [{ content: { role: 'model', parts: [{ text: 'Fixture response.' }] }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 2 },
+            }) + '\n\n');
+        });
+        const socket = new EventEmitter();
+        const replies = new EventEmitter();
+        const send = (frame: unknown) => socket.emit('message', Buffer.from(JSON.stringify(frame)));
+        const stopBridge = openVoiceSession(socket as Parameters<typeof openVoiceSession>[0], 'hosted-arrow', 'conversation', {
+            llm: createGeminiLlm({ model: 'gemini-2.5-flash-lite', apiKey: 'fixture' }),
+            stt() { throw new Error('Expected text input in the socket probe'); },
+            tts: async function* () {},
+        }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
+        (code) => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true, audioInput: false });
+        const ask = async (text: string) => {
+            const turn = await feature.prepareSharedSpokenTurn(text, 'Happier Voice', attempt.signal);
+            const image = turn?.status === 'sent' ? turn.result.images[0] : undefined;
+            const input = image && encodeOpenAiInputImage(image);
+            send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [
+                { type: 'input_text', text }, ...(input ? [input, { type: 'input_text',
+                    text: '[captureId of preceding image] ' + image.captureId }] : []),
+            ] } });
+            if (input && turn?.status === 'sent') turn.result.source.didSendImage?.();
+            const done = once(replies, 'response.done', { signal: AbortSignal.timeout(3000) });
+            send({ type: 'response.create', response: { output_modalities: ['text'] } });
+            expect((await done)[0].response.status).toBe('completed');
+            const parts = requests.at(-1)?.contents.at(-1)?.parts ?? [];
+            return { captureId: image?.captureId, parts, images: parts.flatMap(part => part.inlineData ? [part.inlineData.data] : []) };
+        };
+        const apply = (captureId: string, operation: { kind: 'mark.add' | 'mark.update'; mark: typeof arrow | typeof moved }) =>
+            feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+                scope, target: { kind: 'capture', captureRef: captureId }, operations: [operation],
+            } });
+        const machine = createMachineFixture({ id: selection.machineId });
+        const freshBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+        const offerFreshPicture = (bytes = freshBytes) => {
+            const { browserSessionId, viewId } = selection.target;
+            machineRpc.mockResolvedValueOnce({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
+                v: 1, kind: 'browserScreenshot', contextId: 'fresh', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
+                navigationGeneration: readView()!.navigationGeneration, fidelity: 'cdp', lifecycleState: 'available',
+                redactionLevel: 'none', capturedAtMs: 5, viewport: { width: 1, height: 1 },
+                media: { mediaId: 'fresh', mediaKind: 'image', width: 1, height: 1, sizeBytes: bytes.length,
+                    file: { sessionId: browserSessionId, storage: 'daemon', path: '/captures/fresh.png', mimeType: 'image/png', sha256: 'a'.repeat(64) } },
+            }) });
+            download.mockImplementationOnce(async ({ destination }) => {
+                await destination.writeBytes(bytes);
+                await destination.close();
+                return { ok: true };
+            });
+        };
+        try {
+            storage.setState({
+                settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
+                    visual: { ...previous.settings.voice.visual, observationMode: drawing === 'open draft' ? observationMode : 'auto' } } },
+                machineRecordsByServerId: { ...previous.machineRecordsByServerId,
+                    [scope.serverId]: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, happyHomeDir: '/machine-home' } } },
+                },
+            });
+            if (drawing === 'voice-only arrow') {
+                const beforeSave = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ9638DwADWQHl6rx1TwAAAABJRU5ErkJggg==', 'base64');
+                const navigationGeneration = readView()!.navigationGeneration;
+                offerFreshPicture(beforeSave);
+                const first = await ask('Where is Save?');
+                expect(first.images).toEqual([beforeSave.toString('base64')]);
+                expect(first.captureId).toBeDefined();
+                expect(apply(first.captureId!, { kind: 'mark.add', mark: arrow })).toEqual({ status: 'replaced' });
+
+                storage.setState(({ settings }) => ({ settings: { ...settings, voice: { ...settings.voice,
+                    visual: { ...settings.voice.visual, observationMode } } } }));
+                if (observationMode === 'auto') offerFreshPicture();
+                const afterSave = await ask('Did that work?');
+                expect(afterSave.images).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
+                expect(afterSave.captureId).not.toBe(first.captureId);
+                expect(readView()!.navigationGeneration).toBe(navigationGeneration);
+                expect(machineRpc).toHaveBeenCalledTimes(observationMode === 'auto' ? 2 : 1);
+                return;
+            }
+
+            const draft = await mountBrowserDraft(selection, readView, { uri: 'data:image/png;base64,CQ==', width, height, scale: 1 });
+            const { adapter } = draft;
+            stopAnnotation = draft.stopAnnotation;
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: personMark }] });
+            const first = await ask('Was ist in meinem Rechteck?');
+            expect(first.images).toEqual(['CQgH']);
+            expect(first.captureId).toBeDefined();
+            expect(apply(first.captureId!, { kind: 'mark.add', mark: arrow })).toEqual({ status: 'replaced' });
+            const rectanglePaths = canvas.draws.splice(0);
+            expect(rectanglePaths).toHaveLength(1);
+            const followUp = await ask('Verschiebe den Pfeil.');
+            expect(followUp.images).toEqual(['CQgH']);
+            expect(followUp.parts).toContainEqual({ text: '[captureId of preceding image] ' + first.captureId });
+            expect(canvas.outputs.map(pixels => pixels.length)).toEqual([width * height * 4, width * height * 4]);
+            expect(canvas.draws.slice(0, rectanglePaths.length)).toEqual(rectanglePaths);
+            expect(canvas.draws.length).toBeGreaterThan(rectanglePaths.length);
+            expect(apply(followUp.captureId!, { kind: 'mark.update', mark: moved })).toEqual({ status: 'replaced' });
+            expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                .toEqual([{ ...moved, from: { x: 72, y: 48 }, to: { x: 96, y: 56 } }]);
+            expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+            if (observationMode === 'auto') offerFreshPicture();
+            const unrelated = await ask('How many seconds are in an hour?');
+            expect(unrelated.images).toEqual(['CQgH']);
+            expect(unrelated.captureId).toBe(first.captureId);
+            expect(machineRpc).not.toHaveBeenCalled();
+            const afterUnrelated = await ask('And in a day?');
+            expect(afterUnrelated.images).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
+            expect(afterUnrelated.captureId).not.toBe(first.captureId);
+            expect(canvas.encodeCount()).toBe(3);
+
+            if (observationMode === 'auto') {
+                // A new edit is pending when this tab navigates. Automatic should show the new page instead.
+                await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: { ...personMark, id: 'my-other-mark' } }] });
+                const beforeNavigation = await ask('What else is here?');
+                expect(beforeNavigation.captureId).toBe(first.captureId);
+                expect(apply(first.captureId!, { kind: 'mark.update', mark: arrow })).toEqual({ status: 'replaced' });
+                navigate();
+                publishRegisteredBrowserViews();
+                offerFreshPicture();
+                const afterNavigation = await ask('What is on this page?');
+                expect(afterNavigation.images).toEqual([freshBytes.toString('base64')]);
+                expect(afterNavigation.captureId).not.toBe(first.captureId);
+            } else {
+                expect(apply(first.captureId!, { kind: 'mark.update', mark: arrow })).toEqual({ status: 'replaced' });
+            }
+            feature.stopSharing(selection);
+            expect((await ask('Verschiebe den Pfeil noch einmal.')).images).toEqual([]);
+        } finally {
+            stopBridge();
+            storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings,
+                machineRecordsByServerId: previous.machineRecordsByServerId });
+            machineRpc.mockReset();
+            download.mockReset();
+            stopAnnotation?.();
+            stopControl();
+            attempt.abort();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it.each(['auto', 'live_watch'] as const)('keeps the person’s mark and lets Local Voice move its own arrow in %s', async (observationMode) => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);
@@ -272,7 +442,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it.each(['crop', 'element', 'arrow', 'large', 'wide'] as const)('sends one framed Browser picture from the %s tool', async (tool) => {
+    it.each(['crop', 'element', 'arrow'] as const)('sends one Browser picture in the visible frame from the %s tool', async (tool) => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);
         const source = { uri: 'data:image/png;base64,CQ==', width: 1920, height: 1080, scale: 2 };
@@ -284,8 +454,6 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         ]);
         // The arrow points toward a button beyond its tip, close to the right edge.
         const subject = tool === 'arrow' ? { x: 1880, y: 302, width: 32, height: 18 }
-            : tool === 'large' ? { x: 220, y: 140, width: 1520, height: 820 }
-            : tool === 'wide' ? { x: 110, y: 220, width: 1250, height: 100 }
             : { x: 1440, y: 740, width: 64, height: 32 };
         const element = createBrowserAnnotatorElementTool({
             source,
@@ -358,25 +526,9 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 expect(repeated?.status).not.toBe('sent');
                 expect(machineRpc).not.toHaveBeenCalled();
             } else {
-                expect(-dx).toBeLessThanOrEqual(subject.x);
-                expect(-dy).toBeLessThanOrEqual(subject.y);
-                expect(width - dx).toBeGreaterThanOrEqual(subject.x + subject.width);
-                expect(height - dy).toBeGreaterThanOrEqual(subject.y + subject.height);
-                expect(-dx).toBeGreaterThanOrEqual(0);
-                expect(-dy).toBeGreaterThanOrEqual(0);
-                expect(width - dx).toBeLessThanOrEqual(source.width);
-                expect(height - dy).toBeLessThanOrEqual(source.height);
-                if (tool === 'large') {
-                    expect({ width, height }).toEqual({ width: source.width, height: source.height });
-                } else {
-                    expect(width * height).toBeLessThanOrEqual(source.width * source.height / 2);
-                    expect(width).toBeGreaterThanOrEqual(source.width / 2);
-                    expect(height).toBeGreaterThanOrEqual(source.height / 2);
-                }
-                if (tool === 'arrow') {
-                    expect(-dx).toBeLessThanOrEqual(1650);
-                    expect(-dy).toBeLessThanOrEqual(165);
-                }
+                expect(dx).toBeCloseTo(0);
+                expect(dy).toBeCloseTo(0);
+                expect({ width, height }).toEqual({ width: source.width, height: source.height });
                 if (tool === 'element') expect(fillText).toHaveBeenCalledWith('Save', expect.any(Number), expect.any(Number));
             }
         } finally {

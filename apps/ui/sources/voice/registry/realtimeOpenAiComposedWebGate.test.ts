@@ -2591,6 +2591,54 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await endReply('fourth');
       await expect(type('Tell me more about it.')).resolves.toMatchObject({ ok: true, disposition: 'settled' });
       expect(pictures()).toHaveLength(2);
+      await endReply('more');
+
+      expect(await mark('third', 76)).toBe(true);
+      await expect(type('Was ist in meinem Rechteck?')).resolves.toMatchObject({ ok: true, disposition: 'settled' });
+      expect(pictures()).toHaveLength(3);
+      const capturePrefix = '[captureId of preceding image] ';
+      const captureNotes = () => sent().flatMap(event => event.item?.role === 'user'
+        ? event.item.content.flatMap((part: { text?: string }) => part.text?.startsWith(capturePrefix) ? [part.text] : []) : []);
+      const firstCapture = captureNotes().at(-1)?.slice(capturePrefix.length);
+      expect(firstCapture).toBeDefined();
+      expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+        scope: accountLifetime.scope, target: { kind: 'capture', captureRef: firstCapture! },
+        operations: [{ kind: 'mark.add', mark: { id: 'arrow', kind: 'arrow', from: { x: 700, y: 680 },
+          to: { x: 850, y: 900 }, color: 'blue', size: 's' } }],
+      } })).toEqual({ status: 'replaced' });
+      await endReply('draw');
+
+      await say('move', 'Verschiebe den Pfeil.');
+      expect(pictures()).toHaveLength(4);
+      expect(captureNotes().at(-1)).toBe(capturePrefix + firstCapture);
+      await endReply('moved');
+      const moveArrow = (x: number) => feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+        scope: accountLifetime.scope, target: { kind: 'capture', captureRef: firstCapture! },
+        operations: [{ kind: 'mark.update', mark: { id: 'arrow', kind: 'arrow', from: { x: 700, y: 680 },
+          to: { x, y: 900 }, color: 'blue', size: 's' } }],
+      } });
+      expect(moveArrow(800)).toEqual({ status: 'replaced' });
+      await expect(type('How many seconds are in an hour?')).resolves.toMatchObject({ ok: true, disposition: 'settled' });
+      expect(pictures()).toHaveLength(5);
+      expect(captureNotes().at(-1)).toBe(capturePrefix + firstCapture);
+      await endReply('unrelated-answer');
+      await say('third-after-drawing', 'And in a day?');
+      expect(pictures()).toHaveLength(5);
+      await endReply('third-after-drawing-answer');
+      expect(moveArrow(760)).toEqual({ status: 'replaced' });
+      const hold = getVoiceAdapterRegistry().get(binding.adapterId)?.beginHoldToTalk?.({ sessionId: binding.controlSessionId });
+      expect(hold).toBeTruthy();
+      expect(await hold!.ready).toBe(true);
+      const beforeRelease = sent().length;
+      await hold!.release();
+      expect(sent().slice(beforeRelease).map(event => event.type)).toContain('input_audio_buffer.commit');
+      expect(pictures()).toHaveLength(6);
+      expect(captureNotes().at(-1)).toBe(capturePrefix + firstCapture);
+      await endReply('held-reply');
+      expect(moveArrow(780)).toEqual({ status: 'replaced' });
+      feature.stopSharing(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!);
+      await say('after-stop', 'Verschiebe den Pfeil noch einmal.');
+      expect(pictures()).toHaveLength(6);
     } finally {
       stopAnnotation?.();
       stopControl?.();
