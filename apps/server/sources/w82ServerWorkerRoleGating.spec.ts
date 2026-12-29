@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -114,20 +115,19 @@ function installMocks(): void {
 const dbMocks = createStartServerDbMocks({ getDbProviderFromEnv: () => "pglite" });
 installStartServerDbModuleMock(dbMocks);
 vi.mock("@/storage/redis/redis", () => {
-  const subscriber = {
+  const subscriber = Object.assign(new EventEmitter(), {
     status: "connecting",
-    on: () => {},
     disconnect: () => {},
     subscribe: async () => 1,
     unsubscribe: async () => 1,
-  };
-  return {
-    getRedisClient: () => ({
-      ping: async () => "PONG",
-      publish: async () => 1,
-      duplicate: () => subscriber,
-    }),
-  };
+  });
+  const publisher = Object.assign(new EventEmitter(), {
+    status: "ready",
+    ping: async () => "PONG",
+    publish: async () => 1,
+    duplicate: () => subscriber,
+  });
+  return { getRedisClient: () => publisher };
 });
 
 function resetCounts(): void {
