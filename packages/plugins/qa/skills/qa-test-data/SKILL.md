@@ -10,8 +10,11 @@ The request says what the app should have, for example "3 accounts, 40 transacti
 **Write the script.**
 
 - Take the database address from the same environment variable the app uses. Never write an address, password or key into a file.
-- Give the same rows on every run: fixed ids, names and amounts. When the request speaks of "last month" or "overdue", count from the day of the run so it stays true.
-- Make a second run safe. It ends with the same rows, not with twice as many.
+- Give the same rows on every run: fixed names, amounts and ids. Where ids are free text, start them with `qa-` so they never meet a real row. When the request speaks of "last month" or "overdue", count from the day of the run so it stays true.
+- Make a second run safe: insert your fixed rows, and update them when they are already there. It ends with the same rows, not with twice as many.
+- Never delete, truncate or drop anything, also not "old test rows". Somebody may start the script on the wrong database one day.
+- Leave the schema to the project's own migrations. When a table is missing, stop with an error that says so.
+- Keep it short and plain. Write the rows down where you can, and use a loop only for the many similar ones.
 - Invent every person, email and amount. Don't copy real data, also not from another database you can reach. Use `example.com` addresses.
 - Print one line at the end that says what is there now, and exit with an error when a row could not be written.
 
@@ -30,6 +33,6 @@ The request says what the app should have, for example "3 accounts, 40 transacti
 
 For any other project, use `"source": { "kind": "command", "command": "..." }` with the command as typed in the project folder.
 
-**Try it.** Run it twice on a fresh local test database, one you started for this or one the project starts for tests. Count the rows after each run. Never try it on a database that holds somebody's work. If no local test database can be started, say that the script has not run yet.
+**Try it.** Run it twice on a fresh local test database: one the project starts for tests, or a new one of your own in a temporary folder, set up with the project's migrations. Afterwards remove only the one you made. Count the rows after each run. Never try it on a database that holds somebody's work. If no local test database can be started, say that the script has not run yet.
 
 **Hand it over.** Leave the changed files in the working folder. Don't stage, commit, push or open a pull request: the person reviews the changes and chooses that. End with the script's name, the files you changed, what the data contains, whether both runs worked, and one check that shows the data is ready, such as "3 accounts exist".
