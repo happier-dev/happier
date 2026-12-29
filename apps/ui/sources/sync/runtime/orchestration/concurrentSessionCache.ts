@@ -25,7 +25,7 @@ import { fetchAndApplySessionById } from '@/sync/engine/sessions/sessionById';
 import { buildPendingChangedSessionPatch } from '@/sync/engine/socket/pendingChangedSessionPatch';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { notifyTeamCredentialUsageChanged } from '@/sync/engine/teams/teamCredentialUsageChanges';
-import { buildCacheOnlyDurableMessageProjectionPatch } from '@/sync/engine/socket/durableMessageProjection';
+import { buildCacheOnlyDurableMessageProjectionPatch, shouldRefreshViewerAfterNewMessage } from '@/sync/engine/socket/durableMessageProjection';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
@@ -152,6 +152,7 @@ import {
 } from '@/sync/engine/sessions/ordinarySessionListFrontier';
 import type { OrdinarySessionListLifecycle } from '@/sync/domains/session/listing/ordinarySessionListHomeState';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
+import { placeSessionListRows } from '@/sync/domains/session/listing/sessionListRowPlacement';
 import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { isAbortError } from '@/sync/http/abortError';
@@ -1482,6 +1483,7 @@ async function refreshConcurrentSessionListRow(
     socket: ConcurrentServerSocket,
     sessionId: string,
     update?: ApiUpdateContainer,
+    placeMembership = false,
 ): Promise<void> {
     const retirementFence = captureSessionListRetirementFence();
     const credentials = entry.credentials;
@@ -1527,6 +1529,13 @@ async function refreshConcurrentSessionListRow(
     if (!renderable) throw new Error('Concurrent Session observation read returned no row');
     if (!current) storage.getState().applyServerScopedSessionListRows(entry.id, [renderable], { source: 'rowOnly', mode: 'append' });
     if (update) applyConcurrentDurableMessageProjection(entry, update, renderable);
+    if (placeMembership) {
+        placeSessionListRows({
+            serverId: entry.id,
+            sessionIds: [sessionId],
+            ordinaryHasMorePages: entry.sessionListFrontier.hasNext,
+        });
+    }
 }
 
 function publishConcurrentInventoryReachability(entry: ManagedConcurrentServer): void {
@@ -1683,10 +1692,13 @@ async function connectManagedServer(
                             if (!entry.snapshotDemanded) return;
                             const sessionId = update.data.body.sid;
                             const renderable = storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId];
-                            if (renderable) {
-                                applyConcurrentDurableMessageProjection(entry, update.data, renderable);
-                            } else {
-                                fireAndForget(refreshConcurrentSessionListRow(entry, socket, sessionId, update.data), {
+                            const viewerMayChange = update.data.body.t === 'new-message'
+                                && shouldRefreshViewerAfterNewMessage(renderable, update.data.body.message)
+                                && !resolveSessionLiveConsumption(sessionId, entry.id).isFullContentConsumer;
+                            if (renderable) applyConcurrentDurableMessageProjection(entry, update.data, renderable);
+                            if (!renderable || viewerMayChange) {
+                                fireAndForget(refreshConcurrentSessionListRow(entry, socket, sessionId,
+                                    renderable ? undefined : update.data, viewerMayChange), {
                                     tag: 'concurrentSessionCache.durableMessageRow',
                                 });
                             }
@@ -1771,15 +1783,16 @@ async function connectManagedServer(
                                 return;
                             }
                         }
-                        // A row-level change reads that one row; only an unknown existing row
-                        // (possibly outside the loaded pages) needs the list reconcile below.
+                        // A viewer update can change filtered membership outside the loaded pages.
+                        // Read its exact row so the shared placement owner can use the Home's facts.
                         if (update.success && (update.data.body.t === 'update-session' || update.data.body.t === 'new-session')) {
                             const sessionId = update.data.body.id;
-                            if (update.data.body.t === 'new-session'
+                            const viewerChanged = update.data.body.t === 'update-session' && update.data.body.viewer !== undefined;
+                            if (update.data.body.t === 'new-session' || viewerChanged
                                 || storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId]) {
                                 // The push is newer than any read already in flight: don't join it.
                                 invalidateHomeAccountReadJoins(entry.id);
-                                fireAndForget(refreshConcurrentSessionListRow(entry, socket, sessionId), {
+                                fireAndForget(refreshConcurrentSessionListRow(entry, socket, sessionId, undefined, viewerChanged), {
                                     tag: 'concurrentSessionCache.sessionRow',
                                 });
                                 return;

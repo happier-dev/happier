@@ -7,6 +7,7 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { decodeV2SessionListCursorV1, encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT, SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_MESSAGE_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -21,7 +22,7 @@ import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 
 import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -68,6 +69,207 @@ async function prepare(enabled: boolean) {
     await flushHookEffects();
     return { serverId, hook, scopes, reads, signals };
 }
+
+it.each(['open', 'closed'] as const)('handles material message bursts for %s Sessions on both Homes', async mode => {
+    const open = mode === 'open';
+    const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+    const { markSessionSurfaceVisible, markSessionSurfaceHidden } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { InboxModelProvider, useInboxItems } = await import('@/hooks/inbox/useInboxModel');
+    const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+    const otherUrl = 'https://activity-inbox-other.test';
+    const activeId = await homes.addHome({ name: 'Active', serverUrl, accountId: 'alice', currentAccount: true });
+    const secondaryId = await homes.addHome({ name: 'Other', serverUrl: otherUrl, accountId: 'bob', currentAccount: true });
+    const sockets: import('socket.io-client').Socket[] = [];
+    installDisconnectedServerSocketBoundary(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        sockets.push(socket);
+    });
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
+    const homeSessions = [[activeId, 'alice', serverUrl], [secondaryId, 'bob', otherUrl]] as const;
+    const visibleSessions: { serverId: string; sessionId: string }[] = [];
+    const frontiers = new Map([[activeId, 0], [secondaryId, open ? 0 : 1]]);
+    const messageSeqs = new Map(homeSessions.map(([serverId]) => [serverId, open ? 0 : 1]));
+    const rowReads = new Map<string, number>();
+    const rowResponse = createDeferred<void>();
+    let measure = false;
+    const request = createSessionReadBatchFetchBoundary(homes.request);
+    for (const [serverId, ownerAccountId] of homeSessions) {
+        const row = () => {
+            const lastViewedSessionSeq = frontiers.get(serverId)!;
+            const seq = messageSeqs.get(serverId)!;
+            const unread = lastViewedSessionSeq < seq;
+            const viewer = createSessionViewerFixture({
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                readState: { state: 'tracking', lastViewedSessionSeq, unreadSince: unread ? lastViewedSessionSeq + 1 : null },
+                attention: { needsAttention: unread, reasons: unread ? ['unread'] : [], primary: unread ? 'unread' : null, presentation: 'full' },
+            });
+            const session = createSessionFixture({ id: ownerAccountId, serverId, ownerAccountId, seq,
+                updatedAt: seq + 1, encryptionMode: 'plain', access: createSessionAccessFixture('owner'), viewer });
+            return { ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId, viewer, lastViewedSessionSeq };
+        };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const ordinaryPage = open || serverId === activeId ? () => [row()] : () => [{
+            ...row(), id: 'bob-first-page', viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }),
+        }];
+        const hasNext = !open && serverId === secondaryId;
+        const nextCursor = hasNext ? encodeV2SessionListCursorV1('bob-first-page') : null;
+        homes.answer(serverId, '/v2/sessions', { select: () => ({ body: { sessions: ordinaryPage(), hasNext, nextCursor } }) });
+        homes.answer(serverId, '/v2/sessions/active', { body: { sessions: [], hasNext: false, nextCursor: null } });
+        homes.answer(serverId, '/v2/sessions/query', { select: () => ({ body: createSessionListSourceFixture({
+            sessions: hasNext && row().viewer.attention.needsAttention ? [...ordinaryPage(), row()] : ordinaryPage(),
+            hasNext, nextCursor, attentionHasNext: false, attentionNextCursor: null,
+        }) }) });
+        homes.answer(serverId, `/v2/sessions/${ownerAccountId}`, { select: () => ({ body: { session: row() } }) });
+        homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+        homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
+        homes.answer(serverId, mutePath, { body: { scopes: [] } });
+    }
+    try {
+        restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
+            credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+            additionalRequestOrigins: [otherUrl],
+            request: async (input, init) => {
+                const url = new URL(String(input));
+                const target = homeSessions.find(([, , origin]) => origin === url.origin);
+                if (measure && target) {
+                    const [serverId, sessionId] = target;
+                    const batch = url.pathname === '/v2/sessions/read-batch' && init?.method === 'POST'
+                        ? SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init.body))) : null;
+                    if ((batch?.includeSnapshot && batch.sessionIds.includes(sessionId))
+                        || url.pathname === `/v2/sessions/${sessionId}`) {
+                        rowReads.set(serverId, (rowReads.get(serverId) ?? 0) + 1);
+                        const response = await request(input, init);
+                        if (!open) await rowResponse.promise;
+                        return response;
+                    }
+                }
+                return request(input, init);
+            } });
+        await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+        await homes.selectHomes([activeId, secondaryId]);
+        startConcurrentSessionCacheSync();
+        let updates: readonly string[] = [];
+        function Updates() {
+            updates = useInboxItems('updates').flatMap(item => item.source.kind === 'session' && !item.read ? [item.source.id] : []);
+            return null;
+        }
+        await renderScreen(<ActivityPersonalSessionMembershipProvider enabled>
+            <InboxSummaryProvider><InboxModelProvider hydratePendingRequests={false}><Updates /></InboxModelProvider></InboxSummaryProvider>
+        </ActivityPersonalSessionMembershipProvider>);
+        if (!open) await vi.waitFor(() => expect(updates).toEqual(['alice']));
+        const connectedHomes = new Map<string, import('socket.io-client').Socket>();
+        for (const [serverId, sessionId] of homeSessions) {
+            const token = createAccountTokenForTests(sessionId, { currentAccount: true });
+            const findSocket = () => sockets.find(socket => typeof socket.auth === 'object'
+                && socket.auth.token === token && socket.auth.clientType === 'user-scoped'
+                && socket.connected && (socket.listeners('update').length > 0 || socket.listenersAny().length > 0));
+            await vi.waitFor(() => expect(findSocket()).toBeDefined());
+            const socket = findSocket()!;
+            connectedHomes.set(serverId, socket);
+            if (open) {
+                const result = await getSyncSingleton().ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId, hydrateMessages: false, includeTurnsProjection: false,
+                });
+                expect(result.kind).toBe('available');
+                markSessionSurfaceVisible(sessionId, serverId);
+                visibleSessions.push({ serverId, sessionId });
+                await vi.waitFor(() => expect(getStorage().getState().sessionListRowsByServerId[serverId]?.[sessionId]?.viewer?.readState)
+                    .toMatchObject({ state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null }));
+                continue;
+            }
+            const push = async (lastViewedSessionSeq: number, cursor: number) => {
+                frontiers.set(serverId, lastViewedSessionSeq);
+                const unread = lastViewedSessionSeq === 0;
+                await act(async () => deliverServerSocketUpdate(socket, { id: `read-${cursor}`, seq: cursor, createdAt: cursor,
+                    body: { t: 'update-session', id: sessionId, lastViewedSessionSeq, viewer: createSessionViewerFixture({
+                        readState: { state: 'tracking', lastViewedSessionSeq, unreadSince: unread ? 1 : null },
+                        attention: { needsAttention: unread, reasons: unread ? ['unread'] : [], primary: unread ? 'unread' : null, presentation: 'full' },
+                    }) } }));
+            };
+            if (serverId === secondaryId) {
+                expect(getStorage().getState().sessionListRowsByServerId[secondaryId]?.bob).toBeUndefined();
+                await push(0, 20);
+                await vi.waitFor(() => expect(updates).toContain(sessionId));
+            }
+            await push(1, 21);
+            await vi.waitFor(() => expect(updates).not.toContain(sessionId));
+            await push(0, 22);
+            await vi.waitFor(() => expect(updates).toContain(sessionId));
+            await push(1, 23);
+            await vi.waitFor(() => expect(updates).not.toContain(sessionId));
+        }
+        const counts = () => homeSessions.map(([serverId]) => rowReads.get(serverId) ?? 0);
+        const pushMessages = (firstSeq: number, lastSeq: number) => act(async () => {
+            for (let seq = firstSeq; seq <= lastSeq; seq += 1) {
+                for (const [serverId, sessionId] of homeSessions) {
+                    messageSeqs.set(serverId, seq);
+                    const socket = connectedHomes.get(serverId)!;
+                    const eventId = `agent-${sessionId}-${seq}`;
+                    const cursor = 22 + seq;
+                    if (!open && seq === 2) {
+                        const raw = { type: 'session-personal-event', sessionId, eventId, event: 'message',
+                            message: { sequenceDomain: 'session_transcript', messageSeq: seq } };
+                        for (const listener of [...socket.listeners('ephemeral')]) listener.call(socket, raw);
+                        for (const listener of socket.listenersAny()) listener('ephemeral', raw);
+                    }
+                    deliverServerSocketUpdate(socket, { id: eventId, seq: cursor, createdAt: cursor,
+                        body: { t: 'new-message', sid: sessionId, delivery: open ? 'full' : 'hint',
+                            message: { id: eventId, seq, localId: null, messageRole: 'agent',
+                                attentionImpact: SESSION_MESSAGE_USER_ATTENTION_IMPACT, createdAt: cursor, updatedAt: cursor,
+                                ...(open ? { content: { t: 'plain', v: { role: 'agent', content: { type: 'output',
+                                    data: { type: 'assistant', uuid: eventId, message: { role: 'assistant',
+                                        content: [{ type: 'text', text: eventId }] } } } } } } : {}) },
+                        } });
+                }
+            }
+        });
+        await flushHookEffects();
+        measure = true;
+        if (open) {
+            for (let seq = 1; seq <= 20; seq += 1) {
+                await pushMessages(seq, seq);
+                await flushHookEffects();
+            }
+            await vi.waitFor(() => {
+                for (const [, sessionId] of homeSessions) {
+                    const messages = getStorage().getState().sessionMessages[sessionId]?.messagesById ?? {};
+                    const seqs = Object.values(messages).map(message => message.seq).sort((a, b) => (a ?? 0) - (b ?? 0));
+                    expect(seqs, sessionId).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+                }
+            });
+            await flushHookEffects();
+            expect(counts()).toEqual([0, 0]);
+        } else {
+            await pushMessages(2, 2);
+            await vi.waitFor(() => expect(counts()).toEqual([1, 1]));
+            await pushMessages(3, 21);
+            const rowSeqs = () => homeSessions.map(([serverId, sessionId]) =>
+                getStorage().getState().sessionListRowsByServerId[serverId]?.[sessionId]?.seq);
+            await vi.waitFor(() => expect(rowSeqs()).toEqual([21, 21]));
+            await flushHookEffects();
+            expect(counts()).toEqual([1, 1]);
+
+            rowResponse.resolve();
+            await vi.waitFor(() => expect([...updates].sort()).toEqual(['alice', 'bob']));
+            const afterBurst = counts();
+            expect(afterBurst).toEqual([1, 1]);
+            await pushMessages(22, 22);
+            await vi.waitFor(() => expect(rowSeqs()).toEqual([22, 22]));
+            await flushHookEffects();
+            expect(counts()).toEqual(afterBurst);
+        }
+    } finally {
+        rowResponse.resolve();
+        for (const { serverId, sessionId } of visibleSessions) markSessionSurfaceHidden(sessionId, serverId);
+        stopConcurrentSessionCacheSync();
+        installDisconnectedServerSocketBoundary();
+    }
+});
 
 it('updates the combined first-page badge while another Home retains its answer offline', async () => {
     const { Platform } = await import('react-native');

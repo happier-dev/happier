@@ -38,7 +38,7 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { buildPendingChangedSessionPatch, readPendingChangedRecipient } from './pendingChangedSessionPatch';
-import { buildCacheOnlyDurableMessageProjectionPatch } from './durableMessageProjection';
+import { buildCacheOnlyDurableMessageProjectionPatch, shouldRefreshViewerAfterNewMessage } from './durableMessageProjection';
 import {
     getSessionSurfaceVisibilitySnapshot,
     getRouteAnchorSessionAddress,
@@ -1442,9 +1442,10 @@ export async function handleUpdateContainer(params: {
     };
     const messageSessionId = updateData.body.t === 'new-message' || updateData.body.t === 'message-updated'
         ? updateData.body.sid : null;
-    const requiresContentCarrier = messageSessionId !== null
+    const messageHasFullContentConsumer = messageSessionId !== null
+        && isSessionFullContentConsumerActiveForRealtime(messageSessionId, sourceServerId);
+    const requiresContentCarrier = messageHasFullContentConsumer
         && 'delivery' in updateData.body && updateData.body.delivery !== 'hint'
-        && isSessionFullContentConsumerActiveForRealtime(messageSessionId, sourceServerId)
         && Boolean(getSessionApplyBaseForSource(messageSessionId));
     const shouldContinueMessage = () => {
         if (!shouldContinue()) return false;
@@ -1478,7 +1479,12 @@ export async function handleUpdateContainer(params: {
     }
 
     if (updateData.body.t === 'new-message') {
-        if (isPlainSessionBlockedByClientRequirement(updateData.body.sid)) return;
+        const { sid, message } = updateData.body;
+        if (isPlainSessionBlockedByClientRequirement(sid)) return;
+        if (!messageHasFullContentConsumer && refreshSessionRows) {
+            const row = getSessionProjection(sid);
+            if (row && shouldRefreshViewerAfterNewMessage(row, message)) refreshSessionRows([sid]);
+        }
         const getSessionMaterializedMaxSeqForGapDetection = (sessionId: string) =>
             Math.max(
                 getSessionMaterializedMaxSeq(sessionId),
@@ -1533,7 +1539,7 @@ export async function handleUpdateContainer(params: {
             invalidateScmStatus: (sessionId) => scmStatusSync.invalidateFromMutation(sessionId, sourceServerId),
             isSessionMessagesLoaded,
             isSessionActivelyViewed: (sessionId) => isSessionSurfaceVisible(sessionId, sourceServerId),
-            isSessionFullContentConsumerActive: (sessionId) => isSessionFullContentConsumerActiveForRealtime(sessionId, sourceServerId),
+            isSessionFullContentConsumerActive: () => messageHasFullContentConsumer,
             getSessionMaterializedMaxSeq: getSessionMaterializedMaxSeqForGapDetection,
             markSessionMaterializedMaxSeq,
             markSessionKnownRemoteSeq,
@@ -1614,7 +1620,7 @@ export async function handleUpdateContainer(params: {
             invalidateScmStatus: (sessionId) => scmStatusSync.invalidateFromMutation(sessionId, sourceServerId),
             isSessionMessagesLoaded,
             isSessionActivelyViewed: (sessionId) => isSessionSurfaceVisible(sessionId, sourceServerId),
-            isSessionFullContentConsumerActive: (sessionId) => isSessionFullContentConsumerActiveForRealtime(sessionId, sourceServerId),
+            isSessionFullContentConsumerActive: () => messageHasFullContentConsumer,
             getSessionMaterializedMaxSeq: getSessionMaterializedMaxSeqForGapDetection,
             markSessionMaterializedMaxSeq,
             markSessionKnownRemoteSeq,
