@@ -406,6 +406,14 @@ page. The recorded page keeps rendering while another tab or popup is in front.
 Native-platform validation remains separate
 from these source contracts.
 
+### Record outside service responses
+
+Recordings mask keys, tokens and passwords, which can change code near names
+like `password` and `token` and cause a script to fail or a page to stay blank
+during replay. Record only the outside service's data responses, and use
+`passThrough` for the script's origin to load it live or supply a replacement
+script as a prepared answer.
+
 ## Watching a computer in development builds
 
 Computer watching is a **0.3 development-build feature**. Open **Computer** on a
