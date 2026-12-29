@@ -9,6 +9,7 @@ import type { BrowserControlViewState } from '@/sync/domains/browser/control/sta
 import { resolveExternalUrlIframeSandbox } from '@/sync/domains/browser/adapters/targets/localPreview';
 import { t } from '@/text';
 
+import { BrowserFirstPictureCover, readFirstPictureHost } from '../frame/BrowserFirstPictureCover';
 import { BrowserFrameNonFramable } from '../frame/BrowserFrameNonFramable';
 import { BrowserFrameStatusCapsule } from '../frame/BrowserFrameStatusCapsule';
 import { BrowserFrameUnavailable } from '../frame/BrowserFrameUnavailable';
@@ -142,6 +143,13 @@ export function ExternalUrlTarget(props: Readonly<{
                         ...(props.diagnostics ? { diagnostics: props.diagnostics } : {}),
                         ...(props.automation ? { automation: props.automation } : {}),
                     }}
+                />
+                <BrowserFirstPictureCover
+                    testID={props.testID}
+                    view={view}
+                    host={readFirstPictureHost(externalUrl)}
+                    url={externalUrl}
+                    pending={view.loadingState === 'loading'}
                 />
                 <BrowserFrameStatusCapsule
                     visible={framability.verdict === 'slow'}

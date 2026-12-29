@@ -92,6 +92,68 @@ describe('NativeWebViewEngine', () => {
         }
     });
 
+    it.each(['external URL', 'local preview'] as const)('names what a %s opens until its first page is laid out', async (adapter) => {
+        const [{ ExternalUrlTarget }, { LocalPreviewTarget }, { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget }] = await Promise.all([
+            import('../../adapters/ExternalUrlTarget.native'),
+            import('../../adapters/LocalPreviewTarget.native'),
+            import('@/sync/domains/browser/store'),
+        ]);
+        const url = 'https://docs.example.test/guide';
+        const target = { kind: 'externalUrl', targetId: 'external_1', url } as const;
+        const view = openBrowserTarget(createBrowserViewState(), target, { platform: 'ios' }).viewsById[resolveBrowserViewIdForTarget(target)];
+        const screen = await renderScreen(adapter === 'external URL'
+            ? <ExternalUrlTarget view={view} testID="page" />
+            : <LocalPreviewTarget view={view} title="Vite app" url={url} testID="page" />);
+        const cover = () => screen.findHostByTestId('page-first-picture');
+        const progress = (value: number) => act(async () => {
+            (lastWebViewProps?.onLoadProgress as (event: unknown) => void)({ nativeEvent: { progress: value } });
+        });
+        expect(screen.getTextContent()).toContain(adapter === 'external URL' ? 'docs.example.test' : 'Vite app');
+        await progress(0.5);
+        expect(cover()?.props.pointerEvents).toBe('auto');
+        await progress(0.6);
+        expect(cover() === null || cover()?.props.pointerEvents === 'none').toBe(true);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['external URL', 'slow'], ['external URL', 'failed'], ['local preview', 'slow'], ['local preview', 'failed'],
+    ] as const)('uncovers %s whose progress never passes the first layout once it is %s', async (adapter, outcome) => {
+        const [{ ExternalUrlTarget }, { LocalPreviewTarget }, { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget },
+            { WEB_IFRAME_SLOW_HINT_MS }, { setReducedMotionPreferenceOverride }] = await Promise.all([
+            import('../../adapters/ExternalUrlTarget.native'),
+            import('../../adapters/LocalPreviewTarget.native'),
+            import('@/sync/domains/browser/store'),
+            import('./useWebIframeFramability'),
+            import('@/hooks/ui/useReducedMotionPreference'),
+        ]);
+        const url = 'https://docs.example.test/guide';
+        const target = { kind: 'externalUrl', targetId: 'external_1', url } as const;
+        const view = openBrowserTarget(createBrowserViewState(), target, { platform: 'ios' }).viewsById[resolveBrowserViewIdForTarget(target)];
+        vi.useFakeTimers();
+        setReducedMotionPreferenceOverride(true);
+        try {
+            const screen = await renderScreen(adapter === 'external URL'
+                ? <ExternalUrlTarget view={view} testID="page" />
+                : <LocalPreviewTarget view={view} title="Vite app" url={url} testID="page" />);
+            const covered = () => screen.findHostByTestId('page-first-picture') !== null;
+            await act(async () => {
+                (lastWebViewProps?.onLoadProgress as (event: unknown) => void)({ nativeEvent: { progress: 0.5 } });
+                if (outcome === 'slow') vi.advanceTimersByTime(WEB_IFRAME_SLOW_HINT_MS - 1);
+            });
+            expect(covered()).toBe(true);
+            await act(async () => {
+                if (outcome === 'slow') vi.advanceTimersByTime(1);
+                else (lastWebViewProps?.onError as (event: unknown) => void)({ nativeEvent: { code: -2, description: 'Load failed' } });
+            });
+            expect(covered()).toBe(false);
+            await screen.unmount();
+        } finally {
+            setReducedMotionPreferenceOverride(null);
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps a local preview document address when its native load finishes', async () => {
         const { LocalPreviewTarget } = await import('../../adapters/LocalPreviewTarget.native');
         const lifecycle = vi.fn();

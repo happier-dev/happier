@@ -60,6 +60,9 @@ function readNativeErrorCode(event: NativeWebViewCallbackEvent | undefined, fall
     return fallback;
 }
 
+/** WebKit holds a load's progress at one half until the first layout; Chromium passes it once the document is parsed. */
+const FIRST_LAYOUT_PROGRESS = 0.5;
+
 const INLINE_ORIGIN_WHITELIST = ['*'];
 const MemoizedWebView = React.memo(WebView);
 
@@ -75,6 +78,7 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
     originWhitelist: readonly string[];
     javaScriptEnabled?: boolean;
     mixedContentMode?: 'never' | 'compatibility' | 'always';
+    onFirstPicture?: () => void;
     onLoadStart?: () => void;
     onLoad?: () => void;
     onLoadEnd?: () => void;
@@ -188,6 +192,11 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
         props.onLoadStart?.();
         emitNativePageInfo(event, true);
     }, [bridgeDocument, emitNativePageInfo, inlineDocument, props.onLoadStart, props.onUnexpectedNavigation]);
+
+    const onFirstPicture = props.onFirstPicture;
+    const handleLoadProgress = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ progress: number }> }>) => {
+        if (event.nativeEvent.progress > FIRST_LAYOUT_PROGRESS) onFirstPicture?.();
+    }, [onFirstPicture]);
 
     const handleLoadEnd = React.useCallback((event: NativeWebViewCallbackEvent) => {
         if (inlineDocument) hasLoadedInlineDocumentRef.current = true;
@@ -511,6 +520,7 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
             onHttpError={handleLoadError}
             onLoad={props.onLoad}
             onLoadEnd={handleLoadEnd}
+            onLoadProgress={onFirstPicture ? handleLoadProgress : undefined}
             onLoadStart={handleLoadStart}
             onMessage={injectedJavaScript || props.nativeMessageBridge ? handleWebViewMessage : undefined}
             onFocus={handleFocus}

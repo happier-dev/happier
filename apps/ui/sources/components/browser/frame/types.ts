@@ -197,6 +197,8 @@ export type NativeWebViewEngineConfig = Readonly<{
     originWhitelist: readonly string[];
     javaScriptEnabled?: boolean;
     mixedContentMode?: 'never' | 'compatibility' | 'always';
+    /** The page has something to show, before all of it has loaded. */
+    onFirstPicture?: () => void;
     onLoadStart?: () => void;
     onLoad?: () => void;
     onLoadEnd?: () => void;
