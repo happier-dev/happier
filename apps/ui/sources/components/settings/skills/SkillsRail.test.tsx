@@ -554,6 +554,25 @@ it.each(['rail', 'page'] as const)('narrows the %s by a Source condition from th
     } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
 });
 
+it('does not promise a complete filter count while a skill is inaccessible', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-filter-partial.test');
+    const mine = skill('mine');
+    const unavailableItems = [{ skillId: 'withheld', title: 'Withheld', reason: 'skill_content_unavailable' as const }];
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    try {
+        const screen = await renderScreen(<SkillsList variant="page" library={library([mine], { unavailableItems })} />);
+        await checkCollectionFilterValue(screen.root, 'skills.rail-filter-open', 'source', 'you');
+
+        expect(screen.findByTestId('skills.rail.row.mine')).not.toBeNull();
+        expect(readMountedCollectionFilter(screen.root, 'skills.rail-filter-open').doneLabel)
+            .toBe(t('sessionsList.filtersDone'));
+
+        await screen.update(<SkillsList variant="page" library={library([mine])} />);
+        expect(readMountedCollectionFilter(screen.root, 'skills.rail-filter-open').doneLabel)
+            .toBe(t('sessionsList.filterShowCount', { count: 1 }));
+    } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
+});
+
 it('counts held values only while the actual condition value picker is open and retains equal results', async () => {
     const { defineSettingsCollectionAdapter } = await import('@/components/settings/shell/settingsCollectionAdapter');
     const { useCollectionConditionHeader } = await import('@/components/ui/lists/collection/useCollectionConditionHeader');

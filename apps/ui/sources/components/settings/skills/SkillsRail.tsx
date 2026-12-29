@@ -202,6 +202,7 @@ export const SkillsListView = React.memo(function SkillsListView(
     adapter: skillsColumnAdapter,
     fields: filterFields,
     facts: columnFacts.facts,
+    corpusCoverage: library.unavailableItems?.length ? 'partial' : undefined,
     draft: draft ?? undefined,
   });
   const matchesFilter = columnFilter.matches;
