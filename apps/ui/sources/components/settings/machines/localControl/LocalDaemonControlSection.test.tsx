@@ -109,7 +109,13 @@ describe('LocalDaemonControlSection', () => {
 
     afterEach(() => { standardCleanup(); publishAppliedActiveServerRuntimeAvailability(false); vi.unstubAllGlobals(); });
 
-    it('loads daemon status on mount and starts the local daemon service from the control row', async () => {
+    it.each([
+        { serviceTargetMode: 'pinned', serviceServerId: 'pin', appManaged: true },
+        { serviceTargetMode: 'default-following', serviceServerId: null, appManaged: true },
+        { serviceTargetMode: 'pinned', serviceServerId: 'pin', appManaged: false },
+    ] as const)('uses the selected service Start operation ($serviceTargetMode, managed: $appManaged)', async ({
+        serviceTargetMode, serviceServerId, appManaged,
+    }) => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
 
@@ -163,6 +169,14 @@ describe('LocalDaemonControlSection', () => {
                     needsAuth: false,
                     machineId: 'machine-local-1',
                     daemonServerUrl: 'https://relay.example.test',
+                    serviceTargetMode,
+                    serviceServerId,
+                    serviceRows: [
+                        { relayUrl: 'https://other.example.test', state: 'offline', appManaged: true,
+                            serviceTargetMode: 'pinned', serviceServerId: 'other', actions: ['start'] },
+                        { relayUrl: 'https://relay.example.test', state: 'offline', appManaged, serviceTargetMode,
+                            ...(serviceServerId ? { serviceServerId } : {}), actions: appManaged ? ['start'] : [] },
+                    ],
                 },
             });
         });
@@ -171,6 +185,8 @@ describe('LocalDaemonControlSection', () => {
             .toBe(localizedText('machine.thisComputer.description.daemon_not_running', { home: 'Home A' }));
         expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings.localDaemonControl.machineId' })?.props.subtitle).toBe('machine-local-1');
 
+        expect(screen.findHostByTestId('settings.localDaemonControl.start')?.props.disabled).toBe(!appManaged);
+        if (!appManaged) return;
         await screen.pressByTestIdAsync('settings.localDaemonControl.start');
 
         expect(starts.find((entry) => (entry as { kind?: unknown }).kind === 'daemon.service.start.v1'))

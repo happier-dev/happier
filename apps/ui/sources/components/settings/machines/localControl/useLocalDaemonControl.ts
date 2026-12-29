@@ -20,6 +20,7 @@ import {
 import { useThisComputerSetupTask } from '@/components/systemTasks/useThisComputerSetupTask';
 import { matchesThisComputerSetupScope } from '@/components/systemTasks/thisComputerSetup/thisComputerSetupScope';
 import { useAppAccountIdentity } from './useThisComputerConnection';
+import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { readThisComputerServiceRows, type ThisComputerServiceRow } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -54,6 +55,8 @@ export type LocalCliChoiceFacts = Readonly<{
 }>;
 
 export type LocalDaemonStatusData = Readonly<{
+    serviceTargetMode?: ThisComputerServiceRow['serviceTargetMode'] | null;
+    serviceServerId?: string | null;
     serviceInstalled: boolean;
     daemonRunning: boolean;
     needsAuth: boolean;
@@ -149,6 +152,8 @@ export function readLocalDaemonStatusData(result: SystemTaskResult | null): Loca
     }
 
     return {
+        serviceTargetMode: data.serviceTargetMode === 'pinned' || data.serviceTargetMode === 'default-following' ? data.serviceTargetMode : null,
+        serviceServerId: readNonEmptyString(data.serviceServerId),
         serviceInstalled: data.serviceInstalled === true,
         daemonRunning: data.daemonRunning === true,
         needsAuth: data.needsAuth === true,
@@ -412,7 +417,19 @@ export function useLocalDaemonControl(options: Readonly<{
 
     const isBusy = runner.getActiveSetupTask() !== null || shared.setup.rereading
         || activeTask !== null || cliUpdateRunning;
-    const canStart = !isUnavailable && !isBusy && lastStatus?.serviceInstalled === true && lastStatus.daemonRunning !== true && lastStatus.needsAuth !== true;
+    const selectedService = lastStatus?.serviceRows?.find(row => {
+        if (row.serviceTargetMode !== lastStatus.serviceTargetMode) return false;
+        if (row.serviceTargetMode === 'pinned') return Boolean(lastStatus.serviceServerId && row.serviceServerId === lastStatus.serviceServerId);
+        return isDaemonOnActiveRelay({
+            activeRelayUrl: activeServerSnapshot.serverUrl,
+            activeLocalRelayUrl: activeServerSnapshot.activeLocalRelayUrl,
+            daemonRelayUrl: row.relayUrl,
+        }) === true;
+    });
+    const canStart = !isUnavailable && !isBusy && (lastStatus?.serviceRows
+        ? selectedService?.actions.includes('start') === true
+        // Older task runners do not report the service inventory.
+        : lastStatus?.serviceInstalled === true && lastStatus.daemonRunning !== true && lastStatus.needsAuth !== true);
     const canRepair = !isUnavailable && !isBusy && Boolean(activeServerSnapshot.serverUrl);
     const canUpdateCli = !isUnavailable && !isBusy
         && lastStatus?.cliUpdate?.managed === true
