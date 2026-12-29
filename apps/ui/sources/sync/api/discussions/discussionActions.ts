@@ -115,7 +115,7 @@ type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CL
 type DiscussionAccountEncryption = Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'>
     & Partial<Pick<Encryption, 'readOwnAccountXWingPublicKey' | 'copyCurrentAccountContentRoot'>>;
 type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption'>;
-export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>>;
+export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'ownerAccountId' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>>;
 
 type AdapterOptions = Readonly<{
     scope: ServerAccountScope;
@@ -264,7 +264,9 @@ async function openDiscussionForMutation(options: AdapterOptions, row: Discussio
 async function readMutationKey(options: AdapterOptions, discussionId: string, signal?: AbortSignal, taskThread?: DiscussionSummaryV1 | null) {
     const held = options.mutationKeyContext;
     const usable = held?.id === discussionId && held.keyReadiness
-        && (held.encryptionMode === 'plain' ? options.accountE2eeCustody !== 'active' : held.dataEncryptionKey !== null || held.taskKey);
+        && (held.encryptionMode === 'plain'
+            ? held.ownerAccountId !== options.scope.accountId || options.accountE2eeCustody !== 'active'
+            : held.dataEncryptionKey !== null || held.taskKey);
     return taskThread ? openDiscussionForMutation(options, taskThread, signal)
         : usable ? resourceKey(options, held)
         : openDiscussionForMutation(options, await getRawDiscussion(options, discussionId, signal), signal);

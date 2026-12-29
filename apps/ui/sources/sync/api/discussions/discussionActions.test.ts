@@ -13,7 +13,7 @@ import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artif
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -181,7 +181,6 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
     const owner = await adapter('e2ee', transport);
     await owner({ actionId: 'discussion.create', input, context });
     const details = await owner({ actionId: 'discussion.get', input: { discussionId: createdId }, context });
-    const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
     const summary = DiscussionDetailsResultV1Schema.parse(details).discussion;
     const encryption = await Encryption.create(new Uint8Array(32).fill(7));
     const calls: string[] = [];
@@ -203,6 +202,70 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
 });
 
 describe('Discussion key-opening demand', () => {
+    it('uses the open foreign plain Discussion to react when another summary read is unavailable', async () => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const readerScope = { ...scope, accountId: 'account-b' };
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const summaryPath = `/v1/discussions/${createdId}`;
+        const reactionPath = `${summaryPath}/messages/${transport.messages[0]!.id}/reactions`;
+        const calls: string[] = [];
+        const request: typeof transport.request = async (path, init) => {
+            calls.push(`${init?.method} ${path}`);
+            if (path === summaryPath && calls.length === 1) {
+                return json({ discussion: { ...transport.readStored()!.discussion, access: 'comment' } });
+            }
+            if (path === summaryPath) return json({ error: 'server_unreachable' }, 503);
+            if (path === reactionPath && init?.method === 'PUT') {
+                const body = MessageReactionMutationV1Schema.parse(JSON.parse(String(init.body)));
+                if (body.operation !== 'add') throw new Error('Expected reaction add');
+                expect(body.encryptedPayload).toEqual({ t: 'plain', v: reaction });
+                return json({ facts: [{ targetKind: 'discussion_message', targetId: transport.messages[0]!.id,
+                    actorId: readerScope.accountId, equalityToken: body.equalityToken, encryptedPayload: body.encryptedPayload }] });
+            }
+            return transport.request(path, init);
+        };
+        const options = { scope: readerScope, availability: 'available', accountE2eeCustody: 'active',
+            encryption: await Encryption.create(new Uint8Array(32).fill(8)), request } as const;
+        const reader = createDiscussionActionAdapter(options);
+        const { discussion: summary } = DiscussionDetailsResultV1Schema.parse(await reader({
+            actionId: 'discussion.get', context, input: { discussionId: createdId },
+        }));
+        expect(summary).toMatchObject({ ownerAccountId: scope.accountId, encryptionMode: 'plain', keyReadiness: true });
+
+        const executor = createActionExecutor({
+            discussionAction: createDiscussionActionAdapter({ ...options, mutationKeyContext: summary }),
+        });
+        await expect(executor.execute('discussion.reaction.mutate', {
+            discussionId: summary.id, messageId: transport.messages[0]!.id, change: { operation: 'add', reaction },
+        }, { ...context, authority: 'present_user' })).resolves.toMatchObject({
+            ok: true, result: { ok: true, reactions: [{ actorId: readerScope.accountId, reaction }] },
+        });
+        expect(calls).toEqual([`GET ${summaryPath}`, `PUT ${reactionPath}`]);
+    });
+
+    it('keeps the own-item downgrade refusal when a previously opened plain Discussion is held', async () => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const { discussion: summary } = DiscussionDetailsResultV1Schema.parse(await owner({
+            actionId: 'discussion.get', context, input: { discussionId: createdId },
+        }));
+        expect(summary).toMatchObject({ ownerAccountId: scope.accountId, encryptionMode: 'plain', keyReadiness: true });
+        const request = vi.fn(transport.request);
+        const executor = createActionExecutor({ discussionAction: createDiscussionActionAdapter({
+            scope, availability: 'available', accountE2eeCustody: 'active', mutationKeyContext: summary, request, encryption: null,
+        }) });
+        await expect(executor.execute('discussion.reaction.mutate', {
+            discussionId: summary.id, messageId: transport.messages[0]!.id,
+            change: { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } },
+        }, { ...context, authority: 'present_user' })).resolves.toMatchObject({
+            ok: false, errorCode: 'account_mode_downgrade_unverified',
+        });
+        expect(request.mock.calls.map(([path, init]) => `${init?.method} ${path}`)).toEqual([`GET /v1/discussions/${createdId}`]);
+    });
+
     it('sends and reads an E2EE reaction using the admitted Discussion key without rereading before the write', async () => {
         const transport = http('e2ee');
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
