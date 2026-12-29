@@ -107,7 +107,9 @@ it.skipIf(process.platform === 'win32')('Run now opens the saved branch for both
         origin: { kind: 'automation', automationId: set.automationId, cause: { kind: 'manual' } } },
     });
     const retained = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: pressed.id }));
-    const directory = retained.acceptedContext.workspaceTarget.project.directory;
+    const workspaceTarget = retained.acceptedContext.workspaceTarget;
+    if (!workspaceTarget) throw new Error('Expected the retained Pool workspace');
+    const directory = workspaceTarget.project.directory;
     expect(await readFile(join(directory, 'second-step.txt'), 'utf8')).toBe(marker);
   }
 });
