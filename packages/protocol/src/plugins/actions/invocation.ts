@@ -43,6 +43,7 @@ import type {
   PluginActionDangerLevelV2,
   PluginActionContributionV2,
 } from './v2.js';
+import { readRetainedAccountSelectionIssue } from './connectedAccountPurposeBindingV2.js';
 import type { ActionRequiredAuthority } from '../../actions/metadata.js';
 import { projectActionInputJsonSchemaIssues } from '../../actions/executor/actionInputValidation.js';
 
@@ -881,7 +882,7 @@ type PluginActionInvocationPreparation = Readonly<
 export function createPluginActionInvocation(params: Readonly<{
   pluginId: string;
   localId: string;
-  declaration: Pick<PluginActionContributionV2, 'readOnly'>;
+  declaration: Pick<PluginActionContributionV2, 'readOnly' | 'inputSchema' | 'connectedAccountPurposeBindings'>;
   inputSchema?: object;
   inputParser?: PluginActionInputParser;
   resultSchema?: object;
@@ -966,6 +967,8 @@ export function createPluginActionInvocation(params: Readonly<{
         : input;
       const parsedInput = AgentRuntimeJsonValueV1Schema.safeParse(canonicalInput);
       if (!parsedInput.success) return settled(invalidInput);
+      const retainedAccountIssue = () => readRetainedAccountSelectionIssue(params.declaration.inputSchema,
+        params.declaration.connectedAccountPurposeBindings, parsedInput.data);
       let normalizedInput = parsedInput.data;
       if (inputParser && !options.inputAlreadyNormalized) {
         let semanticResult: PluginActionInputParserResult;
@@ -975,13 +978,16 @@ export function createPluginActionInvocation(params: Readonly<{
           return settled(inputSchemaProjectionMismatch);
         }
         if (!semanticResult.success) {
-          return settled(invalidInputFromParserIssues(semanticResult.issues));
+          const issue = retainedAccountIssue();
+          return settled(invalidInputFromParserIssues(issue ? [issue] : semanticResult.issues));
         }
         const parsedNormalizedInput = AgentRuntimeJsonValueV1Schema.safeParse(semanticResult.data);
         if (!parsedNormalizedInput.success) return settled(inputSchemaProjectionMismatch);
         normalizedInput = parsedNormalizedInput.data;
       }
       if (!validates(inputValidator, normalizedInput)) {
+        const issue = retainedAccountIssue();
+        if (issue) return settled(invalidInputFromParserIssues([issue]));
         return settled(inputParser ? inputSchemaProjectionMismatch : inputValidator
           ? invalidInputFromParserIssues(projectActionInputJsonSchemaIssues(inputValidator, normalizedInput)
             .map(issue => ({ ...issue, message: issue.message ?? invalidInput.message })))

@@ -8,7 +8,8 @@ export type TeamCredentialUsageRouteCapability = Readonly<{
         | 'agent_runtime_attached_execution_run'
         | 'agent_runtime_detached_execution_run'
         | 'external_provider_terminal'
-        | 'resource_test';
+        | 'resource_test'
+        | 'brokered_action';
     /** `not_applicable` marks a non-inference route that never consumes a
      * token or cost ceiling and therefore cannot withhold one. */
     tokenObservation: 'complete' | 'unavailable' | 'not_applicable';
@@ -85,8 +86,8 @@ export function resolveTeamCredentialUsageCapabilities(input: Readonly<{
  *   resource-wide token ceiling dishonest, so the row stays closed while the
  *   per-request `measurement` stays truthful.
  *
- * The resource test is a bounded probe, not inference: it never draws on a
- * token or cost ceiling, so it neither proves nor withholds one.
+ * Resource tests and brokered Actions consume request counts. Neither draws
+ * on a token or cost ceiling.
  * Claude and Codex have Agent-local pricing estimators, but their runtime
  * owners deliberately withhold those estimates for arbitrary Provider-bound
  * models. They therefore do not establish complete exact price coverage for a
@@ -119,6 +120,12 @@ export const CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES = Object.freeze([
     }),
     Object.freeze({
         id: 'resource_test',
+        tokenObservation: 'not_applicable',
+        exactPrice: false,
+        personalUseOnly: false,
+    }),
+    Object.freeze({
+        id: 'brokered_action',
         tokenObservation: 'not_applicable',
         exactPrice: false,
         personalUseOnly: false,

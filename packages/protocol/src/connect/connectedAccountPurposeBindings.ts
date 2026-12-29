@@ -52,21 +52,38 @@ export const QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema = laz
   selection: TeamResourceConnectedServiceSelectionV2Schema,
 }));
 
-/** Exact credential choice shared by Action forms and managed provisioning. */
+/** Exact Team credential choice for consumers that retain a Team principal. */
 export const ConnectedAccountActionFormTeamSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema.shape.teamId,
   selection: QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema.shape.selection,
 }));
-export const ConnectedAccountActionFormSelectionV1Schema = lazyZodSchema(() => z.union([
+export const ConnectedAccountActionFormOwnOrTeamSelectionV1Schema = lazyZodSchema(() => z.union([
   asProtocolZod(QualifiedConnectedAccountRefSchema), ConnectedAccountActionFormTeamSelectionV1Schema,
+]));
+export type ConnectedAccountActionFormOwnOrTeamSelectionV1 = z.infer<typeof ConnectedAccountActionFormOwnOrTeamSelectionV1Schema>;
+
+export const ConnectedAccountActionFormSharedSelectionV1Schema = lazyZodSchema(() => z.extend(
+  ConnectedAccountActionFormTeamSelectionV1Schema,
+  { teamId: z.nullable(ConnectedAccountActionFormTeamSelectionV1Schema.shape.teamId) },
+));
+export type ConnectedAccountActionFormSharedSelectionV1 = z.infer<typeof ConnectedAccountActionFormSharedSelectionV1Schema>;
+export type QualifiedConnectedAccountActionFormSharedSelectionV1 = ConnectedAccountActionFormSharedSelectionV1 & Readonly<{
+  purpose: z.infer<typeof QualifiedConnectedAccountPurposeV1Schema>;
+}>;
+
+export const ConnectedAccountActionFormSelectionV1Schema = lazyZodSchema(() => z.union([
+  asProtocolZod(QualifiedConnectedAccountRefSchema), ConnectedAccountActionFormSharedSelectionV1Schema,
 ]));
 export type ConnectedAccountActionFormSelectionV1 = z.infer<typeof ConnectedAccountActionFormSelectionV1Schema>;
 
+export const ConnectedAccountActionFormOwnOrTeamSelectionProtocolV1Schema = projectZodProtocolSchema(ConnectedAccountActionFormOwnOrTeamSelectionV1Schema);
 export const ConnectedAccountActionFormSelectionProtocolV1Schema = projectZodProtocolSchema(ConnectedAccountActionFormSelectionV1Schema);
 
 /** Portable declaration for the same exact selection the Action host reads. */
-export function connectedAccountActionFormSelectionV1JsonSchema() {
-  const { $schema: _dialect, ...schema } = ConnectedAccountActionFormSelectionProtocolV1Schema.jsonSchema;
+export function connectedAccountActionFormSelectionV1JsonSchema(options?: Readonly<{ teamSharesOnly: true }>) {
+  const selection = options?.teamSharesOnly
+    ? ConnectedAccountActionFormOwnOrTeamSelectionProtocolV1Schema : ConnectedAccountActionFormSelectionProtocolV1Schema;
+  const { $schema: _dialect, ...schema } = selection.jsonSchema;
   return PluginJsonSchemaV2Schema.parse(schema);
 }
 

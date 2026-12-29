@@ -10,7 +10,7 @@ import { PluginContributionIdentityV1Schema } from '../../plugins/contributionId
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
-import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema, type ConnectedAccountActionFormSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
+import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema, type ConnectedAccountActionFormOwnOrTeamSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
 import { ManagedControllerV1Schema, managedResourceLifecycleFieldsV1 } from './managedResourceDependencyV1.js';
 export { ManagedControllerV1Schema } from './managedResourceDependencyV1.js';
 import { createManagedConfigurationFactsV1Schema } from './managedConfigurationV1.js';
@@ -98,10 +98,10 @@ export const ManagedCredentialSelectionV1Schema = lazyDefinition(() => z.union([
   ManagedAccountCredentialSelectionV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema,
 ]));
 export type ManagedCredentialSelectionV1 = z.infer<typeof ManagedCredentialSelectionV1Schema>;
-export function readManagedCredentialSelectionValueV1(credential: ManagedCredentialSelectionV1): ConnectedAccountActionFormSelectionV1 {
+export function readManagedCredentialSelectionValueV1(credential: ManagedCredentialSelectionV1): ConnectedAccountActionFormOwnOrTeamSelectionV1 {
   return 'account' in credential ? credential.account : { teamId: credential.teamId, selection: credential.selection };
 }
-export function createManagedCredentialSelectionV1(purpose: ManagedCredentialSelectionV1['purpose'], value: ConnectedAccountActionFormSelectionV1): ManagedCredentialSelectionV1 {
+export function createManagedCredentialSelectionV1(purpose: ManagedCredentialSelectionV1['purpose'], value: ConnectedAccountActionFormOwnOrTeamSelectionV1): ManagedCredentialSelectionV1 {
   return 'accountId' in value ? { purpose, account: value } : { purpose, ...value };
 }
 function credentialSelections<T extends z.core.$ZodType<z.infer<typeof ManagedCredentialSelectionV1Schema>>>(schema: T) {

@@ -4,6 +4,7 @@ import { computeCanonicalDomainSeparatedDigest, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1,
     computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -21,11 +22,13 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     actionId?: string;
     purposeId?: string;
     serviceId?: string;
+    servicePluginId?: string;
     authenticationModeId?: string;
     deliveryMode?: 'direct' | 'brokered';
     homeServerIdentityId?: string;
     seedRecipientDeclaration?: boolean;
     pool?: boolean;
+    personalShare?: boolean;
     /** An existing member Account. Its material stays unpublished: an encrypted member's copy is sealed by their own devices. */
     recipientAccountId?: string;
 }> = {}) {
@@ -36,6 +39,8 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     const team = await db.team.create({ data: { name: 'Finite Action sharing' } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: 'owner' } });
     const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+    const teamId = options.personalShare ? null : team.id;
+    if (options.personalShare) await makeShareEligibleForTest(custodian.id, recipient.id);
     const machineContent = { host: 'controller', platform: 'linux', happyCliVersion: '0.3.0',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' };
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: recipient.id,
@@ -59,7 +64,8 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
         await db.accountPluginIntent.create({ data: { accountId: recipient.id, pluginId: manifest.id, enabled: true, writableCollections: [],
             desiredVersion: null, releaseLessDeclaration: createReleaseLessDeclarationV1(manifest) } });
     }
-    const sourceAccount = { service: { pluginId: manifest.id, localId: options.serviceId ?? 'cloud' }, accountId: 'custodian-cloud' };
+    const sourceAccount = { service: { pluginId: options.servicePluginId ?? manifest.id, localId: options.serviceId ?? 'cloud' },
+        accountId: 'custodian-cloud' };
     const contributionContractVersion = 'artifact-example-1';
     const writeCredential = async (ref: typeof sourceAccount, token: string, previousRevision: string | null = null) => {
         const written = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id,
@@ -95,14 +101,17 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     const shared = await inTx(tx => createTeamCredentialResourceInTx(tx, {
         actorAccountId: custodian.id, authentication: readTeamOperationAuthenticationFromRequest({
             authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
-        resourceId: crypto.randomUUID(), teamId: team.id, displayName: { content: { t: 'plain', v: 'Shared cloud' }, recipients: [] },
+        resourceId: crypto.randomUUID(), teamId, displayName: { content: { t: 'plain', v: 'Shared cloud' }, recipients: [] },
         source: pool
             ? { v: 1, kind: 'connected_pool', target: { kind: 'group', service: sourceAccount.service, groupId }, poolIncarnation: pool.id }
             : { v: 1, kind: 'connected_account', target: { kind: 'account', account: sourceAccount }, credentialIncarnation: primary.incarnation },
         deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
         brokerPlacement: broker ? { kind: 'machine', machineId: broker.id } : null,
         sessionUsePolicy: 'personal_allowed', requestPolicy: null, allMembersAllowedRoutes: null,
-        groupGrants: [], memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: [deliveryMode] }], usageLimits: [],
+        groupGrants: [], usageLimits: [],
+        ...(teamId === null
+            ? { memberGrants: [], accountGrants: [{ accountId: recipient.id, allowedRoutes: [deliveryMode] }] }
+            : { memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: [deliveryMode] }] }),
     }));
     if (!shared.ok) throw new Error(`Fixture sharing refused: ${shared.error}`);
     const resource = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: shared.resourceId } });
@@ -116,7 +125,7 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
             connectedAccountSourceVersion, poolIncarnation: pool.id, memberEnabled: true,
         }) : connectedAccountSourceVersion;
         const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const,
-            homeServerIdentityId: options.homeServerIdentityId ?? 'home', teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision,
+            homeServerIdentityId: options.homeServerIdentityId ?? 'home', teamId, resourceId: resource.id, resourceRevision: resource.revision,
             recipientAccountId: recipient.id, sourceMember, sourceVersion,
             material: { kind: 'qualified_connected_account' as const, credential: { v: 1 as const, values: { token } },
                 configuration: null, authenticationModeId } };
@@ -140,7 +149,7 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
             declarationAccountId: recipient.id, installationId: 'fixture-installation' };
     const sessionAuthentication: SessionAccessAuthentication = { env: process.env, authority: 'present_user', authenticationEvidence: [] };
     const authentication: TeamOperationAuthenticationContext = { authenticationAuthority: 'present_user' };
-    const input = { teamId: team.id, resourceId: resource.id, recipientAccountId: recipient.id,
+    const input = { teamId, resourceId: resource.id, recipientAccountId: recipient.id,
         slot: { kind: 'connected_service_purpose' as const, purpose }, disclosedMember: sourceAccount, consumer,
         actionAdmission, sessionAuthentication, authentication };
     // Like the material route, prepare the declaration body before the locked read.

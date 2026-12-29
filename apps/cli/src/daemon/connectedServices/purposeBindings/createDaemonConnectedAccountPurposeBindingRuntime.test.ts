@@ -1080,12 +1080,12 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     qualifiedApi.listAccounts.mockResolvedValue({ service, accounts: [profile] });
     const request = { purpose: { consumer: { pluginId: service.pluginId, localId: 'channel/setup-v1' }, purpose: 'email-mailbox' },
       serviceRefs: [service], signal: new AbortController().signal };
-    expect(await runtime.listActionFormConnectedAccountOptions(request)).toEqual([{
+    expect(await runtime.listActionFormConnectedAccountOptions({ ...request, selectOption: option => option })).toEqual([{
       value: profile.ref, label: 'wilson@test.local',
     }]);
     // A permanent reconnect requirement must still withdraw the same choice.
     qualifiedApi.listAccounts.mockResolvedValue({ service, accounts: [{ ...profile, status: 'needs_reauth' }] });
-    expect(await runtime.listActionFormConnectedAccountOptions(request)).toEqual([]);
+    expect(await runtime.listActionFormConnectedAccountOptions({ ...request, selectOption: option => option })).toEqual([]);
   });
 
   it('shares the observed coordinator inventory until an owner invalidation, including empty inventories', async () => {
@@ -1648,10 +1648,10 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }),
     };
     const runtime = createActionFormRuntime({ allowNativeAccountCredentials, runtimeRegistry, qualifiedApi: testQualifiedApi({ resultService: service, accounts: [] }) });
-    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, serviceRefs: [service],
+    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, selectOption: option => option, serviceRefs: [service],
       nativeServicePath: 'nativeService', signal: new AbortController().signal,
     })).resolves.toEqual(allowNativeAccountCredentials ? [{ value: service, label: 'acme-login', nativeServicePath: 'nativeService' }] : []);
-    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, serviceRefs: [service],
+    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, selectOption: option => option, serviceRefs: [service],
       signal: new AbortController().signal,
     })).resolves.toEqual([]);
   });
@@ -1660,7 +1660,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     const service = githubService;
     const { runtime, qualifiedApi } = await coordinatorFixture(true, service);
     qualifiedApi.listAccounts.mockResolvedValue({ service, accounts: [] });
-    const options = await runtime.listActionFormConnectedAccountOptions({ purpose,
+    const options = await runtime.listActionFormConnectedAccountOptions({ purpose, selectOption: option => option,
       serviceRefs: [service], nativeServicePath: 'nativeService', signal: new AbortController().signal });
     expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({ ok: true, options }))
       .toEqual({ ok: true, options: [{ value: service, label: 'gh', nativeServicePath: 'nativeService' }] });
@@ -1669,7 +1669,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
   it('lists only safe exact refs for an Action form purpose scope', async () => {
     const runtimeOwner = createSelectionRuntime(emptyStore());
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1692,7 +1692,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1709,7 +1709,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       qualifiedApi: testQualifiedApi({ accounts: [legacyUnfenced] }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1720,7 +1720,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     const qualifiedApi = testQualifiedApi();
     const runtimeOwner = createActionFormRuntime({ qualifiedApi });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService, openAiService],
       signal: new AbortController().signal,
@@ -1741,7 +1741,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1776,7 +1776,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     });
     const runtimeOwner = createActionFormRuntime({ runtimeRegistry, qualifiedApi });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1788,7 +1788,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       qualifiedApi: testQualifiedApi({ resultService: githubService }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,

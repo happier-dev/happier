@@ -214,6 +214,7 @@ const EXPECTED_EXPORTS = [
     'ClaudeSubscriptionSetupTokenEnvironmentRequestV1',
     'ConnectedAccountAuthFailureRequestV1',
     'ConnectedAccountAuthFailureRequestV1Schema',
+    'ConnectedAccountActionFormOwnOrTeamSelectionV1Schema',
     'ConnectedAccountActionFormSelectionV1',
     'ConnectedAccountActionFormSelectionV1Schema',
     'ConnectedAccountConnectionTestResult',

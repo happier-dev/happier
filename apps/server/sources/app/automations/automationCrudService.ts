@@ -1,4 +1,5 @@
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -668,6 +669,9 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
         );
     }
     if (!isValidPluginJsonSchemaValue(validatesSourceConfig, params.input.sourceConfig)) {
+        const issue = readRetainedAccountSelectionIssue(contribution.automation.source.sourceConfigSchema,
+            contribution.automation.source.connectedAccountPurposeBindings, params.input.sourceConfig);
+        if (issue) throw new AutomationValidationError(issue.message);
         throw new AutomationValidationError(
             "Automation Event source configuration does not match its declaration",
         );

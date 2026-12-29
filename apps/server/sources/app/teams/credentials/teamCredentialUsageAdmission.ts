@@ -73,7 +73,7 @@ export async function admitTeamCredentialUsageInTx(
         externalKey: input.requestId,
         modelId: input.modelId,
         authority: input.authority,
-    });
+    }, input.usageRoute === 'brokered_action' ? { rejectReplayByRequestIdentity: true } : undefined);
     if (existing) {
         return {
             ok: true,

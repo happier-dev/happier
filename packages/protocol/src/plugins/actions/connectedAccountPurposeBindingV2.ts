@@ -1,9 +1,9 @@
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
-import { connectedAccountActionFormSelectionV1JsonSchema } from '../../connect/connectedAccountPurposeBindings.js';
+import { ConnectedAccountActionFormSharedSelectionV1Schema, connectedAccountActionFormSelectionV1JsonSchema } from '../../connect/connectedAccountPurposeBindings.js';
 import { expandDeclaredInputAlternatives, resolveDeclaredInputLeaves } from './inputSchemaTraversal.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { InputPathSchema } from '../../inputs/inputPredicates.js';
+import { InputPathSchema, readInputPath } from '../../inputs/inputPredicates.js';
 import { ConnectedAccountPurposeIdSchema } from '../../connect/connectedAccountPurposeIdentity.js';
 
 /** An exact credential-ref field mapped to one declared Connected Account purpose. */
@@ -55,14 +55,21 @@ function declaredInputLeavesAgree(leaves: readonly PluginJsonSchemaV2[]): boolea
   return rest.every((leaf) => canonicalDeclaredSchemaJson(leaf) === canonicalFirst);
 }
 
-let teamCapableSelectionSchemaKey: string | undefined;
+type ConnectedAccountSelectionOptions = Readonly<{ teamSharesOnly: true }>;
+
+let sharedSelectionSchemaKey: string | undefined;
+let teamSelectionSchemaKey: string | undefined;
 
 function isExactConnectedAccountSelectionInputLeaf(
   inputLeaf: PluginJsonSchemaV2,
+  options?: ConnectedAccountSelectionOptions,
 ): boolean {
   if (inputLeaf.anyOf !== undefined) {
-    teamCapableSelectionSchemaKey ??= canonicalDeclaredSchemaJson(connectedAccountActionFormSelectionV1JsonSchema());
-    if (canonicalDeclaredSchemaJson(inputLeaf) === teamCapableSelectionSchemaKey) return true;
+    sharedSelectionSchemaKey ??= canonicalDeclaredSchemaJson(connectedAccountActionFormSelectionV1JsonSchema());
+    teamSelectionSchemaKey ??= canonicalDeclaredSchemaJson(connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true }));
+    const candidate = canonicalDeclaredSchemaJson(inputLeaf);
+    if (candidate === teamSelectionSchemaKey
+      || (!options?.teamSharesOnly && candidate === sharedSelectionSchemaKey)) return true;
   }
   if (
     inputLeaf.type !== 'object'
@@ -104,13 +111,20 @@ function isExactQualifiedServiceInputLeaf(service: PluginJsonSchemaV2): boolean 
 export function isExactOrNullableConnectedAccountSelectionInputLeaf(
   inputLeaf: PluginJsonSchemaV2,
 ): boolean {
-  if (isExactConnectedAccountSelectionInputLeaf(inputLeaf)) return true;
+  return isExactOrNullableSelection(inputLeaf);
+}
+
+function isExactOrNullableSelection(
+  inputLeaf: PluginJsonSchemaV2,
+  options?: ConnectedAccountSelectionOptions,
+): boolean {
+  if (isExactConnectedAccountSelectionInputLeaf(inputLeaf, options)) return true;
   const alternatives = inputLeaf.oneOf ?? inputLeaf.anyOf;
   return alternatives?.length === 2
     && alternatives.some((alternative) => (
       alternative.type === 'null'
     ))
-    && alternatives.some(isExactConnectedAccountSelectionInputLeaf) === true;
+    && alternatives.some(leaf => isExactConnectedAccountSelectionInputLeaf(leaf, options)) === true;
 }
 
 /** Paths sharing an object traverse its union arms together, never independently. */
@@ -144,6 +158,7 @@ function resolveDeclaredSelections(
 export function hasValidPurposeBindingInputLeaves(
   inputSchema: PluginJsonSchemaV2,
   binding: PluginActionConnectedAccountPurposeBindingV2,
+  options?: ConnectedAccountSelectionOptions,
 ): boolean {
   if (binding.manyPath) {
     if (binding.nativeServicePath || binding.alternativePaths?.length) return false;
@@ -153,13 +168,13 @@ export function hasValidPurposeBindingInputLeaves(
     const refs = resolveDeclaredInputLeaves(inputSchema, binding.manyPath, 'review-field');
     const scalar = resolveDeclaredInputLeaves(inputSchema, binding.path, 'conditional-field');
     return !!listLeaves?.every(leaf => leaf.type === 'array')
-      && !!refs?.every(isExactConnectedAccountSelectionInputLeaf)
-      && !!scalar?.every(isExactOrNullableConnectedAccountSelectionInputLeaf)
+      && !!refs?.every(leaf => isExactConnectedAccountSelectionInputLeaf(leaf, options))
+      && !!scalar?.every(leaf => isExactOrNullableSelection(leaf, options))
       && declaredInputLeavesAgree(scalar);
   }
   if (!binding.nativeServicePath && !binding.alternativePaths?.length) {
     const leaves = resolveDeclaredInputLeaves(inputSchema, binding.path);
-    return leaves !== null && leaves.every(isExactOrNullableConnectedAccountSelectionInputLeaf)
+    return leaves !== null && leaves.every(leaf => isExactOrNullableSelection(leaf, options))
       && declaredInputLeavesAgree(leaves);
   }
   const accountPaths = [binding.path, ...(binding.alternativePaths ?? [])];
@@ -169,13 +184,33 @@ export function hasValidPurposeBindingInputLeaves(
     const selected = leaves.flatMap((leaf, index) => leaf === undefined ? [] : [{ leaf, index }]);
     if (selected.length !== 1) return false;
     const selection = selected[0]!;
-    return selection.index < accountPaths.length ? isExactConnectedAccountSelectionInputLeaf(selection.leaf)
+    return selection.index < accountPaths.length ? isExactConnectedAccountSelectionInputLeaf(selection.leaf, options)
       : isExactQualifiedServiceInputLeaf(selection.leaf);
   })) return false;
   const accounts = selections.flatMap(leaves => leaves.slice(0, accountPaths.length).flatMap(leaf => leaf ? [leaf] : []));
   const services = selections.flatMap(leaves => leaves.slice(accountPaths.length).flatMap(leaf => leaf ? [leaf] : []));
   return (accounts.length === 0 || declaredInputLeavesAgree(accounts))
     && (services.length === 0 || declaredInputLeavesAgree(services));
+}
+
+export const PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE = 'personal_account_share_not_retainable';
+
+export function readRetainedAccountSelectionIssue(
+  schema: PluginJsonSchemaV2 | undefined,
+  bindings: readonly PluginActionConnectedAccountPurposeBindingV2[] | undefined,
+  input: unknown,
+): Readonly<{ path: readonly string[]; code: typeof PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE; message: string }> | undefined {
+  if (!schema) return;
+  for (const binding of bindings ?? []) {
+    const path = [binding.path, ...(binding.alternativePaths ?? [])].find(path => {
+      const selection = ConnectedAccountActionFormSharedSelectionV1Schema.safeParse(readInputPath(input, path));
+      return selection.success && selection.data.teamId === null;
+    });
+    if (path && hasValidPurposeBindingInputLeaves(schema, binding, { teamSharesOnly: true })) {
+      return { path: path.split('.'), code: PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE,
+        message: 'Use your own connected account or an account shared by a Team.' };
+    }
+  }
 }
 
 export function purposeBindingIdentityIssues(bindings: readonly PluginActionConnectedAccountPurposeBindingV2[]): readonly Readonly<{
@@ -208,6 +243,7 @@ export function purposeBindingIdentityIssues(bindings: readonly PluginActionConn
 export function hasValidPluginConnectedAccountPurposeBindingsV2(
   inputSchema: PluginJsonSchemaV2 | undefined,
   purposeBindings: readonly PluginActionConnectedAccountPurposeBindingV2[],
+  options?: ConnectedAccountSelectionOptions,
 ): boolean {
   if (purposeBindings.length === 0) return true;
 
@@ -218,6 +254,6 @@ export function hasValidPluginConnectedAccountPurposeBindingsV2(
     : undefined;
   if (!traversableInputSchema) return false;
   return purposeBindings.every((binding) => {
-    return hasValidPurposeBindingInputLeaves(traversableInputSchema, binding);
+    return hasValidPurposeBindingInputLeaves(traversableInputSchema, binding, options);
   });
 }

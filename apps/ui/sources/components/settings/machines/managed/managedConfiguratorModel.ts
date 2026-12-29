@@ -12,7 +12,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import type { MachineRetentionDefaultsV1, MachineRetentionOverrideV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
@@ -311,7 +311,7 @@ export function managedConfiguratorSoleUsableCredential(entry: ManagedCredential
     const ref = 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
     const account = ref ? accounts.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, ref)) : undefined;
     const status = parseDisplayableCredentialHealthStatus(account?.status);
-    const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(value);
+    const parsed = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(value);
     if (!parsed.success || status !== null && isConnectedAccountSignedOut(status)) return undefined;
     return createManagedCredentialSelectionV1(entry.purpose, parsed.data);
 }

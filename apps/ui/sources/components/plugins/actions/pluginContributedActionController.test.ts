@@ -1,6 +1,7 @@
+import * as React from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storageStore';
-import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createMachineFixture, renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -10,6 +11,7 @@ import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/conn
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { ActionInputFormModal } from './ActionInputFormModal';
 import { openPluginContributedAction, openPluginContributedActionSessionReference } from './openPluginContributedAction';
 import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { Modal } from '@/modal';
@@ -985,9 +987,10 @@ describe('plugin contributed Action controller', () => {
         expect(dispatch).not.toHaveBeenCalled();
     });
 
-    it.each(['form', 'draft', 'Event form'] as const)('carries a brokered Team Connected Account from an exact %s to the Action input', async (entry) => {
+    it.each(['form', 'draft', 'Event form', 'personal share'] as const)('carries a brokered Connected Account from an exact %s to the Action input', async (entry) => {
+        const personalShare = entry === 'personal share';
         const teamAccount = {
-            teamId: 'team-a',
+            teamId: personalShare ? null : 'team-a',
             selection: { source: 'team_resource', resourceId: 'github-resource-a', deliveryMode: 'brokered' },
         } as const;
         const repository = 'happier-dev/happier';
@@ -1010,7 +1013,11 @@ describe('plugin contributed Action controller', () => {
             })]),
             resolveConnectedAccountOptions: vi.fn().mockResolvedValue({
                 supported: true,
-                result: { ok: true, options: [{ value: teamAccount, label: 'Shared GitHub' }] },
+                result: DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
+                    ok: true, options: [{ value: teamAccount, label: 'Shared GitHub',
+                        ...(personalShare ? { sourceOwnerDisplayName: 'Ada' } : {}),
+                    }],
+                }),
             }),
         });
 
@@ -1025,6 +1032,12 @@ describe('plugin contributed Action controller', () => {
         if (entry !== 'draft') {
             if (selected.kind !== 'form') throw new Error('expected selection form');
             selected.form.replaceInput(input);
+            if (personalShare) {
+                const screen = await renderScreen(React.createElement(ActionInputFormModal, {
+                    form: selected.form, onClose: vi.fn(), setChrome: vi.fn(),
+                }));
+                expect(screen.getTextContent()).toContain('Shared by Ada');
+            }
             await expect(selected.form.submit()).resolves.toMatchObject({ kind: 'settled', outcome: { ok: true } });
         } else {
             expect(selected).toMatchObject({ kind: 'direct' });
@@ -1032,7 +1045,9 @@ describe('plugin contributed Action controller', () => {
         if (selected.kind !== 'form' && selected.kind !== 'direct') throw new Error('expected exact selection');
         const result = await selected.result;
         const settlement = entry === 'Event form' ? result : PluginUiSelectActionInputResultV1Schema.parse(result);
-        expect(settlement).toMatchObject({ kind: 'submitted', presentation: { connectedAccountLabel: 'Shared GitHub' } });
+        expect(settlement).toMatchObject({ kind: 'submitted', presentation: {
+            connectedAccountLabel: personalShare ? 'Shared GitHub · Shared by Ada' : 'Shared GitHub',
+        } });
         if (settlement.kind !== 'submitted') throw new Error('expected submitted selection');
         expect(reconstructPluginUiSelectedActionInput(settlement)).toEqual(input);
     });

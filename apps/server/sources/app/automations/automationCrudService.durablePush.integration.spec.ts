@@ -9,6 +9,7 @@ import {
     PluginWebhookEndpointEnsureInputV1Schema,
     type PluginJsonSchemaV2,
 } from "@happier-dev/protocol";
+import { connectedAccountActionFormSelectionV1JsonSchema } from "@happier-dev/protocol/connect/connectedAccountPurposeBindings";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -92,11 +93,13 @@ function executionRecipe(templateVersion: number) {
         directory: "/tmp/automation-durable-push", prompt: `Push recipe ${templateVersion}` });
 }
 
-function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
-    const { supportsDurablePush } = params;
+function releaseFacts(params: Readonly<{ supportsDurablePush: boolean; retainedAccount?: boolean }>) {
+    const { supportsDurablePush, retainedAccount } = params;
     const sourceConfigSchema = {
         type: "object",
-        properties: { repositoryId: { type: "string" } },
+        properties: { repositoryId: { type: "string" },
+            ...(retainedAccount ? { account: connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true }) } : {}),
+        },
         required: ["repositoryId"],
         additionalProperties: false,
     } satisfies PluginJsonSchemaV2;
@@ -148,9 +151,9 @@ function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
                         eligible: true,
                         source: {
                             sourceContractVersion: 1,
-                            supportedObservationTransports: supportsDurablePush
-                                ? ["checkpointedPull", "durablePush"]
-                                : ["checkpointedPull"],
+                            supportedObservationTransports: retainedAccount ? ["durablePush"] : supportsDurablePush
+                                ? ["checkpointedPull", "durablePush"] : ["checkpointedPull"],
+                            ...(retainedAccount ? { connectedAccountPurposeBindings: [{ path: "account", purpose: "observe" }] } : {}),
                             ...(supportsDurablePush
                                 ? {
                                     webhookContributionRef: {
@@ -741,6 +744,28 @@ describe("Automation durable-push authoring", () => {
             sourceInstanceId: "repository-1",
             webhookRoutingSourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
         });
+    });
+
+    it("guides a stale personal share to an own or Team Event source before saving", async () => {
+        const account = await seedAccount({ release: releaseFacts({ supportsDurablePush: true, retainedAccount: true }) });
+        const endpoint = await ensureEndpoint(account.id, "ensure-retained-account");
+        const automationId = randomUUID();
+        const trigger = pushTrigger({ webhookEndpointId: endpoint.webhookEndpointId });
+        const selection = { source: "team_resource", resourceId: "shared-resource", deliveryMode: "brokered" };
+        const save = (teamId: string | null) => createAutomation({
+            accountId: account.id,
+            input: {
+                automationId, name: "Repository share", description: null, enabled: true,
+                triggers: [triggerInput({ ...trigger, sourceConfig: {
+                    ...trigger.sourceConfig, account: { teamId, selection },
+                } })],
+                executionRecipe: executionRecipe(1),
+                assignments: [{ machineId: MACHINE_ID }],
+            },
+        });
+        await expect(save(null)).rejects.toThrow("Use your own connected account or an account shared by a Team.");
+        await expect(db.automation.findUnique({ where: { id: automationId } })).resolves.toBeNull();
+        await expect(save("team")).resolves.toMatchObject({ id: automationId });
     });
 
     it("refuses a durable-push trigger whose endpoint no longer corresponds", async () => {

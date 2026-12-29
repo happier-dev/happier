@@ -34,7 +34,7 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormSharedSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { listRestrictedStartProviderSessionGrantsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -1241,7 +1241,7 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     if (probe.success && probe.data.credentials?.some(credential => 'selection' in credential)) return true;
   }
   const isTeamCredentialSelection = (candidate: unknown): boolean =>
-    ConnectedAccountActionFormTeamSelectionV1Schema.safeParse(candidate).success;
+    ConnectedAccountActionFormSharedSelectionV1Schema.safeParse(candidate).success;
   const hasTeamCredentialRef = (value: unknown): boolean => {
     const record = readRecord(value);
     if (!record) return false;

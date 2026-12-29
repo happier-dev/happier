@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ConnectedAccountActionFormOwnOrTeamSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
   deploymentCreateBuildCommandPath as commandPath,
@@ -26,7 +26,7 @@ type PagesBuildSettingsProps = Readonly<{
   machineId: string | null;
   projectName: string;
   identity: NonNullable<DeploymentTargetLinkProviderContentV1['providerIdentity']>;
-  credentialRef: ConnectedAccountActionFormSelectionV1;
+  credentialRef: ConnectedAccountActionFormOwnOrTeamSelectionV1;
   review: DeploymentReviewHandle;
 }>;
 

@@ -192,7 +192,10 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             expect(input).toEqual({ serverId, previewTemplateEnvironmentId: environment.environment.id });
             return { ok: true, items: openPreviews, nextCursor: null, coverage: 'complete' };
         },
-        listActionFormConnectedAccountOptions: async () => connectedOptions,
+        listActionFormConnectedAccountOptions: async ({ selectOption }) => connectedOptions.flatMap(option => {
+            const eligible = selectOption(option);
+            return eligible === null ? [] : [eligible];
+        }),
         acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes,
             resolveConnectedAccountPurposeBindingOwner: () => selected.owner },
             resolveCurrentPluginMaterializationRef: pluginId => ({ pluginId, machineId: 'controller', materializationId: 'installed' }),

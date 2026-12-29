@@ -78,7 +78,7 @@ import {
     DeploymentTargetRoleInputSchemasV1,
     type DeploymentTargetRoleV1,
 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
@@ -503,7 +503,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }
                 if (readInputPath(input.input, 'credentialPrincipal') !== undefined) {
                     const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
-                    const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                    const credentialRef = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
                     if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
                     const admitted = admitDeploymentTargetCredentialPrincipalForHost({
                         credentialPrincipal: principal.data,
@@ -610,7 +610,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             } else if (draftCredentialBinding && readInputPath(input.input, 'credentialPrincipal') !== undefined) {
                 const unavailable = (code: string) => ({ status: 'unavailable' as const, code, message: code });
                 const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
-                const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                const credentialRef = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
                 if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
                 const host = await params.readDeploymentTargetRoleAdmissionHost?.({ ...input.approvalContext, signal: input.signal });
                 if (!host) return unavailable('deployment_target_role_unavailable');
@@ -786,8 +786,10 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }
                 if (input.pluginId === GITHUB_BROKER_WATCHER_V1.service.pluginId
                     && input.localId === GITHUB_BROKER_WATCHER_V1.attemptActionId) {
-                    const adapter = selected?.selection.deliveryMode === 'brokered'
-                        ? params.bindAutomationEventWatcherRead?.({ caller: input.caller, selected, input: input.input })
+                    const adapter = selected?.selection.deliveryMode === 'brokered' && selected.teamId !== null
+                        ? params.bindAutomationEventWatcherRead?.({
+                            caller: input.caller, selected: { ...selected, teamId: selected.teamId }, input: input.input,
+                        })
                         : undefined;
                     return adapter ? { watcherHttpAdapter: adapter, dispose() {} }
                         : { status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
@@ -815,7 +817,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
                     || (expectedRequesterAccountId !== undefined && authorization.binding.accountId !== expectedRequesterAccountId)) {
                     return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
-                        message: 'The selected Team credential requires an admitted Action' });
+                        message: 'The selected shared credential requires an admitted Action' });
                 }
                 const admission = await actionFormConnectedAccounts.admitActionPurposeBindings({
                     subject: { kind: 'action_operation', operationId: authorization.binding.requestId,

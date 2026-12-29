@@ -47,7 +47,7 @@ import { DeploymentCreationDefaultsV1Schema, ResolvedDeploymentCreationDefaultsV
 import { deploymentControllerMissingFailureV1, DeploymentControllerAvailabilityV1Schema } from './deploymentControllerAvailabilityV1.js';
 import { DeploymentPreviewForkEligibilityV1Schema } from './deploymentPreviewTemplateV1.js';
 import { DeploymentEnvironmentCopyRestoreV1Schema } from './deploymentEnvironmentCopyV1.js';
-import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { DeploymentTextV1Schema, EnvironmentVariableBindingInputV1Schema } from './storedAppInputV1.js';
 export * from './deploymentControllerAvailabilityV1.js';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -248,7 +248,7 @@ export const DeploymentEnvironmentUpdateInputV1BaseSchema = lazyZodSchema(() => 
   /** First setup reads the same owner preparation for UI and agents; it writes no content. */
   mode: z.optional(z.literal('preview')),
   /** Read the watcher choices, or submit one exact choice. Neither is Environment content. */
-  previewWatcher: z.optional(z.union([z.literal('options'), ConnectedAccountActionFormSelectionV1Schema])),
+  previewWatcher: z.optional(z.union([z.literal('options'), ConnectedAccountActionFormOwnOrTeamSelectionV1Schema])),
   defaultsFor: z.optional(DeploymentConfigurationDefaultsForV1Schema),
   creationDefaults: z.optional(DeploymentCreationDefaultsV1Schema),
   /** The reviewed update changes an existing provider trigger, without changing Environment content. */
@@ -607,7 +607,7 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
     forkEligibility: z.optional(DeploymentPreviewForkEligibilityV1Schema),
     previewWatcher: z.optional(z.strictObject({
       service: asProtocolZod(PluginContributionIdentityV1Schema),
-      options: z.array(z.strictObject({ value: ConnectedAccountActionFormSelectionV1Schema, label: z.string() })),
+      options: z.array(z.strictObject({ value: ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, label: z.string() })),
     })),
     previewEnrollment: z.optional(DeploymentPreviewEnrollmentV1Schema),
     /** The computers this edit sealed values to; see `deployments.bindings.set`. */
@@ -731,7 +731,7 @@ const deploymentTargetCheckFields = lazyZodSchema(() => z.strictObject({
 const machineDeploymentTargetCheck = lazyZodSchema(() => z.extend(deploymentTargetCheckFields, {
   projectSourceId: z.optional(DeploymentIdentifierV1Schema),
   controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
-  credentialRef: ConnectedAccountActionFormSelectionV1Schema,
+  credentialRef: ConnectedAccountActionFormOwnOrTeamSelectionV1Schema,
 }).check(z.refine(input => input.projectSourceId !== undefined || (
     input.environmentId === undefined && input.controllerMachineId !== undefined && input.fields.sourceMethod === 'upload'
   ), { message: 'Select a Project or check an Upload target on a Machine.' })));

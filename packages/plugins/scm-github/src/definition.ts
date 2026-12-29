@@ -213,7 +213,7 @@ const GITHUB_REPOSITORY_SETUP_INPUT_HINTS = {
   }],
 } satisfies PluginActionDeclaration['inputHints'];
 
-const GITHUB_CREDENTIAL_SELECTION_SCHEMA = connectedAccountActionFormSelectionV1JsonSchema();
+const GITHUB_CREDENTIAL_SELECTION_SCHEMA = connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true });
 const GITHUB_REPOSITORY_SOURCE_CONFIG_SCHEMA = GithubRepositorySourceConfigV1Schema.jsonSchema;
 const GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONFIG_SCHEMA = GithubAutomationRepositorySourceConfigV1Schema.jsonSchema;
 

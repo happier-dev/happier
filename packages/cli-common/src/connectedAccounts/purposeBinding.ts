@@ -7,7 +7,7 @@ import { readInputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { ConnectedAccountActionFormTeamSelectionV1Schema, type ConnectedAccountActionFormSelectionV1, QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { ConnectedAccountActionFormSharedSelectionV1Schema, type ConnectedAccountActionFormSharedSelectionV1, type ConnectedAccountActionFormOwnOrTeamSelectionV1, QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { ConnectedAccountMaterializationRequest, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { ConnectedAccountInvocationPurposeBinding, PluginActionConnectedAccountPurposeBindingV2 } from '@happier-dev/protocol';
@@ -130,7 +130,7 @@ export function readDeclaredConnectedAccountActionSelection(
   expectedAccount?: QualifiedConnectedAccountRef,
 ): Readonly<{ kind: 'invalid' }> | Readonly<{ kind: 'inherit' }> | Readonly<{ kind: 'native' }>
   | Readonly<{ kind: 'account'; account: QualifiedConnectedAccountRef }>
-  | Readonly<{ kind: 'team_resource'; teamId: string; selection: Extract<ConnectedAccountActionFormSelectionV1, { teamId: string }>['selection'] }> {
+  | Readonly<{ kind: 'team_resource' } & ConnectedAccountActionFormSharedSelectionV1> {
   const accounts = [mapping.path, ...(mapping.alternativePaths ?? [])].map(path => readInputPath(value, path))
     .filter(account => account !== undefined && account !== null);
   if (accounts.length > 1) return { kind: 'invalid' };
@@ -156,8 +156,8 @@ export function readDeclaredConnectedAccountActionSelection(
   }
   if (!hasAccount) return { kind: mapping.alternativePaths?.length ? 'invalid' : 'inherit' };
   const selected = readInputOptionValue(accounts[0]);
-  const team = ConnectedAccountActionFormTeamSelectionV1Schema.safeParse(selected);
-  if (team.success) return { kind: 'team_resource', ...team.data };
+  const shared = ConnectedAccountActionFormSharedSelectionV1Schema.safeParse(selected);
+  if (shared.success) return { kind: 'team_resource', ...shared.data };
   const account = QualifiedConnectedAccountRefSchema.safeParse(selected);
   return account.success ? { kind: 'account', account: account.data } : { kind: 'invalid' };
 }
@@ -265,7 +265,7 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
       });
     },
     async listActionFormConnectedAccountOptions(input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][];
-      signal: AbortSignal }>): Promise<readonly Readonly<{ value: ConnectedAccountActionFormSelectionV1; label: string }>[]> {
+      signal: AbortSignal }>): Promise<readonly Readonly<{ value: ConnectedAccountActionFormOwnOrTeamSelectionV1; label: string }>[]> {
       return listConnectedAccountActionFormOptions(source, input);
     },
   });

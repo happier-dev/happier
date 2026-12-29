@@ -1,3 +1,4 @@
+import { PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE } from '@happier-dev/protocol/plugins/actions/v2';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
@@ -237,7 +238,10 @@ export function projectClientActionInvocationFailure(
     declaration: ActionEffectDeclaration | boolean,
     input: unknown,
 ): Failure {
-    if (result.status === 'invalid') return projectPluginActionFailure({ code: result.code });
+    if (result.status === 'invalid') {
+        const issue = result.issues?.find(issue => issue.code === PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE);
+        return projectPluginActionFailure({ code: result.code, ...(issue ? { message: issue.message } : {}) });
+    }
     const metadata = projectPluginActionFailure(result.status === 'unavailable' && result.message === result.code
         ? { ...result, message: undefined }
         : result);
@@ -252,7 +256,8 @@ export function projectDaemonActionPreparationFailure(
     input: unknown,
     binding: Readonly<{ machineId: string; serverId?: string | null }>,
 ): Failure {
-    if (result.status !== 'invalid' || !result.issues?.length) {
+    if (result.status !== 'invalid' || !result.issues?.length
+        || result.issues.some(issue => issue.code === PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE)) {
         return projectClientActionInvocationFailure(result, declaration, input);
     }
     const { machineId, serverId } = binding;

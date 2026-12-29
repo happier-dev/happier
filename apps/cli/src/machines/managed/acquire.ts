@@ -8,7 +8,7 @@ import { managedMachineSetupHasWorkV1, prepareManagedOpaquePresetAcquireV1 } fro
 import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { projectManagedMachineRolePurposeBindingsV1 } from '@happier-dev/cli-common/machines/managed';
-import { QualifiedConnectedAccountMaterialError, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
+import { QualifiedConnectedAccountMaterialError, selectOwnOrTeamConnectedAccountFormOption, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -1904,11 +1904,12 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     if (!authorizations) return undefined;
                     return await Promise.all(authorizations.map(async authorization => {
                         if (!list) throw new ManagedMachineControllerError('credential_unavailable');
-                        const choices = await list({ purpose: authorization.purpose, serviceRefs: authorization.serviceRefs });
+                        const choices = await list({
+                            purpose: authorization.purpose, serviceRefs: authorization.serviceRefs,
+                            selectOption: selectOwnOrTeamConnectedAccountFormOption,
+                        });
                         signal.throwIfAborted();
-                        const options = choices.flatMap(choice => 'nativeServicePath' in choice
-                            ? [] : [{ value: choice.value, label: choice.label }]);
-                        return { purpose: { consumer: provider.contribution, purpose: authorization.purpose.purpose }, options };
+                        return { purpose: { consumer: provider.contribution, purpose: authorization.purpose.purpose }, options: [...choices] };
                     })).catch(error => {
                         signal.throwIfAborted();
                         // Catalog entries can stand alone. A specific form needs

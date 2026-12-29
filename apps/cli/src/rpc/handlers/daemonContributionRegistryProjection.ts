@@ -156,6 +156,7 @@ import {
     resolveRegistryConnectedAccountActionFormPurposeAuthorization,
 } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import type {
+    DaemonConnectedAccountActionFormOption,
     DaemonConnectedAccountPurposeBindingRuntime,
 } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import {
@@ -3924,10 +3925,40 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: 'plugin_action_form_connected_account_options_unavailable',
                 });
             }
+            const inputSchema = lease.registry.contributes.actionsById?.get(request.data.qualifiedActionId)?.definition.inputSchema;
+            const referencePath = ['$defs', 'actionInput'];
+            let referenceRoot: typeof inputSchema;
+            const compileField = (fieldPath: string) => {
+                if (!inputSchema) return null;
+                const leaves = resolveDeclaredInputLeaves(inputSchema, fieldPath, 'conditional-field');
+                if (!leaves) return null;
+                // A field's references still resolve against the complete Action declaration.
+                return compilePluginJsonSchema({
+                    $defs: { actionInput: referenceRoot ??= embedProtocolJsonSchema(inputSchema, referencePath) },
+                    anyOf: leaves.map(leaf => embedProtocolJsonSchema(leaf, referencePath)),
+                });
+            };
+            const eventSourceCredential = lease.registry.contributes.automationEligibleEvents?.some(({ event, setupAction }) =>
+                setupAction.id === request.data.qualifiedActionId
+                && setupAction.occurrenceId === request.data.expectedOccurrenceId
+                && event.automation.source.connectedAccountPurposeBindings?.some(binding =>
+                    binding.purpose === authorization.purpose.purpose));
+            const credentialField = compileField(request.data.fieldPath);
+            const nativeField = authorization.nativeServicePath ? compileField(authorization.nativeServicePath) : null;
+            const selectOption = (option: DaemonConnectedAccountActionFormOption) => {
+                // Retained Event watchers can redeem brokered Team resources.
+                if (eventSourceCredential && 'selection' in option.value
+                    && (option.value.teamId === null || option.value.selection.deliveryMode === 'direct')) return null;
+                const validate = 'nativeServicePath' in option
+                    ? (option.nativeServicePath === authorization.nativeServicePath ? nativeField : null)
+                    : credentialField;
+                return validate !== null && isValidPluginJsonSchemaValue(validate, option.value) ? option : null;
+            };
             const options = await runtime.listActionFormConnectedAccountOptions({
                 purpose: authorization.purpose,
                 serviceRefs: authorization.serviceRefs,
                 ...(authorization.nativeServicePath ? { nativeServicePath: authorization.nativeServicePath } : {}),
+                selectOption,
                 signal: context?.signal ?? new AbortController().signal,
             });
             const currentAuthorization = resolveRegistryConnectedAccountActionFormPurposeAuthorization({
@@ -3961,40 +3992,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: 'plugin_occurrence_stale',
                 });
             }
-            const inputSchema = lease.registry.contributes.actionsById?.get(request.data.qualifiedActionId)?.definition.inputSchema;
-            const referencePath = ['$defs', 'actionInput'];
-            let referenceRoot: typeof inputSchema;
-            const compileField = (fieldPath: string) => {
-                if (!inputSchema) return null;
-                const leaves = resolveDeclaredInputLeaves(inputSchema, fieldPath, 'conditional-field');
-                if (!leaves) return null;
-                // A field's references still resolve against the complete Action declaration.
-                return compilePluginJsonSchema({
-                    $defs: { actionInput: referenceRoot ??= embedProtocolJsonSchema(inputSchema, referencePath) },
-                    anyOf: leaves.map(leaf => embedProtocolJsonSchema(leaf, referencePath)),
-                });
-            };
-            const credentialField = options.some(option => !('nativeServicePath' in option))
-                ? compileField(request.data.fieldPath) : null;
-            const nativeField = currentAuthorization.nativeServicePath && options.some(option => 'nativeServicePath' in option)
-                ? compileField(currentAuthorization.nativeServicePath) : null;
-            const eventSourceCredential = lease.registry.contributes.automationEligibleEvents?.some(({ event, setupAction }) =>
-                setupAction.id === request.data.qualifiedActionId
-                && setupAction.occurrenceId === request.data.expectedOccurrenceId
-                && event.automation.source.connectedAccountPurposeBindings?.some(binding =>
-                    binding.purpose === currentAuthorization.purpose.purpose));
             return DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
                 ok: true,
-                options: options.filter(option => {
-                    // Retained Event watchers can redeem brokered Team resources.
-                    if (eventSourceCredential && 'selection' in option.value && option.value.selection.deliveryMode === 'direct') {
-                        return false;
-                    }
-                    const validate = 'nativeServicePath' in option
-                        ? (option.nativeServicePath === currentAuthorization.nativeServicePath ? nativeField : null)
-                        : credentialField;
-                    return validate !== null && isValidPluginJsonSchemaValue(validate, option.value);
-                }),
+                options,
                 ...(currentAuthorization.serviceRefs.length === 1 ? { service: currentAuthorization.serviceRefs[0] } : {}),
             });
         } catch (error) {

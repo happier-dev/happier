@@ -118,6 +118,7 @@ export { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListRe
 export { QualifiedConnectedAccountRefJsonSchema, QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 export { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 export {
+    ConnectedAccountActionFormOwnOrTeamSelectionProtocolV1Schema as ConnectedAccountActionFormOwnOrTeamSelectionV1Schema,
     ConnectedAccountActionFormSelectionProtocolV1Schema as ConnectedAccountActionFormSelectionV1Schema,
     connectedAccountActionFormSelectionV1JsonSchema,
     type ConnectedAccountActionFormSelectionV1,

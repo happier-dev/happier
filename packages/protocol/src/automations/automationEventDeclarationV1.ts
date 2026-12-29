@@ -134,11 +134,12 @@ return z.strictObject({
   if (purposeBindings.some(binding => binding.manyPath !== undefined) || !hasValidPluginConnectedAccountPurposeBindingsV2(
     value.source.sourceConfigSchema,
     purposeBindings,
+    { teamSharesOnly: true },
   )) {
     context.addIssue({
       code: "custom",
       path: ['source', 'connectedAccountPurposeBindings'],
-      message: 'Connected Account source bindings must target one exact credential selection in the source config in every declared input arm.',
+      message: 'Connected Account source bindings must target one exact owned account or own-or-Team selection in the source config in every declared input arm.',
     });
   }
 }));

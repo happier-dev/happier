@@ -2467,7 +2467,8 @@ export async function admitTeamCredentialOperationBindingInTx(
         resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
         ...placement,
         deliveryMode: input.deliveryMode,
-        ...(input.consumer.kind === "provider_model_catalog" ? { allowsAccountShare: true as const } : {}),
+        ...(input.consumer.kind === "provider_model_catalog" || (input.consumer.kind === "action_operation" && !input.acceptedDeployment)
+            ? { allowsAccountShare: true as const } : {}),
         plannedSession: (input.consumer.kind === "provider_model_catalog" ? input.consumer.plannedSession : undefined)
             ?? { primaryTeamId, teamVisibilityTeamIds: [] },
         authentication: input.authentication,

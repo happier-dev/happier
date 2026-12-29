@@ -5,8 +5,8 @@ import type {
   QualifiedConnectedAccountPurposeBindingV1,
   QualifiedConnectedAccountPurposeBindingTargetV1,
   QualifiedConnectedAccountPurposeV1,
-  QualifiedConnectedAccountPurposeTeamResourceSelectionV1,
 } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountActionFormSharedSelectionV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -121,7 +121,7 @@ export type RegistryConnectedAccountActionPurposeBindingSnapshot = Readonly<{
   purposes: readonly QualifiedConnectedAccountPurposeV1[];
   bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
   directMaterialOrigins?: readonly ConnectedAccountTeamDirectMaterialOrigin[];
-  teamResourceSelections?: readonly QualifiedConnectedAccountPurposeTeamResourceSelectionV1[];
+  teamResourceSelections?: readonly QualifiedConnectedAccountActionFormSharedSelectionV1[];
   bindingSelections?: readonly Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>[];
   accountSelections?: readonly Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>[];
 }>;
@@ -501,7 +501,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
   const purposes: QualifiedConnectedAccountPurposeV1[] = [];
   const bindings: QualifiedConnectedAccountPurposeBindingV1[] = [];
   const directMaterialOrigins: ConnectedAccountTeamDirectMaterialOrigin[] = [];
-  const teamResourceSelections: QualifiedConnectedAccountPurposeTeamResourceSelectionV1[] = [];
+  const teamResourceSelections: QualifiedConnectedAccountActionFormSharedSelectionV1[] = [];
   const bindingSelections: Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>[] = [];
   const accountSelections: typeof bindingSelections = [];
   const purposeKeys = new Set<string>();

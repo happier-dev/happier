@@ -15,7 +15,7 @@ describe('Team Connected Account Action-form options', () => {
       sourcePresentation: { kind: 'connected_service', service },
     };
     const options = (entry: ConnectedAccountPurposeTeamResource) => projectConnectedAccountActionFormOptions({
-      inventory: [], serviceRefs: [service], teamResources: [entry],
+      inventory: [], serviceRefs: [service], teamResources: [entry], selectOption: option => option,
     });
     const directOption = { value: { teamId: resource.teamId, selection: direct }, label: 'Shared account' };
     const available = { ...resource, readiness: { kind: 'available' as const } };

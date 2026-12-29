@@ -106,14 +106,16 @@ type ActionFormConnectedAccountDiscoveryScope = Readonly<{
   signal: AbortSignal;
 }>;
 
-type ActionFormConnectedAccountOptionsInput = Readonly<{
+type ActionFormConnectedAccountOptionsInput<Option extends DaemonConnectedAccountActionFormOption> = Readonly<{
+  selectOption(option: DaemonConnectedAccountActionFormOption): Option | null;
   purpose: QualifiedConnectedAccountPurposeV1;
   serviceRefs: readonly PluginContributionRef[];
   nativeServicePath?: string;
 }>;
 
-type ReadActionFormConnectedAccountOptions = (input: ActionFormConnectedAccountOptionsInput) =>
-  Promise<readonly DaemonConnectedAccountActionFormOption[]>;
+type ReadActionFormConnectedAccountOptions = <Option extends DaemonConnectedAccountActionFormOption>(
+  input: ActionFormConnectedAccountOptionsInput<Option>,
+) => Promise<readonly Option[]>;
 
 export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
   owner: ConnectedAccountPurposeBindingOwner;
@@ -141,8 +143,9 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
    * one purpose already authorized by the caller. Group selection remains
    * the separate interactive Connected Account binding flow.
    */
-  listActionFormConnectedAccountOptions(input: ActionFormConnectedAccountOptionsInput & ActionFormConnectedAccountDiscoveryScope):
-    Promise<readonly DaemonConnectedAccountActionFormOption[]>;
+  listActionFormConnectedAccountOptions<Option extends DaemonConnectedAccountActionFormOption>(
+    input: ActionFormConnectedAccountOptionsInput<Option> & ActionFormConnectedAccountDiscoveryScope,
+  ): Promise<readonly Option[]>;
   createActionFormConnectedAccountOptionsReader(scope: ActionFormConnectedAccountDiscoveryScope): ReadActionFormConnectedAccountOptions;
   listCoordinatorAccounts(
     signal?: AbortSignal,
@@ -673,7 +676,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     const readTeamResources = requesterInventory ? requesterInventory.listTeamResources : params.listTeamResources;
     // The full Team catalog and its opened labels are shared only within this discovery.
     let teamCatalog: ReturnType<NonNullable<typeof readTeamResources>> | undefined;
-    return async input => {
+    return async <Option extends DaemonConnectedAccountActionFormOption>(input: ActionFormConnectedAccountOptionsInput<Option>) => {
       signal.throwIfAborted();
       const lease = await runtimeRegistry.acquire();
       try {
@@ -687,16 +690,17 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         const teamResources = await (teamCatalog ??= readTeamResources?.(signal));
         signal.throwIfAborted();
         const selectable = projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs,
-          teamResources });
-        const nativeOptions: DaemonConnectedAccountActionFormOption[] = [];
+          teamResources, selectOption: input.selectOption });
+        const nativeOptions: Option[] = [];
         if (input.nativeServicePath && !requesterInventory && params.allowNativeAccountCredentials !== false) {
           for (const serviceRef of input.serviceRefs) {
             const service = lease.resolveService(serviceRef);
             if (service?.availability !== 'available' || !service.authentication.native) continue;
             if (nativeOptions.some(option => 'nativeServicePath' in option
               && option.value.pluginId === service.service.pluginId && option.value.localId === service.service.localId)) continue;
-            nativeOptions.push(Object.freeze({ value: service.service, label: service.authentication.native.systemTool,
+            const eligible = input.selectOption(Object.freeze({ value: service.service, label: service.authentication.native.systemTool,
               nativeServicePath: input.nativeServicePath }));
+            if (eligible !== null) nativeOptions.push(eligible);
           }
         }
         if (selectable.length + nativeOptions.length > CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND) {

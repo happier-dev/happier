@@ -1,4 +1,4 @@
-import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema, type ConnectedAccountActionFormSelectionV1, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema, type ConnectedAccountActionFormSelectionV1, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
@@ -48,7 +48,7 @@ function defineGithubRepositorySourceConfig<T>(credentialRef: ProtocolComposable
 
 /** Preview publication has the same personal credential contract as its Triage binding. */
 export const GithubPreviewPublicationSourceConfigV1Schema = defineGithubRepositorySourceConfig(QualifiedConnectedAccountRefSchema);
-export const GithubAutomationRepositorySourceConfigV1Schema = defineGithubRepositorySourceConfig(ConnectedAccountActionFormSelectionV1Schema);
+export const GithubAutomationRepositorySourceConfigV1Schema = defineGithubRepositorySourceConfig(ConnectedAccountActionFormOwnOrTeamSelectionV1Schema);
 /** Known media locations for cooperative network disclosure, not a redirect allowlist. */
 export const GITHUB_PRIVATE_MEDIA_HOST_SUFFIXES_V1 = Object.freeze([
   'actions.githubusercontent.com', 'blob.core.windows.net', 'release-assets.githubusercontent.com',

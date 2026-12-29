@@ -1,7 +1,7 @@
 import type { TeamCredentialOperationRequestHeaders } from '../directMaterial/teamCredentialDirectMaterialHttp';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import type { QualifiedConnectedAccountActionFormSharedSelectionV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { connectedAccountListedAccountOutOfScope as listedAccountOutOfScope } from '@happier-dev/cli-common/connectedAccounts';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
@@ -190,7 +190,7 @@ export async function admitTeamDirectActionMaterialOrigins(input: Readonly<{
 
 export type ActionPurposeBindingAdmissionInput = Omit<Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0], 'subject'> & Readonly<{
   subject: ConnectedAccountActionPurposeBindingSubject;
-  teamResourceSelections?: readonly QualifiedConnectedAccountPurposeTeamResourceSelectionV1[];
+  teamResourceSelections?: readonly QualifiedConnectedAccountActionFormSharedSelectionV1[];
   resolveRequestHeaders?: TeamCredentialOperationRequestHeaders;
   directMaterialOperation?: DirectMaterialOperation;
   signal: AbortSignal;
@@ -202,7 +202,7 @@ export type BrokeredActionExecutionInput = Readonly<{
 }>;
 export type ExecuteTeamCredentialBrokerAction = (input: BrokeredActionExecutionInput & Readonly<{
   subject: ConnectedAccountActionPurposeBindingSubject;
-  teamResourceSelections: readonly QualifiedConnectedAccountPurposeTeamResourceSelectionV1[];
+  teamResourceSelections: readonly QualifiedConnectedAccountActionFormSharedSelectionV1[];
   resolveRequestHeaders?: TeamCredentialOperationRequestHeaders;
   signal: AbortSignal;
 }>) => Promise<ActionExecuteResult>;

@@ -13,7 +13,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { resolveDeploymentTargetPlansTextV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ConnectedAccountActionFormOwnOrTeamSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { DeploymentTargetCredentialPrincipalV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -251,7 +251,7 @@ export function seedPlatformTargetDraftValues(
 export function platformTargetCredentialRef(
   account: QualifiedConnectedAccountRef | null,
   teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null,
-): ConnectedAccountActionFormSelectionV1 | null {
+): ConnectedAccountActionFormOwnOrTeamSelectionV1 | null {
   if (account) return account;
   if (!teamResource) return null;
   return teamResource.selection.deliveryMode === 'direct'

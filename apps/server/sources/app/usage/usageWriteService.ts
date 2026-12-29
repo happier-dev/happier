@@ -388,6 +388,7 @@ function isSameTeamCredentialAdmissionUsageIdentity(
 export async function resolveExistingTeamCredentialAdmissionUsageEventInTx(
     tx: Tx,
     params: TeamCredentialAdmissionUsageIdentity,
+    options?: Readonly<{ rejectReplayByRequestIdentity: true }>,
 ): Promise<Readonly<{ id: string; groupIds: readonly string[] }> | null> {
     const idempotencyKey = buildTeamCredentialAdmissionIdempotencyKey({
         storageAccountId: params.accountId,
@@ -420,7 +421,7 @@ export async function resolveExistingTeamCredentialAdmissionUsageEventInTx(
         },
     });
     if (!event) return null;
-    if (!isSameTeamCredentialAdmissionUsageIdentity(event, params)) {
+    if (!options?.rejectReplayByRequestIdentity && !isSameTeamCredentialAdmissionUsageIdentity(event, params)) {
         throw new Error("conflicting team credential usage admission fact");
     }
     return {

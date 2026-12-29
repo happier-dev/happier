@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE } from '@happier-dev/protocol/plugins/actions/v2';
 import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginSurfaceActionFailureError, projectClientActionInvocationFailure, clientActionPreparationFailure } from './actionFailure';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
@@ -13,6 +14,15 @@ it.each([
     const payload = readPluginSurfaceHostApiErrorPayload(createPluginSurfaceActionFailurePayload(outcome));
     expect(payload).not.toBeNull();
     expect(payload?.message).not.toBe(code);
+});
+
+it('shows how to repair a personal share refusal from the Action input owner', () => {
+    const message = 'Use your own connected account or an account shared by a Team.';
+    const result = projectClientActionInvocationFailure({
+        status: 'invalid', code: 'plugin_action_input_schema_invalid', message,
+        issues: [{ code: PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE, path: ['account'], message }],
+    }, { readOnly: false }, {});
+    expect(presentActionExecutionFailure({ ...result, errorCode: result.reason }).reason).toContain(message);
 });
 
 it('lets a declared read retry a lost Machine reply while preserving its typed cause', () => {

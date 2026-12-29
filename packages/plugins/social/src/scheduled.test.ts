@@ -21,6 +21,31 @@ import { account, harness, photo, project, scheduledCause, schedulePost } from '
 
 const cloudCredential = { resourceId: 'social-secret', revision: 1 };
 
+it('refuses a personal credential before an Action saves a Social schedule', async () => {
+    const fixture = harness();
+    const host = await fixture.actionHost();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const input = { project, scheduledAt: 2000, parts: [{ text: 'Ready to ship' }] };
+    const selection = { source: 'team_resource', resourceId: 'shared-resource', deliveryMode: 'brokered' };
+    const team = { ...input, account: { teamId: 'team', selection } };
+    const personal = { ...input, account: { teamId: null, selection } };
+    const schedule = social.actions[SOCIAL_ACTIONS.schedule];
+    const validate = compilePluginJsonSchema(schedule.inputSchema.jsonSchema);
+    try {
+        expect(isValidPluginJsonSchemaValue(validate, team)).toBe(true);
+        const message = 'Use your own connected account or an account shared by a Team.';
+        await expect(host.invokeAction(SOCIAL_ACTIONS.schedule, personal, fixture.context(1000)))
+            .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid', message });
+        expect(fixture.automations.size).toBe(0);
+        const first = await host.invokeAction(SOCIAL_ACTIONS.schedule, { ...input, account }, fixture.context(1000));
+        expect(first).toHaveProperty('automationId');
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
+            scheduledPostId: (first as { scheduledPostId: string }).scheduledPostId, account: personal.account,
+        }, fixture.context(1000))).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid', message });
+        expect(fixture.automations.size).toBe(1);
+    } finally { clock.mockRestore(); await host.dispose(); }
+});
+
 it('treats a project file import as an effect while exact Artifact attachment remains a read', () => {
     const prepare = social.actions[SOCIAL_ACTIONS.mediaPrepare];
     expect(prepare.dangerLevel).toBe('writesRemote');

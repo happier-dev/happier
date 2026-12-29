@@ -31,7 +31,7 @@ import {
   type ActionInputHints,
 } from '../../actions/actionInputHints.js';
 import { declaresTraversableObjectInput, isExactOrNullableConnectedAccountSelectionInputLeaf, hasValidPurposeBindingInputLeaves, purposeBindingIdentityIssues, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
-export { hasValidPluginConnectedAccountPurposeBindingsV2, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
+export { hasValidPluginConnectedAccountPurposeBindingsV2, PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE, readRetainedAccountSelectionIssue, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
 import { PluginHostAccessRequestIdV2Schema, PluginOptionalStringSchema } from '../_shared.js';
 import {
   PluginAvailabilityDescriptorV2Schema,

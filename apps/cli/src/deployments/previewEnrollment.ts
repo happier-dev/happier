@@ -1,3 +1,4 @@
+import { selectOwnOrTeamConnectedAccountFormOption } from '@happier-dev/cli-common/connectedAccounts';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -130,8 +131,11 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                 return binding?.account;
             },
             async list(): Promise<WatcherOptions['options']> {
-                const options = await host.listActionFormConnectedAccountOptions?.({ ...authorization, signal });
-                return (options ?? []).flatMap(option => 'nativeServicePath' in option ? [] : [option]);
+                const options = await host.listActionFormConnectedAccountOptions?.({
+                    purpose: authorization.purpose, serviceRefs: authorization.serviceRefs, signal,
+                    selectOption: selectOwnOrTeamConnectedAccountFormOption,
+                });
+                return [...(options ?? [])];
             },
         };
     }

@@ -26,7 +26,7 @@ import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/conne
 import { type QualifiedConnectedAccountRef, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { describeConnectSheetSavedAccount } from '@/components/settings/connectedServices/setup/connectSheetSavedAccount';
-import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
@@ -908,7 +908,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const status = parseDisplayableCredentialHealthStatus(account?.status);
             return status === null || !isConnectedAccountSignedOut(status);
         });
-        const parsed = usable ? ConnectedAccountActionFormSelectionV1Schema.safeParse(usable.value) : undefined;
+        const parsed = usable ? ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(usable.value) : undefined;
         if (!entry || !parsed?.success) return;
         const purposeKey = qualifiedPurposeKey(entry.purpose);
         setDraft(current => !current || current.credentials?.some(credential => qualifiedPurposeKey(credential.purpose) === purposeKey) ? current
@@ -1876,7 +1876,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (!catalogProvisioner || !catalogPlacementAvailable || busy || preset && !props.presetOnly) return;
         const input = { ...credentialInput, ...patch };
         const selections = (credentialPurposes ?? []).flatMap(({ purpose }, index) => {
-            const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(input[String(index)]);
+            const parsed = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(input[String(index)]);
             return parsed.success ? [createManagedCredentialSelectionV1(purpose, parsed.data)] : [];
         });
         editDraft(current => current ? setManagedConfiguratorCredentials(current,

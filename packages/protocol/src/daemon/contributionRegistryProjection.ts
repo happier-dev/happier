@@ -1,4 +1,5 @@
 import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 export { buildPluginBrowserProjectionEntryId, normalizePluginBrowserProjection, EMPTY_PLUGIN_BROWSER_PROJECTION,
   type PluginBrowserProjectionEntry, type PluginBrowserTargetProjection, type PluginBrowserActionProjectionEntry,
@@ -759,6 +760,7 @@ export type DaemonPluginActionFormConnectedAccountOptionsResolveRequest = z.infe
 export const DaemonPluginActionFormConnectedAccountOptionSchema = lazyZodSchema(() => z.union([z.strictObject({
   value: ConnectedAccountActionFormSelectionV1Schema,
   label: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+  sourceOwnerDisplayName: z.optional(TeamCredentialResourceCatalogEntryV1Schema.shape.sourceOwnerDisplayName.def.innerType),
 }), z.strictObject({
   value: PluginContributionIdentityV1Schema,
   label: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),

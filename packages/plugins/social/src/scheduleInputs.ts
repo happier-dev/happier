@@ -2,14 +2,18 @@ import { defineProtocolArray, defineProtocolObject, defineProtocolUnion } from '
 import { campaignFields, cloudCredential, closed, parts, providerOperand, publicationFields, scheduledProject, sha256, text, timestamp } from './postRecords.js';
 import { composeTarget, publishComposeInput } from './composePublication.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const scheduleFields = {
     scheduledAt: timestamp, ...publicationFields,
     project: scheduledProject, siteId: text.optional(),
 };
+const retainedProviderOperand = {
+    ...providerOperand,
+    account: ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.optional(),
+};
 const singleScheduleInput = defineProtocolObject({
-    ...scheduleFields, ...providerOperand, parts, contentHash: sha256.optional(),
+    ...scheduleFields, ...retainedProviderOperand, parts, contentHash: sha256.optional(),
     cloudCredential: cloudCredential.optional(),
 }, closed);
 const composeScheduleInput = defineProtocolObject({
@@ -20,7 +24,7 @@ const composeScheduleInput = defineProtocolObject({
 export const scheduleInput = defineProtocolUnion([singleScheduleInput, composeScheduleInput]);
 
 export const updateInput = defineProtocolObject({
-    scheduledPostId: text, ...providerOperand, parts: parts.optional(),
+    scheduledPostId: text, ...retainedProviderOperand, parts: parts.optional(),
     expectedRevision: timestamp.optional(),
     ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(), cloudCredential: cloudCredential.optional(),
 }, closed);
