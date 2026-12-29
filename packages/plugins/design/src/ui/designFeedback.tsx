@@ -326,7 +326,7 @@ export function DesignCommentComposer(props: DesignCommentComposerProps) {
       return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
     } catch (error) {
       setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'),
-        props.presentFailure, signal, itemEncryptionMode ? 'pinnedCreate' : undefined) });
+        props.presentFailure, signal, itemEncryptionMode ? 'pinnedCreate' : 'comment') });
       return { accepted: false };
     }
   }

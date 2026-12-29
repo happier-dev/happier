@@ -3595,7 +3595,7 @@ describe('hosted Studio parity', () => {
         const publishCurrentUiContext = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['publishCurrentUiContext']>>();
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         let replyAttempt = 0;
-        const sideChatFailure = new PluginError({ code: 'plugin_operation_aborted', message: 'Side Chat was canceled.' });
+        const replyRefusal = new PluginError({ code: 'forbidden', message: 'You cannot reply to this discussion.' });
         const deviceDrafts = new Map<string, JsonValue>();
         const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
             const current = deviceDrafts.get(request.key) ?? null;
@@ -3654,7 +3654,7 @@ describe('hosted Studio parity', () => {
                     postedComments.set(localId, { id: postedId, input: written });
                     sharedComments.push(written.firstMessage.content);
                 }
-                if (attempt === 1) throw new PluginError({ code: 'network_error', message: 'The stored comment response was lost.' });
+                if (attempt === 1) throw new PluginError({ code: 'action_outcome_unknown', message: 'The stored comment response was lost.' });
                 return { v: 1, serverId: 'home', discussion: { ...discussion, id: postedId, anchor: written.anchor },
                     firstMessage: { ...firstMessage, discussionId: postedId, messageRef: { ...parentMessageRef,
                         discussion: { serverId: 'home', discussionId: postedId } }, content: written.firstMessage.content } };
@@ -3678,13 +3678,13 @@ describe('hosted Studio parity', () => {
                     const id = `reply-${storedReplies.size + 1}`;
                     storedReplies.set(written.localId, { firstMessage: { ...firstMessage, id,
                         localId: written.localId, seq: 2, messageRef: { ...parentMessageRef, messageId: id } }, messageSeq: 2, input: written });
-                    throw new PluginError({ code: 'network_error', message: 'The stored reply response was lost.' });
+                    throw new PluginError({ code: 'action_outcome_unknown', message: 'The stored reply response was lost.' });
                 }
                 replyAttempt++;
                 if (replyAttempt === 1) throw modeMismatch(id);
                 if (replyAttempt === 2) return { kind: 'approval_request_created', artifactId: 'pending-native-reply', actionId: id };
                 if (replyAttempt === 3) throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
-                throw sideChatFailure;
+                throw replyRefusal;
             }
             throw new Error(id);
         });
@@ -3723,6 +3723,7 @@ describe('hosted Studio parity', () => {
             await postComment(thread);
             await postComment(thread);
             await postComment(thread);
+            expect(onStatus).toHaveBeenLastCalledWith('You cannot reply to this discussion.');
             const retries = executeAction.mock.calls.filter(([id]) => id === 'discussion.reply');
             expect(retries).toHaveLength(4);
             const firstPrepared = DiscussionReplyInputV1Schema.parse(retries[0]![1]);
@@ -3799,6 +3800,7 @@ describe('hosted Studio parity', () => {
             expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(2);
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
             await act(async () => detach?.());
             openedRevision = nextRevision;
             await mount();
@@ -3829,6 +3831,7 @@ describe('hosted Studio parity', () => {
             storeReply = true;
             await postComment(current);
             storeReply = false;
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
             const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
             const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]

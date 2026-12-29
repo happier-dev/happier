@@ -1,7 +1,7 @@
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { say } from './designText.js';
 
@@ -105,7 +105,10 @@ export async function refusalText(error: unknown, fallback: string) {
 
 /** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
 export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined,
-    signal: AbortSignal, itemComment?: 'pinnedCreate' | 'plainReply') {
+    signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply') {
+    if (itemComment && isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+    }
     if (itemComment && isPluginError(error) && error.code === 'discussion_encryption_mode_mismatch'
         && error.data.failureCause?.httpStatus === 400) {
         const { phase } = error.data.failureCause;

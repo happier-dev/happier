@@ -1244,7 +1244,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       refreshChangedLinkReview(parent);
       return { accepted: true };
     } catch (error) {
-      await presentActionFailure(error, say('plugins.design.ui.theReplyWasNotPosted', 'The reply was not posted.'));
+      await presentActionFailure(error, say('plugins.design.ui.theReplyWasNotPosted', 'The reply was not posted.'), 'comment');
     }
   }
   function moderateLinkComment(thread: DesignCommentThread, commentId: string, change: DesignCommentModeration) {
@@ -1374,7 +1374,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, localId: string,
     itemEncryptionMode: 'plain' | 'e2ee' | undefined, commentTarget?: CanvasNodeRefV1) {
-    let itemComment: Parameters<typeof failureText>[4];
+    let itemComment: Parameters<typeof failureText>[4] = 'comment';
     try {
       const slot = commentSlot(target, parent);
       const key = JSON.stringify([localId, itemEncryptionMode]);
