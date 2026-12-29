@@ -9,6 +9,7 @@ import type { DefinedPlugin } from '@happier-dev/plugin-sdk';
 import type { AgentRuntimeFactory, AgentRuntimeRegistrationOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import {
     buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1, type PluginContributionIdentityV1,
@@ -16,10 +17,15 @@ import {
 
 // Package placement belongs to this Home host. Agent identity, credentials and
 // Session construction still come from the corresponding plugin contribution.
-type HomeCloudArtifact = Pick<DefinedPlugin, 'manifest' | 'activate'>;
+type HomeCloudArtifact = Pick<DefinedPlugin, 'manifest' | 'activate'> & Readonly<{
+    inputPictures?: AgentUiCloudDeclarationV1['inputPictures'];
+}>;
 
 const HOME_CLOUD_AGENT_ARTIFACTS: Record<HomeCloudBundledAgentId, () => Promise<HomeCloudArtifact>> = {
-    cursor: async () => (await import('@happier-dev/plugins-cursor/manifest')).CURSOR_PLUGIN,
+    cursor: async () => {
+        const { CURSOR_PLUGIN, CURSOR_CLOUD_UI } = await import('@happier-dev/plugins-cursor/manifest');
+        return { manifest: CURSOR_PLUGIN.manifest, activate: CURSOR_PLUGIN.activate, inputPictures: CURSOR_CLOUD_UI.inputPictures };
+    },
     devin: async () => (await import('@happier-dev/plugins-devin/manifest')).DEVIN_PLUGIN,
     droid: async () => (await import('@happier-dev/plugins-droid/manifest')).DROID_PLUGIN,
 };
@@ -38,7 +44,7 @@ async function readHomeCloudAgentArtifact(identity: PluginContributionIdentityV1
 }
 
 export async function readHomeCloudAgentInputPictures(identity: PluginContributionIdentityV1) {
-    return (await readHomeCloudAgentArtifact(identity))?.declaration.ui?.behavior?.cloud?.inputPictures;
+    return (await readHomeCloudAgentArtifact(identity))?.artifact.inputPictures;
 }
 
 export async function activateHomeCloudAgent(
