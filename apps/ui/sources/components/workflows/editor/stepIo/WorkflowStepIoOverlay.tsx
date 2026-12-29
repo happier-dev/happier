@@ -75,6 +75,7 @@ import {
 } from './workflowStepIoLayout';
 import {
   rememberWorkflowStepIoPaneWidth,
+  rememberWorkflowStepIoPaneWidths,
   useWorkflowStepIoPaneWidths,
 } from './workflowStepIoPaneWidths';
 import { useWorkflowTestStepResults } from './useWorkflowTestStepResults';
@@ -745,7 +746,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
             : maxWorkflowStepIoSideWidth(overlayWidth, fitted.output)
         }
         onCommitWidthPx={(width) =>
-          rememberWorkflowStepIoPaneWidth('input', width)
+          rememberWorkflowStepIoPaneWidths({ input: width, output: fitted.output })
         }
         onResetRequest={() => rememberWorkflowStepIoPaneWidth('input', null)}
         resizeEdge="right"
@@ -771,7 +772,9 @@ export function WorkflowStepIoFrame(props: Readonly<{
             : maxWorkflowStepIoSideWidth(overlayWidth, hasInput ? fitted.input : 0)
         }
         onCommitWidthPx={(width) =>
-          rememberWorkflowStepIoPaneWidth('output', width)
+          hasInput
+            ? rememberWorkflowStepIoPaneWidths({ input: fitted.input, output: width })
+            : rememberWorkflowStepIoPaneWidth('output', width)
         }
         onResetRequest={() => rememberWorkflowStepIoPaneWidth('output', null)}
         resizeEdge="left"

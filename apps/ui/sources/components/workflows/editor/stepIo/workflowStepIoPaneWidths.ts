@@ -77,9 +77,16 @@ export function rememberWorkflowStepIoPaneWidth(
   const next =
     widthPx === null
       ? WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS[side]
-      : Math.round(widthPx);
-  if (current[side] === next) return;
-  snapshot = { ...current, [side]: next };
+      : widthPx;
+  rememberWorkflowStepIoPaneWidths({ ...current, [side]: next });
+}
+
+/** Records the drawn pair so a later fit keeps the stationary divider where it was released. */
+export function rememberWorkflowStepIoPaneWidths(widths: WorkflowStepIoPaneWidths): void {
+  const current = readWorkflowStepIoPaneWidths();
+  const next = { input: Math.round(widths.input), output: Math.round(widths.output) };
+  if (current.input === next.input && current.output === next.output) return;
+  snapshot = next;
   try {
     store()?.set(KEY, JSON.stringify(snapshot));
   } catch {

@@ -8,6 +8,8 @@ import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { View } from 'react-native';
+import { WORKFLOW_STEP_IO_COLUMNS_MIN_PX } from './workflowStepIoLayout';
+import { rememberWorkflowStepIoPaneWidth } from './workflowStepIoPaneWidths';
 import { act } from 'react-test-renderer';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -245,6 +247,27 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     await screen.update(renderFrame(false));
     expect(screen.findHostByTestId('step-panel')).not.toBeNull();
     expect(screen.findHostByTestId('step-io-centre-tabs:step')?.props['aria-selected']).toBe(true);
+  });
+
+  it('keeps the released divider and its neighbour where they were drawn in compressed columns', async () => {
+    const screen = await renderScreen(<WorkflowStepIoFrame
+      testID="resize-step" label="Measure" initialTab="step" compact={false}
+      anchorRef={{ current: null }} onClose={() => {}}
+      inputPane={<View />} outputPane={<View />} settings={<View />}
+      expansion={{ expanded: true, onChange: () => {} }} />);
+    try {
+      const host = screen.findHostByTestId('resize-step')!;
+      await act(async () => host.props.onLayout({ nativeEvent: { layout: { width: WORKFLOW_STEP_IO_COLUMNS_MIN_PX + 48 } } }));
+      const width = (side: 'input' | 'output') => screen.findHostByTestId('resize-step-' + side + '-pane')!.props.style.width;
+      const before = { input: width('input'), output: width('output') };
+      const divider = screen.findHostByTestId('resize-step-input-pane-resize-right')!;
+      await act(async () => divider.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} }));
+      expect({ input: width('input'), output: width('output') }).toEqual({ input: before.input - 8, output: before.output });
+    } finally {
+      await screen.unmount();
+      rememberWorkflowStepIoPaneWidth('input', null);
+      rememberWorkflowStepIoPaneWidth('output', null);
+    }
   });
 
   it('settles at a 950 px host across repeated measurements and expansion', async () => {
