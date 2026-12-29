@@ -10,6 +10,7 @@ import * as EnglishFeatures from './en';
 import * as Shared_accountDisplayTranslations from '../accountDisplayTranslations.shared';
 import * as Shared_accountEncryptionRecoveryTranslations from '../accountEncryptionRecoveryTranslations.shared';
 import * as Shared_accountPopoverTranslations from '../accountPopoverTranslations.shared';
+import type { KeptPagesTranslations } from '../keptPagesTranslations.shared';
 import * as Shared_accountServiceOAuthTranslations from '../accountServiceOAuthTranslations.shared';
 import * as Shared_actionConfirmationTranslations from '../actionConfirmationTranslations.shared';
 import * as Shared_fileContentSearchTranslations from '../fileContentSearchTranslations.shared';
@@ -27270,11 +27271,30 @@ const petShareTranslations = {
 return { petShareTranslations };
 })();
 
+const Domain_keptPagesTranslations = {
+    keptPagesTranslations: {
+        ru: {
+            title: "Вы держите здесь",
+            keep: "Оставить в обзоре",
+            keepHint: "В разделе «Вы держите здесь», всегда свежая",
+            takeOut: "Убрать из обзора",
+            takeOutHint: "Сама страница останется",
+            gone: "Эта страница удалена",
+            remove: "Убрать",
+            unavailable: "Сейчас не открывается",
+            failed: "Не сохранено. Попробуйте ещё раз.",
+            stays: "Останется в обзоре",
+            takenOut: "Убрано из обзора",
+        } satisfies KeptPagesTranslations,
+    },
+} as const;
+
 export {
     Domain_petShareTranslations as petShareTranslations,
     Domain_accountDisplayTranslations as accountDisplayTranslations,
     Domain_accountEncryptionRecoveryTranslations as accountEncryptionRecoveryTranslations,
     Domain_accountPopoverTranslations as accountPopoverTranslations,
+    Domain_keptPagesTranslations as keptPagesTranslations,
     Domain_accountServiceOAuthTranslations as accountServiceOAuthTranslations,
     Domain_actionConfirmationTranslations as actionConfirmationTranslations,
     Domain_fileContentSearchTranslations as fileContentSearchTranslations,

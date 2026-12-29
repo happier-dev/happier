@@ -3,6 +3,7 @@ import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import type { WidgetActionInputResolverV1 } from './actionsV1.js';
+import { readKeptPagePlacementDescriptorV1 } from './keptPagesV1.js';
 import { isUsageWidgetFollowSurfaceV1, readUsagePageWidgetFollowBindingsV1 } from './usageWidgetPresetsV1.js';
 import { isWidgetTargetHostableV1, resolveConfiguredWidgetInputs, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import { WidgetInstanceV1Schema, type WidgetBindingResolutionInputV1, type WidgetInputIssueV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
@@ -88,10 +89,18 @@ function configurationSchema(schema: PluginJsonSchemaV2, paths: readonly string[
     }
     return changed ? projected : schema;
 }
+type WidgetActionInputDescriptor = WidgetInputDescriptorV1 & Readonly<{
+    resources?: readonly PluginContributionIdentityV1[]; resourceDeclarations?: readonly PluginProjectedResourceV2[];
+}>;
+
+function readPrivatePlacementDescriptor(request: Request): WidgetActionInputDescriptor | null {
+    return request.admittedSurfaceRead
+        ? readKeptPagePlacementDescriptorV1(request.ref.surface, request.instance)
+        : null;
+}
+
 export type WidgetActionInputResolverPortsV1 = Readonly<{
-    readDescriptor(request: Request): Promise<(WidgetInputDescriptorV1 & Readonly<{
-        resources?: readonly PluginContributionIdentityV1[]; resourceDeclarations?: readonly PluginProjectedResourceV2[];
-    }>) | null>;
+    readDescriptor(request: Request): Promise<WidgetActionInputDescriptor | null>;
     readContext(request: Request): Promise<WidgetBindingResolutionInputV1['context']>;
     readGroupBindings?(request: Request): Promise<WidgetInputBindingsV1 | undefined>;
     readViewerValues(request: Request): Promise<Readonly<{ values: WidgetBindingResolutionInputV1['viewerValues']; fields?: readonly WidgetInputIssueV1[] }>>;
@@ -107,7 +116,7 @@ export function createWidgetActionInputResolverV1(ports: WidgetActionInputResolv
     return { readSizeDeclaration: async initialRequest => {
         const request = { ...initialRequest, admission: 'configuration' as const };
         request.signal?.throwIfAborted();
-        const descriptor = await ports.readDescriptor(request);
+        const descriptor = readPrivatePlacementDescriptor(request) ?? await ports.readDescriptor(request);
         request.signal?.throwIfAborted();
         const declaration = WidgetSizeDeclarationV1Schema.safeParse(descriptor?.sizeDeclaration);
         return declaration.success ? declaration.data : null;
@@ -122,7 +131,7 @@ export function createWidgetActionInputResolverV1(ports: WidgetActionInputResolv
         const groupBindings = request.groupBindings ?? await ports.readGroupBindings?.(request);
         request.groupBindings = groupBindings;
         request.signal?.throwIfAborted();
-        const descriptor = await ports.readDescriptor(request);
+        const descriptor = readPrivatePlacementDescriptor(request) ?? await ports.readDescriptor(request);
         request.signal?.throwIfAborted();
         if (!descriptor) return { status: 'unavailable', fields: [{ path: 'input', status: 'unavailable', reasonCode: 'widget_type_unavailable' }] };
         if (isPublicProfileWidgetSurfaceV1(request.ref.surface)) return resolveWidgetPublicProfileInputsV1(request.instance, descriptor, groupBindings);

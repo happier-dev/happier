@@ -64,6 +64,11 @@ export type SessionBoardItemMenuInput = Readonly<{
     /** Ephemeral renderer measurement used only to choose an allowed semantic fallback. */
     reportedHeight?: number | null | undefined;
     onSetHeight?: ((height: SessionSurfaceItemV1['height']) => void) | undefined;
+    /**
+     * A live page's place under "You keep here" in Overview: personal, on every device of this Account. It
+     * stands in for Add to Companion, so one page never offers two ways to keep it at hand.
+     */
+    keep?: Readonly<{ kept: boolean; settled: boolean; onKeep: () => void; onTakeOut: () => void }> | undefined;
     /** Viewer-local placement only; it never mutates or duplicates the shared item. */
     onAddToCompanion?: (() => void) | undefined;
     /** Viewer-local inverse of `onAddToCompanion`; deliberately non-destructive. */
@@ -124,13 +129,25 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
             group: contentGroup,
             onPress: input.onRemoveFromCompanion,
         });
-    } else if (input.onAddToCompanion) {
+    } else if (input.onAddToCompanion && !input.keep) {
         actions.push({
             id: 'add-to-companion',
             title: t('sessionBoard.companion.actions.addToCompanion'),
             icon: 'stack-simple',
             group: contentGroup,
             onPress: input.onAddToCompanion,
+        });
+    }
+
+    if (input.keep) {
+        const { kept, settled, onKeep, onTakeOut } = input.keep;
+        actions.push({
+            id: 'keep-in-overview',
+            title: t(kept ? 'keptPages.takeOut' : 'keptPages.keep'),
+            subtitle: t(kept ? 'keptPages.takeOutHint' : 'keptPages.keepHint'),
+            icon: 'stack-simple',
+            group: contentGroup,
+            ...(settled ? { onPress: kept ? onTakeOut : onKeep } : { disabled: true }),
         });
     }
 

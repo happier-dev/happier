@@ -277,6 +277,7 @@ import { sessionDraftTranslations as feature_sessionDraftTranslations } from './
 
 import { sessionDirectoryRecoveryTranslations as feature_sessionDirectoryRecoveryTranslations } from './features/ja';
 
+import { keptPagesTranslations as feature_keptPagesTranslations } from './features/ja';
 import { accountServiceOAuthTranslations as feature_accountServiceOAuthTranslations } from './features/ja';
 
 import { personalHomeSettingsTranslations as feature_personalHomeSettingsTranslations } from './features/ja';
@@ -2588,6 +2589,7 @@ export const ja: TranslationStructure = {
     },
     voice: voiceReadinessTranslations.ja,
     pluginPermissions: pluginPermissionTranslations.ja,
+    keptPages: feature_keptPagesTranslations.keptPagesTranslations.ja,
     sessionBoard: sessionBoardTranslations.ja,
     sessionAgentActivity: sessionAgentActivityTranslations.ja,
     crews: jaCrews,

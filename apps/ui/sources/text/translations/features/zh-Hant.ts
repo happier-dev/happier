@@ -10,6 +10,7 @@ import * as EnglishFeatures from './en';
 import * as Shared_accountDisplayTranslations from '../accountDisplayTranslations.shared';
 import * as Shared_accountEncryptionRecoveryTranslations from '../accountEncryptionRecoveryTranslations.shared';
 import * as Shared_accountPopoverTranslations from '../accountPopoverTranslations.shared';
+import type { KeptPagesTranslations } from '../keptPagesTranslations.shared';
 import * as Shared_accountServiceOAuthTranslations from '../accountServiceOAuthTranslations.shared';
 import * as Shared_actionConfirmationTranslations from '../actionConfirmationTranslations.shared';
 import * as Shared_fileContentSearchTranslations from '../fileContentSearchTranslations.shared';
@@ -27073,11 +27074,30 @@ const petShareTranslations = {
 return { petShareTranslations };
 })();
 
+const Domain_keptPagesTranslations = {
+    keptPagesTranslations: {
+        zhHant: {
+            title: "你留在這裡的",
+            keep: "保留在概覽中",
+            keepHint: "在「你留在這裡的」中，始終是最新內容",
+            takeOut: "從概覽中移出",
+            takeOutHint: "頁面本身會保留",
+            gone: "此頁面已被刪除",
+            remove: "移出",
+            unavailable: "目前無法開啟",
+            failed: "未儲存，請再試一次。",
+            stays: "會一直留在概覽中",
+            takenOut: "已從概覽中移出",
+        } satisfies KeptPagesTranslations,
+    },
+} as const;
+
 export {
     Domain_petShareTranslations as petShareTranslations,
     Domain_accountDisplayTranslations as accountDisplayTranslations,
     Domain_accountEncryptionRecoveryTranslations as accountEncryptionRecoveryTranslations,
     Domain_accountPopoverTranslations as accountPopoverTranslations,
+    Domain_keptPagesTranslations as keptPagesTranslations,
     Domain_accountServiceOAuthTranslations as accountServiceOAuthTranslations,
     Domain_actionConfirmationTranslations as actionConfirmationTranslations,
     Domain_fileContentSearchTranslations as fileContentSearchTranslations,

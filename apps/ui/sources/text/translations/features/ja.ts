@@ -10,6 +10,7 @@ import * as EnglishFeatures from './en';
 import * as Shared_accountDisplayTranslations from '../accountDisplayTranslations.shared';
 import * as Shared_accountEncryptionRecoveryTranslations from '../accountEncryptionRecoveryTranslations.shared';
 import * as Shared_accountPopoverTranslations from '../accountPopoverTranslations.shared';
+import type { KeptPagesTranslations } from '../keptPagesTranslations.shared';
 import * as Shared_accountServiceOAuthTranslations from '../accountServiceOAuthTranslations.shared';
 import * as Shared_actionConfirmationTranslations from '../actionConfirmationTranslations.shared';
 import * as Shared_fileContentSearchTranslations from '../fileContentSearchTranslations.shared';
@@ -27148,11 +27149,30 @@ const petShareTranslations = {
 return { petShareTranslations };
 })();
 
+const Domain_keptPagesTranslations = {
+    keptPagesTranslations: {
+        ja: {
+            title: "ここに置いているもの",
+            keep: "概要に置いておく",
+            keepHint: "「ここに置いているもの」に、常に最新で表示",
+            takeOut: "概要から外す",
+            takeOutHint: "ページ自体は残ります",
+            gone: "このページは削除されました",
+            remove: "外す",
+            unavailable: "今は開けません",
+            failed: "保存されませんでした。もう一度お試しください。",
+            stays: "概要に残ります",
+            takenOut: "概要から外しました",
+        } satisfies KeptPagesTranslations,
+    },
+} as const;
+
 export {
     Domain_petShareTranslations as petShareTranslations,
     Domain_accountDisplayTranslations as accountDisplayTranslations,
     Domain_accountEncryptionRecoveryTranslations as accountEncryptionRecoveryTranslations,
     Domain_accountPopoverTranslations as accountPopoverTranslations,
+    Domain_keptPagesTranslations as keptPagesTranslations,
     Domain_accountServiceOAuthTranslations as accountServiceOAuthTranslations,
     Domain_actionConfirmationTranslations as actionConfirmationTranslations,
     Domain_fileContentSearchTranslations as fileContentSearchTranslations,

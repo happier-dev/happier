@@ -43,6 +43,7 @@ import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/s
 import { useWidgetDefinitionFlows, type WidgetDefinitionSessionItem } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWidgetDefinitionCommand } from '@/components/widgets/definitions/widgetDefinitionCommands';
+import { useKeepPageMenu } from './kept/useKeepPageMenu';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
@@ -482,6 +483,10 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     const editNetwork = React.useMemo(() => props.canEdit && onSetNetwork && readyItem && readSessionVisualNetworkChoice(readyItem) !== null
         ? () => { card.reveal(); setNetworkFlow(true); } : undefined, [card, onSetNetwork, props.canEdit, readyItem]);
     const closeCopyFlow = React.useCallback(() => setCopyFlow(null), []);
+    const keepPage = useKeepPageMenu({
+        serverId: boardSurface.scope?.serverId ?? null, sessionId: props.sessionId, itemId: props.item.itemId,
+        item: readyItem, menuOpen, active: props.bodyActive !== false && props.density !== 'preview',
+    });
     const copyAccount = boardSurface.scope && viewerScope?.serverId === boardSurface.scope.serverId ? viewerScope : null;
     const copyable = Boolean(readyItem && canPromoteSessionWidgetDefinitionSourceV1(readyItem.source) && copyAccount);
     const saveHtml = React.useMemo(() => copyable && readyItem?.source.kind === 'hostedHtml' ? () => { card.reveal(); setCopyFlow('save'); } : undefined, [card, copyable, readyItem?.source.kind]);
@@ -605,6 +610,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         sizeControl,
         reportedHeight: props.reportedHeight ?? hostedFrameReportedHeight,
         onSetHeight: props.onSetHeight,
+        keep: keepPage,
         onAddToCompanion: props.onAddToCompanion,
         onRemoveFromCompanion: props.onRemoveFromCompanion,
         onPinToBoard: props.onPinToBoard,
@@ -643,6 +649,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         props.reportedHeight,
         hostedFrameReportedHeight,
         props.onSetHeight,
+        keepPage,
         props.onAddToCompanion,
         props.onRemoveFromCompanion,
         props.onPinToBoard,

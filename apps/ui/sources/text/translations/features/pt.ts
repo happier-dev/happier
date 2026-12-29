@@ -10,6 +10,7 @@ import * as EnglishFeatures from './en';
 import * as Shared_accountDisplayTranslations from '../accountDisplayTranslations.shared';
 import * as Shared_accountEncryptionRecoveryTranslations from '../accountEncryptionRecoveryTranslations.shared';
 import * as Shared_accountPopoverTranslations from '../accountPopoverTranslations.shared';
+import type { KeptPagesTranslations } from '../keptPagesTranslations.shared';
 import * as Shared_accountServiceOAuthTranslations from '../accountServiceOAuthTranslations.shared';
 import * as Shared_actionConfirmationTranslations from '../actionConfirmationTranslations.shared';
 import * as Shared_fileContentSearchTranslations from '../fileContentSearchTranslations.shared';
@@ -27218,11 +27219,30 @@ const petShareTranslations = {
 return { petShareTranslations };
 })();
 
+const Domain_keptPagesTranslations = {
+    keptPagesTranslations: {
+        pt: {
+            title: "O que você mantém aqui",
+            keep: "Manter na visão geral",
+            keepHint: "Em “O que você mantém aqui”, sempre atualizada",
+            takeOut: "Tirar da visão geral",
+            takeOutHint: "A página continua existindo",
+            gone: "Esta página foi excluída",
+            remove: "Tirar",
+            unavailable: "Não é possível abrir agora",
+            failed: "Não foi salvo. Tente de novo.",
+            stays: "Fica na visão geral",
+            takenOut: "Tirada da visão geral",
+        } satisfies KeptPagesTranslations,
+    },
+} as const;
+
 export {
     Domain_petShareTranslations as petShareTranslations,
     Domain_accountDisplayTranslations as accountDisplayTranslations,
     Domain_accountEncryptionRecoveryTranslations as accountEncryptionRecoveryTranslations,
     Domain_accountPopoverTranslations as accountPopoverTranslations,
+    Domain_keptPagesTranslations as keptPagesTranslations,
     Domain_accountServiceOAuthTranslations as accountServiceOAuthTranslations,
     Domain_actionConfirmationTranslations as actionConfirmationTranslations,
     Domain_fileContentSearchTranslations as fileContentSearchTranslations,

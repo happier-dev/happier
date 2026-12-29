@@ -11,6 +11,17 @@ export type SessionSurfaceItemBinding = Readonly<{
     loading: 'idle' | 'initial' | 'refreshing';
 }> | Readonly<{ status: 'unavailable'; reason: SessionSystemRecordUnavailableReason }>;
 
+function readSurfaceItemFailure(itemId: string, snapshot: ReturnType<SessionSystemRecordObservationBase['repository']['getSnapshot']>): SessionSurfaceItemBinding | null {
+    const error = snapshot.lastError;
+    if (!error || (snapshot.data && (error.status === 'offline' || error.status === 'server_error'))) return null;
+    // The Session transport deliberately masks an unreadable Session as not found.
+    if (error.status !== 'not_found' || !error.recordAbsent) return { status: 'unavailable', reason: error.status };
+    return {
+        status: 'ready', item: { itemId, revision: null, state: { kind: 'removed' } },
+        freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading,
+    };
+}
+
 /** The already-opened record, guarded by the same authority as its observer. No work starts here. */
 export function readRetainedSessionSurfaceItem(options: Pick<SessionSystemRecordObservationBase,
     'session' | 'repository' | 'isCurrent' | 'readCapabilities' | 'readContentContext'> & Readonly<{ itemId: string }>): SessionSurfaceItemBinding | null {
@@ -20,12 +31,8 @@ export function readRetainedSessionSurfaceItem(options: Pick<SessionSystemRecord
     const snapshot = options.repository.getSnapshot(options.session, { type: 'read', address: {
         owner: 'host', namespace: 'surface', kind: 'item.v1', localId: options.itemId,
     } });
-    if (snapshot.lastError && (!snapshot.data || (snapshot.lastError.status !== 'offline' && snapshot.lastError.status !== 'server_error'))) {
-        return snapshot.lastError.status === 'not_found'
-            ? { status: 'ready', item: { itemId: options.itemId, revision: null, state: { kind: 'removed' } },
-                freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading }
-            : { status: 'unavailable', reason: snapshot.lastError.status };
-    }
+    const failure = readSurfaceItemFailure(options.itemId, snapshot);
+    if (failure) return failure;
     const outcome = snapshot.data && options.repository.readOpenedSurfaceItem(snapshot.data, options.readContentContext());
     if (!outcome || !snapshot.data) return null;
     return { status: 'ready', item: { itemId: options.itemId, revision: snapshot.data.revision,
@@ -52,12 +59,8 @@ export function observeSessionSurfaceItem(options: SessionSystemRecordObservatio
         currentJob = job;
         const isCurrent = () => !stopped && currentJob === job && authorized();
         if (!authorized()) { emit({ status: 'unavailable', reason: 'forbidden' }); return; }
-        const error = next.lastError;
-        if (error && (!next.data || (error.status !== 'offline' && error.status !== 'server_error'))) {
-            if (error.status === 'not_found') emit({ status: 'ready', item: { itemId: options.itemId, revision: null, state: { kind: 'removed' } }, freshness: next.freshness, reachability: next.reachability, loading: next.loading });
-            else emit({ status: 'unavailable', reason: error.status });
-            return;
-        }
+        const failure = readSurfaceItemFailure(options.itemId, next);
+        if (failure) { emit(failure); return; }
         if (previous && (previous.freshness !== next.freshness || previous.loading !== next.loading || previous.reachability !== next.reachability)) {
             previous = { ...previous, freshness: next.freshness, loading: next.loading, reachability: next.reachability };
             emit(previous);

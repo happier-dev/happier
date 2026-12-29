@@ -765,11 +765,20 @@ export function publishSessionRecordHistorySocketUpdate(serverId: string, accoun
     const change = body.t === 'new-session' && body.recordAssociationKey !== undefined
         ? { kind: 'created' as const, associationKey: body.recordAssociationKey, sessionId: body.id, createdAt: body.createdAt }
         : body.t === 'delete-session' ? { kind: 'deleted' as const, sessionId: body.sid } : null;
-    if (!change) return;
+    if (change) publishSessionRecordHistoryChange(serverId, accountId, change, 'socket');
+}
+
+/** Deliver a Session history fact already admitted by the socket or Account changes applier. */
+export function publishSessionRecordHistoryChange(
+    serverId: string,
+    accountId: string,
+    change: NonNullable<HomeAccountChangeEvent['sessionRecordHistory']>['change'],
+    source?: 'socket',
+): void {
     for (const [observer, { serverIds, sessionRecordHistory }] of homeAccountChangeObservers) {
         if (!sessionRecordHistory || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
         try {
-            observer({ serverId, source: 'socket', sessionRecordHistory: { accountId, change } });
+            observer({ serverId, ...(source ? { source } : {}), sessionRecordHistory: { accountId, change } });
         } catch (error) {
             log.log(`[home-account-change] Record Session history observer failed reason=${error instanceof Error ? error.name : typeof error}`);
         }

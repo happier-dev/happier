@@ -50,6 +50,7 @@ import {
     publishConsumedAccountSettingsChange,
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
+    publishSessionRecordHistoryChange,
     publishSessionRecordHistorySocketUpdate,
     projectContiguousPushedAccountChangesPage,
     readHomeAccountReadRevision,
@@ -16260,6 +16261,9 @@ class Sync {
                                 throw new StaleServerGenerationError();
                             }
                             this.retireLocalSession(sessionId, plannedServerId, { accountScope: sessionRecordChangeScope, authoritativeDeletion: true });
+                            publishSessionRecordHistoryChange(plannedServerId, sessionRecordChangeScope.accountId, {
+                                kind: 'deleted', sessionId,
+                            });
                         },
                         isSessionMessagesLoaded: (sessionId) => storage.getState().sessionMessages[sessionId]?.isLoaded === true,
                         shouldCatchUpSessionMessages: (sessionId) =>

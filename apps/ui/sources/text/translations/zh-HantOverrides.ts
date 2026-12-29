@@ -269,6 +269,7 @@ import { detailsHistoryTranslations as feature_detailsHistoryTranslations } from
 
 import { detailsReviewTranslations as feature_detailsReviewTranslations } from './features/zh-Hant';
 
+import { keptPagesTranslations as feature_keptPagesTranslations } from './features/zh-Hant';
 import { accountServiceOAuthTranslations as feature_accountServiceOAuthTranslations } from './features/zh-Hant';
 
 import { personalHomeSettingsTranslations as feature_personalHomeSettingsTranslations } from './features/zh-Hant';
@@ -2202,6 +2203,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
     },
     pluginPermissions: pluginPermissionTranslations['zh-Hant'],
+    keptPages: feature_keptPagesTranslations.keptPagesTranslations.zhHant,
     sessionBoard: sessionBoardTranslations['zh-Hant'],
     sessionDrafts: sessionDraftTranslations.zhHant,
     pendingNavigation: pendingNavigationTranslations.zhHant,

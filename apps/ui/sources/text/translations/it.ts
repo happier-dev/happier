@@ -277,6 +277,7 @@ import { sessionDraftTranslations as feature_sessionDraftTranslations } from './
 
 import { sessionDirectoryRecoveryTranslations as feature_sessionDirectoryRecoveryTranslations } from './features/it';
 
+import { keptPagesTranslations as feature_keptPagesTranslations } from './features/it';
 import { accountServiceOAuthTranslations as feature_accountServiceOAuthTranslations } from './features/it';
 
 import { personalHomeSettingsTranslations as feature_personalHomeSettingsTranslations } from './features/it';
@@ -2424,6 +2425,7 @@ export const it: TranslationStructure = {
     },
     voice: voiceReadinessTranslations.it,
     pluginPermissions: pluginPermissionTranslations.it,
+    keptPages: feature_keptPagesTranslations.keptPagesTranslations.it,
     sessionBoard: sessionBoardTranslations.it,
     sessionAgentActivity: sessionAgentActivityTranslations.it,
     crews: itCrews,

@@ -277,6 +277,7 @@ import { sessionDraftTranslations as feature_sessionDraftTranslations } from './
 
 import { sessionDirectoryRecoveryTranslations as feature_sessionDirectoryRecoveryTranslations } from './features/zh-Hans';
 
+import { keptPagesTranslations as feature_keptPagesTranslations } from './features/zh-Hans';
 import { accountServiceOAuthTranslations as feature_accountServiceOAuthTranslations } from './features/zh-Hans';
 
 import { personalHomeSettingsTranslations as feature_personalHomeSettingsTranslations } from './features/zh-Hans';
@@ -2422,6 +2423,7 @@ export const zhHans: TranslationStructure = {
     },
     voice: voiceReadinessTranslations['zh-Hans'],
     pluginPermissions: pluginPermissionTranslations['zh-Hans'],
+    keptPages: feature_keptPagesTranslations.keptPagesTranslations.zhHans,
     sessionBoard: sessionBoardTranslations['zh-Hans'],
     sessionAgentActivity: sessionAgentActivityTranslations.zhHans,
     crews: zhHansCrews,
