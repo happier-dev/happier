@@ -13,6 +13,17 @@ describe('complete Automation encryption migration inventory', () => {
         expect(request).toHaveBeenCalledWith('/v1/account/encryption/migrate/automations/inventory', { method: 'GET' }, { includeAuth: true, retry: 'none' });
         expect(fetch).not.toHaveBeenCalled();
     });
+    it('passes the captured destination mode and opaque before-Run cursor to the Home', async () => {
+        const response = { templates: [], runs: [], finishedRuns: { total: 3, items: [], nextBeforeRunId: 'older' } };
+        const request = vi.fn(async () => Response.json(response));
+        await expect(fetchAccountEncryptionMigrationAutomationsInventory({
+            request, toMode: 'plain', beforeRunId: 'a/b ?',
+        })).resolves.toEqual(response);
+        expect(request).toHaveBeenCalledWith(
+            '/v1/account/encryption/migrate/automations/inventory?toMode=plain&beforeRunId=a%2Fb+%3F',
+            { method: 'GET' }, { includeAuth: true, retry: 'none' },
+        );
+    });
     it.each([404, 403])('refuses a failed inventory operation (%s) without claiming an empty census', async (status) => {
         const request = async () => Response.json({ error: 'refused' }, { status });
         await expect(fetchAccountEncryptionMigrationAutomationsInventory({ request })).rejects.toThrow('automations_migration_inventory_fetch_failed');

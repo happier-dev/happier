@@ -23,6 +23,7 @@ export async function listStoredWorkflowRuns(
     accountId: string,
     operation: z.infer<typeof WorkflowRunListStorageOperationSchema>,
     authentication?: SessionAccessAuthentication,
+    retainedHistory?: true,
 ) {
     const { request, subjectIndex, includeSubjectActiveWaits, activeOrPendingCustody, pageByteLimit } = operation;
     if (request.subject !== undefined || subjectIndex && (request.projection !== undefined || request.includeTriggerDispositions)
@@ -35,6 +36,6 @@ export async function listStoredWorkflowRuns(
         includeActiveWaits: includeSubjectActiveWaits ?? request.includeActiveWaits,
     };
     if (request.projection === "machine_control") return await listMachineControlWorkflowRuns(input);
-    return await listWorkflowRuns({ ...input, projection: request.projection, authentication,
+    return await listWorkflowRuns({ ...input, projection: request.projection, authentication, retainedHistory,
         ...(activeOrPendingCustody ? { activeOrPendingCustody } : {}) });
 }

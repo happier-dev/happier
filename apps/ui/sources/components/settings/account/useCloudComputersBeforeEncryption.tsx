@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 
@@ -45,7 +46,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
     }, [presented]);
 
     /** The question of turning encryption on. Without computers or cloud runs, or when they can't be read, it is the Action's ordinary one. */
-    const confirmSwitch = React.useCallback<ConfirmationPresenter>(async question => {
+    const confirmSwitch = React.useCallback(async (question: Parameters<ConfirmationPresenter>[0], retainedFinishedRuns: number) => {
         // From here on, leaving the page also stops what the yes was for, even while the Home hasn't answered yet.
         work.current?.abort();
         work.current = new AbortController();
@@ -59,7 +60,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
         cloudRunsPresets.current = presets;
         const workingSessionNames = scope ? workingSessionsOn(scope, computers) : [];
         const confirmed = await confirmEncryptionSwitch(question, computers.map(({ machine }) => readFacts(machine)),
-            presets.length > 0, workingSessionNames);
+            presets.length > 0, workingSessionNames, retainedFinishedRuns);
         if (confirmed) answers.current = new Map(computers.map(({ machine, answered }) => [machine.id, answered]));
         return confirmed;
     }, []);
@@ -181,14 +182,18 @@ function cloudComputerDeleteParagraphs(workingSessionNames: readonly string[]): 
 
 /** One wish, one question: it also says when scheduled cloud runs stop, and with cloud computers which ones go, which its button says too. */
 export function confirmEncryptionSwitch({ actionId, input, preview, context }: Parameters<ConfirmationPresenter>[0], computers: readonly CloudComputerFacts[],
-    cloudRunsStop: boolean, workingSessionNames: readonly string[]): Promise<boolean> {
+    cloudRunsStop: boolean, workingSessionNames: readonly string[], retainedFinishedRuns: number): Promise<boolean> {
     const serverId = context.serverId ?? null;
     const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation' });
     const deletes = computers.length > 0;
+    const retainedHistory = retainedFinishedRuns > 0
+        ? t(readAccountEncryptionConversionTargetV1(input) === 'e2ee' ? 'settingsAccount.encryptionRetainedFinishedRunsPlain'
+            : 'settingsAccount.encryptionRetainedFinishedRunsEncrypted', { count: retainedFinishedRuns })
+        : null;
     return confirmActionReview({
         actionId, actionArgs: input, preview, summaryPlacement: 'host',
         title: title ?? t('approvals.untitled'),
-        summary: [summary, ...(cloudRunsStop ? [t('settingsAccount.encryptionCloudRunsStop')] : []),
+        summary: [summary, retainedHistory, ...(cloudRunsStop ? [t('settingsAccount.encryptionCloudRunsStop')] : []),
             ...(deletes ? cloudComputerDeleteParagraphs(workingSessionNames) : [])].filter(Boolean).join('\n\n') || null,
         confirmLabel: deletes ? t('settingsAccount.encryptionCloudDeleteConfirm') : confirmLabel ?? t('approvals.approve'),
         irreversible: false, destructive: deletes, serverId,

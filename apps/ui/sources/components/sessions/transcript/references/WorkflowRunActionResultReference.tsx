@@ -205,7 +205,7 @@ function MountedWorkflowRunReference(props: Readonly<{
                 facts={facts}
                 actions={canNavigate ? (
                     <>
-                        {sourceless && summary ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
+                        {sourceless && summary && !row?.callerAccess?.historyOnly ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
                         {status?.bucket === 'needs_you' && attentionHref !== null
                             ? <RoundButton testID={`transcript-workflow-run-${runId}-review`} size="small" display="default"
                                 title={permission === null ? t('inbox.work.rows.review') : t('runs.openSession')}
@@ -248,7 +248,7 @@ const SaveRunAsWorkflowAction = React.memo(function SaveRunAsWorkflowAction(prop
         if (lifetime === null || reading) return;
         setReading(true);
         void workflowRunDetailActions.getRun(props.runId).then((opened) => {
-            if (!lifetime.isCurrent()) return;
+            if (!lifetime.isCurrent() || opened.callerAccess.historyOnly) return;
             save({ run: opened.run, definition: opened.authoredDefinition, acceptedContext: opened.acceptedContext });
         }, () => undefined).finally(() => setReading(false));
     };

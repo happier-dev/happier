@@ -7,7 +7,12 @@ import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import { resolveReadableWorkflowRunAccountsInTx, resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess";
+import {
+    readWorkflowRunLifecycleExecutionSourceIdsInTx,
+    resolveReadableWorkflowRunAccountsInTx,
+    resolveWorkflowRunLifecycleSourceAccessInTx,
+    workflowRunLifecycleSourceSelect,
+} from "@/app/workflows/workflowRunAccess";
 import { readWorkflowRunInvocationAttentionInTx, workflowRunFailureUnseen } from "@/app/workflows/workflowRunAttention";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
@@ -179,7 +184,7 @@ async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
 /** Registration uses the source's existing Account access owner, never the target's placement. */
 export async function validateAutomationRunLifecycleSourceTx(tx: Tx, accountId: string, definition: AutomationRunLifecycleTrigger): Promise<void> {
     if (definition.source.kind === "workflow_run") {
-        if (!await resolveWorkflowRunAccessInTx(tx, { actorAccountId: accountId, runId: definition.source.runId })) {
+        if (!await resolveWorkflowRunLifecycleSourceAccessInTx(tx, { actorAccountId: accountId, runId: definition.source.runId })) {
             throw new AutomationValidationError("source_unavailable");
         }
         // CRUD publication admission already locks this source Run before registration.
@@ -253,15 +258,12 @@ async function admitWorkflowRunLifecycleWatchersTx(
 
     const sourceRunSelect = {
         id: true,
-        accountId: true,
+        ...workflowRunLifecycleSourceSelect,
         state: true,
         revision: true,
         updatedAt: true,
-        workflowCustodyState: true,
         finishedAt: true,
         attentionSeenFailureAt: true,
-        sourceArtifactId: true,
-        visibleTeamId: true,
         ...automationRunCauseSelect,
     } as const;
 
@@ -324,14 +326,17 @@ async function admitWorkflowRunLifecycleWatchersTx(
     const authorizedSources = eligibleSources.filter(source => (readableAccountsByRunId.get(source.id)?.size ?? 0) > 0);
     if (authorizedSources.length === 0) return;
 
+    const executionSourceIds = await readWorkflowRunLifecycleExecutionSourceIdsInTx(tx, authorizedSources);
+    if (executionSourceIds.size === 0) return;
+    const executionSources = authorizedSources.filter(source => executionSourceIds.has(source.id));
     const originTriggerIdsByRunId = await readAutomationRunOriginTriggerIdsByRunIdTx(
         tx,
-        authorizedSources.map(source => source.id),
-        authorizedSources,
+        executionSources.map(source => source.id),
+        executionSources,
     );
 
     const matchesByAccount = new Map<string, Array<{ row: LifecycleTriggerRow; evidence: AutomationRunLifecycleOccurrenceEvidenceV1 }>>();
-    for (const source of authorizedSources) {
+    for (const source of executionSources) {
         const readableAccounts = readableAccountsByRunId.get(source.id);
         if (!readableAccounts || readableAccounts.size === 0) continue;
         const terminal = AUTOMATION_RUN_TERMINAL_STATES.some(state => state === source.state);

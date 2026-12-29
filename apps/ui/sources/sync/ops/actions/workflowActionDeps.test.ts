@@ -1228,6 +1228,22 @@ describe('UI Workflow Action front door', () => {
             expect(currentnessReads - beforeDetail).toBe(0);
         } finally { h.account.dispose(); await connection?.dispose(); }
     });
+    it('opens Workflow Runs with a legacy Account sign-in', async () => {
+        const h = await createHarness();
+        const request = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+                && JSON.parse(String(init?.body)).retainedHistory === true) {
+                return Response.json({ error: 'run_access_denied' }, { status: 403 });
+            }
+            return request(url, init);
+        });
+        try {
+            await expect(h.execute('workflow.run.get', { runId }, h.context))
+                .resolves.toMatchObject({ ok: true, result: { run: { id: runId } } });
+        } finally { h.account.dispose(); }
+    });
+
     it.each([
         { outcome: 'Home unreachable', offline: true, error: 'server_unreachable' },
         { outcome: 'missing key', offline: false, error: 'content_unavailable' },

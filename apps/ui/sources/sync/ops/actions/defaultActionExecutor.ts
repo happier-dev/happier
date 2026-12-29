@@ -109,7 +109,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
-import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuseEncryptionWithoutAccountKey } from '@/sync/ops/account/convertAccountEncryptionMode';
+import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuseEncryptionWithoutAccountKey, type ConfirmAccountEncryptionModeConversion } from '@/sync/ops/account/convertAccountEncryptionMode';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -717,6 +717,12 @@ function canChangeAccountEncryptionModeOnHome(
   });
 }
 
+function isAccountEncryptionOptOutUnavailable(
+  { snapshot, settings }: Omit<Parameters<typeof canChangeAccountEncryptionModeOnHome>[0], 'mode'>,
+): boolean {
+  return snapshot.status === 'ready' && !canChangeAccountEncryptionModeOnHome({ snapshot, settings, mode: 'e2ee' });
+}
+
 const sessionModelChoiceByOwnerRefusal = {
   ok: false as const,
   errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1,
@@ -973,6 +979,8 @@ function deferActionPort<T>(create: () => T): () => T {
   onScmDispatched?: () => void;
   /** Private native presentation; only the canonical Action policy decides whether to ask. */
   presentUserActionConfirmation?: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
+  /** History consent stays with the mounted Settings switch for this conversion. */
+  confirmEncryptionModeConversion?: ConfirmAccountEncryptionModeConversion;
   defaultUiConfirmationActionId?: ActionId;
   /** The originating App view presents the destination Setup owner's review. */
   reviewProjectServiceMoveSetup?: import('./moveServiceFromDevice').ReviewProjectServiceMoveSetup;
@@ -2531,7 +2539,7 @@ function deferActionPort<T>(create: () => T): () => T {
           return { ok: false, errorCode: error.code, error: error.message };
         }
         const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
-        if (snapshot.status === 'ready' && !canChangeAccountEncryptionModeOnHome({ snapshot, settings: readAccountSettingsSnapshot(), mode: 'e2ee' })) {
+        if (isAccountEncryptionOptOutUnavailable({ snapshot, settings: readAccountSettingsSnapshot() })) {
           return { ...defaultPreview, accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE };
         }
       }
@@ -3029,13 +3037,19 @@ function deferActionPort<T>(create: () => T): () => T {
               return await accountContext.runPrepared(async (): Promise<SettingOperationResult> => {
                 const accountMode = await accountContext.resolveAccountMode();
                 accountContext.assertCurrent();
+                const confirm = opts?.confirmEncryptionModeConversion;
+                let optOutUnavailable = false;
                 const result = await convertAccountEncryptionMode({ credentials: accountContext.credentials,
                   profile: storage.getState().profile, settingsScope: accountContext.accountLifetime.scope,
                   accountEncryptionMode: accountMode, toMode, signal,
+                  ...(confirm ? {
+                    confirmFinishedRunHistory: (review) => confirm({ ...review, toMode, optOutUnavailable, signal }),
+                  } : {}),
                   admitSettings: async () => {
                     const settings = await accountContext.readSettings();
                     assertUiAccountEncryptionModeAllowed({ mode: toMode, syncedSettings: settings, localSettings: settings });
                     const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
+                    optOutUnavailable = toMode === 'e2ee' && isAccountEncryptionOptOutUnavailable({ snapshot, settings });
                     if (toMode !== accountMode && !canChangeAccountEncryptionModeOnHome({ snapshot, settings, mode: accountMode })) {
                       throw new HappyError(toMode === 'plain' ? t('settingsAccount.encryptionStaysOnHere') : 'feature_disabled', false, { code: 'feature_disabled' });
                     }

@@ -3272,7 +3272,7 @@ it('names the pet and linked Doc, even with saved plugin data, before requesting
                 pets: true, pluginWebhooks: false, linkedArtifactIds: [id],
             });
             await withEncryptionSettings(fixture, async (toggle, alert) => {
-                await toggle(true);
+                await toggle(true, { refusesFirst: true });
                 expect(prompt).not.toHaveBeenCalled();
                 expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionSwitchBlockedTitle',
                     expect.stringContaining('encryptionPetBlocks'));
@@ -3568,6 +3568,84 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
     return { sessionId: session.id, automationId: automation.id, template, readContent, startNextRun };
 }
 
+it.skipIf(measureOnPostgres)('asks again in the switch review after the SQLite Home rolls back on its deadline', async () => {
+    await withCurrentAccount(async fixture => {
+        const schedule = await createReleasedSessionSchedule(fixture, 'plain', ['trigger', 'manual']);
+        const previousTimeout = process.env.HAPPIER_DB_TX_TIMEOUT_MS;
+        const previousMaxRetries = process.env.HAPPIER_DB_TX_MAX_RETRIES;
+        let submissions = 0;
+        let refusal: unknown;
+        // Hold the real SQLite write in the transaction until it exceeds the operation's DB budget.
+        await db.$executeRawUnsafe(`CREATE TRIGGER "slow_run_history_migration"
+            AFTER UPDATE OF "workflowAcceptedSnapshotEnvelope" ON "AutomationRun"
+            BEGIN
+                SELECT SUM(length(randomblob(1048576))) FROM (
+                    WITH RECURSIVE ticks(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ticks WHERE i < 768)
+                    SELECT i FROM ticks
+                );
+            END`);
+        setRuntimeFetch(async (input, init) => {
+            if (init?.method !== 'POST' || new URL(String(input)).pathname !== '/v1/account/encryption/migrate') {
+                return homeFetch(input, init);
+            }
+            submissions++;
+            process.env.HAPPIER_DB_TX_TIMEOUT_MS = '1000';
+            process.env.HAPPIER_DB_TX_MAX_RETRIES = '0';
+            try {
+                const response = await homeFetch(input, init);
+                expect(response.status).toBe(413);
+                refusal = await response.clone().json();
+                return response;
+            } finally {
+                if (previousTimeout === undefined) delete process.env.HAPPIER_DB_TX_TIMEOUT_MS;
+                else process.env.HAPPIER_DB_TX_TIMEOUT_MS = previousTimeout;
+                if (previousMaxRetries === undefined) delete process.env.HAPPIER_DB_TX_MAX_RETRIES;
+                else process.env.HAPPIER_DB_TX_MAX_RETRIES = previousMaxRetries;
+            }
+        });
+        try {
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                let again: ReturnType<typeof holdNativeConfirmation> | undefined;
+                let work: Promise<void> | undefined;
+                await toggle(true, {
+                    inspectReview: summary => {
+                        expect(summary).not.toContain('settingsAccount.encryptionRetainedFinishedRunsPlain');
+                        expect(submissions).toBe(0);
+                        again = holdNativeConfirmation();
+                    },
+                    running: started => { work = started; },
+                });
+                try {
+                    const outcome = await Promise.race([
+                        work?.then(() => 'settled'),
+                        vi.waitFor(() => {
+                            expect(again?.presented).toEqual(['review']);
+                            return 'reviewed';
+                        }, { timeout: 30_000 }),
+                    ]);
+                    expect(outcome).toBe('reviewed');
+                    const review = vi.mocked(Modal.show).mock.calls
+                        .filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1)?.[0];
+                    expect(review?.chrome).toMatchObject({
+                        subtitle: expect.stringContaining('settingsAccount.encryptionRetainedFinishedRunsPlain'),
+                    });
+                    expect(submissions).toBe(1);
+                } finally {
+                    await act(async () => { again?.settle(false); await work; });
+                }
+                expect(alert).not.toHaveBeenCalled();
+                expect(submissions).toBe(1);
+                expect(refusal).toEqual({ error: 'migration_too_large', reason: 'transaction_deadline' });
+            });
+        } finally {
+            setRuntimeFetch(homeFetch);
+            await db.$executeRawUnsafe('DROP TRIGGER "slow_run_history_migration"');
+        }
+        expect((await schedule.readContent()).snapshots).toEqual(['plain', 'plain']);
+        expect((await db.account.findUniqueOrThrow({ where: { id: fixture.scope.accountId } })).encryptionMode).toBe('plain');
+    }, 'plain-created');
+});
+
 it.each([
     { from: 'e2ee', ranAs: [], session: 'kept', password: false },
     { from: 'e2ee', ranAs: ['trigger'], session: 'kept', password: false },
@@ -3609,6 +3687,109 @@ it.each([
     } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
+it.each([
+    { count: 2, decision: 'accept', attempts: [2, 1], expectedMode: 'plain' },
+    { count: 2, decision: 'cancel', attempts: [2], expectedMode: 'e2ee' },
+    { count: 2, decision: 'agent has no App confirmation', attempts: [2], expectedMode: 'e2ee' },
+    { count: 4, decision: 'deadline at every size', attempts: [4, 2, 1, 0], expectedMode: 'e2ee' },
+    { count: 1, decision: 'accept no finished Run conversion', attempts: [1, 0], expectedMode: 'plain' },
+    { count: 0, decision: 'nothing to reduce', attempts: [0], expectedMode: 'e2ee' },
+    { count: 2, decision: 'ordinary size refusal', attempts: [2], expectedMode: 'e2ee' },
+] as const)('reduces converted Run history after a rolled-back deadline: $decision', async ({ count, decision, attempts, expectedMode }) => {
+    await withCurrentAccount(async fixture => {
+        const { credentials, scope, request } = fixture;
+        await createReleasedSessionSchedule(fixture, 'e2ee', [], count);
+        const counts: number[] = [];
+        const confirmFinishedRunHistory = vi.fn(async ({ reason }: { reason: 'initial' | 'transaction_deadline' }) => {
+            if (reason === 'initial') expect(counts).toEqual([]);
+            else expect(counts.at(-1)).toBeGreaterThan(0);
+            await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+            return reason === 'initial' || decision !== 'cancel';
+        });
+        setRuntimeFetch((input, init) => {
+            if (init?.method !== 'POST' || new URL(String(input)).pathname !== '/v1/account/encryption/migrate') {
+                return homeFetch(input, init);
+            }
+            const posted = JSON.parse(String(init.body));
+            counts.push(posted.automations.runs.length);
+            if (counts.length === 1 || decision === 'deadline at every size') {
+                return Promise.resolve(Response.json({ error: 'migration_too_large',
+                    ...(decision === 'ordinary size refusal' ? {} : { reason: 'transaction_deadline' }) }, { status: 413 }));
+            }
+            return homeFetch(input, init);
+        });
+        try {
+            const options = { credentials, settingsScope: scope,
+                profile: { connectedServicesV2: [], connectedAccountsV4: [], linkedProviders: [] },
+                accountEncryptionMode: 'e2ee' as const, toMode: 'plain' as const,
+                admitSettings: async () => {},
+                ...(decision === 'agent has no App confirmation' ? {} : { confirmFinishedRunHistory }),
+                persistCredentials: async (next: AuthCredentials) => {
+                    const written = await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: scope.serverId }, next);
+                    if (!written) throw new Error('Could not persist the fixture credentials');
+                    return { kind: 'completed' as const };
+                },
+            };
+            const result = convertAccountEncryptionMode(options);
+            if (expectedMode === 'plain') await expect(result).resolves.toEqual({ mode: 'plain' });
+            else if (decision === 'cancel') await expect(result).resolves.toBeNull();
+            else if (decision === 'agent has no App confirmation') {
+                await expect(result).rejects.toMatchObject({ code: 'confirmation_required' });
+            } else await expect(result).rejects.toMatchObject({ status: 413 });
+            expect(counts).toEqual(attempts);
+            if (decision === 'agent has no App confirmation') {
+                expect(confirmFinishedRunHistory).not.toHaveBeenCalled();
+            } else if (count > 0 && decision !== 'ordinary size refusal') {
+                const retainedCounts = decision === 'deadline at every size' ? [2, 3, 4] : [1];
+                expect(confirmFinishedRunHistory.mock.calls).toEqual([
+                    [{ retained: 0, reason: 'initial' }],
+                    ...retainedCounts.map(retained => [{ retained, reason: 'transaction_deadline' }]),
+                ]);
+            } else {
+                expect(confirmFinishedRunHistory.mock.calls).toEqual([[{ retained: 0, reason: 'initial' }]]);
+            }
+            await expect(db.account.findUniqueOrThrow({ where: { id: scope.accountId } })).resolves.toMatchObject({ encryptionMode: expectedMode });
+            const rows = await db.automationRun.findMany({ where: { accountId: scope.accountId } });
+            expect(rows).toHaveLength(count);
+            expect(rows.filter(row => JSON.parse(row.workflowAcceptedSnapshotEnvelope!).t === 'plain'))
+                .toHaveLength(decision === 'accept' ? 1 : 0);
+            if (decision === 'accept') {
+                const { confirmFinishedRunHistory: _confirm, ...unattended } = options;
+                const currentCredentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                if (!currentCredentials) throw new Error('Missing fixture credentials after switch');
+                expect(isLegacyAuthCredentials(credentials)).toBe(true);
+                if (!isLegacyAuthCredentials(credentials)) throw new Error('Missing fixture recovery key');
+                setRuntimeFetch(homeFetch);
+                const reopened = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+                    accountId: scope.accountId, credentials: currentCredentials, request: homeFetch,
+                    configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+                storage.setState({ isDataReady: true });
+                const show = vi.mocked(Modal.show);
+                const originalShow = show.getMockImplementation();
+                show.mockImplementation(config => {
+                    const props = config.props;
+                    if (props && typeof props === 'object' && 'onEntered' in props && typeof props.onEntered === 'function') {
+                        const enter = props.onEntered;
+                        queueMicrotask(() => enter({ secret: decodeBase64(credentials.secret, 'base64url') }));
+                    }
+                    return 'recovery-entered';
+                });
+                try {
+                    await expect(convertAccountEncryptionMode({ ...unattended, credentials: currentCredentials,
+                        settingsScope: { ...scope, serverId: reopened.serverId }, accountEncryptionMode: 'plain', toMode: 'e2ee',
+                    })).resolves.toEqual({ mode: 'e2ee' });
+                } finally {
+                    if (originalShow) show.mockImplementation(originalShow);
+                    else show.mockReset();
+                    reopened.dispose();
+                }
+                await expect(db.account.findUniqueOrThrow({ where: { id: scope.accountId } }))
+                    .resolves.toMatchObject({ encryptionMode: 'e2ee' });
+            }
+        } finally { setRuntimeFetch(homeFetch); }
+    });
+});
+
 it('presents the restore step and leaves storage encrypted when a data-key device has no content root', async () => {
     await withCurrentAccount(async fixture => {
         const { scope, credentials, request } = fixture;
@@ -3618,7 +3799,7 @@ it('presents the restore step and leaves storage encrypted when a data-key devic
             persistCredentials: async () => { throw new Error('A refused transition cannot persist credentials'); },
         })).rejects.toMatchObject({ code: 're_link_required' });
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(false);
+            await toggle(false, { refusesFirst: true });
             expect(alert).toHaveBeenCalledWith('common.error', 'machineSignIn.needsRecoveryKeyDevice');
             expect(migrations).toEqual([]);
             await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });

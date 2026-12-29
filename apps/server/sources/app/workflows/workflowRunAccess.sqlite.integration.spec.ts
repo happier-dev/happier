@@ -307,6 +307,93 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['plain', 'e2ee'] as const)('shows finished and acknowledged %s Run history only to a present person after a mode switch', async storedMode => {
+        const f = await fixture();
+        const currentMode = storedMode === 'plain' ? 'e2ee' : 'plain';
+        const ownerKeys = tweetnacl.box.keyPair();
+        const runDataKey = tweetnacl.randomBytes(32);
+        const ownerBinding = createSignedAccountContentBinding(ownerKeys.publicKey);
+        const sealing = storedMode === 'plain' ? { mode: storedMode } as const
+            : { mode: storedMode, runDataKey, randomBytes: tweetnacl.randomBytes } as const;
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.owner.id, runId: f.runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(f.acceptedEnvelope) });
+        if (accepted.kind !== 'available') throw new Error(accepted.kind);
+        const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+            ...sealing, accountId: f.owner.id, runId: f.runId, acceptedSnapshot: accepted.content,
+        });
+        let ownerWrap: string | null = null;
+        if (storedMode === 'e2ee') {
+            await db.account.update({ where: { id: f.owner.id }, data: { encryptionMode: storedMode, ...ownerBinding } });
+            const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy',
+                dataKey: runDataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+            ownerWrap = privacyKit.encodeBase64(encryptedDataKey);
+            await db.workflowRunDataKeyEnvelope.create({ data: { runId: f.runId, recipientAccountId: f.owner.id, encryptedDataKey,
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey) } });
+        }
+        const originSession = await db.session.create({ data: {
+            accountId: f.owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: storedMode,
+        } });
+        const invocationId = crypto.randomUUID();
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            ...sealing, binding: { v: 1, purpose: 'invocation_progress', accountId: f.owner.id, runId: f.runId,
+                recordId: invocationId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId },
+        }));
+        await db.workflowRunInvocation.create({ data: { id: invocationId, runId: f.runId,
+            sequence: 1n, memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope } });
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            state: 'succeeded', finishedAt: new Date(), workflowCustodyState: 'settled', revision: 5,
+            originSessionId: originSession.id, originDeliveryAckRevision: 5,
+            workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope,
+        } });
+
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const send = (payload: Record<string, unknown>, headers: Record<string, string> = {}) => app.inject({ method: 'POST',
+                url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers: { authorization: `Bearer ${token}`, ...headers }, payload });
+            const get = { operation: 'get', runId: f.runId };
+            const step = { operation: 'invocations.get', runId: f.runId, invocationId };
+            expect((await send(get)).json()).toMatchObject({ acceptedEnvelope });
+            expect((await send(step)).json()).toMatchObject({ invocation: { contentEnvelope } });
+            await db.account.update({ where: { id: f.owner.id }, data: {
+                encryptionMode: currentMode, ...(currentMode === 'e2ee' ? ownerBinding : {}),
+            } });
+
+            for (const request of [get, step]) {
+                expect((await send(request)).json()).toMatchObject({ error: 'content_unavailable' });
+                const unattended = await send({ ...request, retainedHistory: true }, { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+                expect(unattended.statusCode).toBe(403);
+                expect(unattended.json()).toMatchObject({ error: 'run_access_denied' });
+            }
+            const detail = await send({ ...get, retainedHistory: true });
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(detail.json()).toMatchObject({ acceptedEnvelope });
+            const census = { ownerAccountCurrentness: { mode: currentMode }, encryptionMode: storedMode, callerDataEncryptionKey: ownerWrap };
+            expect(WorkflowRunRecipientCensusResponseV1Schema.parse(detail.json().keyCensus)).toMatchObject(census);
+            const list = await send({ operation: 'list', request: { runId: f.runId, limit: 1 }, retainedHistory: true, pageByteLimit: 1_000_000 });
+            expect(list.statusCode, list.body).toBe(200);
+            expect(list.json()).toMatchObject({ displayEnvelopesByRunId: { [f.runId]: displayEnvelope }, keyCensusByRunId: { [f.runId]: census } });
+            const invocation = await send({ ...step, retainedHistory: true });
+            expect(invocation.statusCode, invocation.body).toBe(200);
+            expect(invocation.json()).toMatchObject({ keyCensus: census, invocation: { contentEnvelope } });
+            const invocations = await send({ operation: 'invocations.list', runId: f.runId, limit: 10, progressEnvelopes: true,
+                retainedHistory: true, pageByteLimit: 1_000_000 });
+            expect(invocations.statusCode, invocations.body).toBe(200);
+            expect(invocations.json()).toMatchObject({ keyCensus: census, progressEnvelopesByInvocationId: { [invocationId]: contentEnvelope } });
+            expect((await send({ operation: 'run-key.census', runId: f.runId })).json()).toMatchObject({ encryptionMode: currentMode });
+            const pull = { operation: 'delivery.pull', originSessionId: originSession.id, pageByteLimit: 1_000_000 };
+            expect((await send(pull)).json()).toMatchObject({ runs: [] });
+
+            await db.automationRun.update({ where: { id: f.runId }, data: { originDeliveryAckRevision: 4 } });
+            expect((await send({ ...get, retainedHistory: true })).json()).toMatchObject({ error: 'content_unavailable' });
+            expect((await send(pull)).json()).toMatchObject({ error: 'content_unavailable' });
+            await db.automationRun.update({ where: { id: f.runId }, data: { originDeliveryAckRevision: 5, workflowCustodyState: 'pending' } });
+            expect((await send({ ...step, retainedHistory: true })).json()).toMatchObject({ error: 'content_unavailable' });
+        }, { authentication: 'real' });
+    });
+
     it("loads Event display envelopes with the Run batch and keeps membership body-free", async () => {
         const f = await fixture();
         const now = new Date();
@@ -1870,6 +1957,14 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
         if (accepted.kind !== "available") throw new Error(accepted.kind);
 
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'e2ee', runDataKey: key, randomBytes: tweetnacl.randomBytes,
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.owner.id, runId: f.runId },
+                acceptedSnapshot: accepted.content,
+            })),
+        } });
+
         const makeReplay = async (accountCurrentness: Awaited<ReturnType<typeof readWorkflowRunRecipientCensusInTx>>["ownerAccountCurrentness"]) => {
             const runId = crypto.randomUUID();
             const destKey = tweetnacl.randomBytes(32);
@@ -1912,6 +2007,24 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(admitWorkflowRun(matching.admitInput)).resolves.toMatchObject({
             kind: "created", run: { visibleTeamId: f.team.id },
         });
+
+        // A retained source in the previous mode is ineligible for replay and seeded Test Step.
+        const sameModeEnvelope = (await db.automationRun.findUniqueOrThrow({ where: { id: f.runId },
+            select: { workflowAcceptedSnapshotEnvelope: true } })).workflowAcceptedSnapshotEnvelope;
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            state: 'failed', finishedAt: new Date(), workflowCustodyState: 'settled',
+            workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope,
+        } });
+        const replay = await makeReplay(matchingCensus.ownerAccountCurrentness);
+        const seed = { kind: 'test_step' as const, seed: { seededFromRunId: f.runId, sourceAttemptId: attemptId } };
+        for (const executionAdmission of [replay.executionAdmission, seed]) {
+            await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+                actorAccountId: owner.accountId, runId: replay.runId, sourceArtifactId: f.artifact.id, executionAdmission,
+            }))).rejects.toMatchObject({ code: 'content_unavailable' });
+            await expect(admitWorkflowRun({ ...replay.admitInput, executionAdmission }))
+                .rejects.toMatchObject({ code: 'content_unavailable' });
+        }
+        await db.automationRun.update({ where: { id: f.runId }, data: { workflowAcceptedSnapshotEnvelope: sameModeEnvelope } });
 
         // Adding a new Team member after the source Run expands destination audience beyond source recipients -> refused.
         const late = await createRotatedE2eeAccount({ seed: 57 });

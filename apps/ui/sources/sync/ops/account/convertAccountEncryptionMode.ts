@@ -28,13 +28,15 @@ import { derivePasswordAuthenticationKey } from '@/auth/password/preparePassword
 import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { accountEncryptionMigrationResponseError, migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { accountEncryptionMigrationResponseError, accountEncryptionMigrationTooLargeError,
+    isAccountEncryptionMigrationTransactionDeadline, migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { buildAccountEncryptionMigrateToPlainRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
 import { getConnectedServiceCredentialSealed } from '@/sync/api/account/apiConnectedServicesV2';
-import { buildAccountEncryptionMigrateToE2eeRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
+import { buildAccountEncryptionMigrateToE2eeRequest, signAccountEncryptionMigrateToE2eeRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
 import { getConnectedServiceCredentialPlain } from '@/sync/api/account/apiConnectedServicesV3';
 import { getQualifiedConnectedAccountConfigurationV4, getQualifiedConnectedAccountCredentialV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSettingsHistoryInventoryPageSchema,
+    AccountEncryptionMigrateUnsignedRequestSchema,
     createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { accountEncryptionSettingsHistoryUnavailable, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
 import { createEncryptionFromAuthCredentials, holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -54,12 +56,15 @@ import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/acco
 import { fetchAccountEncryptionMigrationArtifactInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory';
 import { fetchAccountEncryptionMigrationDiscussionInventory, readDiscussionSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionDiscussionsDirective';
 import { fetchAccountEncryptionMigrationAutomationsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationAutomationsInventory';
+import { createAccountEncryptionMigrationAutomationConverter } from './buildAccountEncryptionMigrationAutomations';
+import { selectAccountEncryptionMigrationFinishedRuns, withAccountEncryptionMigrationFinishedRuns } from './selectAccountEncryptionMigrationFinishedRuns';
+import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { fetchAccountEncryptionMigrationPrivateLabelInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationPrivateLabelInventory';
 import { fetchAccountEncryptionMigrationManagedMachinePresetsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationManagedMachinePresetsInventory';
 import { fetchReviewCommentAccountEncryptionMigrationInventory } from '@/sync/domains/reviews/comments/accountEncryptionMigrationApi';
 import { fetchSessionOrganizationAccountEncryptionMigrationInventory } from '@/sync/ops/account/fetchSessionOrganizationAccountEncryptionMigrationInventory';
 import { accountEncryptionRestoreRequired, isAccountKeyRegistered, prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
-import { openAccountEncryptionFirstKeyExternalAuthUrl, requestAccountEncryptionFirstKeyPasswordProof, retryPendingAccountEncryptionFirstKeyExternalAuth, resumeAccountEncryptionFirstKeyExternalAuth, startAccountEncryptionFirstKeyExternalAuth, shouldRetainAccountEncryptionMigrationArtifactUploads } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
+import { openAccountEncryptionFirstKeyExternalAuthUrl, prepareAccountEncryptionFirstKeyExternalAuth, requestAccountEncryptionFirstKeyPasswordProof, retryPendingAccountEncryptionFirstKeyExternalAuth, resumeAccountEncryptionFirstKeyExternalAuth, startAccountEncryptionFirstKeyExternalAuth, shouldRetainAccountEncryptionMigrationArtifactUploads } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { fetchAccountEncryptionSessionDraftMigrationCandidates } from './fetchAccountEncryptionSessionDraftMigrationCandidates';
 import { fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates';
 import { fetchAccountEncryptionProjectTrustMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionProjectTrustMigrationCandidates';
@@ -110,8 +115,7 @@ export class AccountEncryptionModeChangedError extends Error {
     }
 }
 
-async function createPlainAccountKvRow(key: string, content: unknown, credentials: AuthCredentials, request: ServerFetch) {
-    const value = await encodeAccountStoredJsonContent({ mode: 'plain', value: content, encryption: null });
+async function createPlainAccountKvRow(key: string, value: string, credentials: AuthCredentials, request: ServerFetch) {
     const created = await kvMutate(credentials, [{ key, value, version: -1 }], { request, retry: 'none' });
     const row = created.success ? created.results.find(result => result.key === key) : undefined;
     if (!row) throw new Error('Account migration could not create the record of shared items');
@@ -162,6 +166,7 @@ export const AccountEncryptionModeConversionFailureSchema = z.object({
     message: z.optional(z.string()),
     mode: z.optional(AccountEncryptionModeSchema),
     status: z.optional(z.number()),
+    requestId: z.optional(z.string()),
     details: z.optional(z.unknown()),
 });
 
@@ -189,6 +194,17 @@ export function refuseEncryptionWithoutAccountKey({ credentials, currentness }: 
     throw accountEncryptionRestoreRequired();
 }
 
+type AccountEncryptionHistoryReview = Readonly<{
+    retained: number;
+    reason: 'initial' | 'transaction_deadline';
+}>;
+
+export type ConfirmAccountEncryptionModeConversion = (review: AccountEncryptionHistoryReview & Readonly<{
+    toMode: 'plain' | 'e2ee';
+    optOutUnavailable: boolean;
+    signal?: AbortSignal;
+}>) => Promise<boolean>;
+
 /** One whole-Account conversion owner shared by Settings and Agent Actions. */
 export async function convertAccountEncryptionMode(params: Readonly<{
     credentials: AuthCredentials;
@@ -197,6 +213,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     accountEncryptionMode: 'plain' | 'e2ee';
     toMode: 'plain' | 'e2ee';
     admitSettings: () => Promise<void>;
+    confirmFinishedRunHistory?: (review: AccountEncryptionHistoryReview) => Promise<boolean>;
     persistCredentials: AuthContextType['loginWithCredentials'];
     signal?: AbortSignal;
 }>): Promise<Readonly<z.infer<typeof AccountEncryptionModeConversionResultSchema>> | 'interaction_opened' | null> {
@@ -318,6 +335,27 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
         }
 
+        if (nextMode === 'e2ee') refuseEncryptionWithoutAccountKey({ credentials, currentness });
+        const confirmRunHistory = params.confirmFinishedRunHistory;
+        const fetchAutomationsInventory = (beforeRunId?: string) => fetchAccountEncryptionMigrationAutomationsInventory({
+            request: homeRequest, signal: params.signal, toMode: nextMode, beforeRunId,
+        });
+        const reviewedInventory = await fetchAutomationsInventory();
+        const finishedInventory = reviewedInventory.finishedRuns;
+        const reviewRunHistory = async (review: AccountEncryptionHistoryReview): Promise<boolean> => {
+            if (!confirmRunHistory && review.retained > 0) {
+                throw new HappyError(t('settingsAccount.encryptionConfirmInApp'), false, { code: 'confirmation_required' });
+            }
+            const accepted = confirmRunHistory ? await confirmRunHistory(review) : true;
+            requireCurrentScope();
+            params.signal?.throwIfAborted();
+            return accepted;
+        };
+        requireCurrentScope();
+        if (confirmRunHistory && !finishedInventory?.total && !await reviewRunHistory({ retained: 0, reason: 'initial' })) {
+            return null;
+        }
+
         const connectedServiceProfiles = profile.connectedServicesV2.flatMap((svc) =>
             svc.profiles.map((p) => ({
                 serviceId: ConnectedServiceIdSchema.parse(svc.serviceId),
@@ -330,7 +368,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const prepareRetainedRecipient = () => retainedRecipientPreparation ??= readRetainedRecipient(homeRequest, params.signal);
         const { signingKeyFingerprint: expectedSigningKeyFingerprint, contentKeyFingerprint: expectedContentKeyFingerprint } = currentness;
         const keyParams = { credentials, expectedSigningKeyFingerprint, expectedContentKeyFingerprint };
-        if (nextMode === 'e2ee') refuseEncryptionWithoutAccountKey({ credentials, currentness });
         requireCurrentScope();
         const expectedAudience = nextMode === 'e2ee'
             ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
@@ -584,7 +621,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }),
             fetchReviewCommentAccountEncryptionMigrationInventory({ request: homeRequest }),
             fetchSessionOrganizationAccountEncryptionMigrationInventory({ request: homeRequest, includeFollowRules: true }),
-            fetchAccountEncryptionMigrationAutomationsInventory({ request: homeRequest }),
+            reviewedInventory,
             fetchAccountEncryptionMigrationDiscussionInventory({ request: homeRequest, token: credentials.token, scope: capturedRequest }),
             fetchAccountEncryptionMigrationPrivateLabelInventory({ request: homeRequest, scope: capturedRequest }),
             fetchAccountEncryptionMigrationManagedMachinePresetsInventory({ request: homeRequest, scope: capturedRequest }),
@@ -597,10 +634,19 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         requireCurrentScope();
         // The conversion replaces rows that exist, so an Account that never had this record gets an empty one first.
         const workspaceRows = [...storedWorkspaceRows];
+        const deferredShareRecords: { key: string; value: string; version: number }[] = [];
         for (const record of nextMode === 'e2ee' ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows), readDiscussionSharesOfInventory(discussionsInventory), machinePresetShares] : []) {
             const key = record && buildItemSharesKvKeyV1(record.itemKind);
             if (!key || workspaceRows.some(row => row.key === key)) continue;
-            workspaceRows.push(await createPlainAccountKvRow(key, emptyItemSharesV1(record.itemKind), credentials, homeRequest));
+            const value = await encodeAccountStoredJsonContent({ mode: 'plain', value: emptyItemSharesV1(record.itemKind), encryption: null });
+            if (finishedInventory?.total) {
+                // A create-only KV compare-and-set starts at revision zero. Delay creation until history consent.
+                const row = { key, value, version: 0 };
+                workspaceRows.push(row);
+                deferredShareRecords.push(row);
+            } else {
+                workspaceRows.push(await createPlainAccountKvRow(key, value, credentials, homeRequest));
+            }
             requireCurrentScope();
         }
         // The owner's Saved Secret materials: the migration reseals the ones it
@@ -764,7 +810,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             const data: unknown = await response.json().catch(() => null);
             requireCurrentScope();
-            if (!response.ok) throw accountEncryptionMigrationResponseError(response.status, data);
+            if (!response.ok) throw accountEncryptionMigrationResponseError(response.status, data, response.headers.get('x-request-id') ?? undefined);
             const page = AccountEncryptionMigrateSettingsHistoryInventoryPageSchema.safeParse(data);
             if (!page.success) throw accountEncryptionSettingsHistoryUnavailable();
             for (const row of page.data.items) {
@@ -784,7 +830,16 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // fingerprints stay bound to the material used to open the inventory.
         const { version: expectedAccountVersion } = await fetchAccountEncryptionCurrentness(credentials, { request: homeRequest });
         requireCurrentScope();
-        const migrationStorageDirectives = { ...storageDirectives, ...pluginDataDirectives };
+        const priorAutomations = storageDirectives.automations;
+        const migrationStorageDirectives = {
+            ...storageDirectives, ...pluginDataDirectives,
+            ...(finishedInventory ? { automations: {
+                action: 'migrate' as const,
+                templates: priorAutomations?.action === 'migrate' ? priorAutomations.templates : [],
+                runs: priorAutomations?.action === 'migrate' ? priorAutomations.runs : [],
+                retainedFinishedRuns: { afterRunId: null, count: finishedInventory.total },
+            } } : {}),
+        };
         let request: AccountEncryptionMigrateRequest = sourceStorage.mode === 'e2ee'
             ? await buildAccountEncryptionMigrateToPlainRequest({
                 sourceStorage,
@@ -886,37 +941,121 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 writePolicy: sourceStorage.writePolicy, randomBytes: getRandomBytes,
             }) });
         }
-        if (transitionPassword !== null && transitionSecret && nextMode === 'plain') {
-            const passwordCredential = await prepareAccountEncryptionModePasswordCredential(homeRequest, {
-                fromMode: 'e2ee', toMode: 'plain', password: transitionPassword,
-                accountId,
-                expectedCredentialRevision: transitionCredentialRevision!,
-                normalizedNativeEmail: accountSecurity.nativeEmail,
-                secret: transitionSecret,
-                ...(recoveryLocator ? { recoveryLocator } : {}),
-                expectedAudience: transitionChallengeAudience!,
-                baseRequest: request,
-                scope: capturedRequest,
-            });
-            requireCurrentScope();
-            request = AccountEncryptionMigrateRequestSchema.parse({ ...request, passwordCredential });
-        }
-        // A retained-key Plain Account with a password proves the
-        // current password for this exact request (L02-R22); the
-        // keyless first-key journey below obtains the same proof.
-        if (nativeAuthKey !== undefined && !preparedE2eeKey!.requiresExternalAuthProof) {
-            const externalAuthProof = await requestAccountEncryptionFirstKeyPasswordProof({
-                request: homeRequest,
-                token: credentials.token,
-                authKey: nativeAuthKey,
-                requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
-                    request,
+        const linkedProviderIds = (profile.linkedProviders ?? []).map(provider => provider.id);
+        let preparedAuthorization: Awaited<ReturnType<typeof prepareAccountEncryptionFirstKeyExternalAuth>> | undefined;
+        const addPreparedProof = (candidate: AccountEncryptionMigrateRequest) =>
+            preparedAuthorization && preparedAuthorization.kind !== 'oauth'
+                ? { ...candidate, externalAuthProof: preparedAuthorization.externalAuthProof } : candidate;
+        const bindRequest = async (candidate: AccountEncryptionMigrateRequest, resign = false) => {
+            if (resign && candidate.toMode === 'e2ee' && preparedE2eeKey && candidate.keyProof) {
+                const { v, publicKey, contentPublicKey, contentPublicKeySig } = candidate.keyProof;
+                candidate = await signAccountEncryptionMigrateToE2eeRequest({
+                    unsignedRequest: AccountEncryptionMigrateUnsignedRequestSchema.parse({
+                        ...candidate, keyProof: { v, publicKey, contentPublicKey, contentPublicKeySig },
+                    }),
+                    accountId, keyProof: preparedE2eeKey.keyProof, recipientProof,
+                });
+                requireCurrentScope();
+            }
+            if (transitionPassword !== null && transitionSecret && nextMode === 'plain') {
+                const passwordCredential = await prepareAccountEncryptionModePasswordCredential(homeRequest, {
+                    fromMode: 'e2ee', toMode: 'plain', password: transitionPassword,
                     accountId,
-                    sourceMode: 'plain',
-                }),
+                    expectedCredentialRevision: transitionCredentialRevision!,
+                    normalizedNativeEmail: accountSecurity.nativeEmail,
+                    secret: transitionSecret,
+                    ...(recoveryLocator ? { recoveryLocator } : {}),
+                    expectedAudience: transitionChallengeAudience!,
+                    baseRequest: candidate,
+                    scope: capturedRequest!,
+                });
+                requireCurrentScope();
+                candidate = AccountEncryptionMigrateRequestSchema.parse({ ...candidate, passwordCredential });
+            }
+            // A retained-key Plain Account with a password proves the
+            // current password for this exact request (L02-R22); the
+            // keyless first-key journey below obtains the same proof.
+            if (preparedE2eeKey?.requiresExternalAuthProof && finishedInventory?.total) {
+                preparedAuthorization = await prepareAccountEncryptionFirstKeyExternalAuth({
+                    accountId, currentCredentials: credentials, proposedCredentials: preparedE2eeKey.credentials,
+                    request: candidate, linkedProviderIds, nativeAuthKey, target, signal: params.signal,
+                });
+                requireCurrentScope();
+            } else if (nativeAuthKey !== undefined && !preparedE2eeKey?.requiresExternalAuthProof) {
+                const requestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
+                    request: candidate, accountId, sourceMode: 'plain',
+                });
+                const externalAuthProof = await requestAccountEncryptionFirstKeyPasswordProof({
+                    request: homeRequest,
+                    token: credentials.token,
+                    authKey: nativeAuthKey,
+                    requestDigest,
+                });
+                requireCurrentScope();
+                candidate = AccountEncryptionMigrateRequestSchema.parse({ ...candidate, externalAuthProof });
+            }
+            return candidate;
+        };
+        const baseRequest = request;
+        request = await bindRequest(baseRequest);
+        const fitsRequest = (candidate: AccountEncryptionMigrateRequest) =>
+            readServerHttpRequestBodyUtf8ByteLengthV1(addPreparedProof(candidate)) <= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1;
+        let selectedFinishedRuns: Awaited<ReturnType<typeof selectAccountEncryptionMigrationFinishedRuns>> = [];
+        const bindFinishedRuns = async () => {
+            if (!finishedInventory) return;
+            request = await bindRequest(
+                withAccountEncryptionMigrationFinishedRuns(baseRequest, finishedInventory.total, selectedFinishedRuns),
+                true,
+            );
+        };
+        if (finishedInventory?.total) {
+            const { total: totalFinishedRuns } = finishedInventory;
+            const converter = createAccountEncryptionMigrationAutomationConverter({
+                accountId, fromMode: currentness.mode, toMode: nextMode, sourceStorage, sourceCredentials: credentials,
+                targetCredentials: preparedE2eeKey?.credentials ?? null, sourceContentKeyFingerprint: currentness.contentKeyFingerprint,
+                targetWritePolicy, ...targetRecipient, resolveSession: async sessionId => sessionModes.get(sessionId) ?? null,
             });
-            requireCurrentScope();
-            request = AccountEncryptionMigrateRequestSchema.parse({ ...request, externalAuthProof });
+            async function* convertedFinishedRuns() {
+                let page = finishedInventory;
+                while (page) {
+                    const { items, nextBeforeRunId, total } = page;
+                    if (total !== totalFinishedRuns) throw new Error('Automation history inventory changed');
+                    for (const row of items) {
+                        requireCurrentScope();
+                        params.signal?.throwIfAborted();
+                        yield await converter.convertRun(row);
+                    }
+                    if (nextBeforeRunId === undefined) return;
+                    const nextPage = await fetchAutomationsInventory(nextBeforeRunId);
+                    if (!nextPage.finishedRuns) throw new Error('Automation history inventory is incomplete');
+                    page = nextPage.finishedRuns;
+                }
+            }
+            try {
+                selectedFinishedRuns = await selectAccountEncryptionMigrationFinishedRuns({
+                    request: addPreparedProof(request), total: totalFinishedRuns, finishedRuns: convertedFinishedRuns(),
+                });
+            } finally {
+                converter.dispose();
+            }
+            if (selectedFinishedRuns.length > 0) await bindFinishedRuns();
+            // The final proof binds the selected rows. If its actual bytes expand, trim the oldest rows.
+            let requestFits = fitsRequest(request);
+            while (!requestFits && selectedFinishedRuns.length > 0) {
+                selectedFinishedRuns.pop();
+                await bindFinishedRuns();
+                requestFits = fitsRequest(request);
+            }
+            if (!requestFits) throw accountEncryptionMigrationTooLargeError();
+            if (!await reviewRunHistory({ retained: totalFinishedRuns - selectedFinishedRuns.length, reason: 'initial' })) {
+                await cancelStagedArtifactUploads();
+                return null;
+            }
+            for (const row of deferredShareRecords) {
+                const created = await createPlainAccountKvRow(row.key, row.value, credentials, homeRequest);
+                if (created.version !== row.version) throw new Error('Account migration share inventory changed');
+                requireCurrentScope();
+            }
         }
 
         const captured = capturedRequest;
@@ -935,7 +1074,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 persistCredentials: params.persistCredentials,
             });
         };
-        const result =
+        const execute = async () =>
             nextMode === 'e2ee'
             && preparedE2eeKey!
                 .requiresExternalAuthProof
@@ -943,32 +1082,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     firstKeyArtifactCustody = { accountId, request, target };
                     const externalAuth =
                         await startAccountEncryptionFirstKeyExternalAuth({
-                            accountId:
-                                accountId,
-                            currentCredentials:
-                                credentials,
-                            proposedCredentials:
-                                preparedE2eeKey!
-                                    .credentials,
-                            request,
-                            linkedProviderIds:
-                                (
-                                    profile
-                                        .linkedProviders
-                                    ?? []
-                                ).map(
-                                    (
-                                        provider,
-                                    ) =>
-                                        provider.id,
-                                ),
-                            returnTo:
-                                '/settings/account/security',
+                            accountId, currentCredentials: credentials,
+                            proposedCredentials: preparedE2eeKey!.credentials, request, linkedProviderIds,
+                            returnTo: '/settings/account/security',
                             ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
-                            target,
-                            ...(nativeAuthKey !== undefined
-                                ? { nativeAuthKey }
-                                : {}),
+                            target, nativeAuthKey, preparedAuthorization, signal: params.signal,
                         });
                     if (
                         externalAuth.kind
@@ -997,7 +1115,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         await migrateAccountEncryptionMode(
                             credentials,
                             migrationRequest,
-                            { request: (path, init, options) => homeRequest(path, init, {
+                            { ...(finishedInventory ? { retry: 'none' as const } : {}),
+                                request: (path, init, options) => homeRequest(path, init, {
                                 ...options, onIssued: () => { retainStagedArtifactUploads = true; },
                             }), target },
                         ),
@@ -1014,6 +1133,23 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     },
                 });
 
+        let result: Awaited<ReturnType<typeof execute>>;
+        for (;;) {
+            try {
+                result = await execute();
+                break;
+            } catch (error) {
+                if (!finishedInventory || selectedFinishedRuns.length === 0 || !isAccountEncryptionMigrationTransactionDeadline(error)) throw error;
+                retainStagedArtifactUploads = false;
+                const smallerCount = Math.floor(selectedFinishedRuns.length / 2);
+                if (!await reviewRunHistory({ retained: finishedInventory.total - smallerCount, reason: 'transaction_deadline' })) {
+                    await cancelStagedArtifactUploads();
+                    return null;
+                }
+                selectedFinishedRuns.length = smallerCount;
+                await bindFinishedRuns();
+            }
+        }
         if (result === 'interaction_opened') return result;
         if (!result) return null;
         return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}) };

@@ -246,6 +246,7 @@ let supplementalRecoveryLookupEffect: (() => void | Promise<unknown>) | undefine
 const supplementalRecoveryLookupFailures: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const storedRunDetails = new Map<string, Record<string, unknown>>();
+const retainedPlainRunIds = new Set<string>();
 const storedRunAcceptedEnvelopes = new Map<string, string>();
 // The persistent storage boundary seals the same seed admission already produced.
 const storedRunExecutionSeeds = new Map<string, WorkflowRunExecutionSeedV1>();
@@ -965,7 +966,9 @@ function runKeyCensus(runId: string, canEdit = true, ownerAccountId = 'account-a
     return WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId,
         access: canEdit ? 'owner' : 'view', encryptionMode: 'plain', visibleTeamId: null,
         dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
-        ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
+        ownerAccountCurrentness: retainedPlainRunIds.has(runId)
+            ? { mode: 'e2ee', version: 2, contentKeyFingerprint: 'current-content-fingerprint' }
+            : { mode: 'plain', version: 1, contentKeyFingerprint: null } });
 }
 
 async function materializeRunFixtureEnvelope(detail: WorkflowRunGetResultV1) {
@@ -1134,6 +1137,7 @@ beforeEach(async (context) => {
     machineRpcSpy.mockResolvedValue({ ok: true });
     socketCancellations.splice(0);
     storedRunDetails.clear();
+    retainedPlainRunIds.clear();
     storedRunAcceptedEnvelopes.clear();
     storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
@@ -1760,7 +1764,7 @@ describe('WorkflowRunScreen', () => {
                 title: 'workflows.review.openPrTitle', primaryLabel: 'workflows.review.openPrContinue', onStop: expect.any(Function),
             });
             expect(detailActions.listInvocations.mock.calls.map(([input]) => input)).toContainEqual({
-                runId: run.id, parentRecordId: opinion.parentRecordId, memberOrdinal: opinion.memberOrdinal, includeContent: true,
+                runId: run.id, parentRecordId: opinion.parentRecordId, memberOrdinal: opinion.memberOrdinal, includeContent: true, retainedHistory: true,
             });
             expect(detailActions.getInvocation.mock.calls.filter(([input]) => input.invocationId === opinion.id)).toHaveLength(0);
             expect(readContentProps()?.selectedRelatedExecution).toEqual({
@@ -2005,7 +2009,7 @@ describe('WorkflowRunScreen', () => {
         open = true;
         await screen.update(body());
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(held.id));
-        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId: run.id, invocationId: held.id }, expect.anything());
+        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId: run.id, invocationId: held.id, retainedHistory: true }, expect.anything());
         expect(readContentProps()?.onRespondToRequest).toBeDefined();
         expect(detailActions.markFailureSeen).not.toHaveBeenCalled();
         open = false;
@@ -2013,11 +2017,12 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()).toBeNull();
     });
 
-    it.each(['owner', 'viewer', 'peek'] as const)('acknowledges only an actually opened owner detail (%s)', async audience => {
+    it.each(['owner', 'kept owner', 'viewer', 'peek'] as const)('acknowledges only an actually opened owner detail (%s)', async audience => {
         const failedAt = '2026-10-23T10:00:00.000Z';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', finishedAt: failedAt,
             failureUnseen: audience !== 'viewer', attentionRequired: audience !== 'viewer',
             ownerAccountId: audience === 'viewer' ? 'another-account' : 'account-a' });
+        if (audience === 'kept owner') retainedPlainRunIds.add(run.id);
         // Hold the response in flight: detail rendering must not await or fabricate a seen summary.
         detailActions.markFailureSeen.mockImplementation(() => new Promise(() => {}));
         if (audience === 'peek') Object.assign(platformViewport, { width: 1440, height: 900 });
@@ -2027,7 +2032,7 @@ describe('WorkflowRunScreen', () => {
         try {
             if (audience === 'peek') await screen.pressByTestIdAsync('lead-open-workflow');
             await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
-            if (audience === 'owner') {
+            if (audience === 'owner' || audience === 'kept owner') {
                 await vi.waitFor(() => expect(detailActions.markFailureSeen).toHaveBeenCalledWith(
                     { runId: run.id, revision: run.revision, failedAt }, expect.anything()));
             } else expect(detailActions.markFailureSeen).not.toHaveBeenCalled();
@@ -2254,7 +2259,7 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.failurePresentation).toMatchObject({ invocationId: failed.id,
             step: { name: expect.any(String), ordinal: '1' },
             recovery: { failureCause: { kind: 'reported_failure', message: 'Usage limit reached', runtimeIssue: progress.reason?.runtimeIssueV1 } } });
-        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId: run.id, invocationId: failed.id }, expect.any(AbortSignal));
+        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId: run.id, invocationId: failed.id, retainedHistory: true }, expect.any(AbortSignal));
         expect(readContentProps()?.selectedInvocationId).toBe(failed.id);
         expect(screen.findAllByType(WorkflowInvocationDetail)[0]?.props.recovery).toBe(readContentProps()?.failurePresentation?.recovery);
     });
@@ -2420,7 +2425,7 @@ describe('WorkflowRunScreen', () => {
             expect(readWorkflowDebugRunSeed(route.params.debugRunSeedId, storeState.state.profileScope)).toMatchObject({
                 sourceRunId: run.id, sourceAttemptId: failed.id, fromOccurrencePath,
             });
-            expect(detailActions.getInvocation).toHaveBeenCalledExactlyOnceWith({ runId: run.id, invocationId: failed.id }, expect.any(AbortSignal));
+            expect(detailActions.getInvocation).toHaveBeenCalledExactlyOnceWith({ runId: run.id, invocationId: failed.id, retainedHistory: true }, expect.any(AbortSignal));
         } finally {
             delete routeState.editFailedStep;
         }
@@ -3346,6 +3351,34 @@ describe('WorkflowRunScreen', () => {
         expect(sourceAccessResponse).not.toHaveBeenCalled();
     });
 
+    it('shows retained Run history and its step output without offering to reuse it', async () => {
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded', workflowCustodyState: 'settled',
+            origin: { kind: 'direct' }, availability: { cancel: false, pause: false } });
+        retainedPlainRunIds.add(run.id);
+        const root = createWorkflowInvocationIndexFixture({ runId: run.id, id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
+        const step = createWorkflowInvocationIndexFixture({ runId: run.id, id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            attempt: step.attempt, logicalInvocationRecordId: step.id, invocationPath: { blockId: 'analyze', scope: [] },
+            result: 'Preserved step output', resultContract: { kind: 'text' } });
+        routeState.invocationId = step.id;
+        const screen = await renderRunScreen({ run, result: 'Preserved Run result', finalOutputInvocationId: root.id,
+            invocations: [root, step], invocationDetails: [{ index: step, parentRevision: run.revision, progress }] });
+        await vi.waitFor(() => expect(readContentProps()?.result).toBe('Preserved Run result'));
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationProgress?.result).toBe('Preserved step output'));
+        expect(readContentProps()?.onSaveAsWorkflow).toBeUndefined();
+        expect(readContentProps()?.onRunAgain).toBeUndefined();
+        expect(readContentProps()?.onAnotherRound).toBeUndefined();
+        expect(readContentProps()?.onRetry).toBeUndefined();
+        expect(readContentProps()?.onDelete).toBeTypeOf('function');
+        act(() => { readContentProps()?.onDelete?.(); });
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        detailActions.deleteRun.mockResolvedValue({ deleted: true, runId: run.id });
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await vi.waitFor(() => expect(detailActions.deleteRun).toHaveBeenCalledWith(
+            expect.objectContaining({ runId: run.id, expectedRevision: run.revision }), expect.anything()));
+    });
+
     it.each([false, true])('offers Save as workflow as an unsaved draft retaining the Run Home (qualified=%s)', async (qualified) => {
         if (qualified) routeState.serverId = servedHomeId;
         await renderRunScreen();
@@ -3553,7 +3586,7 @@ describe('WorkflowRunScreen', () => {
         });
 
         expect(detailActions.listInvocations).toHaveBeenCalledWith(
-            { runId: '11111111-1111-4111-8111-111111111111', lifecycles: ['failed'], limit: 1 },
+            { runId: '11111111-1111-4111-8111-111111111111', lifecycles: ['failed'], limit: 1, retainedHistory: true },
             expect.any(AbortSignal),
         );
         expect(readContentProps()?.invocationHistoryComplete).toBe(false);
@@ -3732,7 +3765,7 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.title).toBe('Review changes');
         expect(completedReads).toBe(0);
         expect(detailActions.listInvocations.mock.calls.map(([input]) => input)).toEqual([
-            { runId: run.id, includeContent: true },
+            { runId: run.id, includeContent: true, retainedHistory: true },
         ]);
         expect(detailActions.getInvocation).not.toHaveBeenCalled();
         expect(readContentProps()?.definition).toBeNull();
@@ -3744,8 +3777,8 @@ describe('WorkflowRunScreen', () => {
             checkpoint: null, callerAccess: { canEdit: true } });
         await act(async () => {});
         expect(detailActions.listInvocations.mock.calls.map(([input]) => input)).toEqual([
-            { runId: run.id, includeContent: true },
-            { runId: run.id, includeContent: true, lifecycles: expect.arrayContaining(['waiting_for_approval']) },
+            { runId: run.id, includeContent: true, retainedHistory: true },
+            { runId: run.id, includeContent: true, retainedHistory: true, lifecycles: expect.arrayContaining(['waiting_for_approval']) },
         ]);
         expect(screen.findByTestId('workflow-run-invocations-loading')).not.toBeNull();
         expect(screen.findByTestId('workflow-run-flow')).toBeNull();
@@ -6880,7 +6913,7 @@ describe('WorkflowRunScreen', () => {
             storeState.state.upsertWorkflowRunInvocation({ runId, invocation: step1Updated, parentRevision: 6 });
         });
         await vi.waitFor(() => expect(detailActions.getInvocation).toHaveBeenCalledTimes(1));
-        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId, invocationId: step1.id }, expect.any(AbortSignal));
+        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId, invocationId: step1.id, retainedHistory: true }, expect.any(AbortSignal));
 
         // 2) W3-05 (wake overlap): Background refresh dispatches refreshWorkflowRunById (listRuns) and listInvocations concurrently.
         detailActions.listInvocations.mockClear();

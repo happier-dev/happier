@@ -1786,10 +1786,10 @@ async function readPlainWorkflowRunUsageSummaryInTx(
     return usageAccumulator.read();
 }
 
-export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string; includeUsage?: boolean; authentication?: SessionAccessAuthentication }>) {
+export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string; includeUsage?: boolean; retainedHistory?: true; authentication?: SessionAccessAuthentication }>) {
     return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication, retainedHistory: params.retainedHistory },
             where => tx.automationRun.findUnique({ where, select: { ...workflowRunSelect, errorMessage: true, ...workflowRunKeyFactsSelect } })));
         const mode = keyCensus.encryptionMode;
         if (row.workflowAcceptedSnapshotEnvelope === null) {
@@ -2112,6 +2112,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     sourceArtifactIds?: readonly string[];
     projection?: "membership" | "activity";
     activeOrPendingCustody?: true;
+    retainedHistory?: true;
     authentication?: SessionAccessAuthentication;
 }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) throw new WorkflowRunServiceError("invalid_input");
@@ -2125,7 +2126,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const { subjectIndex: subject } = params;
     if (publicSelection) {
         const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
-            activeOrPendingCustody: _activeOrPendingCustody, authentication: _authentication, ...request } = params;
+            activeOrPendingCustody: _activeOrPendingCustody, authentication: _authentication, retainedHistory: _retainedHistory, ...request } = params;
         if (!WorkflowRunListRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
     }
     // The exact-Run selection is part of the cursor binding like every other
@@ -2149,6 +2150,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(subject ? { subjectKey: subject.subjectKey } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
         ...(params.activeOrPendingCustody ? { activeOrPendingCustody: true } : {}),
+        ...(params.retainedHistory ? { retainedHistory: true } : {}),
         ...(publicSelection ? { projection: params.projection } : {}) });
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
@@ -2214,7 +2216,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;
         // Hosted View observations share the public list and cursor without Workflow custody or keys.
         const workflowRows = pageRows.filter(row => row.workflowCustodyState !== null);
-        const privateRows = displayIds === null ? workflowRows : workflowRows.filter(row => displayIds.has(row.id));
+        const isPrivateRow = (row: WorkflowRunListCapturedRow) => row.workflowCustodyState !== null
+            && (displayIds === null || displayIds.has(row.id));
+        const privateRows = workflowRows.filter(isPrivateRow);
         // Runs admitted before display summaries list from their accepted snapshot.
         const summaryless = membershipOnly || programRequired ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
         const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
@@ -2232,7 +2236,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const selectedInvocations = await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
         const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, workflowRows);
         const pageKeys = readPageKeys && privateRows.length > 0
-            ? await withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : null;
+            ? await withWorkflowRunAccess(() => readPageKeys(tx, snapshots === null ? privateRows : candidateRows.filter(isPrivateRow))) : null;
         return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
     };
     // Exact page bytes depend on validation. Capture request visibility once,
@@ -2242,7 +2246,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const page = await captureReadSnapshot({
         capture: async tx => {
             // Public membership consumes the captured access scope, not private key readiness.
-            const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(accountId, ownerOnly ? "caller" : "audience", params.authentication);
+            const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(accountId, ownerOnly ? "caller" : "audience", params.authentication, params.retainedHistory);
             const dispositionTriggerId = params.includeTriggerDispositions && !publicSelection ? params.triggerId : undefined;
             const triggerAudience = dispositionTriggerId !== undefined && !ownerOnly && selectedSourceIds?.length !== 0
                 ? await readSharedWorkflowTriggerAudienceInTx(tx, { accountId, triggerId: dispositionTriggerId,
@@ -3271,7 +3275,7 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
  * its members count
  * against the same response-byte boundary and it is part of the cursor binding.
  */
-export async function listWorkflowRunInvocations(params: PageOptions & Readonly<{ accountId: string; runId: string; authentication?: SessionAccessAuthentication; invocationId?: string; invocationIds?: readonly string[]; knownContentRevisions?: Readonly<Record<string, string>>; knownProgressRevisions?: Readonly<Record<string, string>>; parentRecordId?: string | null; parentRecordIds?: readonly string[]; memberOrdinal?: string; lifecycles?: readonly WorkflowInvocationLifecycleV1[]; progressEnvelopes?: true }>) {
+export async function listWorkflowRunInvocations(params: PageOptions & Readonly<{ accountId: string; runId: string; retainedHistory?: true; authentication?: SessionAccessAuthentication; invocationId?: string; invocationIds?: readonly string[]; knownContentRevisions?: Readonly<Record<string, string>>; knownProgressRevisions?: Readonly<Record<string, string>>; parentRecordId?: string | null; parentRecordIds?: readonly string[]; memberOrdinal?: string; lifecycles?: readonly WorkflowInvocationLifecycleV1[]; progressEnvelopes?: true }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) throw new WorkflowRunServiceError("invalid_input");
     const exactSelection = params.invocationId !== undefined || params.invocationIds !== undefined;
     if (params.knownContentRevisions !== undefined && (exactSelection || params.parentRecordId !== undefined
@@ -3294,6 +3298,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
         ...(params.parentRecordIds !== undefined ? { parentRecordIds: [...new Set(params.parentRecordIds)].sort() } : {}),
         ...(params.memberOrdinal !== undefined ? { memberOrdinal: params.memberOrdinal } : {}),
         ...(knownRevisions === undefined ? {} : { knownContentRevisions: knownRevisions }),
+        ...(params.retainedHistory ? { retainedHistory: true } : {}),
         ...(params.progressEnvelopes ? { progressEnvelopes: true } : {}) });
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterSequence = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
@@ -3301,7 +3306,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
     if (params.cursor && (!afterSequence || !afterId || !/^(0|[1-9][0-9]*)$/.test(afterSequence) || BigInt(afterSequence) > MAX_DATABASE_BIGINT)) throw new WorkflowRunServiceError("invalid_input");
     return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication, retainedHistory: params.retainedHistory },
             where => tx.automationRun.findUnique({ where, select: { revision: true, ...preExecutionFailureSelect, ...workflowRunKeyFactsSelect } })));
         if (params.progressEnvelopes || exactSelection) refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;
@@ -3537,10 +3542,10 @@ async function readCurrentWorkflowRunInvocationRowInTx(tx: Tx, params: Readonly<
     }) as InvocationRow | null;
 }
 
-export async function getWorkflowRunInvocation(params: Readonly<{ accountId: string; runId: string; invocationId: string; authentication?: SessionAccessAuthentication }>) {
+export async function getWorkflowRunInvocation(params: Readonly<{ accountId: string; runId: string; invocationId: string; retainedHistory?: true; authentication?: SessionAccessAuthentication }>) {
     return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication, retainedHistory: params.retainedHistory },
             where => tx.automationRun.findUnique({ where, select: { revision: true, ...preExecutionFailureSelect, ...workflowRunKeyFactsSelect } })));
         refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;

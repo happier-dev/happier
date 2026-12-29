@@ -74,10 +74,12 @@ describe('migrateAccountEncryptionMode', () => {
     { status: 403, body: { error: 'plaintext-only' }, code: 'plaintext-only', messageKey: 'settingsAccount.encryptionPlainOnlyHome' },
     { status: 400, body: { error: 'plugin_webhooks_pending' }, code: 'plugin_webhooks_pending', messageKey: 'settingsAccount.encryptionPluginWebhooksPending' },
   ] as const)('presents the typed $code refusal without losing its code or status', async ({ status, body, code, messageKey }) => {
-    fetchBoundary.mockResolvedValueOnce(jsonResponse(body, status));
+    const response = jsonResponse(body, status);
+    response.headers.set('x-request-id', 'migration-request');
+    fetchBoundary.mockResolvedValueOnce(response);
     await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
       .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === code
-        && error.status === status && error.message === t(messageKey));
+        && error.status === status && error.message === t(messageKey) && error.requestId === 'migration-request');
   });
 
   it('reads both plugin inventories and refuses a malformed Home response', async () => {

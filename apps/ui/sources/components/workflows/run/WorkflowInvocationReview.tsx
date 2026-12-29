@@ -296,8 +296,8 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!canReadPlanRun) return;
         const controller = new AbortController();
         let current = true;
-        void workflowRunDetailActions.getRun(basePlanRunId, controller.signal).then(({ run, authoredDefinition }) => {
-            if (current && props.current()) setBasePlanRun({ id: run.id, authoredDefinition });
+        void workflowRunDetailActions.getRun(basePlanRunId, controller.signal).then(({ run, authoredDefinition, callerAccess }) => {
+            if (current && props.current() && !callerAccess.historyOnly) setBasePlanRun({ id: run.id, authoredDefinition });
         }).catch(() => { /* An unavailable exact read leaves admission unconfirmed. */ });
         return () => { current = false; controller.abort(); };
     }, [canReadPlanRun, basePlanRunId, props.current, workflowRunDetailActions]);
@@ -311,8 +311,8 @@ export function WorkflowInvocationReview(props: Readonly<{
             let fromRunId = props.run.id;
             while (current && props.current()) {
                 const id = deriveWorkflowPlanRunId(fromRunId, invocation.id, proposal);
-                const { run, authoredDefinition } = await workflowRunDetailActions.getRun(id, controller.signal);
-                if (!current || !props.current()) return;
+                const { run, authoredDefinition, callerAccess } = await workflowRunDetailActions.getRun(id, controller.signal);
+                if (!current || !props.current() || callerAccess.historyOnly) return;
                 const matchesProposal = matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal);
                 setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal, matchesProposal });
                 if (matchesProposal) return;

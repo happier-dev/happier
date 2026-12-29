@@ -139,6 +139,7 @@ vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) =>
 import {
     guardAccountEncryptionFirstKeyCredentialMutation,
     openAccountEncryptionFirstKeyExternalAuthUrl,
+    prepareAccountEncryptionFirstKeyExternalAuth,
     recoverAccountEncryptionFirstKeyRejectedCredential,
     retryPendingAccountEncryptionFirstKeyExternalAuth,
     resumeAccountEncryptionFirstKeyExternalAuth,
@@ -1392,12 +1393,13 @@ describe('first Account key external auth', () => {
             },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
 
-        const result = await startAccountEncryptionFirstKeyExternalAuth({
-            ...fixture,
-            linkedProviderIds: [],
-            nativeAuthKey: 'A'.repeat(43),
-            returnTo: '/settings/account/security',
-        });
+        const input = { ...fixture, linkedProviderIds: [], nativeAuthKey: 'A'.repeat(43), returnTo: '/settings/account/security' };
+        const preparedAuthorization = await prepareAccountEncryptionFirstKeyExternalAuth(input);
+        expect(preparedAuthorization).toMatchObject({ kind: 'email_password' });
+        expect(mocks.setPending).not.toHaveBeenCalled();
+        expect(mocks.migrate).not.toHaveBeenCalled();
+        const result = await startAccountEncryptionFirstKeyExternalAuth({ ...input, preparedAuthorization });
+        expect(mocks.serverFetch).toHaveBeenCalledTimes(1);
 
         expect(result).toEqual({
             kind: 'email_password',

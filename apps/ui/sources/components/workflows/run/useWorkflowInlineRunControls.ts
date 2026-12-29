@@ -92,8 +92,10 @@ export function useWorkflowInlineRunControls(params: Readonly<{
         const admitted = await start.runNow({
             prepareRequest: async () => {
                 // Pressing Another round is deliberate detail demand.
-                const detail = definition && acceptedContext ? { run, definition, acceptedContext } : await actions.getRun(run.id);
-                const opened = { run: detail.run, definition: detail.definition, canEdit, cancelRequested, hasAcceptedContext: true, machineReachable };
+                const detail = definition && acceptedContext ? { run, definition, acceptedContext, callerAccess: { canEdit } }
+                    : await actions.getRun(run.id);
+                const opened = { run: detail.run, definition: detail.definition, canEdit: detail.callerAccess.canEdit,
+                    cancelRequested, hasAcceptedContext: true, machineReachable };
                 if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(opened)) {
                     throw new WorkflowActionError({ message: 'invalid_input', rawCode: 'invalid_input' });
                 }

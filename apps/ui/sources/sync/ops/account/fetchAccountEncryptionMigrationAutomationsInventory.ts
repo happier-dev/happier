@@ -11,9 +11,17 @@ type MigrationInventoryRequest = (path: string, init: RequestInit,
 
 export async function fetchAccountEncryptionMigrationAutomationsInventory(params: Readonly<{
     request?: MigrationInventoryRequest;
+    toMode?: 'plain' | 'e2ee';
+    beforeRunId?: string;
+    signal?: AbortSignal;
 }> = {}): Promise<AccountEncryptionMigrateAutomationsInventoryResponse> {
-    const response = await (params.request ?? serverFetch)(ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH,
-        { method: 'GET' }, { includeAuth: true, retry: 'none' });
+    const query = new URLSearchParams();
+    if (params.toMode) query.set('toMode', params.toMode);
+    if (params.beforeRunId !== undefined) query.set('beforeRunId', params.beforeRunId);
+    const path = query.size ? `${ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH}?${query}`
+        : ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH;
+    const response = await (params.request ?? serverFetch)(path,
+        { method: 'GET', ...(params.signal ? { signal: params.signal } : {}) }, { includeAuth: true, retry: 'none' });
     if (response.status === 400) {
         const refusal = AccountEncryptionMigrateBadRequestResponseSchema.safeParse(await response.json().catch(() => null));
         if (refusal.success && refusal.data.error === 'invalid-params' && refusal.data.reason === 'workflow_admission_approval_pending') {

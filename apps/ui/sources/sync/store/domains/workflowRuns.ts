@@ -806,7 +806,8 @@ function mergeListRow(stored: WorkflowRunListRow, incoming: WorkflowRunListRow):
     );
     const supportsAnotherRound = incoming.supportsAnotherRound ?? stored.supportsAnotherRound;
     const callerAccess = incoming.callerAccess === undefined ? stored.callerAccess
-        : incoming.callerAccess.canEdit === stored.callerAccess?.canEdit ? stored.callerAccess : incoming.callerAccess;
+        : incoming.callerAccess.canEdit === stored.callerAccess?.canEdit
+            && incoming.callerAccess.historyOnly === stored.callerAccess?.historyOnly ? stored.callerAccess : incoming.callerAccess;
     if (summary === stored.summary && automation === stored.automation && metadata === stored.metadata
         && supportsAnotherRound === stored.supportsAnotherRound && callerAccess === stored.callerAccess) return stored;
     const revision = Math.max(summary?.revision ?? 0, automation?.revision ?? 0);

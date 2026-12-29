@@ -4924,6 +4924,78 @@ definition:
       .resolves.toEqual({ invocations: [], parentRevision: 0, invocationDetails: [] });
   });
 
+  it.each(['plain', 'e2ee'] as const)('opens retained %s Run history only for an Account app display', async storedMode => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const base = runSnapshot();
+    const current = await currentRunAccountFixture(storedMode === 'plain' ? 'e2ee' : 'plain');
+    const oldEncryption = runFixtureEncryption({ type: 'legacy', secret: randomBytes(32) });
+    const retained = retainedRunKeyFixture(oldEncryption);
+    const runCrypto = storedMode === 'plain' ? { mode: 'plain' as const } : retained.runCrypto;
+    const run = { ...base.run, state: 'succeeded', workflowCustodyState: 'settled', finishedAt: base.run.updatedAt };
+    const census = { ...base.keyCensus, encryptionMode: storedMode, ownerAccountCurrentness: current.encryption.witness,
+      callerDataEncryptionKey: storedMode === 'e2ee' ? retained.encryptedDataKey : null };
+    const binding = { v: 1 as const, accountId: base.keyCensus.ownerAccountId, runId };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'accepted_snapshot' },
+      acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    }));
+    const index = WorkflowRunInvocationIndexV1Schema.parse({ id: 'historical-step', runId, sequence: '1',
+      parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed',
+      createdAt: run.createdAt, updatedAt: run.updatedAt });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      attempt: '0', logicalInvocationRecordId: index.id, invocationPath: { blockId: definition.blocks[0]!.id, scope: [] } });
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'invocation_progress', recordId: index.id,
+        sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress,
+    }));
+    const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'final_result' },
+      finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Kept Run result' },
+        producerInvocation: { recordId: index.id } },
+    }));
+    const resolveRetainedRunDataKeyOpener = vi.fn(async () => async (envelope: string) =>
+      envelope === retained.encryptedDataKey ? retained.runCrypto.runDataKey : null);
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'wait') return { observation: 'terminal', matchedCondition: 'terminal',
+          run, resultEnvelope, keyCensus: census };
+        if (operation.operation === 'get' || operation.operation === 'list'
+          || operation.operation === 'invocations.list' || operation.operation === 'invocations.get') {
+          if (!('retainedHistory' in operation) || operation.retainedHistory !== true) {
+            throw Object.assign(new Error('waiting_for_keys'), { code: 'waiting_for_keys' });
+          }
+          if (operation.operation === 'get') return { ...base, run, keyCensus: census, acceptedEnvelope, resultEnvelope };
+          if (operation.operation === 'list') return { runs: [run],
+            acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: census } };
+          if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 1,
+            keyCensus: census, progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
+          return { invocation: { index, contentEnvelope, parentRevision: 1 } };
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => current.encryption, resolveRetainedRunDataKeyOpener,
+    });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user' };
+    await expect(owner.execute({ actionId: 'workflow.run.list', input: {}, context })).resolves.toMatchObject({
+      runs: [{ id: runId, state: 'succeeded' }],
+      metadataByRunId: { [runId]: { kind: 'available' } },
+      supportsAnotherRoundByRunId: { [runId]: false },
+      callerAccessByRunId: { [runId]: { canEdit: false, historyOnly: true } },
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context }))
+      .resolves.toMatchObject({ result: 'Kept Run result', finalOutputInvocationId: index.id,
+        callerAccess: { canEdit: false, historyOnly: true } });
+    const exact = await owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: index.id }, context });
+    expect(exact).toMatchObject({ invocation: { index, progress, parentRevision: 1 } });
+    expect(exact).not.toHaveProperty('invocation.recoveryAvailability');
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context }))
+      .resolves.toMatchObject({ invocationDetails: [{ index, progress }] });
+    await expect(owner.execute({ actionId: 'workflow.run.wait', input: { runId, conditions: ['terminal'] }, context }))
+      .rejects.toMatchObject({ code: 'waiting_for_keys' });
+    await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: { surface: 'agent' } }))
+      .rejects.toMatchObject({ code: 'waiting_for_keys' });
+    expect(resolveRetainedRunDataKeyOpener).toHaveBeenCalledTimes(storedMode === 'e2ee' ? 4 : 0);
+  });
+
   it.each(['history_not_readable', 'encryption_setup_required', 'waiting_for_keys'] as const)(
     'preserves %s through accepted detail, exact invocation, content list and result reads', async reason => {
       const snapshot = runSnapshot();

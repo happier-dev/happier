@@ -587,6 +587,20 @@ describe('inline transcript workflow Run result', () => {
         expect(collectHostText(saved.tree)).not.toContain('workflows.transcriptCard.writtenForTask');
     });
 
+    it('opens a kept Run on the transcript without offering to save it as a Workflow', async () => {
+        const run = createWorkflowRunSummaryFixture({
+            id: RUN_ID, ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct', originSessionId: 'session-1' },
+            state: 'succeeded', revision: 3, sourceArtifactId: null,
+        });
+        storage.getState().upsertWorkflowRuns([{
+            ...workflowRunRowFromSummary(run), callerAccess: { canEdit: false, historyOnly: true },
+        }]);
+        const screen = await renderCardRow();
+        await settle();
+        expect(screen.findByTestId(`transcript-workflow-run-${RUN_ID}-open`)).toBeTruthy();
+        expect(screen.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}-save`)).toHaveLength(0);
+    });
+
     it.each(['dedicated', 'generic'] as const)('opens the exact Run route for a %s start', async (carrier) => {
         await answerRun('running');
         const tool = startToolCall();

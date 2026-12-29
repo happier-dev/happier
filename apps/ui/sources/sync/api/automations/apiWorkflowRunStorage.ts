@@ -132,14 +132,11 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
                 return await storage.execute(operation, options);
             } catch (error) {
                 if (!(error instanceof AutomationApiError) || error.status !== 400 || error.code !== 'invalid-params') throw error;
-                if (operation.operation === 'invocations.list' && operation.knownProgressRevisions !== undefined) {
-                    // An older Home can read the same window with its original projection.
-                    const { knownProgressRevisions: _known, ...legacy } = operation;
-                    return storage.execute(legacy, options);
-                }
-                if (operation.operation === 'get' && operation.includeUsage !== undefined) {
-                    // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
-                    const { includeUsage: _includeUsage, ...legacy } = operation;
+                if (operation.retainedHistory === true
+                    || (operation.operation === 'invocations.list' && operation.knownProgressRevisions !== undefined)
+                    || (operation.operation === 'get' && operation.includeUsage !== undefined)) {
+                    // A mixed-version Home can still serve the original read projection.
+                    const { retainedHistory: _history, knownProgressRevisions: _known, includeUsage: _usage, ...legacy } = operation;
                     return storage.execute(legacy, options);
                 }
                 throw error;

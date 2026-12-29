@@ -524,22 +524,36 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     }))));
     app.get("/v1/account/encryption/migrate/automations/inventory", {
         preHandler: app.authenticate,
-        schema: { response: {
-            200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
-            400: AccountEncryptionMigrateBadRequestResponseSchema,
-            413: AccountEncryptionMigrateTooLargeResponseSchema,
-            500: AccountEncryptionMigrateInternalResponseSchema,
-        } },
+        schema: {
+            querystring: z.object({
+                toMode: z.optional(z.enum(["plain", "e2ee"])),
+                beforeRunId: z.optional(z.string().check(z.minLength(1))),
+            }),
+            response: {
+                200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
+                400: AccountEncryptionMigrateBadRequestResponseSchema,
+                413: AccountEncryptionMigrateTooLargeResponseSchema,
+                500: AccountEncryptionMigrateInternalResponseSchema,
+            },
+        },
     }, async (request, reply) => {
+        const { toMode, beforeRunId } = request.query;
+        if (toMode === undefined && beforeRunId !== undefined) {
+            return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
+        }
         try {
             const inventory = await inTx((tx) => readAutomationAccountEncryptionMigrationInventoryInTx({
                 tx, accountId: request.userId,
+                ...(toMode === undefined ? {} : { transition: { toMode, beforeRunId } }),
             }), { isolationLevel: "Serializable" /* Migration inventory captures definition, source and Run envelopes as one Account-mode snapshot. */ });
             return reply.send(admitResponse(AccountEncryptionMigrateAutomationsInventoryResponseSchema, inventory));
         } catch (error) {
             if (error instanceof InactiveAccountError) throw error;
             if (error instanceof AutomationAccountEncryptionMigrationApprovalPendingError) {
                 return reply.code(400).send({ error: "invalid-params", reason: "workflow_admission_approval_pending" });
+            }
+            if (toMode !== undefined && error instanceof AutomationAccountEncryptionMigrationConflictError) {
+                return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
             }
             if (isTransactionDeadlineExceededError(error)) {
                 logMigrationRefusal(request, "database-transaction-deadline");
@@ -1830,7 +1844,12 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
             if (result.type === "deadline-exceeded") {
                 logMigrationRefusal(request, "database-transaction-deadline");
-                return reply.code(413).send({ error: "migration_too_large" });
+                return reply.code(413).send({
+                    error: "migration_too_large",
+                    ...(automations.action === "migrate" && automations.retainedFinishedRuns !== undefined
+                        ? { reason: "transaction_deadline" as const }
+                        : {}),
+                });
             }
             if (result.type === "internal-error") return reply.code(500).send({ error: "internal" });
             if (result.type === "invalid-params") {

@@ -373,7 +373,10 @@ export const WorkflowRunPrivateMetadataV1Schema = lazyZodSchema(() => z.discrimi
   z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowOperationErrorCodeV1Schema }),
 ]));
 export type WorkflowRunPrivateMetadataV1 = z.infer<typeof WorkflowRunPrivateMetadataV1Schema>;
-export const WorkflowRunCallerAccessV1Schema = lazyZodSchema(() => z.strictObject({ canEdit: z.boolean() }));
+export const WorkflowRunCallerAccessV1Schema = lazyZodSchema(() => z.strictObject({
+  canEdit: z.boolean(),
+  historyOnly: z.optional(z.literal(true)),
+}));
 const workflowRunMembershipPrivateFields = ['where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
 
 /** Project a trusted, possibly opened Run row to the public membership contract. */

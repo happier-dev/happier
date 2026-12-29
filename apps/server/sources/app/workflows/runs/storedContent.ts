@@ -1,4 +1,11 @@
-import { createWorkflowStoredEnvelopeBatchValidatorV1, validateWorkflowStoredEnvelopeOuterForModeV1, type WorkflowStoredContentBindingV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createWorkflowStoredEnvelopeBatchValidatorV1, parseWorkflowStoredContentEnvelopeV1, validateWorkflowStoredEnvelopeOuterForModeV1, type WorkflowStoredContentBindingV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+
+/** Classifies the stored form. Each content reader still validates its own binding. */
+export function readWorkflowStoredEnvelopeMode(raw: string): "plain" | "e2ee" | null {
+    const envelope = parseWorkflowStoredContentEnvelopeV1(raw);
+    if (!envelope) return null;
+    return envelope.t === "plain" ? "plain" : "e2ee";
+}
 
 export class WorkflowStoredContentError extends Error {
     readonly code: "content_unavailable" | "invalid_input";

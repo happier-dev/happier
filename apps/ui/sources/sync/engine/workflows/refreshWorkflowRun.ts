@@ -14,7 +14,7 @@ export function publishOpenedWorkflowRunDetail(detail: WorkflowRunGetResultV1, s
     const metadata = readWorkflowRunDisplayMetadataV1(detail.acceptedContext, () => detail.authoredDefinition);
     storage.getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(detail.run,
         metadata ? { kind: 'available', value: metadata } : null,
-        supportsWorkflowAnotherRoundV1(detail.definition), detail.callerAccess), detail }], scope);
+        !detail.callerAccess.historyOnly && supportsWorkflowAnotherRoundV1(detail.definition), detail.callerAccess), detail }], scope);
 }
 
 // Only pending reads are shared; the Account's existing Run/fact maps own all resolved content.

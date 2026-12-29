@@ -73,7 +73,7 @@ import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipie
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
-import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
+import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
@@ -343,8 +343,13 @@ function record(value: unknown): Readonly<Record<string, unknown>> {
   return value as Readonly<Record<string, unknown>>;
 }
 
-function projectRunCallerAccess(census: Pick<WorkflowRunRecipientCensusResponseV1, 'access'>) {
-  return { canEdit: census.access !== 'view' };
+function projectRunCallerAccess(census: Pick<WorkflowRunRecipientCensusResponseV1, 'access'>, historyOnly = false) {
+  return historyOnly ? { canEdit: false, historyOnly: true as const } : { canEdit: census.access !== 'view' };
+}
+
+/** Retained content can be requested by the signed-in person's own Account app. */
+export function canRequestWorkflowRunRetainedHistoryV1(context: ActionExecutorContext): boolean {
+  return context.surface === 'ui' && isPresentUserHostInvocation(context) && !context.accountMadeRunContentOnly;
 }
 
 function workflowError(code: string, details?: unknown, message = code): Error & { code: string; details?: unknown } {
@@ -802,6 +807,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   resolveEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   /** Server-admitted list sidecars need caller key material, never an exact Account cursor. */
   resolveReadEncryption?: (signal?: AbortSignal) => Promise<WorkflowRunReadEncryptionV1>;
+  /** Display-only opener borrowed once per read, and only when a retained encrypted row needs it. */
+  resolveRetainedRunDataKeyOpener?: (signal?: AbortSignal) => Promise<((envelope: string) => Promise<Uint8Array | null>) | null>;
   /** Read once for a new Run with origin reports; retries retain the accepted snapshot. */
   resolveRunReportPolicy?: (args: WorkflowActionExecuteArgs<'workflow.run.start'>) => Promise<FollowPolicyV1>;
   /** Canonical C3 authorized read supplies the immutable message sequence, never frontend input. */
@@ -1259,6 +1266,24 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
   const encryption = async (signal?: AbortSignal) => await deps.resolveEncryption(signal);
   const readEncryption = deps.resolveReadEncryption ?? encryption;
+  const retainedDisplay = (context: ActionExecutorContext) => {
+    const borrowOpener = deps.resolveRetainedRunDataKeyOpener;
+    if (!borrowOpener || !canRequestWorkflowRunRetainedHistoryV1(context)) return undefined;
+    let opener: ReturnType<typeof borrowOpener> | undefined;
+    return {
+      isHistory: isRetainedWorkflowRunCensusV1,
+      open: async (census: WorkflowRunRecipientCensusResponseV1): Promise<WorkflowRunEncryptionV1> => {
+        const witness = census.ownerAccountCurrentness;
+        if (census.encryptionMode === 'plain') return { witness, runCrypto: { mode: 'plain' } };
+        if (!census.callerDataEncryptionKey) throw workflowError('history_not_readable');
+        const open = await (opener ??= borrowOpener(context.signal));
+        const runDataKey = await open?.(census.callerDataEncryptionKey);
+        context.signal?.throwIfAborted();
+        if (runDataKey?.length !== 32) throw workflowError('history_not_readable');
+        return { witness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } };
+      },
+    };
+  };
   const rethrowPreExecutionFailure = async (error: unknown, runId: string, signal?: AbortSignal) => {
     if (!error || typeof error !== 'object' || !('response' in error)) return;
     const response = error.response;
@@ -1293,11 +1318,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     runId: string,
     signal?: AbortSignal,
     publisherMachineId?: string,
-    options?: Readonly<{ includeUsage?: boolean }>,
+    options?: Readonly<{ includeUsage?: boolean; retainedHistory?: true }>,
   ) => {
     try {
       return parseSnapshot(await deps.storage.execute(
-        { operation: 'get', runId, ...(options?.includeUsage ? { includeUsage: true } : {}) },
+        { operation: 'get', runId, ...(options?.includeUsage ? { includeUsage: true } : {}),
+          ...(options?.retainedHistory ? { retainedHistory: true } : {}) },
         { ...(signal ? { signal } : {}), ...(publisherMachineId ? { publisherMachineId } : {}) },
       ));
     } catch (error) {
@@ -1358,15 +1384,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     signal?: AbortSignal,
     publisherMachineId?: string,
     suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
-    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true; write?: true }>,
+    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true; write?: true;
+      display?: ReturnType<typeof retainedDisplay> }>,
   ) => {
-    const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId, options);
+    const display = options?.display;
+    const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId,
+      display ? { includeUsage: options?.includeUsage, retainedHistory: true } : options);
     const accountId = snapshot.keyCensus.ownerAccountId;
+    if (display?.isHistory(snapshot.keyCensus)) {
+      const enc = await display.open(snapshot.keyCensus);
+      return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc), historyOnly: true };
+    }
     const resolveCallerEncryption = options?.projectionOnly ? readEncryption : encryption;
     const resolved = await resolveRunContentKey(snapshot.keyCensus, await resolveCallerEncryption(signal), signal, options);
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
-    return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc) };
+    return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc), historyOnly: false };
   };
   const readAccepted = async (...args: Parameters<typeof readAcceptedContent>) => {
     const { accepted, ...opened } = await readAcceptedContent(...args);
@@ -1375,7 +1408,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
   const openAccepted: typeof readAccepted = async (...args) => {
     const opened = await readAccepted(...args);
-    await prepareRunRecipients(args[0], opened.enc, opened.snapshot.keyCensus, () => opened.accepted.visibleTeamId, args[1]);
+    if (!opened.historyOnly) await prepareRunRecipients(args[0], opened.enc, opened.snapshot.keyCensus, () => opened.accepted.visibleTeamId, args[1]);
     return opened;
   };
 
@@ -2733,11 +2766,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       lifecycles?: readonly WorkflowInvocationLifecycleV1[];
       invocationIds?: readonly string[];
       indexOnly?: boolean;
+      retainedHistory?: true;
     }>,
   ) => {
     try {
       return record(await deps.storage.execute({
         operation: 'invocations.list', runId, ...(filter?.indexOnly ? {} : { progressEnvelopes: true }),
+        ...(filter?.retainedHistory ? { retainedHistory: true } : {}),
         ...(filter && Object.hasOwn(filter, 'parentRecordId') ? { parentRecordId: filter.parentRecordId } : {}),
         ...(filter?.memberOrdinal !== undefined ? { memberOrdinal: filter.memberOrdinal } : {}),
         ...(filter?.lifecycles !== undefined ? { lifecycles: filter.lifecycles } : {}),
@@ -3371,12 +3406,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       enc: WorkflowRunEncryptionV1;
     }>,
     signal?: AbortSignal,
+    retainedHistory?: true,
   ): Promise<WorkflowUsageV1 | undefined> => {
     let cursor: string | undefined;
     const usageAccumulator = createWorkflowRunUsageAccumulatorV1();
 
     do {
-      const page = await readRunInvocationProgressPage(runId, cursor, signal);
+      const page = await readRunInvocationProgressPage(runId, cursor, signal, retainedHistory ? { retainedHistory } : undefined);
       // A row whose envelope is absent from the sidecar fails closed below.
       const sidecar = page.progressEnvelopesByInvocationId;
       const envelopesById: Readonly<Record<string, unknown>> = sidecar && typeof sidecar === 'object' && !Array.isArray(sidecar)
@@ -4274,6 +4310,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const underSessionIds = args.input.underSessionId === undefined ? null
           : deps.sessionList ? await readActionCallerLedSubtreeSessionIds({ sessionList: deps.sessionList }, args.context, args.input.underSessionId) : null;
         if (args.input.underSessionId !== undefined && underSessionIds === null) throw workflowError('target_unavailable');
+        const display = args.input.projection === 'machine_control' || args.input.projection === 'membership'
+          ? undefined : retainedDisplay(args.context);
         let callerEncryption: Promise<WorkflowRunReadEncryptionV1> | undefined;
         const projectPage = async (raw: unknown) => {
           const storagePage = record(raw);
@@ -4295,8 +4333,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           // Home omits both slots when the Run lifecycle has produced neither envelope.
           const hasContentSlot = (runId: string) => Object.hasOwn(acceptedEnvelopesByRunId, runId)
             || Object.hasOwn(displayEnvelopesByRunId, runId);
-          const readEncryption = page.runs.some(run => (!activity || Object.hasOwn(keyCensusByRunId, run.id)) && hasContentSlot(run.id))
-            ? await (callerEncryption ??= deps.resolveReadEncryption?.(args.context.signal) ?? encryption(args.context.signal)) : undefined;
+          const rows = page.runs.map(run => ({ run, census: WorkflowRunRecipientCensusResponseV1Schema.safeParse(keyCensusByRunId[run.id]) }));
+          const needsCurrentEncryption = rows.some(({ run, census }) =>
+            (!activity || Object.hasOwn(keyCensusByRunId, run.id)) && hasContentSlot(run.id)
+            && !(display && census.success && display.isHistory(census.data)));
+          const currentRead = needsCurrentEncryption
+            ? await (callerEncryption ??= readEncryption(args.context.signal)).then(
+              value => ({ kind: 'available' as const, value }),
+              error => {
+                args.context.signal?.throwIfAborted();
+                if (!display) throw error;
+                return { kind: 'unavailable' as const, error };
+              }) : undefined;
+          const currentEncryption = currentRead?.kind === 'available' ? currentRead.value : undefined;
           const rootProgressByRunId = record(storagePage.rootProgressByRunId ?? {});
           const heldProgressByRunId = record(storagePage.heldProgressByRunId ?? {});
           const metadataByRunId: Record<string, WorkflowRunPrivateMetadataV1> = {};
@@ -4308,8 +4357,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const readPageSubjectServerId = () => (
             pageSubjectServerIdPromise ??= Promise.resolve(deps.resolveSubjectServerId?.(args.context.signal)).then(id => id ?? undefined)
           );
-          const projectedRows = await withWorkflowRunOwnerKeyOpenerV1(readEncryption, async (openOwnerKey) =>
-            await Promise.all(page.runs.map(async ({ sourceWorkflow: _unopenedSourceWorkflow, ...run }) => {
+          const projectedRows = await withWorkflowRunOwnerKeyOpenerV1(currentEncryption, async (openOwnerKey) =>
+            await Promise.all(rows.map(async ({ run: { sourceWorkflow: _unopenedSourceWorkflow, ...run }, census: parsedCensus }) => {
             if (activity && !Object.hasOwn(keyCensusByRunId, run.id)) {
               return { kind: 'passthrough' as const, run };
             }
@@ -4341,14 +4390,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             const hasHeldProjection = Object.hasOwn(heldProgressByRunId, run.id);
             let heldStep: WorkflowRunSummaryV1['heldStep'] = hasHeldProjection || args.input.attention === 'required' ? null : undefined;
             try {
-              const census = WorkflowRunRecipientCensusResponseV1Schema.parse(keyCensusByRunId[run.id]);
+              if (!parsedCensus.success) throw parsedCensus.error;
+              const census = parsedCensus.data;
               // Control access is admitted by the Home even before the Machine seals the snapshot.
-              callerAccess = projectRunCallerAccess(census);
+              const historyOnly = display?.isHistory(census) === true;
+              callerAccess = projectRunCallerAccess(census, historyOnly);
+              if (historyOnly) supportsAnotherRound = false;
               if (!hasContentSlot(run.id)) {
                 projected = null;
               } else {
-                if (!readEncryption) throw workflowError('content_unavailable');
-                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census, openOwnerKey });
+                const resolved = display && historyOnly
+                  ? { kind: 'available' as const, encryption: await display.open(census) }
+                  : currentEncryption && await resolveWorkflowRunDataKeyV1({ encryption: currentEncryption, census, openOwnerKey });
+                if (!resolved) {
+                  if (currentRead?.kind === 'unavailable') throw currentRead.error;
+                  throw workflowError('content_unavailable');
+                }
                 if (resolved.kind !== 'available') throw workflowError(resolved.reason);
                 ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns, skippedSummary } = openRootProgress(run,
                   rootProgressByRunId[run.id], resolved.encryption, census.ownerAccountId));
@@ -4405,7 +4462,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   accepted = summary.content;
                   stepNames = summary.content.stepNames;
                 }
-                await prepareRunRecipients(run.id, resolved.encryption, census, () => accepted.visibleTeamId, args.context.signal, readPageSubjectServerId);
+                if (!historyOnly) await prepareRunRecipients(run.id, resolved.encryption, census, () => accepted.visibleTeamId, args.context.signal, readPageSubjectServerId);
                 let program: WorkflowRunAcceptedContentV1 | undefined;
                 const openProgram = () => {
                   if (program) return program;
@@ -4415,7 +4472,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   return program = opened.content;
                 };
                 origin = projectAcceptedOrigin(accepted.origin, run.origin) ?? run.origin;
-                supportsAnotherRound = supportsWorkflowAnotherRoundV1(accepted.authoredDefinition);
+                supportsAnotherRound = !historyOnly && supportsWorkflowAnotherRoundV1(accepted.authoredDefinition);
                 assertRunResourceRestriction(args.context, { machineId: accepted.machineId,
                   project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
                 matchesResource = true;
@@ -4433,7 +4490,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                     if (!parsed.success || parsed.data.runId !== run.id) continue;
                     const index = parsed.data;
                     const isRequested = requested?.invocationRecordIds.includes(index.id);
-                    const isActiveReview = args.input.includeActiveWaits === true && index.lifecycle === 'waiting_for_review';
+                    const isActiveReview = !historyOnly && args.input.includeActiveWaits === true && index.lifecycle === 'waiting_for_review';
                     if (!isRequested && !isActiveReview) continue;
                     const progress = openWorkflowProgressStoredEnvelopeV1({ ...openMode(resolved.encryption),
                       binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId: run.id,
@@ -4540,6 +4597,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(includeActiveWaits && !subjectIndex ? { includeActiveWaits } : {}),
             ...(cursor === undefined ? {} : { cursor }) };
           const page = await projectPage(await deps.storage.execute({ operation: 'list', request,
+            ...(display ? { retainedHistory: true } : {}),
             ...(subjectIndex === undefined ? {} : { subjectIndex, ...(includeActiveWaits ? { includeSubjectActiveWaits: true } : {}) }),
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
           }, args.context.signal ? { signal: args.context.signal } : {}));
@@ -4603,16 +4661,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.actionId === 'workflow.run.get') {
       const wantsUsage = args.input.includeUsage !== false;
-      const { accountId, enc, snapshot, accepted } = await readAcceptedContent(
+      const { accountId, enc, snapshot, accepted, historyOnly } = await readAcceptedContent(
         args.input.runId,
         args.context.signal,
         undefined,
         undefined,
-        { projectionOnly: true, includeUsage: wantsUsage,
+        { projectionOnly: true, includeUsage: wantsUsage, display: retainedDisplay(args.context),
           ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) },
       );
       assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
-      await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, () => accepted.visibleTeamId, args.context.signal);
+      if (!historyOnly) await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, () => accepted.visibleTeamId, args.context.signal);
       let checkpoint = null;
       if (snapshot.checkpointEnvelope) {
         const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope);
@@ -4637,7 +4695,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? snapshot.run.usageSummary
           : args.context.workflowRunUsageMode === 'summary_only'
             ? undefined
-            : await readRunUsage(args.input.runId, { accountId, enc }, args.context.signal);
+            : await readRunUsage(args.input.runId, { accountId, enc }, args.context.signal, historyOnly ? true : undefined);
       const { stepProgress, stepProgressCurrentness, startWaitReason, observedAgentTurns, skippedSummary } = openRootProgress({ id: args.input.runId, state: snapshot.run.state }, snapshot.rootProgress, enc, accountId);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
@@ -4675,7 +4733,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,
           skippedSummary,
           ...(heldStep === undefined ? {} : { heldStep }) },
-        callerAccess: projectRunCallerAccess(snapshot.keyCensus),
+        callerAccess: projectRunCallerAccess(snapshot.keyCensus, historyOnly),
         definition: accepted.definition,
         authoredDefinition: accepted.authoredDefinition,
         acceptedContext: projectAcceptedContext(accepted, accountId),
@@ -4870,9 +4928,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (args.actionId === 'workflow.run.invocations.list') {
       try {
         const { includeContent, knownProgressRevisions, ...input } = args.input;
+        const display = retainedDisplay(args.context);
         const page = record(await deps.storage.execute({
           operation: 'invocations.list',
           ...input,
+          ...(display ? { retainedHistory: true } : {}),
           ...(includeContent === true ? { progressEnvelopes: true } : {}),
           ...(knownProgressRevisions === undefined ? {} : { knownProgressRevisions }),
           pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
@@ -4887,11 +4947,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (result.invocations.length === 0) return { ...result, invocationDetails: [] };
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(page.keyCensus);
         if (census.runId !== input.runId) throw workflowError('content_unavailable');
-        const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census,
-          ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
-        if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-        await prepareRunRecipients(input.runId, resolved.encryption, census,
-          () => readSealedTeamId(input.runId, resolved.encryption, census.ownerAccountId, args.context.signal), args.context.signal);
+        let enc: WorkflowRunEncryptionV1;
+        if (display?.isHistory(census)) {
+          enc = await display.open(census);
+        } else {
+          const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census,
+            ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
+          if (resolved.kind !== 'available') throw workflowError(resolved.reason);
+          enc = resolved.encryption;
+          await prepareRunRecipients(input.runId, enc, census,
+            () => readSealedTeamId(input.runId, enc, census.ownerAccountId, args.context.signal), args.context.signal);
+        }
         const envelopes = record(page.progressEnvelopesByInvocationId);
         // `result` and every opened `progress` were already schema-validated at
         // the storage/decrypt trust boundaries above; avoid re-parsing the page.
@@ -4902,7 +4968,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             if (!Object.hasOwn(envelopes, index.id) && knownProgressRevisions?.[index.id] === index.contentRevision) return [];
             return [{ index, parentRevision: result.parentRevision,
               progress: openProgress(input.runId, index, envelopes[index.id], {
-                accountId: census.ownerAccountId, enc: resolved.encryption,
+                accountId: census.ownerAccountId, enc,
               }) }];
           }),
         };
@@ -4918,13 +4984,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const { index, progress, parentRevision } = await readAdmissionReview(args.input.runId, args.input.invocationId, args.context.signal);
         return WorkflowActionOutputSchemasV1[args.actionId].parse({ invocation: { index, progress, parentRevision } });
       }
+      const display = retainedDisplay(args.context);
       const rawInvocationPromise = deps.storage.execute(
-        { operation: 'invocations.get', runId: args.input.runId, invocationId: args.input.invocationId },
+        { operation: 'invocations.get', runId: args.input.runId, invocationId: args.input.invocationId,
+          ...(display ? { retainedHistory: true } : {}) },
         args.context.signal ? { signal: args.context.signal } : {},
       );
       void rawInvocationPromise.catch(() => undefined);
       const acceptedRun = await openAccepted(args.input.runId, args.context.signal, undefined, undefined,
-        args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : undefined);
+        { display, ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
       if (target !== undefined) {
         assertRunResourceRestriction(
           args.context,
@@ -4942,6 +5010,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         args.context.signal,
         rawInvocationPromise,
       );
+      if (acceptedRun.historyOnly) return WorkflowActionOutputSchemasV1[args.actionId].parse({
+        invocation: { index: opened.index, progress: opened.progress, parentRevision: opened.parentRevision },
+      });
       const run = snapshot.run;
       const observeCache = new Map<string, Promise<WorkflowInvocationRecoveryEvidence>>();
       const [evidence, restoreWorkspaces] = await Promise.all([

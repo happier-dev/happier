@@ -431,6 +431,10 @@ export const AccountEncryptionMigrateAutomationsDirectiveSchema =
         action: z.literal('migrate'),
         templates: z.array(AutomationsMigrationItemSchema),
         runs: z.array(AutomationRunMigrationItemSchema),
+        retainedFinishedRuns: z.optional(z.strictObject({
+          afterRunId: z.nullable(AutomationRunMigrationItemSchema.shape.runId),
+          count: NonNegativeSafeIntegerSchema,
+        })),
       }),
   ]));
 export type AccountEncryptionMigrateAutomationsDirective = z.infer<
@@ -441,10 +445,8 @@ export type AccountEncryptionMigrateAutomationsDirectiveInput = z.input<
   typeof AccountEncryptionMigrateAutomationsDirectiveSchema
 >;
 
-/** Complete current owner inventory for the active V4 transition, not V5 staging. */
-export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZodSchema(() => z.strictObject({
-  templates: z.array(AutomationsMigrationItemSchema),
-  runs: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(AutomationRunMigrationItemSchema, { workflow: true }), {
+const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(AutomationRunMigrationItemSchema, { workflow: true }), {
     automationId: z.nullable(z.string().check(z.minLength(1))),
     occurrenceKey: z.nullable(z.string().check(z.minLength(1))),
     triggerId: z.nullable(z.string().check(z.minLength(1))),
@@ -459,7 +461,16 @@ export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZo
         destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),
-  }))),
+  })));
+
+export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZodSchema(() => z.strictObject({
+  templates: z.array(AutomationsMigrationItemSchema),
+  runs: z.array(AutomationRunMigrationInventoryItemSchema),
+  finishedRuns: z.optional(z.strictObject({
+    total: NonNegativeSafeIntegerSchema,
+    items: z.array(AutomationRunMigrationInventoryItemSchema),
+    nextBeforeRunId: z.optional(AutomationRunMigrationItemSchema.shape.runId),
+  })),
 }));
 export type AccountEncryptionMigrateAutomationsInventoryResponse = z.infer<typeof AccountEncryptionMigrateAutomationsInventoryResponseSchema>;
 
@@ -1824,7 +1835,10 @@ export const AccountEncryptionMigrateBlockersResponseSchema =
   }));
 
 export const AccountEncryptionMigrateTooLargeResponseSchema =
-  lazyZodSchema(() => z.strictObject({ error: z.literal('migration_too_large') }));
+  lazyZodSchema(() => z.strictObject({
+    error: z.literal('migration_too_large'),
+    reason: z.optional(z.literal('transaction_deadline')),
+  }));
 
 export const AccountEncryptionMigrateBadRequestResponseSchema =
   lazyZodSchema(() => z.discriminatedUnion('error', [

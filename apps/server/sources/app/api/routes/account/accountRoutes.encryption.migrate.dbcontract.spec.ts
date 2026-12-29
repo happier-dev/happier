@@ -1,4 +1,8 @@
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -1409,6 +1413,58 @@ describe(
                 if (previousHistoryLimit === undefined) delete process.env.HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT;
                 else process.env.HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT = previousHistoryLimit;
             }
+        });
+
+        it("pages only finished Workflow history and keeps owed results in the mandatory migration inventory", async () => {
+            const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+            createdAccountIds.add(accountId);
+            const authorization = `Bearer ${await mintMigrationBearer(accountId)}`;
+            const machineId = randomUUID();
+            const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: { version: 1, defaults: { agentTarget: { kind: "agent",
+                    identity: { pluginId: "happier.agent.test", localId: "test" } } },
+                    blocks: [{ kind: "step", id: "step",
+                        document: { text: "step", references: [], attachments: [] }, input: [], result: { kind: "text" } }] },
+                context: { source: { kind: "inline" }, inputs: {}, machineId, executionTarget: { kind: "session" },
+                    workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+                    origin: { kind: "direct" }, authorization: { principal: { kind: "host" } } },
+            });
+            const settledIds = Array.from({ length: AUTOMATION_V3_RUN_LIST_MAX_ITEMS + 1 }, () => randomUUID());
+            const owedId = randomUUID();
+            await db.automationRun.createMany({ data: [...settledIds, owedId].map((id, index) => {
+                const createdAt = new Date(Date.UTC(2025, 0, index + 1));
+                const envelope = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+                });
+                return {
+                    id, accountId, linkedAccountId: accountId, originKind: "direct", causeKind: null,
+                    state: "succeeded", workflowCustodyState: "settled",
+                    createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt,
+                    revision: 1, originDeliveryAckRevision: id === owedId ? 0 : 1,
+                    workflowAcceptedSnapshotEnvelope: index === 0
+                        ? JSON.stringify(envelope, null, 2)
+                        : serializeWorkflowStoredContentEnvelopeV1(envelope),
+                };
+            }) });
+            const url = "/v1/account/encryption/migrate/automations/inventory?toMode=e2ee";
+            const first = await app.inject({ method: "GET", headers: { authorization }, url });
+            expect(first.statusCode, first.body).toBe(200);
+            const { runs, finishedRuns } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(first.json());
+            const firstPageIds = settledIds.slice(1).reverse();
+            expect(runs.map(run => run.runId)).toEqual([owedId]);
+            expect(finishedRuns?.total).toBe(settledIds.length);
+            expect(finishedRuns?.items.map(run => run.runId)).toEqual(firstPageIds);
+            expect(finishedRuns?.nextBeforeRunId).toBe(firstPageIds.at(-1));
+
+            const second = await app.inject({ method: "GET", headers: { authorization },
+                url: `${url}&beforeRunId=${encodeURIComponent(finishedRuns!.nextBeforeRunId!)}` });
+            expect(second.statusCode, second.body).toBe(200);
+            const next = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(second.json());
+            expect(next.templates).toEqual([]);
+            expect(next.runs).toEqual([]);
+            expect(next.finishedRuns?.total).toBe(settledIds.length);
+            expect(next.finishedRuns?.items.map(run => run.runId)).toEqual([settledIds[0]]);
+            expect(next.finishedRuns).not.toHaveProperty("nextBeforeRunId");
         });
 
         it(

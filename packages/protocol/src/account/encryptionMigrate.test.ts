@@ -1176,6 +1176,28 @@ describe('account/encryptionMigrate', () => {
     }).success).toBe(false);
   });
 
+  it('binds the older finished Workflow Runs that a person confirmed keeping in their previous form', () => {
+    const legacy = createPlainRequest();
+    const limited = {
+      ...legacy,
+      automations: {
+        action: 'migrate',
+        templates: [],
+        runs: [],
+        retainedFinishedRuns: { afterRunId: null, count: 8 },
+      },
+    } as const;
+    expect(AccountEncryptionMigrateRequestSchema.parse(limited)).toMatchObject({ automations: limited.automations });
+    expect(AccountEncryptionMigrateRequestSchema.parse(legacy).automations).toEqual({ action: 'assert_empty' });
+
+    const binding = { accountId: 'account', sourceMode: 'e2ee' as const };
+    const digest = createAccountEncryptionMigrateRequestBindingDigestV1({ request: limited, ...binding });
+    expect(createAccountEncryptionMigrateRequestBindingDigestV1({ ...binding, request: {
+      ...limited,
+      automations: { ...limited.automations, retainedFinishedRuns: { afterRunId: null, count: 7 } },
+    } })).not.toEqual(digest);
+  });
+
   it('carries every retained private Automation Run envelope through the current migration wire', () => {
     const eventRun = {
       runId: 'run-automation-migration-1',

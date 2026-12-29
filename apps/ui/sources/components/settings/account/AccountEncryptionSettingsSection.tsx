@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAuth } from '@/auth/context/AuthContext';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
@@ -42,7 +43,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import { isInterruptedFirstKeySetupInProgress } from '@/sync/runtime/orchestration/connectionManager';
-import { cloudComputersBeforeEncryptionRows, useCloudComputersBeforeEncryption } from './useCloudComputersBeforeEncryption';
+import { cloudComputersBeforeEncryptionRows, confirmEncryptionSwitch, useCloudComputersBeforeEncryption } from './useCloudComputersBeforeEncryption';
 import { keepAccountE2eeMaterial } from '@/sync/ops/account/accountE2eeMaterialCustody';
 
 type AccountEncryptionModePresentation = Readonly<{
@@ -74,8 +75,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const { theme } = useUnistyles();
     const executeAction = useMemo(() => createFrontDoorActionExecute(), []);
     const cloudComputers = useCloudComputersBeforeEncryption(executeAction);
-    const { confirmSwitch } = cloudComputers;
-    const turnEncryptionOn = useMemo(() => createFrontDoorActionExecute(undefined, { presentUserActionConfirmation: confirmSwitch }), [confirmSwitch]);
     const router = useRouter();
     const clientEncryptionRequirement = useSetting('clientEncryptionRequirementV1');
     const clientEncryptionRequirementLocal = useSetting('clientEncryptionRequirementLocalV1');
@@ -393,11 +392,26 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                         const isCurrent = () => areAccountSettingsScopesEqual(settingsScope, getActiveServerAccountScope());
                                         setAccountEncryptionModeSaving(true);
                                         announceAccessibilityMessage(t('identityAdministration.saving'));
-                                        const invoke = async (execute: typeof executeAction.confirmed) => {
-                                            const invocation = await execute('settings.invoke', {
-                                                anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
-                                                input: { kind: 'account_encryption_mode_convert', toMode: nextMode },
-                                            }, { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId });
+                                        const input = {
+                                            anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
+                                            input: { kind: 'account_encryption_mode_convert', toMode: nextMode },
+                                        } as const;
+                                        const context = { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId } as const;
+                                        let confirmedRetainedCount: number | undefined;
+                                        const execute = createFrontDoorActionExecute(undefined, {
+                                            confirmEncryptionModeConversion: async ({ retained, reason, optOutUnavailable, signal }) => {
+                                                if (!isCurrent()) return false;
+                                                if (reason === 'initial' && confirmedRetainedCount === retained) return true;
+                                                const question = { actionId: 'settings.invoke', input, context: { ...context, signal },
+                                                    ...(optOutUnavailable ? { preview: { accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } } : {}) } as const;
+                                                const agreed = enabled ? await cloudComputers.confirmSwitch(question, retained)
+                                                    : await confirmEncryptionSwitch(question, [], false, [], retained);
+                                                if (agreed) confirmedRetainedCount = retained;
+                                                return agreed && isCurrent();
+                                            },
+                                        });
+                                        const invoke = async () => {
+                                            const invocation = await execute.confirmed('settings.invoke', input, context);
                                             if (!invocation.ok) {
                                                 if (!isCurrent() || isActionApprovalDeclinedErrorCode(invocation.errorCode)) return null;
                                                 requireActionSuccess(invocation);
@@ -407,13 +421,13 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                         try {
                                             let outcome: Awaited<ReturnType<typeof invoke>>;
                                             try {
-                                                outcome = await invoke(enabled ? turnEncryptionOn : executeAction);
+                                                outcome = await invoke();
                                                 if (outcome?.status === 'unavailable'
                                                     && outcome.reason === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.home_computers_present) {
                                                     const cleared = await cloudComputers.clear();
                                                     if (cleared === 'stopped') return;
                                                     // The person already said yes to the switch and to what had to go first.
-                                                    if (cleared === 'gone') outcome = await invoke(executeAction.confirmed);
+                                                    if (cleared === 'gone') outcome = await invoke();
                                                 }
                                             } finally {
                                                 setAccountEncryptionModeSaving(false);
@@ -428,10 +442,11 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                     publishAccountEncryptionPresentation(presentationScope, detail.mode);
                                                 }
                                                 const message = detail?.mode ? t('settings.writeContextChanged')
-                                                    : describeKeyHandoffRefusal(outcome.reason, detail?.details) ?? detail?.message ?? '';
+                                                    : describeKeyHandoffRefusal(outcome.reason, detail?.details ?? value) ?? detail?.message ?? '';
                                                 throw new HappyError(message, false, {
                                                     code: outcome.reason,
-                                                    details: value,
+                                                    details: detail?.details ?? value,
+                                                    requestId: detail?.requestId,
                                                     ...(detail?.status !== undefined ? { status: detail.status } : {}),
                                                 });
                                             }
@@ -456,13 +471,16 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             }
                                             const genericFailure = `${t('settingsAccount.encryptionUpdateFailed')} ${t('errors.tryAgain')}`;
                                             if (e instanceof HappyError) {
+                                                const withRequestId = (message: string) => e.requestId
+                                                    ? `${message}\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${e.requestId}`
+                                                    : message;
                                                 if (nextMode === 'e2ee') {
                                                     if (
                                                         e.code === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.restore_required
                                                     ) {
                                                         await Modal.alertAsync(
                                                             t('settingsAccount.restoreRequiredTitle'),
-                                                            t('settingsAccount.restoreRequiredBody'),
+                                                            withRequestId(t('settingsAccount.restoreRequiredBody')),
                                                             [
                                                                 {
                                                                     text: t('navigation.restoreWithSecretKey'),
@@ -473,13 +491,12 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                         return;
                                                     }
                                                     if (e.code === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.key_proof_required) {
-                                                        await Modal.alertAsync(t('common.error'), t('settingsAccount.secretKeyMissing'));
+                                                        await Modal.alertAsync(t('common.error'), withRequestId(t('settingsAccount.secretKeyMissing')));
                                                         return;
                                                     }
                                                 }
                                                 const fallback = e.message && e.message !== e.code ? e.message : genericFailure;
-                                                await Modal.alertAsync(encryptionRefusalTitle(e),
-                                                    resolveActionExecutionErrorMessage(e, fallback));
+                                                await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(resolveActionExecutionErrorMessage(e, fallback)));
                                                 return;
                                             }
                                             await Modal.alertAsync(t('common.error'), genericFailure);

@@ -1,3 +1,6 @@
+import {
+  readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+} from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
@@ -56,17 +59,24 @@ export async function readAccountEncryptionMigrationPluginDataInventory(request:
   };
 }
 
-export function accountEncryptionMigrationTooLargeError(status = 413): HappyError {
+export function accountEncryptionMigrationTooLargeError(status = 413, reason?: 'transaction_deadline', requestId?: string): HappyError {
   return new HappyError(t('settingsAccount.encryptionRequestTooLarge'), false, {
-    status, kind: 'server', code: 'migration_too_large',
+    status, kind: 'server', code: 'migration_too_large', requestId,
+    ...(reason ? { details: { reason } } : {}),
   });
 }
 
-export function accountEncryptionMigrationResponseError(status: number, data: unknown): HappyError {
+export function isAccountEncryptionMigrationTransactionDeadline(error: unknown): boolean {
+  return error instanceof HappyError && error.status === 413 && error.code === 'migration_too_large'
+    && typeof error.details === 'object' && error.details !== null
+    && 'reason' in error.details && error.details.reason === 'transaction_deadline';
+}
+
+export function accountEncryptionMigrationResponseError(status: number, data: unknown, requestId?: string): HappyError {
   if (status === 403 && data !== null && typeof data === 'object'
     && 'error' in data && data.error === 'present_user_required') {
     return new HappyError(t('settingsActions.reasons.presentUserRequired'), false, {
-      status, kind: 'auth', code: data.error,
+      status, kind: 'auth', code: data.error, requestId,
     });
   }
 
@@ -75,7 +85,7 @@ export function accountEncryptionMigrationResponseError(status: number, data: un
     const err = parsedError.data;
     if (err.error === 'not_found') {
       return new HappyError('Encryption opt-out is not enabled on this server', false, {
-        status,
+        status, requestId,
         kind: 'config',
         code: err.error,
       });
@@ -85,16 +95,17 @@ export function accountEncryptionMigrationResponseError(status: number, data: un
         : err.reason === 'home_computers_present' ? t('settingsAccount.encryptionCloudComputersBlock')
         : err.reason === 'migration_inventory_changed' ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed');
       return new HappyError(message, false, {
-        status,
+        status, requestId,
         kind: 'server',
         code: err.reason,
       });
     }
     if (err.error === 'migration_too_large') {
-      return accountEncryptionMigrationTooLargeError(status);
+      return accountEncryptionMigrationTooLargeError(status, err.reason, requestId);
     }
     const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
       ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })
+      : err.error === 'version-mismatch' ? t('settings.writeContextChanged')
       : err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
       : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
       : err.error === 'plugin_webhooks_pending' ? t('settingsAccount.encryptionPluginWebhooksPending')
@@ -102,21 +113,21 @@ export function accountEncryptionMigrationResponseError(status: number, data: un
       : err.error === 'artifacts_not_empty' ? t('settingsAccount.encryptionInventoryChanged')
       : t('settingsAccount.encryptionUpdateFailed');
     return new HappyError(message, false, {
-      status,
+      status, requestId,
       kind: 'server',
       code: err.error,
-      ...(err.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 ? { details: err } : {}),
+      ...(err.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 || err.error === 'version-mismatch' ? { details: err } : {}),
     });
   }
 
   if (status === 404) {
     return new HappyError('Encryption opt-out is not enabled on this server', false, {
-      status,
+      status, requestId,
       kind: 'config',
     });
   }
 
-  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server' });
+  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server', requestId });
 }
 
 export async function migrateAccountEncryptionMode(
@@ -140,6 +151,10 @@ export async function migrateAccountEncryptionMode(
           serverId: options.target.serverId,
         })
       : createServerFetchForActiveServer());
+  if (request.automations.action === 'migrate' && request.automations.retainedFinishedRuns
+    && readServerHttpRequestBodyUtf8ByteLengthV1(request) > SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) {
+    throw accountEncryptionMigrationTooLargeError();
+  }
   const migrateOnce = async () => {
     if (options.scope) assertAccountEncryptionMigrationScopeCurrent(options.scope);
     const response = await targetRequest(
@@ -178,7 +193,7 @@ export async function migrateAccountEncryptionMode(
       );
     }
 
-    throw accountEncryptionMigrationResponseError(response.status, data);
+    throw accountEncryptionMigrationResponseError(response.status, data, response.headers.get('x-request-id') ?? undefined);
   };
   if (options.retry === 'none') {
     return await migrateOnce();

@@ -81,20 +81,27 @@ function assertAccountEncryptionScopeCurrent(scopeGuard: AccountEncryptionScopeG
     }
 }
 
-type FirstKeyStartResult =
-    | Readonly<{
-        kind: 'oauth';
-        provider: string;
-        url: string;
-    }>
-    | Readonly<{
-        kind: 'mtls';
-        externalAuthProof: AccountEncryptionMigrateExternalAuthProof;
-    }>
-    | Readonly<{
-        kind: 'email_password';
-        externalAuthProof: AccountEncryptionMigrateExternalAuthProof;
-    }>;
+type FirstKeyStepUpResult = Readonly<{
+    kind: 'mtls' | 'email_password';
+    externalAuthProof: AccountEncryptionMigrateExternalAuthProof;
+}>;
+
+type FirstKeyStartResult = FirstKeyStepUpResult | Readonly<{
+    kind: 'oauth';
+    provider: string;
+    url: string;
+}>;
+
+type FirstKeyAuthorizationInput = FirstKeyMigrationInput & Readonly<{
+    linkedProviderIds: readonly string[];
+    nativeAuthKey?: string;
+    target?: FirstKeyHomeTarget;
+    signal?: AbortSignal;
+}>;
+
+type FirstKeyAuthorization = Readonly<{ requestDigest: string }> & (
+    FirstKeyStepUpResult | Readonly<{ kind: 'oauth'; provider: string }>
+);
 
 export type AccountEncryptionFirstKeyCredentialMutationResult =
     | Readonly<{ kind: 'allowed' }>
@@ -925,43 +932,112 @@ async function requestCertificateStepUp(input: Readonly<{
     }
 }
 
+function resolveFirstKeyHomeTarget(target: FirstKeyHomeTarget | undefined): FirstKeyHomeTarget {
+    return normalizeFirstKeyHomeTarget(target ?? { serverId: getActiveServerId(), serverUrl: getActiveServerUrl() });
+}
+
+async function prepareFirstKeyAuthorizationAtTarget(
+    params: FirstKeyAuthorizationInput,
+    target: FirstKeyHomeTarget,
+    acquired: Awaited<ReturnType<typeof acquireFirstKeyTargetRequest>>,
+    requestDigest: string,
+): Promise<FirstKeyAuthorization> {
+    if (params.nativeAuthKey !== undefined) {
+        return {
+            kind: 'email_password', requestDigest,
+            externalAuthProof: await requestAccountEncryptionFirstKeyPasswordProof({
+                request: acquired.request, token: params.currentCredentials.token, authKey: params.nativeAuthKey, requestDigest,
+            }),
+        };
+    }
+    const accountScope = createServerAccountScope(target.serverId, params.accountId);
+    if (!accountScope) return invalidExternalAuth();
+    const authEntry = await fetchHomeAuthEntry({
+        accountScope,
+        endpointUrl: target.serverUrl,
+        serverId: target.serverId,
+    });
+    let capabilities: AuthenticationMethodCapabilities;
+    if (authEntry.kind === 'ready' && authEntry.projection.state === 'ready') {
+        capabilities = projectAuthEntryMethodCapabilities(authEntry.projection);
+    } else if (authEntry.kind === 'unsupported') {
+        // Only a server that genuinely lacks the contextual endpoint may use
+        // the canonical released-feature adapter. Incompatible or unavailable
+        // current responses must not silently downgrade to legacy decisions.
+        const snapshot = params.target
+            ? await probeServerFeaturesAtUrl({
+                endpointUrl: target.serverUrl,
+                serverId: target.serverId,
+                ...acquired.transport,
+                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                force: true,
+            })
+            : await getServerFeaturesSnapshot({
+                force: true,
+                serverId: target.serverId,
+            });
+        if (snapshot.status !== 'ready') return unavailableExternalAuth();
+        capabilities = projectAuthenticationMethodCapabilities(snapshot.features);
+    } else {
+        return unavailableExternalAuth();
+    }
+    const provider = resolveLinkedPurposeBoundProviderFromCapabilities(
+        params.linkedProviderIds,
+        capabilities,
+    ) ?? unavailableExternalAuth();
+    if (provider !== 'mtls') return { kind: 'oauth', provider, requestDigest };
+
+    const { proof, proofHash } = await createProof();
+    const response = await requestCertificateStepUp({
+        target, credentials: params.currentCredentials, purpose: FIRST_KEY_PURPOSE,
+        proofHash, requestDigest, signal: params.signal,
+    });
+    if (!response) return unavailableExternalAuth();
+    const { payload } = response;
+    if (!response.ok || !isRecord(payload) || payload.success !== true || typeof payload.pending !== 'string') {
+        return invalidExternalAuth();
+    }
+    return {
+        kind: 'mtls', requestDigest,
+        externalAuthProof: AccountEncryptionMigrateExternalAuthProofSchema.parse({ provider, pending: payload.pending, proof }),
+    };
+}
+
+/** A synchronous proof can be measured with the exact request before the person consents. */
+export async function prepareAccountEncryptionFirstKeyExternalAuth(params: FirstKeyAuthorizationInput): Promise<FirstKeyAuthorization> {
+    const target = resolveFirstKeyHomeTarget(params.target);
+    const acquired = await acquireFirstKeyTargetRequest(target, undefined, params.signal);
+    try {
+        const request = assertFirstKeyMigrationInput(params);
+        const requestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({ request, accountId: params.accountId, sourceMode: 'plain' });
+        return await prepareFirstKeyAuthorizationAtTarget(params, target, acquired, requestDigest);
+    } finally {
+        await acquired.close();
+    }
+}
+
 export async function startAccountEncryptionFirstKeyExternalAuth(
-    params: FirstKeyMigrationInput & Readonly<{
-        linkedProviderIds: readonly string[];
-        nativeAuthKey?: string;
+    params: FirstKeyAuthorizationInput & Readonly<{
+        preparedAuthorization?: FirstKeyAuthorization;
         sharedReadersAwaitingEncryption?: true;
         returnTo: string;
-        target?: FirstKeyHomeTarget;
     }>,
 ): Promise<FirstKeyStartResult> {
     // Capture before the first await. A focus change may happen while secure
     // pending custody or provider parameters are being prepared.
-    const target = normalizeFirstKeyHomeTarget(
-        params.target ?? {
-            serverId: getActiveServerId(),
-            serverUrl: getActiveServerUrl(),
-        },
-    );
-    const acquired = await acquireFirstKeyTargetRequest(target);
+    const target = resolveFirstKeyHomeTarget(params.target);
+    const acquired = await acquireFirstKeyTargetRequest(target, undefined, params.signal);
     const requestAtTarget = acquired.request;
     try {
         await TokenStorage.clearPendingExternalAuth();
         const request = assertFirstKeyMigrationInput(params);
-        await assertProposedCredentialsMatchRequest(
-            params.proposedCredentials,
-            request,
-        );
-        const requestDigest =
-            createAccountEncryptionMigrateRequestBindingDigestV1({
-                request,
-                accountId: params.accountId,
-                sourceMode: 'plain',
-            });
+        await assertProposedCredentialsMatchRequest(params.proposedCredentials, request);
+        const requestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({ request, accountId: params.accountId, sourceMode: 'plain' });
+        const authorization = params.preparedAuthorization?.requestDigest === requestDigest
+            ? params.preparedAuthorization
+            : await prepareFirstKeyAuthorizationAtTarget(params, target, acquired, requestDigest);
         const createdAt = Date.now();
-        const serverContext = {
-            serverId: target.serverId,
-            serverUrl: target.serverUrl,
-        };
+        const serverContext = { serverId: target.serverId, serverUrl: target.serverUrl };
         const createPendingContinuation = (pending?: string) => ({
             accountId: params.accountId,
             requestDigest,
@@ -971,13 +1047,8 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
             expiresAt: createdAt + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS,
             ...(pending ? { pending } : {}),
         });
-        if (params.nativeAuthKey !== undefined) {
-            const externalAuthProof = await requestAccountEncryptionFirstKeyPasswordProof({
-                request: requestAtTarget,
-                token: params.currentCredentials.token,
-                authKey: params.nativeAuthKey,
-                requestDigest,
-            });
+        if (authorization.kind !== 'oauth') {
+            const { kind, externalAuthProof } = authorization;
             const stored = await TokenStorage.setPendingExternalAuth({
                 provider: externalAuthProof.provider,
                 proof: externalAuthProof.proof,
@@ -987,87 +1058,10 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
                 accountEncryptionFirstKey: createPendingContinuation(externalAuthProof.pending),
             }, target);
             if (!stored) return unavailableExternalAuth();
-            return { kind: 'email_password', externalAuthProof };
+            return { kind, externalAuthProof };
         }
-        const accountScope = createServerAccountScope(target.serverId, params.accountId);
-        if (!accountScope) return invalidExternalAuth();
-        const authEntry = await fetchHomeAuthEntry({
-            accountScope,
-            endpointUrl: target.serverUrl,
-            serverId: target.serverId,
-        });
-        let capabilities: AuthenticationMethodCapabilities;
-        if (authEntry.kind === 'ready' && authEntry.projection.state === 'ready') {
-            capabilities = projectAuthEntryMethodCapabilities(authEntry.projection);
-        } else if (authEntry.kind === 'unsupported') {
-            // Only a server that genuinely lacks the contextual endpoint may use
-            // the canonical released-feature adapter. Incompatible or unavailable
-            // current responses must not silently downgrade to legacy decisions.
-            const snapshot = params.target
-                ? await probeServerFeaturesAtUrl({
-                    endpointUrl: target.serverUrl,
-                    serverId: target.serverId,
-                    ...acquired.transport,
-                    runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
-                    force: true,
-                })
-                : await getServerFeaturesSnapshot({
-                    force: true,
-                    serverId: target.serverId,
-                });
-            if (snapshot.status !== 'ready') return unavailableExternalAuth();
-            capabilities = projectAuthenticationMethodCapabilities(snapshot.features);
-        } else {
-            return unavailableExternalAuth();
-        }
-        const provider = resolveLinkedPurposeBoundProviderFromCapabilities(
-            params.linkedProviderIds,
-            capabilities,
-        ) ?? unavailableExternalAuth();
+        const { provider } = authorization;
         const { proof, proofHash } = await createProof();
-
-        if (provider === 'mtls') {
-            const response = await requestCertificateStepUp({
-                target, credentials: params.currentCredentials, purpose: FIRST_KEY_PURPOSE,
-                proofHash, requestDigest,
-            });
-            if (!response) return unavailableExternalAuth();
-            const { payload } = response;
-            if (
-                !response.ok
-                || !isRecord(payload)
-                || payload.success !== true
-                || typeof payload.pending !== 'string'
-            ) {
-                return invalidExternalAuth();
-            }
-            const externalAuthProof =
-                AccountEncryptionMigrateExternalAuthProofSchema.parse({
-                    provider,
-                    pending: payload.pending,
-                    proof,
-                });
-            const stored =
-                await TokenStorage.setPendingExternalAuth({
-                    provider,
-                    proof,
-                    secret: params.proposedCredentials.secret,
-                    returnTo: params.returnTo,
-                    ...serverContext,
-                    accountEncryptionFirstKey:
-                        createPendingContinuation(
-                            externalAuthProof.pending,
-                        ),
-                }, target);
-            if (!stored) {
-                return unavailableExternalAuth();
-            }
-            return {
-                kind: 'mtls',
-                externalAuthProof,
-            };
-        }
-
         const stored =
             await TokenStorage.setPendingExternalAuth({
                 provider,

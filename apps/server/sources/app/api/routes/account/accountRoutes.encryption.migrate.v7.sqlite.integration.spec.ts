@@ -105,6 +105,9 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
@@ -1095,7 +1098,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
-    it("preserves ordered Workflow Run steps through both Account encryption conversions and exact replay", async () => {
+    it.each(["complete", "retained"] as const)("preserves Workflow Run steps through both conversions and replay with %s history", async (history) => {
+        const retainFinished = history === "retained";
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1130,7 +1134,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const now = new Date();
         await db.automationRun.create({ data: {
             id: runId, accountId, originKind: "direct", causeKind: null, state: "succeeded", workflowCustodyState: "settled",
-            scheduledAt: now, dueAt: now,
+            scheduledAt: now, dueAt: now, finishedAt: now,
+            ...(retainFinished ? { revision: 1, originDeliveryAckRevision: 0 } : {}),
             workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                 mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot: snapshot,
             })),
@@ -1140,6 +1145,21 @@ describe("account encryption migration .7 SQLite matrix", () => {
             contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: "plain", binding, progress })),
         } });
         await db.workflowRunDestination.createMany({ data: [...destinationWrites].reverse().map(row => ({ rootRecordId: rootId, ...row })) });
+
+        const oldestId = randomUUID();
+        const newestId = randomUUID();
+        if (retainFinished) {
+            for (const [id, createdAt] of [[oldestId, new Date(1000)], [newestId, new Date(2000)]] as const) {
+                await db.automationRun.create({ data: {
+                    id, accountId, originKind: "direct", causeKind: null, state: "succeeded", workflowCustodyState: "settled",
+                    createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt, revision: 3, originDeliveryAckRevision: 3,
+                    workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+                    })),
+                } });
+            }
+        }
+        const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id } });
 
         const readStoredRows = () => db.workflowRunDestination.findMany({ where: { rootRecordId: rootId }, orderBy: { ordinal: "asc" } });
         const encryptionFor = (witness: AutomationAccountCurrentnessWitnessV1): AvailableAutomationAccountEncryptionV1 => {
@@ -1168,20 +1188,71 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
         try {
             for (const toMode of ["e2ee", "plain"] as const) {
+                const templates: Array<{ automationId: string; expectedTemplateVersion: number; templateCiphertext: string; triggerDefinitionEnvelopes: [] }> = [];
+                if (retainFinished && toMode === "plain") {
+                    const automation = await db.automation.create({ data: {
+                        accountId, name: "Workflow lifecycle watcher", targetType: "new_session",
+                        templateCiphertext: JSON.stringify({
+                            kind: "happier_automation_template_encrypted_v1", payloadCiphertext: "workflow-lifecycle-watcher",
+                        }),
+                    } });
+                    templates.push({
+                        automationId: automation.id, expectedTemplateVersion: automation.templateVersion,
+                        templateCiphertext: JSON.stringify({
+                            kind: "happier_automation_template_plain_v1", payload: { prompt: "Follow up on the Workflow" },
+                        }),
+                        triggerDefinitionEnvelopes: [],
+                    });
+                    // This already-admitted Run keeps its finished, already-plain cause.
+                    const triggerId = randomUUID();
+                    const occurredAt = now.getTime();
+                    const evidence = { source: { kind: "workflow_run", runId: oldestId }, condition: "terminal", sourceRevision: 3 } as const;
+                    const cause = AutomationRunCauseSchema.parse({
+                        kind: "trigger", triggerKind: "runLifecycle", triggerId, triggerRevision: 1, occurredAt, evidence,
+                        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { ...evidence, v: 1, kind: "runLifecycle", occurredAt } }),
+                    });
+                    await db.automationRun.create({ data: {
+                        accountId, linkedAccountId: accountId, automationId: automation.id, originKind: "automation", state: "queued",
+                        scheduledAt: now, dueAt: now, ...encodeAutomationRunCause(cause),
+                    } });
+                }
                 const sourceAccount = await db.account.findUniqueOrThrow({ where: { id: accountId } });
-                const inventory = await app.inject({ method: "GET", headers, url: "/v1/account/encryption/migrate/automations/inventory" });
+                const inventoryUrl = "/v1/account/encryption/migrate/automations/inventory";
+                if (retainFinished && toMode === "e2ee") {
+                    const legacy = await app.inject({ method: "GET", headers, url: inventoryUrl });
+                    expect(legacy.statusCode, legacy.body).toBe(200);
+                    const all = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(legacy.json());
+                    expect(all.runs.map(run => run.runId).sort()).toEqual([runId, oldestId, newestId].sort());
+                    expect(all).not.toHaveProperty("finishedRuns");
+                }
+                const inventory = await app.inject({ method: "GET", headers,
+                    url: retainFinished ? `${inventoryUrl}?toMode=${toMode}` : inventoryUrl });
                 expect(inventory.statusCode, inventory.body).toBe(200);
-                const { runs } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory.json());
+                const { runs, finishedRuns } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory.json());
                 expect(runs.map(run => run.runId)).toEqual([runId]);
-                const run = runs[0]!;
-                const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
-                const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
-                    sourceEncryption: encryptionFor(witness),
-                    ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: contentRoot }
-                        : { targetEncryption: { kind: "available" as const,
-                            witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
-                    randomBytes: owner.randomBytes,
-                });
+                const firstSwitch = toMode === "e2ee";
+                if (retainFinished) {
+                    expect(finishedRuns?.total).toBe(firstSwitch ? 2 : 1);
+                    expect(finishedRuns?.items.map(run => run.runId)).toEqual(firstSwitch ? [newestId, oldestId] : [newestId]);
+                }
+                const selectedFinished = retainFinished && firstSwitch ? finishedRuns!.items.slice(0, 1) : [];
+                const retainedFinishedRuns = retainFinished ? { afterRunId: selectedFinished[0]?.runId ?? null,
+                    count: finishedRuns!.total - selectedFinished.length } : undefined;
+                const targets = await Promise.all([...runs, ...selectedFinished].map(async (run) => {
+                    const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
+                    const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
+                        sourceEncryption: encryptionFor(witness),
+                        ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: contentRoot }
+                            : { targetEncryption: { kind: "available" as const,
+                                witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
+                        randomBytes: owner.randomBytes,
+                    });
+                    return {
+                        runId: run.runId, expectedRunRevision: run.expectedRunRevision, resultEnvelope: converted.resultEnvelope,
+                        triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null,
+                        replyContextEnvelope: null, failureDetailEnvelope: null, workflow: converted.workflow,
+                    };
+                }));
                 const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(sourceAccount);
                 const unsigned = {
                     toMode, expectedAccountVersion: sourceAccount.seq, expectedSettingsVersion: sourceAccount.settingsVersion,
@@ -1189,18 +1260,43 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     settingsContent: null, artifacts: { action: "assert_empty" as const }, sessions: { action: "assert_empty" as const },
                     connectedServices: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const },
                     todos: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
-                    automations: { action: "migrate" as const, templates: [], runs: [{
-                        runId, expectedRunRevision: run.expectedRunRevision, resultEnvelope: converted.resultEnvelope,
-                        triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null,
-                        replyContextEnvelope: null, failureDetailEnvelope: null, workflow: converted.workflow,
-                    }] },
+                    automations: { action: "migrate" as const, templates, runs: targets,
+                        ...(retainedFinishedRuns ? { retainedFinishedRuns } : {}) },
                 };
                 const payload = toMode === "e2ee" ? await signRetainedPlainToE2eeRequest(owner, { request: { ...unsigned, keyProof: {
                     v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding,
                 } } }) : unsigned;
                 const request = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers, payload };
+                const beforeOldest = retainFinished ? await readRun(oldestId) : null;
+                const beforeNewest = retainFinished ? await readRun(newestId) : null;
+                if (retainFinished && toMode === "plain") {
+                    const { retainedFinishedRuns: _optIn, ...legacyAutomations } = payload.automations;
+                    const sendWithDirective = (automations: typeof payload.automations) =>
+                        app.inject({ ...request, payload: { ...payload, automations } });
+                    for (const directive of [
+                        legacyAutomations,
+                        { ...payload.automations, runs: [] },
+                        { ...payload.automations, retainedFinishedRuns: { afterRunId: null, count: 0 } },
+                    ]) {
+                        const refused = await sendWithDirective(directive);
+                        expect(refused.statusCode, refused.body).toBe(400);
+                        expect(refused.json()).toEqual({ error: "automations_not_empty" });
+                    }
+                    expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode).toBe("e2ee");
+                }
                 const response = await app.inject(request);
                 expect(response.statusCode, response.body).toBe(200);
+                if (retainFinished) {
+                    expect(await readRun(oldestId)).toEqual(beforeOldest);
+                    const newest = await readRun(newestId);
+                    if (firstSwitch) {
+                        expect(parseWorkflowStoredContentEnvelopeV1(newest.workflowAcceptedSnapshotEnvelope)?.t).toBe("encrypted");
+                        expect(newest.originDeliveryAckRevision).toBe(newest.revision);
+                    } else {
+                        expect(newest).toEqual(beforeNewest);
+                    }
+                    expect((await readRun(runId)).originDeliveryAckRevision).toBe(0);
+                }
                 const stored = await readStoredRows();
                 const tag = toMode === "e2ee" ? "encrypted" : "plain";
                 expect(stored.map(row => [row.ordinal, parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope)?.t]))

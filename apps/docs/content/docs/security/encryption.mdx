@@ -161,10 +161,17 @@ this when it asks you to confirm. A Deploy queued with **Deploy when finished**
 on an Environment you own is cancelled. Choose **Deploy** again after the
 switch to start a new one.
 
-The Home processes a switch in one request. The app says the Account is too
-large to switch in one operation if the request exceeds the Home’s HTTP body
-limit or the database transaction runs out of time and rolls back. The Home’s
-logs identify which limit was reached.
+The Home switches encryption in one request. The newest finished Workflow Runs
+are included as space allows, after live work and finished Runs with results
+still to deliver. If older finished Runs will stay in their previous form,
+the app tells you how many before you confirm. Older unencrypted Runs stay
+readable by your Home. Older encrypted Runs stay encrypted and open only
+on devices with the key. Runs kept in their previous form open only in the app.
+Switching encryption keeps your Run history.
+
+If the Home runs out of time and rolls back, the app can ask you to confirm
+again with fewer finished Runs included. Cancelling leaves the Run history
+and encryption mode as they were.
 
 If your Home offers encrypted starts for [cloud computers](/apps/control-panel#cloud-computers-your-home-provides) on Boat or E2B, keep the device that started it open until the Session starts. The Home operator can read the Sessions you start on that computer and the data you send there.
 

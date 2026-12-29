@@ -722,6 +722,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     // screen holds no fact copies, only route paging state.
     const sideChat = useSideChat();
     const contentBelongsToActiveScope = accountLifetime?.isCurrent() === true && contentScopeKey === contentIdentity;
+    const historyOnly = cachedRow?.callerAccess?.historyOnly === true;
     const visibleInvocations = contentBelongsToActiveScope ? storedInvocations : null;
     const invocationWindow = visibleInvocations?.history ?? null;
     const attentionNextCursor = visibleInvocations?.attention.nextCursor ?? null;
@@ -986,7 +987,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     const { invocation: opened } = await workflowRunDetailActions.getInvocation(
                         { runId, invocationId: first.id },
                         controller.signal,
-                        observedRunState === 'interrupted' && observedMachineId
+                        !detail?.callerAccess.historyOnly && observedRunState === 'interrupted' && observedMachineId
                             ? { externalActionTarget: { kind: 'machine', machineId: observedMachineId } }
                             : undefined,
                     );
@@ -1169,7 +1170,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const summary: WorkflowRunSummaryV1 | null = cachedRow?.summary ?? null;
     // The approvals this Run's result publication waits on, read from the approval inventory for the viewed Run only.
     const publicationRequests = useWorkflowRunPublicationRequests({
-        scope: activeAccountScope, runId: runId ?? '', active: activelyViewed && summary !== null
+        scope: activeAccountScope, runId: runId ?? '', active: activelyViewed && !historyOnly && summary !== null
             && (!isTerminalWorkflowRunState(summary.state) || summary.workflowCustodyState === 'pending') });
     // Only these Machine facts are read here, each a primitive: a heartbeat that replaces the record re-renders nothing.
     const runMachineServerId = activeAccountScope?.serverId ?? '';
@@ -1204,7 +1205,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         nativeState: runMachinePresence.nativeState, machineName: runMachineName ?? '',
         managedMachine: runManagedMachine,
     }) ?? undefined : undefined;
-    const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed);
+    const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;
@@ -1251,6 +1252,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const callerAccess = contentBelongsToActiveScope || awaitingCustody ? cachedRow?.callerAccess : undefined;
     const canStop = callerAccess?.canEdit === true;
     const canEdit = props.workflowsEnabled && canStop;
+    const canDelete = canEdit || (historyOnly && props.workflowsEnabled && contentBelongsToActiveScope
+        && summary?.ownerAccountId === activeAccountScope?.accountId);
     const visibleTeamId = summary?.visibleTeamId ?? null;
     const teamBinding = useTeamBinding(activeAccountScope?.serverId ?? '', visibleTeamId ?? '');
     const team = teamBinding.kind === 'bound' ? teamBinding.snapshot?.data
@@ -1674,7 +1677,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         setSelectedReadProblem(null);
         void (async () => {
             try {
-                const machineContext = summary?.state === 'interrupted' && summary.machineId
+                const machineContext = !historyOnly && summary?.state === 'interrupted' && summary.machineId
                     ? { externalActionTarget: { kind: 'machine' as const, machineId: summary.machineId } }
                     : undefined;
                 const response = await workflowRunDetailActions.getInvocation(
@@ -1702,7 +1705,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             controller.abort();
             retirement.dispose();
         };
-    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
+    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, historyOnly, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
 
     // One owner decides the haptic and its visible twin together, so a device
     // can never buzz for a completion the screen did not show.
@@ -1734,7 +1737,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         }>) => Promise<T>,
         settle: (result: T) => void,
     ): Promise<void> => {
-        if (runId === null || !(kind === 'cancel' ? canStop : canEdit)) return;
+        const allowed = kind === 'delete' ? canDelete : kind === 'cancel' ? canStop : canEdit;
+        if (runId === null || !allowed) return;
         if (pendingOperationRef.current !== null) return;
         const requestIdentity = contentIdentity;
         const lifetime = accountLifetime;
@@ -1769,7 +1773,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) setPendingOperation(null);
             }
         }
-    }, [accountLifetime, canEdit, canStop, contentIdentity, isContentIdentityCurrent, runId]);
+    }, [accountLifetime, canDelete, canEdit, canStop, contentIdentity, isContentIdentityCurrent, runId]);
 
     const settleRun = React.useCallback((result: Readonly<{ run: WorkflowRunSummaryV1 }>) => {
         getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(result.run)], activeAccountScope);
@@ -1952,7 +1956,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         const retirement = lifetime.onRetire(() => controller.abort());
         void (async () => {
             if (selectedRelatedReadInvocationId !== null) {
-                const machineContext = summary?.state === 'interrupted' && summary.machineId
+                const machineContext = !historyOnly && summary?.state === 'interrupted' && summary.machineId
                     ? { externalActionTarget: { kind: 'machine' as const, machineId: summary.machineId } }
                     : undefined;
                 const response = await workflowRunDetailActions.getInvocation(
@@ -1978,7 +1982,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 && exactInvocationRequestRef.current === token) setControlError(resolveWorkflowProblemPresentation(error));
         });
         return () => { cancelled = true; controller.abort(); retirement.dispose(); };
-    }, [accountLifetime, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt,
+    }, [accountLifetime, activelyViewed, contentIdentity, historyOnly, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt,
         runId, selectedInvocationId, selectedInvocationContentRevision, selectedOpinionParentId, selectedOpinionMemberOrdinal,
         selectedRelatedReadInvocationId, settleExactInvocation,
         summary?.machineId, summary?.revision, summary?.state, workflowRunDetailActions]);
@@ -2393,7 +2397,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
 
     // The Run root records settlement. Only an authored occurrence can be a Debug cut.
     const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
-    const canOpenDebugEditor = props.workflowsEnabled && summary !== null
+    const canOpenDebugEditor = !historyOnly && props.workflowsEnabled && summary !== null
         && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
         && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext?.workspaceTarget != null && visibleDefinition !== null;
     const debugEditorHref = React.useCallback((invocationId: string, progress: WorkflowProgressEnvelopeV1) => {
@@ -2935,7 +2939,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 }}
                 // Native permission answers have their own Session/execution
                 // authority; Run edit access only controls mutations of this Run.
-                onRespondToRequest={props.workflowsEnabled && selectedEvidenceConfirmed && selectedExecutionRunId !== null
+                onRespondToRequest={!historyOnly && props.workflowsEnabled && selectedEvidenceConfirmed && selectedExecutionRunId !== null
                     ? respondToSelectedRequest
                     : undefined}
                 pendingRequestIds={pendingRequestIds}
@@ -2972,7 +2976,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onReattach={whenEvidenceConfirmed(selectedInvocationId !== null && selectedRecovery?.canReattach === true
                     ? () => { void reattachSelected(); }
                     : undefined)}
-                onDelete={canEdit && isTerminalWorkflowRunState(summary.state) ? () => { void deleteRun(); } : undefined}
+                onDelete={canDelete && isTerminalWorkflowRunState(summary.state) ? () => { void deleteRun(); } : undefined}
                 deleteBlockedByCustody={isTerminalWorkflowRunState(summary.state) && summary.workflowCustodyState === 'pending'}
                 publicationRequests={publicationRequests}
                 onOpenPublicationRequest={(href) => router.push(href as never)}
@@ -2981,7 +2985,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     ? () => { void requestRunAgain(); }
                     : undefined}
                 onRunAgainAnyway={summary.state === 'skipped' && canRunAgain ? requestRunAgainAnyway : undefined}
-                onOpenFailureInSideChat={props.workflowsEnabled && canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
+                onOpenFailureInSideChat={!historyOnly && props.workflowsEnabled && canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;
                         const prompt = [
@@ -3012,7 +3016,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onAnotherRound={canStartWorkflowAnotherRound({ run: summary, ...replayAvailability, definition: visibleDefinition })
                     ? requestAnotherRound
                     : undefined}
-                onSaveAsWorkflow={!props.workflowsEnabled || visibleDefinition === null
+                onSaveAsWorkflow={historyOnly || !props.workflowsEnabled || visibleDefinition === null
                     || visibleAcceptedContext?.workspaceTarget == null
                     ? undefined
                     : () => { void saveAsWorkflow(); }}

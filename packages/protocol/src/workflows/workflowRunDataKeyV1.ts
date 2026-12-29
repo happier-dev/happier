@@ -268,6 +268,11 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
   return { runCrypto: { mode: 'e2ee', runDataKey }, recipientKeyEnvelopes: [owner, ...recipients] };
 }
 
+/** The stored mode and the owner's current Account mode are separate custody facts. */
+export function isRetainedWorkflowRunCensusV1(census: Pick<WorkflowRunRecipientCensusResponseV1, 'encryptionMode' | 'ownerAccountCurrentness'>): boolean {
+  return census.encryptionMode !== census.ownerAccountCurrentness.mode;
+}
+
 /** Caller Account material opens only its envelope; content always binds the Run owner. */
 export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   encryption: WorkflowRunReadEncryptionV1;
@@ -282,7 +287,7 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
 }>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
   | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }>> {
   const { census } = params;
-  if (census.encryptionMode !== census.ownerAccountCurrentness.mode) {
+  if (isRetainedWorkflowRunCensusV1(census)) {
     return { kind: 'unavailable', reason: 'waiting_for_keys' };
   }
   if (census.encryptionMode === 'plain') {
