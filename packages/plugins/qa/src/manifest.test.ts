@@ -21,6 +21,10 @@ describe('QA plugin package', () => {
                 renderers: [{ id: 'qa-native', kind: 'reactNative', artifact: 'qa-page', requiredHostMethods: ['executeAction'] }],
             } },
         } });
+        // Agents get the skill from the packed plugin, so the folder has to travel with it.
+        expect(parsed).toMatchObject({ manifest: { contributes: { skills: [{ id: 'qa-test-data', directory: 'skills/qa-test-data' }] } } });
+        expect(pkg.files).toContain('skills');
+        expect(readFileSync(new URL('../skills/qa-test-data/SKILL.md', import.meta.url), 'utf8')).toMatch(/^---\nname: qa-test-data\n/u);
         accessSync(new URL(pkg.exports['./happier-plugin-ui/qa-page'], new URL('../', import.meta.url)));
     });
 });

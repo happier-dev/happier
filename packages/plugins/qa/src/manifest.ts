@@ -22,6 +22,12 @@ export const plugin = definePlugin({
             requiredHostMethods: ['executeAction'],
         }],
     },
+    skills: {
+        'qa-test-data': {
+            directory: 'skills/qa-test-data',
+            description: 'Write a project script that fills the app\'s database with the test data someone describes.',
+        },
+    },
 });
 
 export const PLUGIN_MANIFEST = plugin.manifest;

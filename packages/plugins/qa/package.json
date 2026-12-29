@@ -8,7 +8,7 @@
   "exports": {
     "./happier-plugin-ui/qa-page": "./src/QaPage.tsx"
   },
-  "files": ["dist", "src", ".happier-plugin", ".happier-plugin-build"],
+  "files": ["dist", "src", "skills", ".happier-plugin", ".happier-plugin-build"],
   "scripts": {
     "build": "happier plugins dev build .",
     "build:ui": "happier-plugin-build-ui",
