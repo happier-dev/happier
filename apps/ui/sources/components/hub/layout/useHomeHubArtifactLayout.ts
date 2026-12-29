@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, projectHomeHubDefaultUsageBasisV1, readHomeHubArtifactLayoutV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
-import { flattenWidgetLayoutWidgetsV1 } from '@happier-dev/protocol/widgets';
+import { flattenWidgetLayoutWidgetsV1, getWidgetLayoutItemIdV1 } from '@happier-dev/protocol/widgets';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -258,7 +258,8 @@ export function useHomeHubBuiltinWidgetShown(id: string): boolean {
         const { layout, hasSnapshot, preview } = store.getSnapshot();
         if (!hasSnapshot || preview) return false;
         const hidden = new Set(layout.hidden);
-        return flattenWidgetLayoutWidgetsV1(layout.items).some(({ instance }) =>
+        const visibleItems = layout.items.filter(item => !hidden.has(getWidgetLayoutItemIdV1(item)));
+        return flattenWidgetLayoutWidgetsV1(visibleItems).some(({ instance }) =>
             instance.definition.kind === 'builtin' && instance.definition.id === id && !hidden.has(instance.id));
     }, [id, store]);
     return React.useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
