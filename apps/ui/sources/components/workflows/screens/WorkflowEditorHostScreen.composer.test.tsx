@@ -1153,6 +1153,9 @@ describe('editor workflow composer', () => {
             machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }) }] } });
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active Account');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_TRUST_ROUTE_V1 } = await import('@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1');
+        const { Modal } = await import('@/modal');
         const path = '.happier/workflows/nightly.yaml';
         const workflow = `repo:${path}`;
         const project = { machineId: 'machine-1', directory: '/repository', workspaceRefId: 'this-checkout' };
@@ -1220,6 +1223,26 @@ describe('editor workflow composer', () => {
             expect(JSON.stringify(automationHome.creates[0]!.executionRecipe)).toContain('this-checkout');
             await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('saved'));
             expect(screen.findByTestId(`${prefix}-schedule-consent`)).toBeNull();
+
+            // The approval is taken back where the page says that the file is approved.
+            applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ id: project.workspaceRefId, projectKey: 'shop', serverId,
+                machineId: project.machineId, rootPath: project.directory, label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+            const approved = { serverId, projectId: 'shop' };
+            home.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list?purpose=all`, { body: { rows: [{ purpose: 'workflows', project: approved, revision: 2,
+                content: { t: 'plain', v: { purpose: 'workflows', project: approved, digestsByPath: { [path]: digest } } } }] } });
+            home.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/read`, { body: { status: 'absent' } });
+            home.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/mutate`, { body: { status: 'updated', revision: 3, cursor: 1 } });
+            const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
+            try {
+                await screen.pressByTestIdAsync(`${prefix}-withdraw-approval`);
+                expect(home.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toEqual([]);
+                await screen.pressByTestIdAsync(`${prefix}-withdraw-approval`);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-schedule-consent-review`)).not.toBeNull());
+                expect(home.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toHaveLength(1);
+                expect(confirm).toHaveBeenCalledTimes(2);
+                expect(confirm.mock.calls[1]?.[1]).toBe(t('workflows.destination.repository.withdrawApprovalMessage'));
+                expect(screen.findByTestId(`${prefix}-withdraw-approval`)).toBeNull();
+            } finally { confirm.mockRestore(); }
         } finally {
             await screen.unmount();
         }

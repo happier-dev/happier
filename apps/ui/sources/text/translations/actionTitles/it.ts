@@ -2078,7 +2078,7 @@ export const itApprovalSummaries = {
     "Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.": "Invia questa segnalazione a Happier. Il testo è pubblico e i dati diagnostici vengono inviati in privato a chi gestisce Happier.",
     "See the pages available for this project on this device.": "Vedi le pagine disponibili per questo progetto su questo dispositivo.",
     "See which projects you have allowed to run their setup on your machines.": "Vedi a quali progetti hai consentito di eseguire la configurazione sulle tue macchine.",
-    "Take back a project's permission to run its setup. It asks again next time.": "Revoca a un progetto il permesso di eseguire la configurazione. La prossima volta lo chiederà di nuovo.",
+    "Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.": "Rimuovi la tua approvazione salvata della configurazione e tutte le approvazioni dei flussi di lavoro di un progetto, comprese quelle delle versioni precedenti. La prossima volta la chiederà di nuovo.",
     "Run a project's setup on a machine, so it is ready to work in.": "Esegui la configurazione del progetto su una macchina per poterci lavorare.",
     "Run one of the scripts a project declares, on a machine you choose.": "Esegui uno degli script definiti dal progetto su una macchina a tua scelta.",
     "Run a command you give in a project's folder on a machine.": "Esegui il tuo comando nella cartella del progetto su una macchina.",

@@ -27,6 +27,7 @@ const SCENES = {
         selection: { request: { kind: 'changed_files', complete: true, paths: ['README.md'] }, testBlockIds: ['t0', 't1', 't2'], tests: [] },
         tests: TEN.slice(0, 3).map((name, index) => ({ id: `t${index}`, name, outcome: 'not_chosen' })) },
     cancelled: { state: 'cancelled', tests: TEN.slice(0, 6).map((name, index) => ({ id: `t${index}`, name, outcome: index < 2 ? 'passed' : 'not_run', seconds: 12 })) },
+    pullRequest: { state: 'failed', errorCode: 'workflow_tests_failed', tests: TEN.slice(0, 4).map((name, index) => ({ id: `t${index}`, name, outcome: index === 1 ? 'failed' : 'passed', seconds: 12 + index * 5 })) },
     one: { state: 'succeeded', tests: [{ id: 'checkout', name: 'Checkout', outcome: 'passed', seconds: 41 }] },
     forty: { state: 'failed', errorCode: 'workflow_tests_failed', sharedSetup: {},
         tests: Array.from({ length: 40 }, (_, index) => ({ id: `t${index}`, name: `${TEN[index % 10]} · ${index < 10 ? 'desktop' : index < 20 ? 'phone' : index < 30 ? 'German' : 'dark'}`,
@@ -77,7 +78,8 @@ export function WorkflowSuiteRunSpecimen(props: Readonly<{ scene: WorkflowSuiteR
                 definition={locked ? null : data.definition}
                 {...(locked ? { mapUnavailable: 'locked' as const } : { frozenChildren: data.frozenChildren,
                     suiteResults: { results: data.memberResults },
-                    testBasis: { ...(data.selection ? { selection: data.selection } : {}), branch: 'checkout-redesign', commit: '9ae4f02', address: 'https://preview.shop.example' },
+                    testBasis: props.scene === 'pullRequest' ? { branch: null, commit: '9ae4f02', address: null, version: { branch: 'main', commit: '41c7be0' },
+                        pullRequest: { title: '#128 Faster checkout', repository: 'acme/shop' } } : { ...(data.selection ? { selection: data.selection } : {}), branch: 'checkout-redesign', commit: '9ae4f02', address: 'https://preview.shop.example' },
                     invocationProgressById: data.progressById })}
                 invocations={data.invocations}
                 invocationsLoaded
@@ -90,7 +92,7 @@ export function WorkflowSuiteRunSpecimen(props: Readonly<{ scene: WorkflowSuiteR
                 onDeselectInvocation={() => setSelected(null)}
                 view={view}
                 onChangeView={setView}
-                {...(data.run.state === 'running' ? { onCancel: () => {}, onPause: () => {} } : { onRunAgain: () => {}, onRunFailedTests: () => {} })}
+                {...(props.scene === 'pullRequest' ? {} : data.run.state === 'running' ? { onCancel: () => {}, onPause: () => {} } : { onRunAgain: () => {}, onRunFailedTests: () => {} })}
             />
         </View>
         </NavigationTitleChromeProvider>

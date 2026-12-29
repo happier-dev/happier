@@ -2078,7 +2078,7 @@ export const jaApprovalSummaries = {
     "Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.": "このレポートを Happier に送信します。本文は公開され、診断情報はメンテナーだけに送られます。",
     "See the pages available for this project on this device.": "このデバイスで利用できる、このプロジェクトのページを確認します。",
     "See which projects you have allowed to run their setup on your machines.": "自分のマシンでセットアップの実行を許可したプロジェクトを確認します。",
-    "Take back a project's permission to run its setup. It asks again next time.": "プロジェクトのセットアップの許可を取り消します。次回は再び確認されます。",
+    "Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.": "プロジェクトの保存済みのセットアップの承認と、以前のバージョンを含むすべてのワークフローの承認を削除します。次回は再び確認されます。",
     "Run a project's setup on a machine, so it is ready to work in.": "マシンでプロジェクトのセットアップを実行し、作業できるようにします。",
     "Run one of the scripts a project declares, on a machine you choose.": "プロジェクトで定義されたスクリプトを、選んだマシンで実行します。",
     "Run a command you give in a project's folder on a machine.": "指定したコマンドをマシン上のプロジェクトフォルダーで実行します。",

@@ -2078,7 +2078,7 @@ export const ruApprovalSummaries = {
     "Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.": "Отправить отчёт в Happier. Его текст публичен, а диагностические данные получат только разработчики проекта.",
     "See the pages available for this project on this device.": "Посмотреть, какие страницы этого проекта доступны на этом устройстве.",
     "See which projects you have allowed to run their setup on your machines.": "Посмотреть, каким проектам ты разрешил запускать настройку на своих машинах.",
-    "Take back a project's permission to run its setup. It asks again next time.": "Отозвать разрешение на настройку проекта. В следующий раз проект снова его запросит.",
+    "Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.": "Удалить сохранённое одобрение настройки и все одобрения рабочих процессов проекта, включая прежние версии. В следующий раз проект снова его запросит.",
     "Run a project's setup on a machine, so it is ready to work in.": "Запустить настройку проекта на машине, чтобы подготовить его к работе.",
     "Run one of the scripts a project declares, on a machine you choose.": "Запустить один из скриптов проекта на выбранной машине.",
     "Run a command you give in a project's folder on a machine.": "Выполнить указанную команду в папке проекта на машине.",

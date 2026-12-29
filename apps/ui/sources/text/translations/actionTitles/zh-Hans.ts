@@ -2078,7 +2078,7 @@ export const zhHansApprovalSummaries = {
     "Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.": "将此报告发送给 Happier。报告正文公开，诊断数据仅私下发送给维护人员。",
     "See the pages available for this project on this device.": "查看此设备上可用的项目页面。",
     "See which projects you have allowed to run their setup on your machines.": "查看你允许在哪些项目中在自己的机器上运行设置。",
-    "Take back a project's permission to run its setup. It asks again next time.": "撤销项目运行设置的权限。下次运行时会再次请求许可。",
+    "Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.": "移除您为项目保存的设置批准和所有工作流批准，包括早期版本。下次会再次请求批准。",
     "Run a project's setup on a machine, so it is ready to work in.": "在机器上运行项目设置，为开始工作做好准备。",
     "Run one of the scripts a project declares, on a machine you choose.": "在选定的机器上运行项目声明的脚本。",
     "Run a command you give in a project's folder on a machine.": "在机器的项目文件夹中运行你指定的命令。",

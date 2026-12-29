@@ -18,7 +18,7 @@ import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspa
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { getRepositoryWorkflow, updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { getRepositoryWorkflow, updateRepositoryWorkflow, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
@@ -275,6 +275,24 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             if (mounted.current) setReviewing(false);
         }
     };
+    const withdrawApproval = async () => {
+        const confirmed = await Modal.confirm(t('workflows.destination.repository.withdrawApprovalTitle'),
+            t('workflows.destination.repository.withdrawApprovalMessage'),
+            { confirmText: t('workflows.destination.repository.withdrawApproval'), destructive: true });
+        if (!confirmed || !isCurrent()) return;
+        setReviewing(true);
+        try {
+            await withdrawRepositoryApprovals({ ...seed, accountLifetime: lifetime });
+            if (!isCurrent()) return;
+            setSaved(false);
+            setBaseline(current => current && { ...current, consent: 'review_required' });
+        } catch (error) {
+            if (isCurrent()) void Modal.alertAsync(t('workflows.destination.repository.withdrawApprovalFailed'),
+                resolveRepositoryWorkflowProblem(error).message);
+        } finally {
+            if (mounted.current) setReviewing(false);
+        }
+    };
     const scheduleNotice = triggers.set?.health === 'source_unavailable'
         ? <SurfaceFreshnessOnSheetProvider>
             <SurfaceFreshnessLine testID="workflow-repository-editor-schedule-unavailable" tone="warning"
@@ -393,7 +411,10 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         action={{ label: t('common.refresh'), onPress: () => { void reload(); } }} />
         : baseline?.consent !== undefined ? <SurfaceStateCard kind={baseline.consent === 'trusted' ? 'success' : 'warning'} size="line"
             title={saved && baseline.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
-                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status" /> : null;
+                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status"
+            {...(baseline.consent === 'trusted' ? { action: { testID: 'workflow-repository-editor-withdraw-approval',
+                label: t('workflows.destination.repository.withdrawApproval'), disabled: disabled || reviewing,
+                onPress: () => { void withdrawApproval(); } } } : {})} /> : null;
     const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
     if (baseline && visualDocument && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={visualAdoption}
         seed={seed} baseline={baseline} document={visualDocument} lifetime={lifetime} title={title} location={location}

@@ -2078,7 +2078,7 @@ export const caApprovalSummaries = {
     "Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.": "Envia aquest informe a Happier. El text és públic i només l’equip de manteniment rep les dades de diagnòstic.",
     "See the pages available for this project on this device.": "Consulta les pàgines disponibles per a aquest projecte en aquest dispositiu.",
     "See which projects you have allowed to run their setup on your machines.": "Consulta quins projectes poden executar la seva configuració a les teves màquines.",
-    "Take back a project's permission to run its setup. It asks again next time.": "Retira a un projecte el permís per executar la seva configuració. El tornarà a demanar el pròxim cop.",
+    "Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.": "Elimina la teva aprovació desada de la configuració i totes les aprovacions de fluxos de treball d’un projecte, també les de versions anteriors. La tornarà a demanar el pròxim cop.",
     "Run a project's setup on a machine, so it is ready to work in.": "Executa la configuració d’un projecte en una màquina per poder-hi treballar.",
     "Run one of the scripts a project declares, on a machine you choose.": "Executa un script declarat pel projecte a la màquina que triïs.",
     "Run a command you give in a project's folder on a machine.": "Executa l’ordre que indiquis a la carpeta del projecte d’una màquina.",

@@ -316,7 +316,7 @@ const PROJECT_ACTION_COPY = {
   [TEST_INBOX_CODE_READ_ACTION_ID_V1]: ['Read test inbox code', 'Wait for the latest message for this address in the exact Project test mailbox. Bind the code in a deterministic Workflow step.'],
   'projects.pages.list': ['List project pages', 'See the pages available for this project on this device.'],
   'projects.trust.list': ['List trusted projects', 'See which projects you have allowed to run their setup on your machines.'],
-  'projects.trust.revoke': ['Stop trusting a project', 'Take back a project\'s permission to run its setup. It asks again next time.'],
+  'projects.trust.revoke': ['Stop trusting a project', 'Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.'],
   'projects.prepare': ['Set up a project', 'Run a project\'s setup on a machine, so it is ready to work in.'],
   'projects.script.run': ['Run a project script', 'Run one of the scripts a project declares, on a machine you choose.'],
   'projects.compute.exec': ['Run a command in a project', 'Run a command you give in a project\'s folder on a machine.'],

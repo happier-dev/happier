@@ -2078,7 +2078,7 @@ export const deApprovalSummaries = {
     "Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.": "Diesen Bericht an Happier senden. Sein Text ist öffentlich, die Diagnosedaten erhalten nur die Verantwortlichen.",
     "See the pages available for this project on this device.": "Anzeigen, welche Seiten für dieses Projekt auf diesem Gerät verfügbar sind.",
     "See which projects you have allowed to run their setup on your machines.": "Anzeigen, welche Projekte ihre Einrichtung auf deinen Rechnern ausführen dürfen.",
-    "Take back a project's permission to run its setup. It asks again next time.": "Einem Projekt die Erlaubnis entziehen, seine Einrichtung auszuführen. Beim nächsten Mal fragt es erneut.",
+    "Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.": "Deine gespeicherte Freigabe der Einrichtung und alle Workflow-Freigaben für ein Projekt entfernen, auch die früherer Versionen. Beim nächsten Mal fragt es erneut.",
     "Run a project's setup on a machine, so it is ready to work in.": "Ein Projekt auf einem Rechner einrichten, damit du dort daran arbeiten kannst.",
     "Run one of the scripts a project declares, on a machine you choose.": "Eines der im Projekt definierten Skripte auf einem Rechner deiner Wahl ausführen.",
     "Run a command you give in a project's folder on a machine.": "Deinen Befehl im Projektordner auf einem Rechner ausführen.",
