@@ -15,13 +15,14 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
 import { useSessionListRowSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { getSessionName, readSessionNameOnceRead } from '@/utils/sessions/sessionUtils';
+import { getSessionName, readSessionNameOnceRead, readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 
@@ -39,6 +40,10 @@ type SessionShareRequest = Readonly<{
 /** What the sheet calls the Session until its own exact read arrives: the name its list row already shows. */
 function readRowSessionName(row: SessionListRenderableSession | null): string {
     return row ? readSessionNameOnceRead(row, row.serverId) : t('session.untitled');
+}
+
+function readRowSessionTitle(row: SessionListRenderableSession | null): string | null {
+    return row && isSessionContentReadable(readSessionContentAvailability(row)) ? readSessionOwnTitle(row) : null;
 }
 
 /** Every full Session Share entry uses the same responsive modal and exact-Home body. */
@@ -82,8 +87,11 @@ function SessionShareAccountContent(props: CustomModalInjectedProps & SessionSha
     });
     const { setChrome } = props;
     const rowName = useSessionListRowSelector(props.scope.serverId, props.target.sessionId, readRowSessionName);
+    const rowTitle = useSessionListRowSelector(props.scope.serverId, props.target.sessionId, readRowSessionTitle);
     const title = t('shareSheet.documents.shareTitle', {
-        name: snapshot.session ? getSessionName(snapshot.session, props.scope.serverId, { snapshotOnly: true }) : rowName,
+        name: snapshot.session
+            ? getSessionName(snapshot.session, props.scope.serverId, { snapshotOnly: true, fallbackTitle: rowTitle })
+            : rowName,
     });
     React.useEffect(() => { setChrome?.({ kind: 'card', title }); }, [setChrome, title]);
     const publishHeaderActions = React.useCallback((actions: React.ReactNode) => {

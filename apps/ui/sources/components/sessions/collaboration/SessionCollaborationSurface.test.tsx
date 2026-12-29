@@ -16,7 +16,7 @@ import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/
 import { getServerProfileById, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildSessionListRenderableFromSession, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -630,6 +630,49 @@ describe('SessionCollaborationSurface', () => {
         expect(new Set([readPresentedSessionShare()?.chrome?.title, ...titles])).toEqual(new Set([expected]));
         await sheet.unmount();
         await pane.unmount();
+    });
+
+    it('keeps the transcript title in Share when the exact Home snapshot has no stored title', async () => {
+        const home = await upsertServerProfile({ name: 'Named Session Home', serverUrl: 'https://share-title-transcript.example.test' });
+        credentials.serverId = home.id;
+        await publishCollaboration(home.id);
+        const directory = { v: 1, kind: 'managed' } as const;
+        const metadata = { v: 1, path: '/managed', host: 'home', sessionDirectoryV1: directory };
+        const row = buildSessionListRenderableFromSession(
+            createSessionFixture({ id: 'same-id', serverId: home.id, metadata }),
+            undefined,
+            [{ kind: 'user-text', id: 'first', createdAt: 1, text: 'Release notes' }],
+        );
+        storage.setState((state) => ({
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [home.id]: { 'same-id': row } },
+        }));
+        const record = serveSession(home.id, { managePublicLink: false });
+        const hydration = createDeferred<void>();
+        homeFor(home.id).snapshotResponse = async () => {
+            await hydration.promise;
+            return Response.json({ session: { ...record, metadata: JSON.stringify(metadata), ownerMetadata: { t: 'plain', v: metadata } } });
+        };
+        publishSessionCollaborationIntent({ serverId: home.id, sessionId: 'same-id' }, 'publicLink');
+        const pane = await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: home.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        let title: React.ReactNode;
+        const sheet = await renderPresentedSessionShare(undefined, (chrome) => {
+            title = chrome?.kind === 'card' ? chrome.title : undefined;
+        });
+        const expected = t('shareSheet.documents.shareTitle', { name: 'Release notes' });
+        try {
+            await vi.waitFor(() => expect(snapshotRequests(home.id).length).toBeGreaterThan(0));
+            expect(title).toBe(expected);
+            expect(sheet.findByTestId('session-collaboration-public-link-anchor')).toBeNull();
+            await act(async () => { hydration.resolve(); });
+            await vi.waitFor(() => expect(sheet.findByTestId('session-collaboration-public-link-anchor')).not.toBeNull());
+            expect(title).toBe(expected);
+        } finally {
+            hydration.resolve();
+            await sheet.unmount();
+            await pane.unmount();
+        }
     });
 
     it('opens conversations-first: the present line, one Responsible row, the conversations, and the access card at the foot', async () => {

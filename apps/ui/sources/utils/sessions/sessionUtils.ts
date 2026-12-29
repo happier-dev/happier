@@ -674,19 +674,21 @@ export function readSessionGivenTitle(session: SessionDisplayNameSource): string
 export function getSessionName(
     session: SessionDisplayNameSource,
     serverId?: string | null,
-    options?: Readonly<{ snapshotOnly?: boolean; fallbackToWorkspace?: boolean }>,
+    options?: Readonly<{ snapshotOnly?: boolean; fallbackToWorkspace?: boolean; fallbackTitle?: string | null }>,
 ): string {
     const ownTitle = readSessionOwnTitle(session);
     if (ownTitle) return ownTitle;
     const ownerMetadata = readDisplayOwnerMetadata(session);
     // The held row already owns the transcript projection. Full Sessions (headers and notices)
     // reuse its Home-qualified title instead of scanning the transcript or deriving another name.
-    if (!options?.snapshotOnly && session.metadata != null && ('agentState' in session || 'ownerMetadataView' in session)) {
+    let fallbackTitle = options?.fallbackTitle;
+    if (!options?.snapshotOnly && fallbackTitle == null && session.metadata != null && ('agentState' in session || 'ownerMetadataView' in session)) {
         const home = serverId?.trim() || session.serverId?.trim() || getActiveServerId();
         const row = readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, home, session.id);
-        const title = readSessionDisplayTitleField(session, {
-            fallbackTitle: readSessionDisplayTitleField(row).value,
-        }).value;
+        fallbackTitle = readSessionDisplayTitleField(row).value;
+    }
+    if (fallbackTitle) {
+        const title = readSessionDisplayTitleField(session, { fallbackTitle }).value;
         if (title) return title;
     }
     if (isVoiceConversationCustodySessionMetadata(ownerMetadata)) {
