@@ -2592,6 +2592,8 @@ export const es: TranslationStructure = {
     transferRecovery: {
         title: 'Finalizar carga preparada',
         message: 'La carga llegó a la máquina, pero falta completar el guardado final. Reintenta solo la finalización o descarta la carga preparada.',
+        workspaceMessage: ({ path }: { path: string }) => `Falta completar el guardado de la subida en ${path}. Reintenta el guardado final o descarta la subida preparada.`,
+        attachmentMessage: ({ name }: { name: string }) => `Falta completar el guardado del adjunto ${name}. Reintenta el guardado final o descarta la subida preparada.`,
         retryFinalization: 'Reintentar finalización',
         discardStagedUpload: 'Descartar carga preparada',
         discarded: 'La carga preparada se descartó.',

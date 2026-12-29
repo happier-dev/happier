@@ -19,7 +19,7 @@ import type { TransferFinalizeRecoveryAction } from '@/sync/domains/transfers/ru
 import { resolveWorkspaceFileUploadTarget } from '../../../../../cli/src/transfers/targets/resolveWorkspaceFileUploadTarget';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => typeof params?.path === 'string' ? `${key} ${params.path}` : key }));
 
 const { useWorkspaceFileTransfers } = await import('@/hooks/workspaces/transfers/useWorkspaceFileTransfers');
 const { TransferFinalizeRecoveryModal } = await import('@/components/transfers/recovery/TransferFinalizeRecoveryModal');
@@ -53,11 +53,12 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
         return await renderHook(() => useWorkspaceFileTransfers({ workspaceScope: harness.scope, ...options }));
     }
 
-    function observeRecoveryPrompt() {
+    function observeRecoveryPrompt(onMessage?: (message: unknown) => void) {
         const prompt = createDeferred<(action: TransferFinalizeRecoveryAction | null) => void>();
         vi.mocked(Modal.show).mockImplementation(config => {
             if (config.component === TransferFinalizeRecoveryModal) {
                 // Modal presentation is the UI boundary; the continuation and its retry stay real.
+                onMessage?.(Reflect.get(config.props ?? {}, 'message'));
                 const onResolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
                 if (typeof onResolve !== 'function') throw new Error('Recovery prompt has no public choice handler');
                 prompt.resolve(action => {
@@ -353,6 +354,28 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
             await expect(hook.getCurrent().startUploads(uploadInput())).resolves.toEqual({ ok: true });
         });
         expect(harness.uploads).toHaveLength(1);
+    });
+
+    it('names the specific staged destination before discarding an upload', async () => {
+        const hook = await renderTransfers();
+        const messages: unknown[] = [];
+        for (const destinationDir of ['workspace/first', 'workspace/second']) {
+            harness.requireNextUploadFinalizeRecovery();
+            const prompt = observeRecoveryPrompt(message => messages.push(message));
+            await act(async () => {
+                const pending = hook.getCurrent().startUploads({ ...uploadInput(), destinationDir });
+                (await prompt)(destinationDir.endsWith('first') ? 'discard_staged' : 'retry_finalize');
+                await pending;
+            });
+        }
+        expect(messages).toEqual([
+            expect.stringContaining('/repo/workspace/first/hello.txt'),
+            expect.stringContaining('/repo/workspace/second/hello.txt'),
+        ]);
+        expect(harness.uploads).toEqual([
+            expect.objectContaining({ aborted: true, finalized: false }),
+            expect.objectContaining({ aborted: false, finalized: true }),
+        ]);
     });
 
     it('finishes the exact staged file without starting a second upload', async () => {

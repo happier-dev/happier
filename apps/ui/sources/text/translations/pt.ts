@@ -2626,6 +2626,8 @@ export const pt: TranslationStructure = {
     transferRecovery: {
         title: 'Concluir envio preparado',
         message: 'O envio chegou à máquina, mas o salvamento final precisa de atenção. Tente novamente apenas a finalização ou descarte o envio preparado.',
+        workspaceMessage: ({ path }: { path: string }) => `É preciso concluir o salvamento do envio em ${path}. Tente novamente a etapa final ou descarte o envio preparado.`,
+        attachmentMessage: ({ name }: { name: string }) => `É preciso concluir o salvamento do anexo ${name}. Tente novamente a etapa final ou descarte o envio preparado.`,
         retryFinalization: 'Tentar finalização novamente',
         discardStagedUpload: 'Descartar envio preparado',
         discarded: 'O envio preparado foi descartado.',

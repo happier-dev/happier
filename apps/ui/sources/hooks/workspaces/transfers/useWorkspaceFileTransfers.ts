@@ -646,7 +646,13 @@ export function useWorkspaceFileTransfers(params: Readonly<{
 
                         if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(result)) {
                             setCurrentUploadState({ status: 'error', error: result.error, reason: 'unconfirmed' });
-                            result = await recoverStagedUpload(result, controller.signal);
+                            result = await recoverStagedUpload(
+                                result,
+                                t('transferRecovery.workspaceMessage', {
+                                    path: resolveMachineAbsolutePath({ rootPath: scope.rootPath, requestPath: task.targetPath, pathKind: 'workspace_entry' }),
+                                }),
+                                controller.signal,
+                            );
                         }
 
                         if (result.success !== true) {

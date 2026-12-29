@@ -2408,6 +2408,8 @@ export const it: TranslationStructure = {
     transferRecovery: {
         title: 'Completa il caricamento preparato',
         message: 'Il caricamento ha raggiunto la macchina, ma il salvataggio finale richiede attenzione. Riprova solo la finalizzazione oppure elimina il caricamento preparato.',
+        workspaceMessage: ({ path }: { path: string }) => `Il salvataggio del caricamento in ${path} deve essere completato. Riprova il salvataggio finale o scarta il caricamento preparato.`,
+        attachmentMessage: ({ name }: { name: string }) => `Il salvataggio dell’allegato ${name} deve essere completato. Riprova il salvataggio finale o scarta il caricamento preparato.`,
         retryFinalization: 'Riprova finalizzazione',
         discardStagedUpload: 'Elimina caricamento preparato',
         discarded: 'Il caricamento preparato è stato eliminato.',

@@ -2428,6 +2428,8 @@ export const ca: TranslationStructure = {
     transferRecovery: {
         title: 'Finalitza la pujada preparada',
         message: 'La pujada ha arribat a la màquina, però cal completar el desament final. Torna a provar només la finalització o descarta la pujada preparada.',
+        workspaceMessage: ({ path }: { path: string }) => `Cal completar el desament de la pujada a ${path}. Torna a provar el desament final o descarta la pujada preparada.`,
+        attachmentMessage: ({ name }: { name: string }) => `Cal completar el desament del fitxer adjunt ${name}. Torna a provar el desament final o descarta la pujada preparada.`,
         retryFinalization: 'Torna a provar la finalització',
         discardStagedUpload: 'Descarta la pujada preparada',
         discarded: 'La pujada preparada s’ha descartat.',

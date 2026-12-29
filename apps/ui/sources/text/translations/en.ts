@@ -1389,6 +1389,8 @@ const enTransferRecovery = {
   title: 'Finish staged upload',
   message:
     'The upload reached the machine, but the final save needs attention. Retry only the final save step, or discard the staged upload.',
+  workspaceMessage: ({ path }: { path: string }) => `Saving the upload to ${path} needs attention. Retry the final save or discard the staged upload.`,
+  attachmentMessage: ({ name }: { name: string }) => `Saving the attachment ${name} needs attention. Retry the final save or discard the staged upload.`,
   retryFinalization: 'Retry finalization',
   discardStagedUpload: 'Discard staged upload',
   discarded: 'The staged upload was discarded.',

@@ -2426,6 +2426,8 @@ export const pl: TranslationStructure = {
     transferRecovery: {
         title: 'Dokończ przygotowane przesyłanie',
         message: 'Plik dotarł do maszyny, ale końcowy zapis wymaga uwagi. Ponów tylko finalizację albo odrzuć przygotowane przesyłanie.',
+        workspaceMessage: ({ path }: { path: string }) => `Zapisywanie przesłanego pliku w ${path} wymaga dokończenia. Ponów ostatni krok zapisu lub odrzuć przygotowany plik.`,
+        attachmentMessage: ({ name }: { name: string }) => `Zapisywanie załącznika ${name} wymaga dokończenia. Ponów ostatni krok zapisu lub odrzuć przygotowany plik.`,
         retryFinalization: 'Ponów finalizację',
         discardStagedUpload: 'Odrzuć przygotowane przesyłanie',
         discarded: 'Przygotowane przesyłanie zostało odrzucone.',

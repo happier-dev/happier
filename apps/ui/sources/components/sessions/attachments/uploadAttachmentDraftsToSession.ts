@@ -163,7 +163,7 @@ export function recoverRejectedAttachmentDrafts(
     };
 }
 
-async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: AttachmentDraft, messageLocalId: string): Promise<DraftUploadResult> {
+async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: AttachmentDraft, messageLocalId: string, name: string): Promise<DraftUploadResult> {
     const upload = async (): Promise<DraftUploadResult> => {
         let result = await (args.uploadFile ?? sessionAttachmentsUploadFile)({ sessionId: args.sessionId,
             ...(args.sessionTarget ? { sessionTarget: args.sessionTarget } : {}),
@@ -173,7 +173,9 @@ async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: Attachme
             onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }, draft.source),
         });
         if (isTransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>(result)) {
-            result = await recoverStagedUpload(result, args.signal);
+            result = await recoverStagedUpload(
+                result, t('transferRecovery.attachmentMessage', { name }), args.signal,
+            );
         }
         if (!result.success) return result;
         const issuedHandle = SessionAttachmentHandleV1Schema.safeParse(result.attachmentHandle);
@@ -259,7 +261,7 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
         };
         let uploadRes: DraftUploadResult;
         try {
-            uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId);
+            uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId, described.name);
         } catch (error) {
             settleIfCancelled();
             const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });

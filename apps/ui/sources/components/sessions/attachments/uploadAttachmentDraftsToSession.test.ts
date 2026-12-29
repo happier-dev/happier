@@ -439,8 +439,10 @@ describe('uploadAttachmentDraftsToSession', () => {
                 discard: async () => settleTransferFinalizeRecovery({ status: 'discarded' }),
             }),
         });
+        let recoveryMessage: unknown;
         vi.mocked(Modal.show).mockImplementationOnce(config => {
             expect(config.component).toBe(TransferFinalizeRecoveryModal);
+            recoveryMessage = Reflect.get(config.props ?? {}, 'message');
             const onResolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
             if (typeof onResolve !== 'function') throw new Error('Missing recovery action handler');
             onResolve('retry_finalize');
@@ -474,6 +476,7 @@ describe('uploadAttachmentDraftsToSession', () => {
         expect(result.uploaded).toHaveLength(1);
         expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1);
         expect(result.uploaded[0]).toMatchObject({ path: response.path, attachmentHandle: issuedHandle });
+        expect(recoveryMessage).toContain('readme.md');
     });
 
     it('awaits the owner checkpoint for each uploaded draft before starting the next file', async () => {

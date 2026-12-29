@@ -2171,6 +2171,8 @@ export const de: TranslationStructure = {
     transferRecovery: {
         title: 'Vorgemerkten Upload abschließen',
         message: 'Der Upload hat den Rechner erreicht, aber das endgültige Speichern braucht Aufmerksamkeit. Wiederhole nur den letzten Speicherschritt oder verwirf den vorgemerkten Upload.',
+        workspaceMessage: ({ path }: { path: string }) => `Das Speichern des Uploads unter „${path}“ muss abgeschlossen werden. Wiederhole den letzten Speicherschritt oder verwirf den bereitgestellten Upload.`,
+        attachmentMessage: ({ name }: { name: string }) => `Das Speichern des Anhangs „${name}“ muss abgeschlossen werden. Wiederhole den letzten Speicherschritt oder verwirf den bereitgestellten Upload.`,
         retryFinalization: 'Abschluss wiederholen',
         discardStagedUpload: 'Vorgemerkten Upload verwerfen',
         discarded: 'Der vorgemerkte Upload wurde verworfen.',

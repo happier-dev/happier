@@ -2572,6 +2572,8 @@ export const ja: TranslationStructure = {
     transferRecovery: {
         title: '一時アップロードを完了',
         message: 'アップロードはマシンに届きましたが、最後の保存を完了できませんでした。最終処理だけを再試行するか、一時アップロードを破棄してください。',
+        workspaceMessage: ({ path }: { path: string }) => `${path} へのアップロードの保存が完了していません。最終処理を再試行するか、一時アップロードを破棄してください。`,
+        attachmentMessage: ({ name }: { name: string }) => `添付ファイル ${name} の保存が完了していません。最終処理を再試行するか、一時アップロードを破棄してください。`,
         retryFinalization: '最終処理を再試行',
         discardStagedUpload: '一時アップロードを破棄',
         discarded: '一時アップロードを破棄しました。',

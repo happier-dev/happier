@@ -2406,6 +2406,8 @@ export const zhHans: TranslationStructure = {
     transferRecovery: {
         title: '完成暂存上传',
         message: '上传已到达机器，但最终保存需要处理。仅重试最终保存，或丢弃暂存上传。',
+        workspaceMessage: ({ path }: { path: string }) => `上传到 ${path} 的文件尚未保存。请重试最终保存，或丢弃暂存的上传。`,
+        attachmentMessage: ({ name }: { name: string }) => `附件 ${name} 尚未保存。请重试最终保存，或丢弃暂存的上传。`,
         retryFinalization: '重试最终保存',
         discardStagedUpload: '丢弃暂存上传',
         discarded: '暂存上传已丢弃。',

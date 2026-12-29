@@ -2097,6 +2097,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     transferRecovery: {
         title: '完成暫存上傳',
         message: '上傳已到達機器，但最終儲存需要處理。只重試最終儲存，或丟棄暫存上傳。',
+        workspaceMessage: ({ path }: { path: string }) => `上傳至 ${path} 的檔案尚未儲存。請重試最終儲存，或丟棄暫存上傳。`,
+        attachmentMessage: ({ name }: { name: string }) => `附件 ${name} 尚未儲存。請重試最終儲存，或丟棄暫存上傳。`,
         retryFinalization: '重試最終儲存',
         discardStagedUpload: '丟棄暫存上傳',
         discarded: '暫存上傳已丟棄。',

@@ -2419,6 +2419,8 @@ export const fr: TranslationStructure = {
     transferRecovery: {
         title: 'Terminer l’upload en attente',
         message: 'L’upload a atteint la machine, mais l’enregistrement final nécessite ton attention. Réessaie uniquement l’étape d’enregistrement final, ou supprime l’upload en attente.',
+        workspaceMessage: ({ path }: { path: string }) => `L’enregistrement du fichier dans ${path} doit être terminé. Réessaie la dernière étape ou annule le transfert préparé.`,
+        attachmentMessage: ({ name }: { name: string }) => `L’enregistrement de la pièce jointe ${name} doit être terminé. Réessaie la dernière étape ou annule le transfert préparé.`,
         retryFinalization: 'Réessayer la finalisation',
         discardStagedUpload: 'Supprimer l’upload en attente',
         discarded: 'L’upload en attente a été supprimé.',
