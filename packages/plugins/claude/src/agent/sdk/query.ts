@@ -96,6 +96,7 @@ type ControlRequestRecord = Readonly<{
         tool_use_id?: string;
         requires_user_interaction?: boolean;
         suppress_always_allow_rule?: boolean;
+        decision_reason?: string;
         decision_reason_type?: string;
         decision_reason_hook_event?: string;
     }>;
@@ -425,6 +426,8 @@ class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
 export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private readonly messages = new AsyncMessageQueue();
     private readonly controlControllers = new Map<string, AbortController>();
+    private readonly pendingHookSkills = new Set<string>();
+    private processLocalSkillHooks = false;
     private readonly commandsChangedWaiters = new Set<Readonly<{ resolve(): void; reject(error: Error): void }>>();
     private readonly pendingControlResponses = new Map<string, Readonly<{
         resolve(value: unknown): void;
@@ -504,6 +507,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     readExitResult(): ClaudeSdkExecResult | null {
         return this.exitResult;
+    }
+
+    hasProcessLocalSkillHooks(): boolean {
+        return this.processLocalSkillHooks;
     }
 
     async return(): Promise<IteratorResult<SDKMessage>> {
@@ -920,6 +927,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return;
         }
         if (!isSdkMessage(record)) return;
+        this.observeHookSkillResult(record);
         const firstSessionInit = this.sessionCredential.apiKeySource === 'pending' && record.type === 'system' && record.subtype === 'init';
         if (firstSessionInit) {
             const source = record.apiKeySource;
@@ -987,6 +995,20 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
     }
 
+    private observeHookSkillResult(record: SDKMessage): void {
+        if (this.pendingHookSkills.size === 0 || record.type !== 'user' || record.isReplay === true
+            || !isRecord(record.message) || !Array.isArray(record.message.content)) return;
+        for (const item of record.message.content) {
+            if (!isRecord(item) || item.type !== 'tool_result' || typeof item.tool_use_id !== 'string'
+                || !this.pendingHookSkills.delete(item.tool_use_id)) continue;
+            if (item.is_error !== true && isRecord(record.tool_use_result) && record.tool_use_result.success === true) {
+                this.processLocalSkillHooks = true;
+                this.pendingHookSkills.clear();
+                return;
+            }
+        }
+    }
+
     private async handleControlRequest(record: ControlRequestRecord): Promise<void> {
         const handle = this.handle;
         if (!handle) return;
@@ -1027,6 +1049,16 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             // Native cancellation has abandoned this callback; it expects no late reply.
             if (!this.unsubscribe) return;
             if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
+            const request = record.request;
+            // Claude 2.1.358 identifies a hook-bearing Skill before executing it.
+            // Keep the process only once the matching Skill result confirms it launched.
+            if (!this.processLocalSkillHooks && !controller.signal.aborted && request.subtype === 'can_use_tool'
+                && request.tool_name === 'Skill' && typeof request.tool_use_id === 'string'
+                && request.suppress_always_allow_rule === true && request.decision_reason_type === 'other'
+                && request.decision_reason === 'This skill has hooks that can run commands for the rest of the session.'
+                && isRecord(response.response) && response.response.behavior === 'allow') {
+                this.pendingHookSkills.add(request.tool_use_id);
+            }
             try {
                 await this.writeRecordOrThrow(handle.client, { type: 'control_response', response });
             } catch (error) {

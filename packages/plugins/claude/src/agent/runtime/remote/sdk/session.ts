@@ -1142,7 +1142,8 @@ export function createClaudeAgentSdkTurnOperations(
     async function releaseWhenIdle(retained: NonNullable<typeof retainedIdleQuery>): Promise<void> {
         clearTimeout(idleReleaseTimer);
         const quietMs = await params.readIdleReleaseMs?.() ?? null;
-        if (quietMs === null || runtimeDisposed || retainedIdleQuery !== retained) return;
+        if (quietMs === null || runtimeDisposed || retainedIdleQuery !== retained
+            || retained.query.hasProcessLocalSkillHooks()) return;
         clearTimeout(idleReleaseTimer);
         idleReleaseTimer = setTimeout(async () => {
             const isBusy = () => {
@@ -1155,7 +1156,7 @@ export function createClaudeAgentSdkTurnOperations(
             if (isBusy()) return await releaseWhenIdle(retained);
             const isStillWanted = await params.readIdleReleaseMs?.() ?? null;
             if (isStillWanted === null || runtimeDisposed || retainedIdleQuery !== retained || isBusy()
-                || !readCurrentResumeProviderSessionId()) return;
+                || retained.query.hasProcessLocalSkillHooks() || !readCurrentResumeProviderSessionId()) return;
             params.ctx.logger.info('[ClaudeAgentSdk] Ending the idle Claude process', { quietMs });
             await invalidateRetainedQueryReuse().catch(error => {
                 params.ctx.logger.warn('[ClaudeAgentSdk] Could not end the idle Claude process', { error });
