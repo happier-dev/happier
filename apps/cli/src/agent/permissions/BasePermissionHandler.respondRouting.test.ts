@@ -833,10 +833,20 @@ function keyContext(sessionId: string) {
     } } } satisfies RpcHandlerContext;
 }
 
-function workflowContext(sessionId: string) {
-  return { ...serverStampedPermissionContext(sessionId), localActionContext: { surface: 'workflow' as const,
-    authority: 'account_automation' as const, actionCaller: { kind: 'workflowRun' as const, runId: 'run-one', workflowId: 'answer-worker',
-      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } } } } satisfies RpcHandlerContext;
+function workflowContext(sessionId: string): RpcHandlerContext {
+  return {
+    ...serverStampedPermissionContext(sessionId),
+    localActionContext: {
+      surface: 'agent',
+      authority: 'account_automation',
+      actionCaller: {
+        kind: 'workflowRun',
+        runId: 'run-one',
+        workflowId: 'answer-worker',
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      },
+    },
+  };
 }
 
 function sharedApproverContext(sessionId: string) {

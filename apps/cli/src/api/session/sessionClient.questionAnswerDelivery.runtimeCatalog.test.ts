@@ -2,9 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { FeaturesResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, PendingLocalIdSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, SessionStoredMessageContentSchema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -35,6 +36,10 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // The Session's portable Home identity, distinct from the transport's local profile id.
 const questionHomeIdentity = 'srv_question_home';
+const accountPendingBodySchema = z.union([
+    z.object({ localId: PendingLocalIdSchema, targetMachineId: z.string().optional(), ciphertext: z.string() }),
+    z.object({ localId: PendingLocalIdSchema, targetMachineId: z.string().optional(), content: SessionStoredMessageContentSchema }),
+]);
 
 class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[Question]'; } }
 
@@ -445,12 +450,13 @@ describe('Session-owned question answer return', () => {
                     expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/pending`);
                     expect(config?.headers?.Authorization).toBe(`Bearer ${guestSignIn}`);
                     expect(body).toMatchObject({ automatedInput: true, requestedAction: { v: 1, kind: 'enqueue' } });
+                    const pending = accountPendingBodySchema.parse(body);
                     accountPending.push({
-                        localId: body.localId,
-                        content: body.ciphertext ? { t: 'encrypted', c: body.ciphertext } : body.content,
-                        targetMachineId: body.targetMachineId,
+                        localId: pending.localId,
+                        content: 'ciphertext' in pending ? { t: 'encrypted', c: pending.ciphertext } : pending.content,
+                        targetMachineId: pending.targetMachineId,
                     });
-                    return { status: 200, data: { didWrite: true, message: { localId: body.localId } } };
+                    return { status: 200, data: { didWrite: true, message: { localId: pending.localId } } };
                 }
                 expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/execution-runs/guest-kept-run/pending`);
                 expect(config?.headers?.Authorization).toBe(`Bearer ${guestSignIn}`);
@@ -527,7 +533,7 @@ describe('Session-owned question answer return', () => {
                 vi.setSystemTime(timestamp + 60_000);
                 const signal = new AbortController().signal;
                 await expect(wakes.waitForDue(signal)).resolves.toBe(true);
-                const results = [];
+                const results: Awaited<ReturnType<typeof client.enqueueSessionUserMessageWithDisposition>>[] = [];
                 const attempts: string[] = [];
                 const admit: Parameters<typeof wakes.flushDue>[0] = async input => {
                     attempts.push(input.localId);

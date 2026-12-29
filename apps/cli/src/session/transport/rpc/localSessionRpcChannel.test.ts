@@ -390,7 +390,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       cancelRequest: requestId => manager.cancelTransportRequest(requestId), readTrustedCaller: async () => guest ? trusted.birth : null });
     try {
       const deps = createCliActionDeps({ token: callerToken, credentials, sessionId: 'cli-global', mode, ctx: null,
-        externalActionMachineInstallationId: 'installation-1', serverHttpBaseUrl: 'https://home.test',
+        externalActionMachineInstallationId: 'installation-1', serverId: 'home', serverHttpBaseUrl: 'https://home.test',
         machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => { throw new Error('Unexpected Machine call'); } } });
       await expect(deps.executionRunWait!(SESSION, { runId: 'run-1' }, { ...runtimeAccountContext, runtimeAccountContext }))
         .resolves.toEqual(completed);

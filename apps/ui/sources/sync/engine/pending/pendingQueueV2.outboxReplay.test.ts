@@ -62,7 +62,8 @@ describe('pendingQueueV2 requested-action replay', () => {
     const localId = 'input-for-held-run';
     const session = buildSession({ sessionId, overrides: {
       active: false, serverId: outboxScope.serverId, encryptionMode: 'plain',
-      metadata: { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 } },
+      metadata: { path: '/repo', host: 'computer',
+        sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 } },
     } });
     const request = vi.fn(async () => currentPendingAck('enqueue', { localId }));
 

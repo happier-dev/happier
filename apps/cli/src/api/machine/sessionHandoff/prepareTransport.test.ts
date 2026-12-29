@@ -225,7 +225,9 @@ describe('handoff finite payload transport', () => {
           if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
           await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
           if (mode === 'carrier closed') throw Object.assign(new Error(activeServerDir), { code: 'transport_closed' });
-          if (mode === 'missing admission') return { localPort: 0, close: async () => {} };
+          if (mode === 'missing admission') return {
+            localPort: 0, observedPath: 'unknown', finiteAdmission: { ...admission, grantId: '' }, close: async () => {},
+          };
           tunnel = await startAdmittedTransferTcpProxy(() => listener.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
           return { ...tunnel, finiteAdmission: admission,
             ...(mode === 'stream closed' ? { readFailureDiagnostic: async () => ({

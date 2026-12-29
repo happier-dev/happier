@@ -31,7 +31,7 @@ import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/team
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionTurnsProjectionV1Schema, buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { prepareWorkflowReplaySourceV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
-import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openInstalledRequesterAccountContext } from '../../../../apps/cli/src/daemon/externalActions/openInstalledControllerCodec';
@@ -635,7 +635,9 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDe
                 installationId: machine.installationId, serverIdentityId: server.homeId, installationPrivateKey: machine.keys.secretKey });
             if (!opened?.workflowRunBirth) throw new Error('guest_rerun_box_unavailable');
             const confirmation = sealed.binding.workflowRequesterConfirmation;
-            if (!confirmation || !matchesWorkflowRequesterConfirmationInputV1(confirmation, input))
+            const projected = projectWorkflowRequesterConfirmationInputV1(sealed.binding, input);
+            if (!confirmation || !projected || projected.runId !== confirmation.runId
+                || projected.inputDigest !== confirmation.inputDigest)
                 throw new Error('guest_rerun_request_confirmation_unavailable');
             const signIn = decodeStoredCredentials(opened.credentials);
             if (!signIn) throw new Error('guest_rerun_sign_in_unavailable');

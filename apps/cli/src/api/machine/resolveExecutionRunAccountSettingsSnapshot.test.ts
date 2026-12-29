@@ -664,7 +664,7 @@ describe('Machine Execution Run owner account snapshot', () => {
                         status: 'ready', catalog: { manualModelsByConnectionId: { [connectionId]: [{ id: selection.modelId }] } },
                     });
                     expect(scoped?.grantedSecrets).toEqual(new Map([[secretRef, key]]));
-                    await expect(capture.read.readScopedRunProvider!({ ...selection, providerConnectionId: 'not-lent' }))
+                    await expect(capture.read.readScopedRunProvider!({ ...selection, providerConnectionId: ProviderConnectionIdSchema.parse('not-lent') }))
                         .rejects.toMatchObject({ executionRunErrorCode: 'placement_cannot_use_provider' });
                 } else {
                     expect(capture.read.readScopedRunProvider).toBeUndefined();

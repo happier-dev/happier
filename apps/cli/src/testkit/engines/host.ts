@@ -51,7 +51,6 @@ import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/ty
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
-import { publishAcpSessionModeOverrideToMetadata } from '../../../../ui/sources/sync/state/acpSessionModeOverridePublish';
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
@@ -700,10 +699,14 @@ export async function openSession(
       await operations.prepareTerminalPresentation();
     },
     chooseMode: async (modeId, updatedAt = Date.now()) => {
-      await publishAcpSessionModeOverrideToMetadata({
-        sessionId: session.sessionId, modeId, updatedAt,
-        updateSessionMetadataWithRetry: async (_id, update) => { await session.updateMetadata(metadata => metadata && update(metadata)); },
+      const result = await state.engine.writeHappierField({
+        sessionId: session.sessionId,
+        fieldId: 'intent.acpSessionMode',
+        value: { v: 1, modeId: modeId || null, updatedAt },
+        reason: 'user-mutation',
+        metadataReason: 'ui-acp-session-mode',
       });
+      if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
     },
     chooseEffort: async effort => {
       const updatedAt = Date.now();
