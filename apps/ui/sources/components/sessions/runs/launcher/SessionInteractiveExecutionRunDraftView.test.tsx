@@ -2514,6 +2514,48 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(base()).toBeNull();
     });
 
+    it('states an offline Review Machine only in the footer and keeps Retry for a different inventory failure', async () => {
+        const scope = { serverId, accountId: 'account_1' };
+        let activeAt = Date.now();
+        await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt,
+            presenceProtocolVersion: 1, storageMode: 'plain' })]);
+        const report = (active: boolean) => getStorage().getState().applyMachineActivityUpdates(
+            [{ id: 'machine_1', active, activeAt: ++activeAt }],
+            { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        report(false);
+        let offline = true;
+        reviewInventoryBoundary = async request => Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+            execution: offline ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }
+                : { ok: false, errorCode: 'permission_denied', error: 'permission_denied' },
+        }));
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        const reads = () => home.requests.filter(request => request.path === '/v1/actions/review.engines.list').length;
+        await waitFor(() => expect(reads()).toBeGreaterThan(0));
+        const footerScreen = await renderScreen(<>{footer}</>);
+        expect(footerScreen.findByTestId('review-start-footer-machine-offline')).not.toBeNull();
+        expect(collectNodeText(footerScreen.findByTestId('review-start-footer-status')!).join(' ')).toContain('agentStart.offline');
+        expect(screen.findByTestId('agent-input-path-chip')).not.toBeNull();
+        expect(screen.findByTestId('execution-run-start-blocked') === null).toBe(true);
+        expect(screen.getTextContent()).not.toContain('machineDetailPage.offlineBannerTitle');
+        expect(screen.getTextContent()).not.toContain(t('common.retry'));
+        await footerScreen.unmount();
+
+        offline = false;
+        const offlineReads = reads();
+        await act(async () => report(true));
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('common.retry')));
+        expect(reads()).toBe(offlineReads + 1);
+
+        await act(async () => report(false));
+        await waitFor(() => expect(reads()).toBe(offlineReads + 2));
+        expect(screen.getTextContent()).toContain(t('common.retry'));
+    });
+
     it('A2: retains comparison-bound placement on a detached Start', async () => {
         let footer: React.ReactNode = null;
         const onFooterChange = vi.fn((next: React.ReactNode) => { footer = next; });

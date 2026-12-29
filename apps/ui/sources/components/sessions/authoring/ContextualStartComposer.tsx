@@ -193,15 +193,17 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
 export type ContextualStartComposerModel = ReturnType<typeof useContextualStartComposer>;
 
 /** The same placement presentation and admissibility for a combined composer or Review's stepped body. */
-export function ContextualStartWhere({ model, presentation = 'inline', part }: Readonly<{
+export function ContextualStartWhere({ model, presentation = 'inline', part, hideOfflineOutcome }: Readonly<{
     model: Pick<ContextualStartComposerModel, 'where' | 'admissible'> & Readonly<{ source: Pick<ContextualStartSource, 'enabled' | 'busy'> }>;
     /** `chip`: bordered chips on one line, for a sheet footer's Machine (lab `start-sheet`). */
     presentation?: 'inline' | 'chip';
     /** One half of a place the person chooses, for a sheet that keeps the Machine in its footer and the folder in its body. */
-    part?: 'machine' | 'folder' }>) {
+    part?: 'machine' | 'folder';
+    hideOfflineOutcome?: boolean;
+}>) {
     const { source, where } = model;
     const busy = !source.enabled || source.busy === true;
-    return where ? <WorkflowProjectTargetControl presentation={presentation} part={part} accountLifetime={where.accountLifetime}
+    return where ? <WorkflowProjectTargetControl presentation={presentation} part={part} hideOfflineOutcome={hideOfflineOutcome} accountLifetime={where.accountLifetime}
         target={where.target} machineName={where.machineName} machineHomeDir={where.machineHomeDir}
         machines={busy || model.admissible.machine === 'fixed' ? undefined : where.machines}
         directoryEditable={!busy && model.admissible.folder === 'select'}

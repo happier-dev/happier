@@ -26,10 +26,11 @@ export function useReviewEngineInventory(params: Readonly<{
     actionInput?: Record<string, unknown>;
     sessionId: string | null;
     machineId?: string;
+    machineReachable?: boolean;
     serverId: string | null;
     accountBinding: ServerCredentialAccountScopeBinding | null;
 }>) {
-    const { enabled, scope, sessionId, machineId, serverId, accountBinding, includeExecutionRunProfiles } = params;
+    const { enabled, scope, sessionId, machineId, machineReachable, serverId, accountBinding, includeExecutionRunProfiles } = params;
     const steps = params.actionInput?.steps;
     const reviewers = params.actionInput?.reviewers;
     const selections = React.useMemo(() => enabled ? readReviewLauncherSteps({ steps, reviewers }).flatMap(step =>
@@ -81,7 +82,7 @@ export function useReviewEngineInventory(params: Readonly<{
             retirement?.dispose();
             controller.abort();
         };
-    }, [accountBinding, authorityRevision, includeExecutionRunProfiles, machineId, profileSelections, projectionRevision, revision, scope, serverId, sessionId, targetKey]);
+    }, [accountBinding, authorityRevision, includeExecutionRunProfiles, machineId, machineReachable, profileSelections, projectionRevision, revision, scope, serverId, sessionId, targetKey]);
     const result: InventoryState = state && state.targetKey === targetKey && state.authorityRevision === authorityRevision ? state.result
         : { status: enabled ? 'loading' : 'idle' };
     return { ...result, refresh };

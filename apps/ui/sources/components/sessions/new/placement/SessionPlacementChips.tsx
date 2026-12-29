@@ -230,6 +230,7 @@ export function SessionPlacementChips(
      * in its body). What follows from the place, the checkout and the outcome line, stays with the folder.
      */
     part?: 'machine' | 'folder';
+    hideOfflineOutcome?: boolean;
     /** `fields`: the row's label and its consequence. */
     title?: string;
     subtitle?: string;
@@ -268,11 +269,14 @@ export function SessionPlacementChips(
   const managedPresence = useMachineManagedPresence(props.serverId || null, props.isolationWorkKind ? props.machine : null);
   // A held cloud preset runs the work on a new machine from it, so the line names the preset, not the Machine's policy.
   const placementPreset = props.managedPlacementPreset ? { presetId: props.managedPlacementPreset.presetId } : null;
-  const outcomeLine = props.part !== 'machine' && props.isolationWorkKind && (props.machine || placementPreset) ? (
+  const outcome = props.part !== 'machine' && props.isolationWorkKind && (props.machine || placementPreset)
+    ? describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
+      snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable' && !isMachineStartedOnSend(props.machine),
+      workKind: props.isolationWorkKind, managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })
+    : null;
+  const outcomeLine = outcome && !(props.hideOfflineOutcome && outcome.speaks && outcome.kind === 'offline') ? (
     <SessionIsolationOutcomeLine serverId={props.serverId || null}
-      outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
-        snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable' && !isMachineStartedOnSend(props.machine),
-        workKind: props.isolationWorkKind, managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })}
+      outcome={outcome}
       {...(props.projectFiles ? { projectFiles: props.projectFiles } : {})}
       testID="session-placement-isolation-outcome" />
   ) : null;

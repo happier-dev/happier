@@ -57,7 +57,8 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useSleepingMachine } from '@/components/settings/machines/managed/useSleepingMachine';
 import { useExecutionRunMachineName } from '@/components/sessions/runs/details/useExecutionRunMachineName';
-import { presentActionExecutionFailure, readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { isMachineUnreachableFailureCode, presentActionExecutionFailure, readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveActionInputValidationError } from '@/sync/domains/actions/resolveActionInputValidationError';
 import { Typography } from '@/constants/Typography';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -445,6 +446,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         enabled: intent === 'review',
         sessionId: props.sessionId,
         machineId: machineId ?? undefined,
+        machineReachable,
         serverId,
         accountBinding,
     });
@@ -1606,6 +1608,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const machineInFooter = sheetHosted && (folderFixed
         || (!selectingReviewInput && !(choosingReviewWorkspace && startingWorkspace === undefined)));
     const footerStartDisabled = unavailable || !editable || !mountedComposerRef;
+    const offlineExplainedInFooter = sheetHosted && editable && machineOffline && !sleeping && unavailableReason === blockedReason;
+    const offlineInventoryFailure = offlineExplainedInFooter && reviewInventory.status === 'error' && !reviewProfileRefusal
+        && (isMachineUnreachableFailureCode(reviewInventory.failure?.errorCode)
+            || readMachineAvailabilityReason(reviewInventory.failure?.details) === 'machine_offline');
     const footerWhereModel = React.useMemo(() => ({ where: contextualComposer.where, admissible: contextualComposer.admissible,
         source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
     [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
@@ -1758,7 +1764,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         : t('agentStart.descriptions.conversation', { machine: machine.name })} />
             )}
             {/* Until a folder is chosen no Machine is being read, so there is nothing to say yet. */}
-            {blockedReason && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === null) ? (
+            {blockedReason && !offlineExplainedInFooter && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === null) ? (
                 <SurfaceStateCard
                     testID="execution-run-start-blocked"
                     size="line"
@@ -1783,8 +1789,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 </View>
             ) : null}
             {(choosingReviewWorkspace || sheetHosted) && !(machineInFooter && folderFixed)
-                ? <ContextualStartWhere model={contextualComposer} part={machineInFooter ? 'folder' : undefined} /> : null}
-            {intent === 'review' ? <ComparisonReviewFailure
+                ? <ContextualStartWhere model={contextualComposer} part={machineInFooter ? 'folder' : undefined}
+                    hideOfflineOutcome={offlineExplainedInFooter} /> : null}
+            {intent === 'review' && !offlineInventoryFailure ? <ComparisonReviewFailure
                 error={reviewError}
                 failure={reviewFailure}
                 onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}

@@ -237,6 +237,7 @@ type WorkflowProjectTargetControlProps = Readonly<{
     presentation?: 'chip' | 'field' | 'inline' | 'value' | 'rows' | 'sentence';
     /** `chip` and `inline`: one half of the place, for a host that parts them (see `SessionPlacementChips`). */
     part?: 'machine' | 'folder';
+    hideOfflineOutcome?: boolean;
     /** `rows`: draws one labelled row of the host's track. */
     renderRow?: WorkflowWhereRowRenderer;
     /** `sentence`: the host draws the Machine and folder triggers (the workflow's sentence, round 1116c). */
@@ -291,6 +292,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             onChange={props.onChange}
             testIDPrefix={testIDPrefix}
             {...(props.part === undefined ? {} : { part: props.part })}
+            hideOfflineOutcome={props.hideOfflineOutcome}
             // One owner, two presentations by context (owner rulings 2026-11-13): chips in chip rows,
             // bordered where the editor header's other chips are; a labelled field row in forms.
             {...(props.presentation === 'rows' && props.renderRow !== undefined ? {
@@ -671,6 +673,7 @@ function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
     presentation?: 'chips' | 'fields';
     chipVariant?: 'composer' | 'bordered';
     part?: 'machine' | 'folder';
+    hideOfflineOutcome?: boolean;
     title?: string;
     subtitle?: string;
     machineNote?: React.ReactNode;
@@ -718,6 +721,7 @@ function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
             {...(props.presentation === undefined ? {} : { presentation: props.presentation })}
             {...(props.chipVariant === undefined ? {} : { chipVariant: props.chipVariant })}
             {...(props.part === undefined ? {} : { part: props.part })}
+            hideOfflineOutcome={props.hideOfflineOutcome}
             {...(props.title === undefined ? {} : { title: props.title })}
             {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
             machineNote={props.machineNote}
