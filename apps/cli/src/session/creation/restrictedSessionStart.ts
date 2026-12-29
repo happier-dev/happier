@@ -88,9 +88,11 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         resourceIds, signal, isCurrent: input.isCurrent });
     },
     readSavedSecretValues,
-    readSkillArtifact: async skillId => {
+    readSkillArtifact: async (skillId, own) => {
       const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, { signal }));
+      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, {
+        signal, ...(own ? { ownLibraryItemIds: new Set([skillId]) } : {}),
+      }));
     },
     ...capabilities,
     readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,

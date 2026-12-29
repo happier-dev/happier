@@ -3,7 +3,7 @@ import type { PromptStackEntryV1 } from '../promptStacksV1.js';
 import { isPromptStackSystemAppendPlacementV1 } from '../promptPlacementV1.js';
 import { PromptBundleArtifactHeaderV1Schema } from '../promptBundleShapeV1.js';
 import { MIGRATED_STACK_RULE_ID_PREFIX_V1, reachRuleKeyV1 } from '../../../reach/reachRulesChangeV1.js';
-import type { SkillRuleV1 } from '../../../reach/reachRuleV1.js';
+import type { StoredSkillRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { SkillRulesRecordV1 } from '../promptLibrarySchemasV1.js';
 
 export type StackSkillMigrationLayerV1 = Readonly<{ kind: 'account' | 'profile' | 'session' | 'voice' }>
@@ -97,9 +97,9 @@ export function convertStackSkillEntriesV1(entries: readonly PromptStackEntryV1[
 }
 
 /** Existing user choices win; the strict catalog admits one rule per skill/place/Agent. */
-export function appendMigratedStackSkillRulesV1(rules: readonly SkillRuleV1[], entries: readonly PromptStackEntryV1[],
+export function appendMigratedStackSkillRulesV1(rules: readonly StoredSkillRuleV1[], entries: readonly PromptStackEntryV1[],
   layer: Extract<StackSkillMigrationLayerV1, { kind: 'project' }> | Readonly<{ kind: 'account' }>,
-  options: Readonly<{ skillIds: ReadonlySet<string>; nowMs: number }>): SkillRuleV1[] {
+  options: Readonly<{ skillIds: ReadonlySet<string>; nowMs: number }>): StoredSkillRuleV1[] {
   return migrateStackSkillRulesV1({ v: 1, rules: [...rules] }, entries, layer, options).rules;
 }
 
@@ -118,7 +118,7 @@ export function migrateStackSkillRulesV1(value: SkillRulesRecordV1, entries: rea
     consumed.add(converted.ruleIdFor(entry.id)!);
     if (next.some(rule => rule.skillId === entry.ref.artifactId && reachRuleKeyV1(rule) === targetKey)) continue;
     next.push({ id: converted.ruleIdFor(entry.id)!, skillId: entry.ref.artifactId, target, enabled: true,
-      createdAt: options.nowMs, updatedAt: options.nowMs });
+      createdAt: options.nowMs, updatedAt: options.nowMs, ...(entry.own ? { own: entry.own } : {}) });
   }
   if (next.length === value.rules.length && consumed.size === (value.consumedLegacyEntryIds?.length ?? 0)) return value;
   return { ...value, rules: next, consumedLegacyEntryIds: [...consumed] };

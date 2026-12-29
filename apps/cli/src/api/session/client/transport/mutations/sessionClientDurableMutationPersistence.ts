@@ -31,7 +31,7 @@ import { SessionTranscriptObservationProvenanceV1Schema, SessionTranscriptSurfac
 import { ExactSessionTurnEndMutationV1Schema, isExactSessionTurnEndMutationV1, SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { SessionRuntimeActivitySnapshotSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { SessionContextIntentV1Schema, SessionPromptStackV1Schema, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { AdmittedSessionContextIntentV1Schema, SessionPromptStackV1Schema, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { StoredSessionVoicePreferenceV1Schema } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1Schema';
 
 import type {
@@ -121,7 +121,7 @@ const getStoredUsageTimingBoundsV1Schema = createLazySchema(() => createStoredRe
 const getStoredSessionTranscriptObservationProvenanceV1Schema = createLazySchema(() => createStoredReadSchema(SessionTranscriptObservationProvenanceV1Schema));
 const getStoredSessionTranscriptSurfaceItemReferenceInputV1Schema = createLazySchema(() => createStoredReadSchema(SessionTranscriptSurfaceItemReferenceInputV1Schema));
 const getStoredSessionPromptStackV1Schema = createLazySchema(() => createStoredReadSchema(SessionPromptStackV1Schema));
-const getStoredSessionContextIntentV1Schema = createLazySchema(() => createStoredReadSchema(SessionContextIntentV1Schema));
+const getStoredAdmittedSessionContextIntentV1Schema = createLazySchema(() => createStoredReadSchema(AdmittedSessionContextIntentV1Schema));
 const getStoredSessionStateRuntimeDescriptorValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateRuntimeDescriptorValueSchema));
 const getStoredSessionStateModelValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateModelValueSchema));
 const getStoredSessionStatePermissionModeValueSchema = createLazySchema(() => createStoredReadSchema(SessionStatePermissionModeValueSchema));
@@ -769,7 +769,7 @@ function parseRegisteredSessionStateFieldValue(
     stored: boolean,
 ): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false }> {
     if (fieldId === 'intent.context') {
-        const parsed = (stored ? getStoredSessionContextIntentV1Schema() : SessionContextIntentV1Schema).safeParse(value);
+        const parsed = (stored ? getStoredAdmittedSessionContextIntentV1Schema() : AdmittedSessionContextIntentV1Schema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.memoryEnabled') return typeof value === 'boolean' ? { ok: true, value } : { ok: false };

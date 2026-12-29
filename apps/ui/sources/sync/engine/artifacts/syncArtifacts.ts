@@ -15,7 +15,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { doesApprovalInventoryKindMatchHeader, isArtifactRowClassified, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
     type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -95,6 +95,7 @@ import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadat
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -253,7 +254,7 @@ async function resolveArtifactDataKeys(params: {
     for (let attempt = 0; pending.length > 0; attempt += 1) {
         const openings = pending;
         pending = [];
-        for (const purpose of ['artifact', 'account-notice', 'review', 'plugin-archive', 'artifact-provenance'] as const) {
+        for (const purpose of new Set(openings.flatMap(entry => entry.purposes[attempt] ?? []))) {
             const batch = openings.filter(entry => entry.purposes[attempt] === purpose);
             if (batch.length === 0) continue;
             const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
@@ -1987,7 +1988,7 @@ export type CreateArtifactWithHeaderParams = {
     artifactDataKeys: ArtifactDataKeyCache;
     addArtifact: (artifact: DecryptedArtifact) => void;
 };
-export type ArtifactCreationResult = Readonly<{ artifact: DecryptedArtifact; created: boolean | undefined }>;
+export type ArtifactCreationResult = Readonly<{ artifact: DecryptedArtifact; created: boolean | undefined; own?: true }>;
 
 export async function createArtifactWithHeaderViaApi(params: CreateArtifactWithHeaderParams): Promise<string> {
     return (await createArtifactWithHeaderResultViaApi(params)).artifact.id;
@@ -2037,12 +2038,13 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
         accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
         const purpose = resolveArtifactDataKeyPurposeV1(rawHeader.kind);
+        const libraryPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(rawHeader);
         let ownerEnvelope: string | undefined;
-        if (accountRecipient?.kind === 'other' && (rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || rawHeader.kind === REVIEW_ARTIFACT_KIND_V1)
+        if (accountRecipient?.kind === 'other' && (libraryPurpose || rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || rawHeader.kind === REVIEW_ARTIFACT_KIND_V1)
             && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId))) {
             try {
                 ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(
-                    dataEncryptionKey, { custody: 'content-root', purpose },
+                    dataEncryptionKey, { custody: 'content-root', purpose: libraryPurpose ?? purpose },
                 ), 'base64');
                 ownerFingerprint = accountRecipient.recipient.bindingFingerprint;
             } catch (error) {
@@ -2062,7 +2064,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         artifactDataKeys.set(artifactId, {
             envelope: encryptedKey,
             dataKey: dataEncryptionKey,
-            purpose,
+            purpose: ownerEnvelope ? libraryPurpose ?? purpose : purpose,
         });
 
         // Create artifact encryption instance
@@ -2141,7 +2143,11 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
             throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
         }
         addArtifact(returnedArtifact);
-        return { artifact: returnedArtifact, created: artifact.created };
+        const key = artifactDataKeys.get(artifactId);
+        const purpose = returnedArtifact.rawHeader && resolveArtifactLibraryItemOwnKeyPurposeV1(returnedArtifact.rawHeader);
+        const own = purpose && returnedArtifact.access === 'owner' && key?.envelope === artifact.dataEncryptionKey
+            && key.purpose === purpose && isResourceDataKeyAuthoredByAccount(key.envelope);
+        return { artifact: returnedArtifact, created: artifact.created, ...(own ? { own: true as const } : {}) };
     }
 
     // Add to local storage

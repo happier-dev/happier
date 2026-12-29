@@ -37,6 +37,7 @@ import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqual
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
+import { sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { hashBinaryContent, createBinaryContentEncryption, openBinaryContent } from '@/sync/encryption/binaryContent';
 import { executeDocDiscussionWriteV1 } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { createActionExecutor } from '@happier-dev/protocol';
@@ -346,6 +347,25 @@ describe('Discussion key-opening demand', () => {
             } });
         expect(await recipient({ actionId: 'discussion.read', input: { anchorTask }, context }))
             .toMatchObject({ discussionId: createdId, messages: [{ content }], incomplete: false });
+    });
+
+    it('reopens a comment from the item key of a saved prompt', async () => {
+        const transport = http('e2ee');
+        const owner = await adapter('e2ee', transport);
+        await owner({ actionId: 'discussion.create', context, input });
+        const current = transport.readStored()!.discussion;
+        const encryption = await Encryption.create(ownerSecret);
+        const discussionKey = (await encryption.decryptEncryptionKey(current.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' }))!;
+        const artifactKey = new Uint8Array(32).fill(33);
+        const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(current.id, discussionKey, artifactKey,
+            createUiTaskResourceCrypto(encryption).seal);
+        const encryptedArtifactKey = encodeBase64(await encryption.sealOwnResourceDataKey(artifactKey, { custody: 'content-root', purpose: 'library-item' }));
+        const carrier = { ...current, dataEncryptionKey: null, artifactKey: { wrappedDiscussionKey, encryptedArtifactKey } };
+        const reader = createDiscussionActionAdapter({ scope, encryption, availability: 'available', accountMode: 'e2ee',
+            request: (path, init) => path === '/v1/discussions/' + current.id
+                ? Promise.resolve(json({ discussion: carrier })) : transport.request(path, init) });
+        expect(await reader({ actionId: 'discussion.read', input: { discussionId: current.id }, context }))
+            .toMatchObject({ messages: [{ content }], incomplete: false });
     });
 
     it.each(['database_transaction_timeout', 'database_transaction_conflict_exhausted'])('retains %s from a refused Discussion read', async error => {

@@ -1,7 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema } from '../../prompts/library/promptStacksV1.js';
+import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, readLibraryItemOwnMarkV1 } from '../../prompts/library/promptStacksV1.js';
 import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
@@ -22,27 +22,33 @@ export const SessionDisabledInheritedEntryIdsV1Schema = lazyZodSchema(() => z.ar
 const NewEntrySchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptStackEntryAuthoringV1Schema, {
   ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema),
 })));
-export const SessionContextIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('set'), entry: NewEntrySchema }),
-  z.strictObject({ kind: z.literal('attach'), entry: NewEntrySchema }),
+const sessionContextIntentSchema = <Entry extends z.ZodMiniType>(entry: Entry) => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('set'), entry }),
+  z.strictObject({ kind: z.literal('attach'), entry }),
   z.strictObject({ kind: z.literal('detach'), entryId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('reorder'), entryId: z.string().check(z.minLength(1)), siblingId: z.string().check(z.minLength(1)), position: z.enum(['before', 'after']) }),
   z.strictObject({ kind: z.literal('set_budget'), entryId: z.string().check(z.minLength(1)), maxChars: z.nullable(z.number().check(z.int(), z.positive())) }),
   z.strictObject({ kind: z.literal('set_plan'), entryId: z.nullable(z.string().check(z.minLength(1))) }),
   PromptStackSetEnabledIntentV1Schema,
   z.strictObject({ kind: z.literal('inherited_enable'), entryId: z.string().check(z.minLength(1)), enabled: z.boolean() }),
-]));
+]);
+export const SessionContextIntentV1Schema = lazyZodSchema(() => sessionContextIntentSchema(NewEntrySchema));
 export type SessionContextIntentV1 = z.infer<typeof SessionContextIntentV1Schema>;
+export const AdmittedSessionContextIntentV1Schema = lazyZodSchema(() =>
+  sessionContextIntentSchema(z.extend(NewEntrySchema, { own: PromptStackEntryV1Schema.shape.own })));
+export type AdmittedSessionContextIntentV1 = z.infer<typeof AdmittedSessionContextIntentV1Schema>;
 
 /** The semantic writer admits new references against the same header authority as preparation. */
 export async function admitSessionContextIntentV1(input: unknown,
   readArtifactHeader: NonNullable<PromptStackSystemAppendInputV1['readArtifactHeader']>,
-): Promise<SessionContextIntentV1> {
+): Promise<AdmittedSessionContextIntentV1> {
   const intent = SessionContextIntentV1Schema.parse(input);
   if (intent.kind === 'attach' || intent.kind === 'set') {
     const artifact = await readArtifactHeader(intent.entry.ref);
     if (!artifact) throw new PromptStackPreparationError('not_found', intent.entry.ref);
     assertPromptStackArtifactHeaderV1(intent.entry.ref, artifact.header, { layer: 'session', entryId: intent.entry.id });
+    const own = readLibraryItemOwnMarkV1(artifact);
+    if (own) return { ...intent, entry: { ...intent.entry, own } };
   }
   return intent;
 }
@@ -82,8 +88,8 @@ export function readSessionMemoryEnabledV1(metadata: unknown): boolean {
   return readSessionBotV1(Reflect.get(metadata, 'bot') ?? (work && typeof work === 'object' ? Reflect.get(work, 'bot') : undefined)) !== null;
 }
 
-export function writeSessionContextIntentV1ToMetadata<T extends Record<string, unknown>>(metadata: T, input: SessionContextIntentV1): T {
-  const intent = SessionContextIntentV1Schema.parse(input);
+export function writeSessionContextIntentV1ToMetadata<T extends Record<string, unknown>>(metadata: T, input: AdmittedSessionContextIntentV1): T {
+  const intent = AdmittedSessionContextIntentV1Schema.parse(input);
   const rawWork = metadata.work;
   const work = migrateRetainedSessionWorkContextV1(rawWork);
   const rawStack = 'promptStack' in work ? work.promptStack : [];
@@ -112,7 +118,11 @@ export function writeSessionContextIntentV1ToMetadata<T extends Record<string, u
     });
   } else if (intent.kind === 'attach' || intent.kind === 'set') {
     if (intent.kind === 'attach' && index !== -1) refuse('entry_conflict');
-    promptStack = index === -1 ? [...entries, intent.entry] : entries.map((entry, i) => i === index ? intent.entry : entry);
+    const prior = entries[index];
+    const retainOwn = prior?.own && prior.ref.artifactId === intent.entry.ref.artifactId
+      && prior.ref.serverId === intent.entry.ref.serverId && prior.ref.kind === intent.entry.ref.kind;
+    const replacement = retainOwn ? { ...intent.entry, own: retainOwn } : intent.entry;
+    promptStack = index === -1 ? [...entries, replacement] : entries.map((entry, i) => i === index ? replacement : entry);
   } else {
     // Retained Session self-moves are a no-op; ordinary list edits belong to the shared owner.
     if (intent.kind === 'reorder' && intent.entryId === intent.siblingId) {

@@ -40,6 +40,7 @@ export type ArtifactFolderHeaderV1 = Readonly<{ artifactId: string; header: Read
 export type ArtifactFolderActionPortV1 = Readonly<{
   serverId: string;
   matchesServerId?(serverId: string): boolean;
+  readLibraryItem?(artifactId: string, signal?: AbortSignal): Promise<import('./promptLibraryActionOperations.js').PromptLibraryStoredArtifact | null>;
   assertCurrent(): void;
   readCatalog(signal?: AbortSignal, key?: PromptLibraryCatalogKeyV1): Promise<Readonly<{ catalog: PromptLibraryCatalogSnapshotV1;
     rawSettings?: Readonly<Record<string, unknown>>; sourceSettingsVersion?: number }>>;

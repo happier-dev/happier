@@ -3,7 +3,7 @@ import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/s
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { isPluginSkillIdV1, type SkillLibraryItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
-import type { SkillRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
+import type { StoredSkillRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import type { Metadata } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -62,7 +62,7 @@ export type ResolveRunnerSkillsInput = Readonly<{
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
 }>;
 export type RunnerSkillsResult = Readonly<{
-  reach?: Readonly<{ context: ReachContextV1; rules: readonly SkillRuleV1[];
+  reach?: Readonly<{ context: ReachContextV1; rules: readonly StoredSkillRuleV1[];
     featureEnabled?: Readonly<Partial<Record<FeatureId, boolean>>>;
     catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }>;
     /** The Project this preparation took from the Session; absent when the caller named one. */

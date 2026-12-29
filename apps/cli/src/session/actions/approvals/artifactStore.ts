@@ -40,6 +40,7 @@ export function projectAccountArtifactToPromptLibraryStoredArtifact(artifact: Ac
   if (!artifact || typeof artifact.body !== 'string') return null;
   return { id: artifact.artifactId, revision: artifact.revision, header: artifact.header, body: artifact.body,
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
+    ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
     owned: artifact.access === 'owner', access: artifact.access, owner: artifact.owner,
     ownerDisplayName: artifact.ownerDisplayName, canDelete: artifact.canDelete };
 }
@@ -207,6 +208,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   const organization: ArtifactFolderActionPortV1 = {
     serverId: params.serverId ?? configuration.activeServerId,
     assertCurrent: folderStore.assertCurrent,
+    readLibraryItem: (id, signal) => runWithServerHttpBaseUrl(folderBaseUrl, async () =>
+      projectAccountArtifactToPromptLibraryStoredArtifact(await accountArtifactStore.read(id, { signal, prepareRecipients: false }))),
     readCatalog: async (signal, key = 'folders') => runWithServerHttpBaseUrl(folderBaseUrl, async () => {
       folderStore.assertCurrent(); signal?.throwIfAborted();
       const projection = await folderStore.readCatalog(signal, key);
@@ -245,7 +248,10 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     return headers[requesterAccountEncryptionMode] ?? 'unknown';
   };
   const createPromptLibraryStore = (authorizationHeaders?: ArtifactRequestAuthorizationHeaders): PromptLibraryArtifactStore => ({
-      organization,
+      organization: authorizationHeaders ? { ...organization,
+        readLibraryItem: (id, signal) => runWithServerHttpBaseUrl(folderBaseUrl, async () =>
+          projectAccountArtifactToPromptLibraryStoredArtifact(await accountArtifactStore.read(id, { signal, prepareRecipients: false, authorizationHeaders }))),
+      } : organization,
       list: async (options) => {
         const page = await accountArtifactStore.list(options,
           authorizationHeaders ? readAuthorizationAccountMode(authorizationHeaders) : undefined, authorizationHeaders);
@@ -271,6 +277,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
           return { id: artifact.artifactId, header: artifact.header, body: null,
             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
             ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
+            ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
             owned: artifact.access === 'owner', access: artifact.access, owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName };
         }));
       },
@@ -280,7 +287,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
           ...(authorizationHeaders ? { authorizationHeaders } : {}) });
         if (creationSource === undefined) return created;
         if (!created.acknowledged) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.acknowledged.body };
+        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.acknowledged.body, ...(created.own ? { own: created.own } : {}) };
       },
       update: async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, signal }) => {
         const updated = await accountArtifactStore.update({ artifactId,
@@ -295,25 +302,29 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
         if (!deleted.ok) throw createActionExecuteFailureError(deleted);
       },
     });
-  const createSkillRules = (authorizationHeaders?: ArtifactRequestAuthorizationHeaders): SkillRulesActionPortV1 => ({
-    ...organization,
-    listSkills: (signal, skillIds) => runWithServerHttpBaseUrl(folderBaseUrl, async () => {
-      folderStore.assertCurrent(); signal?.throwIfAborted();
-      const artifactStore = authorizationHeaders ? {
-        ...accountArtifactStore,
-        read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) =>
-          accountArtifactStore.read(artifactId, { ...options, authorizationHeaders }),
-        readMany: (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
-          accountArtifactStore.readMany(ids, { ...options, authorizationHeaders }),
-        list: (options: Parameters<typeof accountArtifactStore.list>[0]) =>
-          accountArtifactStore.list(options, readAuthorizationAccountMode(authorizationHeaders), authorizationHeaders),
-      } : accountArtifactStore;
-      const skills = await readSkillLibraryCatalog({ ...artifactStore, readPluginSkills }, signal, skillIds);
-      folderStore.assertCurrent(); signal?.throwIfAborted();
-      return skills;
-    }),
-    ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }),
-  });
+  const createSkillRules = (authorizationHeaders?: ArtifactRequestAuthorizationHeaders): SkillRulesActionPortV1 => {
+    const library = createPromptLibraryStore(authorizationHeaders);
+    return {
+      ...library.organization!,
+      readHeadersByIds: (ids, options) => runWithServerHttpBaseUrl(folderBaseUrl, () => library.readHeadersByIds!(ids, options)),
+      listSkills: (signal, skillIds) => runWithServerHttpBaseUrl(folderBaseUrl, async () => {
+        folderStore.assertCurrent(); signal?.throwIfAborted();
+        const artifactStore = authorizationHeaders ? {
+          ...accountArtifactStore,
+          read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) =>
+            accountArtifactStore.read(artifactId, { ...options, authorizationHeaders }),
+          readMany: (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
+            accountArtifactStore.readMany(ids, { ...options, authorizationHeaders }),
+          list: (options: Parameters<typeof accountArtifactStore.list>[0]) =>
+            accountArtifactStore.list(options, readAuthorizationAccountMode(authorizationHeaders), authorizationHeaders),
+        } : accountArtifactStore;
+        const skills = await readSkillLibraryCatalog({ ...artifactStore, readPluginSkills }, signal, skillIds);
+        folderStore.assertCurrent(); signal?.throwIfAborted();
+        return skills;
+      }),
+      ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }),
+    };
+  };
   const store: ReturnType<typeof createCliApprovalsArtifactStore> = {
     promptLibraryStore: createPromptLibraryStore(),
     promptLibraryStoreForAuthorization: createPromptLibraryStore,

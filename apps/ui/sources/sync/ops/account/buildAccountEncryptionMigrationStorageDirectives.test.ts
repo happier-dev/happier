@@ -1179,6 +1179,35 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             .toMatchObject({ ok: true, content });
     });
 
+    it('opens a saved prompt when switching encryption off and writes an Account-made copy when switching it back on', async () => {
+        const accountEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const id = '33333333-3333-4333-8333-333333333333';
+        const dataKey = new Uint8Array(32).fill(13);
+        const artifact = new ArtifactEncryption(dataKey);
+        const header = { v: 1, kind: 'prompt_doc.v2', title: 'Saved prompt' };
+        const body = JSON.stringify({ v: 1, markdown: 'Saved prompt', createdAtMs: 1, updatedAtMs: 1 });
+        const row = { id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, dataKeyPurpose: 'artifact' as const,
+            headerVersion: 1, bodyVersion: 1, revisions: [], header: await artifact.encryptHeader(header), body: await artifact.encryptBody({ body }),
+            dataEncryptionKey: Buffer.from(await accountEncryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'library-item' })).toString('base64') };
+        const inputs = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [] };
+        const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'e2ee', toMode: 'plain',
+            sourceEncryption: accountEncryption, targetEncryption: null, artifacts: [row],
+            sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials });
+        if (plain.artifacts.action !== 'migrate') throw new Error('Missing plain Artifact');
+        const opened = plain.artifacts.items[0]!;
+        expect(decodePlainArtifactStoredContent(opened.body)).toEqual({ body });
+        const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'plain', toMode: 'e2ee',
+            sourceEncryption: null, targetEncryption: accountEncryption, targetAccountRecipient: await targetRecipient(7),
+            artifacts: [{ ...row, header: opened.header, body: opened.body, dataEncryptionKey: opened.dataEncryptionKey }],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials });
+        if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing encrypted Artifact');
+        const sealed = encrypted.artifacts.items[0]!;
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(sealed.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, { dataKeyPurpose: 'library-item' });
+        if (!key) throw new Error('Missing the saved prompt key');
+        expect(await new ArtifactEncryption(key).decryptBody(sealed.body)).toMatchObject({ body });
+    });
+
     it('keeps the owner as the author of a saved Domain when encryption is switched on', async () => {
         const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
         const artifactId = '22222222-2222-4222-8222-222222222222';

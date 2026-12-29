@@ -2536,8 +2536,9 @@ describe('scoped Account workflow Artifact operations', () => {
             stored = { ...stored, header: update.header!, body: update.body!, provenance: update.provenance,
                 ...(update.kind === undefined ? {} : projectArtifactStoredKind(update.kind)),
                 ...(update.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: update.provenanceDataEncryptionKey }),
-                headerVersion: 2, bodyVersion: 2 };
-            return json({ success: true, headerVersion: 2, bodyVersion: 2 });
+                headerVersion: stored.headerVersion + Number(update.header !== undefined),
+                bodyVersion: stored.bodyVersion + Number(update.body !== undefined) };
+            return json({ success: true, headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion });
         });
         const context = await captureLazyActionAccountContext(home.id);
         try {
@@ -2609,6 +2610,37 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(port.read('locked')).rejects.toMatchObject({ code: mode === 'e2ee' ? 'artifact_content_unavailable' : 'content_unavailable' });
             expect(await port.delete(artifactId, undefined)).toEqual({ ok: true });
             expect(await port.read(artifactId)).toBeNull();
+            const promptHeader = { v: 1, kind: 'prompt_doc.v2', title: 'Saved prompt' };
+            const prompt = await context.createArtifactDocument({ artifactId, header: promptHeader, body: 'Saved prompt' });
+            expect(prompt.own).toBe(mode === 'e2ee' ? true : undefined);
+            const marked = { ownLibraryItemIds: new Set([artifactId]) };
+            expect(await context.readArtifactContent(artifactId, marked)).toMatchObject({ body: 'Saved prompt', storageMode: mode });
+            if (mode === 'e2ee') {
+                const markdown = await context.updateArtifactDocument({
+                    artifactId, expectedRevision: prompt.revision, header: { ...promptHeader, kind: 'markdown' }, body: 'Saved prompt',
+                });
+                expect(markdown).toMatchObject({ ok: true });
+                const coldContext = await captureLazyActionAccountContext(home.id);
+                try {
+                    const opened = await coldContext.readArtifactContent(artifactId, { fresh: true });
+                    expect(opened).toMatchObject({ header: { kind: 'markdown' }, body: 'Saved prompt' });
+                    expect(opened).not.toHaveProperty('authoredBy');
+                    await expect(coldContext.updateArtifactDocument({
+                        artifactId, expectedRevision: opened!.revision, header: promptHeader, body: 'Saved prompt',
+                    })).resolves.toMatchObject({ ok: true });
+                } finally { coldContext.dispose(); }
+                await expect(context.readArtifactContent(artifactId, { ...marked, fresh: true })).resolves.toMatchObject({
+                    header: { kind: 'prompt_doc.v2' }, body: 'Saved prompt', authoredBy: 'account',
+                });
+                const dataKey = new Uint8Array(32).fill(34);
+                const cipher = new ArtifactEncryption(dataKey);
+                // A previously supported own copy uses the same purpose as a recipient's copy.
+                stored = { ...stored!, header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } }),
+                    body: await cipher.encryptBody({ body: 'Older prompt' }), provenance: null, provenanceDataEncryptionKey: null,
+                    dataEncryptionKey: Buffer.from(await encryption!.sealOwnResourceDataKey(dataKey, { custody: 'predecessor', purpose: 'artifact' })).toString('base64') };
+                expect(await context.readArtifactContent(artifactId)).toMatchObject({ body: 'Older prompt' });
+                await expect(context.readArtifactContent(artifactId, marked)).rejects.toMatchObject({ code: 'content_unavailable' });
+            }
         } finally { context.dispose(); }
     });
 

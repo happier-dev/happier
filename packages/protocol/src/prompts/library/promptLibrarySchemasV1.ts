@@ -8,7 +8,7 @@ import { PromptExternalLinkEntryV1Schema, PromptExternalLinksV1Schema } from './
 import { RegistrySourcesRecordV1Schema, RegistrySourcesReadEnvelopeV1Schema, readRegistrySourcesInventoryV1 } from '../../registries/registrySourcesV1.js';
 import { ContextSelectionV1Schema } from './contextSelectionsV1.js';
 import { RoleOverrideRecordV1Schema } from '../roles/roleOverrideRecordV1.js';
-import { SkillRuleV1Schema } from '../../reach/reachRuleV1.js';
+import { StoredSkillRuleV1Schema } from '../../reach/reachRuleV1.js';
 import { reachRuleKeyV1 } from '../../reach/reachRulesChangeV1.js';
 import { McpServerCatalogRowMutationV1Schema } from '../../mcp/servers/catalogSchemasV1.js';
 import { SkillUsageRowV1Schema } from './skills/skillUsageV1.js';
@@ -27,7 +27,7 @@ export const PromptStackRecordV1Schema = lazyZodSchema(() => z.strictObject({
 export type PromptStackRecordV1 = z.infer<typeof PromptStackRecordV1Schema>;
 
 export const SkillRulesRecordV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1), rules: z.array(SkillRuleV1Schema),
+  v: z.literal(1), rules: z.array(StoredSkillRuleV1Schema),
   consumedLegacyEntryIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 export type SkillRulesRecordV1 = z.infer<typeof SkillRulesRecordV1Schema>;

@@ -259,12 +259,16 @@ export function createCliMetadataActionDeps(
           return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: { featureDecision }, effectAttempted: false };
         }
       }
+      let contextIntent: Awaited<ReturnType<typeof admitSessionContextIntentV1>> | undefined;
       if (fieldId === 'intent.context') {
         const readerServerId = credentials.requesterSessionCredentialScope?.serverId ?? projectHomeId;
         if (!isSameActionHomeId(readerServerId)) return executionRunActionFailure('server_target_mismatch');
         const { withCliPromptLibraryArtifactReader } = await import("@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks");
-        await withCliPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, ref => reader.readArtifactHeader(
-          ref.serverId && isSameActionHomeId(ref.serverId) ? { ...ref, serverId: readerServerId } : ref)), {
+        contextIntent = await withCliPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, async ref => {
+          const local = !ref.serverId || isSameActionHomeId(ref.serverId);
+          const artifact = await reader.readArtifactHeader(local ? { ...ref, serverId: readerServerId } : ref);
+          return local || !artifact ? artifact : { header: artifact.header };
+        }), {
           credentials, serverId: readerServerId, signal: context.signal,
         });
         context.signal?.throwIfAborted();
@@ -298,7 +302,7 @@ export function createCliMetadataActionDeps(
         credentials,
         idOrPrefix: sessionId,
         fieldId,
-        value,
+        value: contextIntent ?? value,
         metadataReason: `cli-${actionId}`,
         // The registered updater checks the caller's read once, then guards
         // its field across retries while preserving unrelated tuple changes.

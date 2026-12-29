@@ -72,6 +72,7 @@ export async function withUiPromptLibraryArtifactStore<T>(
 type QualifiedArtifactHeader = Readonly<{
   header: Readonly<Record<string, unknown>>;
   access: PromptLibraryStoredArtifact['access'];
+  authoredBy?: PromptLibraryStoredArtifact['authoredBy'];
 }> | null;
 
 /** A preparation owns these qualified reads and discards them when it finishes. */
@@ -79,7 +80,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
   run: (
     reader: Readonly<{
       readArtifact(
-        ref: Omit<PromptArtifactRefV1, 'kind'> & Readonly<{ kind?: string }>,
+        ref: Omit<PromptArtifactRefV1, 'kind'> & Readonly<{ kind?: string; own?: true }>,
       ): Promise<PromptLibraryStoredArtifact | null>;
       readArtifactHeader(
         ref: PromptArtifactRefV1,
@@ -144,7 +145,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
         const artifact = result?.value;
         if (!artifact?.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
           throw artifactContentUnavailable(artifact);
-        return { header: artifact.rawHeader, access: artifact.access };
+        return { header: artifact.rawHeader, access: artifact.access, authoredBy: artifact.authoredBy };
       })));
     }
     return Promise.allSettled(locations.map(async location => {
@@ -164,7 +165,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
         const account = await pending;
         return createUiPromptLibraryArtifactStore(
           account.workflowArtifacts, account,
-        ).read(ref.artifactId, { signal: options?.signal });
+        ).read(ref.artifactId, { signal: options?.signal, ...(ref.own ? { ownLibraryItemIds: new Set([ref.artifactId]) } : {}) });
       },
       readArtifactHeader: async (ref) => {
         const [result] = await readArtifactHeaders([ref]);
@@ -202,6 +203,7 @@ export function createUiPromptLibraryArtifactStore(
     id: artifact.artifactId, revision: artifact.revision, header: artifact.header,
     body: typeof artifact.body === 'string' ? artifact.body : null,
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
+    ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
     owned: artifact.access === 'owner', access: artifact.access,
     ...(artifact.owner ? { owner: artifact.owner } : {}),
     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
@@ -213,6 +215,7 @@ export function createUiPromptLibraryArtifactStore(
     serverId: account.serverId,
     matchesServerId: serverId => areServerProfileIdentifiersEquivalent(serverId, account.serverId),
     assertCurrent: account.assertCurrent,
+    readLibraryItem: async (id, signal) => storedArtifact(await account.readArtifactContent(id, { signal, prepareRecipientKeys: false })),
     readCatalog: (signal, key = 'folders') => readPromptLibraryCatalogInCapturedAccount(account, signal, key),
     writeRecord: async (input, signal) => {
       const { writePromptLibraryRecordAndPublishInContext } = await import('@/sync/api/account/apiPromptLibraryCatalog');
@@ -234,7 +237,7 @@ export function createUiPromptLibraryArtifactStore(
   } : undefined;
   return {
     ...(organization ? { organization } : {}),
-    ...(account ? { readMany: async (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) => {
+    ...(account ? { readMany: async (ids: readonly string[], options?: Parameters<PromptLibraryArtifactStore['read']>[1]) => {
       throwIfAborted(options?.signal);
       const results = await account.readArtifactContents(ids, options);
       account.assertCurrent(); throwIfAborted(options?.signal);
@@ -255,6 +258,7 @@ export function createUiPromptLibraryArtifactStore(
           throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         return { id: artifact.id, header: artifact.rawHeader, body: null,
           revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+          ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
           ...(artifact.provenance ? { provenance: artifact.provenance } : {}), owned: artifact.access === 'owner', access: artifact.access,
           owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName };
       }));
@@ -293,7 +297,7 @@ export function createUiPromptLibraryArtifactStore(
       const artifactId = randomUUID();
       if (account) {
         const created = await account.createArtifactDocument({ ...input, artifactId });
-        return { artifactId: created.artifactId, revision: created.revision };
+        return { artifactId: created.artifactId, revision: created.revision, ...(created.own ? { own: created.own } : {}) };
       }
       await artifacts.create({ ...input, artifactId });
       return artifactId;

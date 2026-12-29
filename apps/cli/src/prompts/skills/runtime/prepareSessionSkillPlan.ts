@@ -49,7 +49,8 @@ export async function prepareSessionSkillPlan(input: Readonly<{
   // A preview already has headers: open selected bodies through the Artifact
   // owner's batch projection, retaining refused identities as unreadable.
   const openedPromise = traceSkillPreparationPhase('selected_artifact_content', async () => {
-    if (input.inventory && input.artifacts.readBodies) {
+    const ownLibraryItemIds = new Set(input.selected.items.filter(item => item.selected && item.own).map(item => item.id));
+    if (input.inventory && input.artifacts.readBodies && ownLibraryItemIds.size === 0) {
       const selected = input.inventory.filter(item => selectedById.get(item.artifactId)?.selected);
       const bodies = await input.artifacts.readBodies(selected, input.signal).catch(() => []);
       await input.assertCurrent();
@@ -65,7 +66,9 @@ export async function prepareSessionSkillPlan(input: Readonly<{
         if (selectedById.get(item.skillId)?.selected) selectedEntries.push({ item, index });
       }
       if (selectedEntries.length === 0) return results;
-      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), { signal: input.signal });
+      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), {
+        signal: input.signal, ...(ownLibraryItemIds.size ? { ownLibraryItemIds } : {}),
+      });
       await input.assertCurrent();
       input.signal?.throwIfAborted();
       for (let i = 0; i < selectedEntries.length; i += 1) {
@@ -92,7 +95,9 @@ export async function prepareSessionSkillPlan(input: Readonly<{
       if (!selectedById.get(item.skillId)?.selected) return null;
       let content: SkillLibraryContent | null = null;
       try {
-        const artifactContent = await input.artifacts.read(item.skillId, { signal: input.signal });
+        const artifactContent = await input.artifacts.read(item.skillId, {
+          signal: input.signal, ...(ownLibraryItemIds.has(item.skillId) ? { ownLibraryItemIds } : {}),
+        });
         // A confirmed missing Artifact makes retained rules/Session references
         // inert. Failed reads and malformed existing content remain unavailable.
         if (!artifactContent) missing.add(item.skillId);

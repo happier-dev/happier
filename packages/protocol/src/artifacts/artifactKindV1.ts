@@ -225,7 +225,19 @@ export function artifactKindHasIndexedChildrenV1(kind: string): boolean {
     || deploymentNoticeEnvironmentIndexedKindV1(kind) === kind;
 }
 
-export type ArtifactDataKeyPurposeV1 = 'artifact' | 'account-notice' | 'review' | 'plugin-archive';
+export type ArtifactDataKeyPurposeV1 = 'artifact' | 'account-notice' | 'review' | 'plugin-archive' | 'library-item';
+
+/** Prompt documents and skill bundles share an own-copy purpose. Recipient copies keep the original purpose. */
+export const ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 = 'library-item' satisfies ArtifactDataKeyPurposeV1;
+
+export function resolveArtifactLibraryItemOwnKeyPurposeV1(
+  header: Readonly<{ kind?: unknown; bundleSchemaId?: unknown }>,
+): typeof ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 | undefined {
+  if (header.kind === PROMPT_DOC_ARTIFACT_KIND_V2
+    || (header.kind === PROMPT_BUNDLE_ARTIFACT_KIND_V2 && deriveArtifactCoarseKindV1(header) === 'skill')) {
+    return ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1;
+  }
+}
 
 /**
  * What an item's data key is sealed for. Account Notices, Reviews and plugin archives have a purpose of their own; every
@@ -244,18 +256,20 @@ export function resolveArtifactDataKeyPurposeV1(kind: unknown): ArtifactDataKeyP
 /**
  * The purposes to try, in order, for an item that isn't open yet. The hint only chooses what to try:
  * `isArtifactAuthoredByOwnKeyCopyV1` reads the kind from the opened header. Reviews and archives saved
- * before they had their own purpose stay readable. Without a hint, a Review is the only other kind a person shares.
+ * before they had their own purpose stay readable. An ordinary item can retain a library-item key after a kind change.
  */
 export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undefined): readonly ArtifactDataKeyPurposeV1[] {
   const purpose = resolveArtifactDataKeyPurposeV1(kindHint);
   if (purpose === 'account-notice') return [purpose];
   if (purpose !== 'artifact') return [purpose, 'artifact'];
-  return kindHint === undefined ? ['artifact', 'review'] : ['artifact'];
+  if (kindHint === PROMPT_DOC_ARTIFACT_KIND_V2 || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return ['library-item', 'artifact'];
+  return kindHint == null ? ['artifact', 'library-item', 'review'] : ['artifact', 'library-item'];
 }
 
 /** Whether the Account's own copy of the key, opened with this purpose, proves that the Account saved an item with this header. */
-export function isArtifactAuthoredByOwnKeyCopyV1(ownCopyPurpose: string | undefined, header: Readonly<{ kind?: unknown }>): boolean {
-  return ownCopyPurpose === resolveArtifactDataKeyPurposeV1(header.kind);
+export function isArtifactAuthoredByOwnKeyCopyV1(ownCopyPurpose: string | undefined,
+  header: Readonly<{ kind?: unknown; bundleSchemaId?: unknown }>): boolean {
+  return ownCopyPurpose === (resolveArtifactLibraryItemOwnKeyPurposeV1(header) ?? resolveArtifactDataKeyPurposeV1(header.kind));
 }
 
 export function doesArtifactIndexedKindMatchV1(selection: string, indexedKind: string): boolean {

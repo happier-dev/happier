@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
-import { resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -257,6 +257,7 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
 
   it.each([header, { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Before' }])('refreshes the owner\'s copies on the first edit, keeps the same keys, and lets a new person read after a share ($kind)', async header => {
     const contentPurpose = resolveArtifactDataKeyPurposeV1(header.kind);
+    const libraryPurpose = header.kind === 'prompt_doc.v2' ? ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 : contentPurpose;
     await withTempDir('rotated-artifact-write-', async home => {
       const f = await retained(home, header);
       const before = f.artifacts.rows.get(f.artifactId)!;
@@ -268,10 +269,15 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: read!.revision, header, body: 'After', savedBy }))
         .toMatchObject({ ok: true });
       const after = f.artifacts.rows.get(f.artifactId)!;
-      for (const [field, purpose] of [['dataEncryptionKey', contentPurpose], ['provenanceDataEncryptionKey', 'artifact-provenance']] as const) {
+      for (const [field, purpose] of [['dataEncryptionKey', libraryPurpose],
+        ['provenanceDataEncryptionKey', 'artifact-provenance']] as const) {
         const key = await f.openAs(f.restored, after[field], purpose);
         expect(key).not.toBeNull();
         expect(key).toEqual(await f.openAs(f.original, before[field], purpose));
+      }
+      if (header.kind === 'prompt_doc.v2') {
+        expect(await f.pairedStore.read(f.artifactId, { ownLibraryItemIds: new Set([f.artifactId]) }))
+          .toMatchObject({ body: 'After', authoredBy: 'account' });
       }
       expect(f.artifacts.keyCommits.map(commit => commit.map(envelope => envelope.recipientAccountId))).toEqual([[accountId]]);
 
@@ -279,6 +285,61 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         .resolves.not.toHaveProperty('preparation');
       expect(await f.store(f.carol.credentials).read(f.artifactId, { includeSharedAudience: false })).toMatchObject({ body: 'After', access: 'view' });
       expect(f.artifacts.keyCommits.slice(1).map(commit => commit.map(envelope => envelope.recipientAccountId))).toEqual([['carol']]);
+    });
+  });
+
+  it('keeps an ordinary prompt copy ordinary after a recovery-key replacement', async () => {
+    await withTempDir('rotated-ordinary-prompt-', async home => {
+      const f = await retained(home);
+      const row = f.artifacts.rows.get(f.artifactId)!;
+      const key = await f.openAs(f.original, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1);
+      const recipient = await resolveVerifiedResourceRecipientV1({ ...f.account.originalCurrentness, homeId, accountId });
+      if (!key || !recipient) throw new Error('Expected the predecessor Artifact and recipient');
+      const { encryptedDataKey } = await sealAccountRecipientDataKey({
+        recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: key, randomBytes,
+      });
+      f.artifacts.rows.set(f.artifactId, { ...row, dataEncryptionKey: encryptedDataKey });
+      const before = (await f.pairedStore.read(f.artifactId))!;
+      expect(before).not.toHaveProperty('authoredBy');
+      expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: before.revision, header, body: 'After', savedBy }))
+        .toMatchObject({ ok: true });
+      const after = await f.pairedStore.read(f.artifactId);
+      expect(after).toMatchObject({ body: 'After' });
+      expect(after).not.toHaveProperty('authoredBy');
+      expect(await f.openAs(f.restored, f.artifacts.rows.get(f.artifactId)!.dataEncryptionKey)).toEqual(key);
+    });
+  });
+
+  it('reopens an own prompt across kind changes and opens its comment key before and after the edit', async () => {
+    await withTempDir('artifact-kind-change-', async home => {
+      const f = await retained(home);
+      f.boundary.currentness = f.account.originalCurrentness;
+      const { sealDiscussionArtifactWrappedKeyV1 } = await import('@happier-dev/protocol/discussions/taskKeys');
+      const { openCliDiscussionKey } = await import('@/discussions/taskDiscussionKeys');
+      const artifact = f.artifacts.rows.get(f.artifactId)!;
+      const artifactKey = (await f.openAs(f.original, artifact.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1))!;
+      const discussionKey = new Uint8Array(32).fill(27);
+      const id = 'prompt-comment';
+      const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(id, discussionKey, artifactKey,
+        async (value, key) => encodeBase64(encryptWithDataKey(value, key)));
+      const comment = { id, encryptionMode: 'e2ee' as const, dataEncryptionKey: null, taskKey: null,
+        artifactKey: { wrappedDiscussionKey, encryptedArtifactKey: String(artifact.dataEncryptionKey) } };
+      const readComment = () => openCliDiscussionKey(f.original, comment);
+      await expect(readComment()).resolves.toMatchObject({ dataKey: discussionKey });
+
+      for (const kind of ['markdown', 'prompt_doc.v2']) {
+        const previous = (await f.originalStore.read(f.artifactId))!;
+        expect(await f.originalStore.update({ artifactId: f.artifactId, expectedRevision: previous.revision, header: { ...header, kind } }))
+          .toMatchObject({ ok: true });
+        // The Home projects the exact kind hint from the indexed kind on each read.
+        const row = f.artifacts.rows.get(f.artifactId)!;
+        f.artifacts.rows.set(f.artifactId, { ...row, kindHint: kind });
+        const reopened = await f.originalStore.read(f.artifactId);
+        expect(reopened).toMatchObject({ header: { kind }, body: 'Before' });
+        if (kind === 'markdown') expect(reopened).not.toHaveProperty('authoredBy');
+        else expect(reopened).toMatchObject({ authoredBy: 'account' });
+        await expect(readComment()).resolves.toMatchObject({ dataKey: discussionKey });
+      }
     });
   });
 
@@ -328,7 +389,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: read.revision, header, body: 'After', savedBy })).toMatchObject({ ok: true });
       const { decodeBase64, decryptWithDataKey } = await import('@/api/encryption');
       const row = f.artifacts.rows.get(f.artifactId)!;
-      expect(decryptWithDataKey(decodeBase64(String(row.header)), (await f.openAs(f.restored, row.dataEncryptionKey))!)).toMatchObject({ sealedFor: { artifactId: f.artifactId } });
+      const dataKey = await f.openAs(f.restored, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1);
+      expect(dataKey).not.toBeNull();
+      expect(decryptWithDataKey(decodeBase64(String(row.header)), dataKey!)).toMatchObject({ sealedFor: { artifactId: f.artifactId } });
       f.artifacts.grant('carol');
       await f.pairedStore.prepareRecipients([f.artifactId, f.otherId]);
       expect([...f.artifacts.envelopes.keys()]).toEqual([`${f.artifactId}:carol`]);

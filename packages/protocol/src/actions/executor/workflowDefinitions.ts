@@ -84,9 +84,9 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
 export type WorkflowDefinitionArtifactOperations = Readonly<{
   /** Scope of the Artifact transport, used only for exact-selection continuations. */
   readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
-  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; requireAccountAuthorship?: true }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
+  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; requireAccountAuthorship?: true; ownLibraryItemIds?: ReadonlySet<string> }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
   readPublicLinkResource?: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
-  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
+  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; ownLibraryItemIds?: ReadonlySet<string> }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
     items: readonly WorkflowDefinitionArtifactHeaderRow[]; nextCursor?: string;
     coverage?: 'complete' | 'partial';

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
-import type { SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
-import type { SkillRuleV1 } from '../../../reach/reachRuleV1.js';
+import { mutateSkillRulesV1, readSkillRulesForItemV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
+import type { SkillRuleV1, StoredSkillRuleV1 } from '../../../reach/reachRuleV1.js';
 import { createSkillActionExecuteV1, readSkillRegistryMembershipV1 } from './skillActionOperations.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from './skillActionSchemasV1.js';
 import { readSkillFrontmatterV1, readSkillLockV1, registrySkillReferenceKeyV1, type SkillLockV1 } from './skillLibraryItemV1.js';
@@ -63,7 +63,7 @@ function gitRegistryHarness() {
 function harness(registry?: RegistryPorts, foundReader?: (machineId: string, path: string) => Promise<FoundSkillBundleV1>) {
   // These in-memory ports stand for the independently committed Artifact/row/session stores.
   const artifacts = new Map<string, PromptLibraryStoredArtifact>();
-  let usage: Record<string, number> = {}, usageUnavailable = false, rules: SkillRuleV1[] = [], rowRevision = 0, creates = 0, createAttempts = 0, failCreateAt = 0, failRules = false, failSession = false, failCreatedRead = false, failUpdatedRead = false;
+  let usage: Record<string, number> = {}, usageUnavailable = false, rules: StoredSkillRuleV1[] = [], rowRevision = 0, creates = 0, createAttempts = 0, failCreateAt = 0, failRules = false, failSession = false, failCreatedRead = false, failUpdatedRead = false;
   const order: string[] = [], includes = new Map<string, string[]>();
   let rulesError: Error | undefined;
   const store: PromptLibraryArtifactStore = {
@@ -93,7 +93,7 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
       fetchRegistrySkillFiles: registry.filesForPointer, readLinkSkills: registry.readLinkSkills, fetchLinkSkillFiles: registry.fetchLinkSkillFiles } : {}),
     includeInSession: async (sessionId, id) => { if (failSession) return { ok: false, code: 'session_unavailable' }; includes.set(sessionId, [...(includes.get(sessionId) ?? []), id]); order.push('session'); return included; },
   });
-  return { execute, store, skillRules, artifacts, includes, order, rules: () => rules, setRules: (value: SkillRuleV1[]) => { rules = value; }, creates: () => creates, usage: (value: Record<string, number>) => { usage = value; },
+  return { execute, store, skillRules, artifacts, includes, order, rules: () => rules, setRules: (value: StoredSkillRuleV1[]) => { rules = value; }, creates: () => creates, usage: (value: Record<string, number>) => { usage = value; },
     usageUnavailable: () => { usageUnavailable = true; },
     failCreateAt: (value: number) => { failCreateAt = value; },
     failCreatedRead: (value: boolean) => { failCreatedRead = value; },
@@ -101,6 +101,19 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
     failRules: (value: boolean, error?: Error) => { failRules = value; rulesError = error; }, failSession: (value: boolean) => { failSession = value; } };
 }
 describe('skill library Actions', () => {
+  it('keeps the automatic-use mark in the catalog and projects the public rules', async () => {
+    const h = harness();
+    const caller = { surface: 'ui' } as const;
+    const created = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(
+      await h.execute('skills.create', { name: 'sample', files }, caller));
+    const rule = { id: 'auto', skillId: created.skillId, target: { t: 'allMachines' as const },
+      enabled: true, createdAt: 1, updatedAt: 1 };
+    h.setRules([{ ...rule, own: true }]);
+    const listing = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
+    expect(listing.items.find(item => item.skillId === created.skillId)?.rules).toEqual([rule]);
+    expect(await readSkillRulesForItemV1(h.skillRules, created.skillId)).toEqual([rule]);
+    expect(h.rules()).toEqual([{ ...rule, own: true }]);
+  });
   it('creates and copies a Skill for a Team with every file intact', async () => {
     const h = harness();
     const owner = { kind: 'team', teamId: 'release-team' } as const;
@@ -223,11 +236,33 @@ describe('skill library Actions', () => {
       details: { skillIds: ['skill-1'], incomplete: [{ skillId: 'skill-1', step: 'rules' }] },
     });
     h.failRules(false);
-    const { mutateSkillRulesV1 } = await import('../skillRulesActionsV1.js');
     expect(await mutateSkillRulesV1(h.skillRules, { items: [{ skillId: 'skill-1' }], change: { kind: 'write',
       write: { place: { t: 'allMachines' }, state: 'on' } } })).toMatchObject({ ok: true });
     expect(h.creates()).toBe(1);
     expect(h.rules()).toMatchObject([{ skillId: 'skill-1', enabled: true }]);
+  });
+  it('turns on several known skills using header proofs, including one whose proof is unavailable', async () => {
+    const h = harness();
+    for (const id of ['own', 'unavailable']) h.artifacts.set(id, {
+      id, owned: true, access: 'owner', authoredBy: 'account', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1' }, body: null,
+    });
+    const port = {
+      ...h.skillRules,
+      readLibraryItem: async () => { throw Object.assign(new Error('Content unavailable'), { code: 'artifact_content_unavailable' }); },
+      readHeadersByIds: async (ids: readonly string[]) => Promise.allSettled(ids.map(async id => {
+        if (id === 'unavailable') throw Object.assign(new Error('Header unavailable'), { code: 'artifact_content_unavailable' });
+        return h.artifacts.get(id) ?? null;
+      })),
+    };
+    expect(await mutateSkillRulesV1(port, {
+      items: [{ skillId: 'own' }, { skillId: 'unavailable' }],
+      change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'on' } },
+    })).toMatchObject({ ok: true });
+    expect(h.rules()).toMatchObject([
+      { skillId: 'own', enabled: true, own: true }, { skillId: 'unavailable', enabled: true },
+    ]);
+    expect(h.rules()[1]).not.toHaveProperty('own');
   });
   it('continues selected materialisation after a rules failure and retains every incomplete identity', async () => {
     const h = harness(); h.failRules(true);

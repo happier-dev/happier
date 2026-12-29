@@ -13,6 +13,7 @@ import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreati
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifactAccessApi, fetchArtifactReadBatch } from '@/sync/api/artifacts/apiArtifacts';
 import { isPlainItemCommentDiscussionV1, readCommentedArtifactIdV1, resolveDiscussionCreationModeV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -268,6 +269,15 @@ async function readMutationKey(options: AdapterOptions, discussionId: string, si
         : openDiscussionForMutation(options, await getRawDiscussion(options, discussionId, signal), signal);
 }
 
+async function openDiscussionArtifactDataKey(encryption: DiscussionAccountEncryption, envelope: string,
+    openingScope: Omit<Parameters<Encryption['decryptEncryptionKey']>[1], 'dataKeyPurpose'>, kindHint?: string | null) {
+    for (const dataKeyPurpose of artifactDataKeyOpeningPurposesV1(kindHint)) {
+        const dataKey = await encryption.decryptEncryptionKey(envelope, { ...openingScope, dataKeyPurpose });
+        if (dataKey) return dataKey;
+    }
+    return null;
+}
+
 async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>,
     workClass: CryptoWorkerWorkClass = 'interactive'): Promise<ResourceDataKey | null> {
     if (!row.keyReadiness) return null;
@@ -287,7 +297,7 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
         // The caller's own envelope comes first. Without one, whoever opens the commented Artifact opens its comments with that key.
         if (row.artifactKey && encryption && row.dataEncryptionKey === null) {
             const { encryptedArtifactKey, wrappedDiscussionKey } = row.artifactKey;
-            const artifactDataKey = await encryption.decryptEncryptionKey(encryptedArtifactKey, { ...openingScope, dataKeyPurpose: 'artifact' });
+            const artifactDataKey = await openDiscussionArtifactDataKey(encryption, encryptedArtifactKey, openingScope);
             if (!artifactDataKey) return null;
             try {
                 const dataKey = await openDiscussionArtifactWrappedKeyV1(row.id, wrappedDiscussionKey, artifactDataKey, createUiTaskResourceCrypto(null).open);
@@ -844,8 +854,9 @@ async function openCommentedArtifact(account: LazyActionAccountContext, artifact
     if (!artifact || !envelope) return null;
     if (artifact.encryptionMode === 'plain' && isPlainArtifactDataKeyMarker(envelope)) return { mode: 'plain' as const };
     if (artifact.encryptionMode !== 'e2ee' || isPlainArtifactDataKeyMarker(envelope)) return null;
-    const dataKey = await (await resolveAccountContextEncryption(account))?.decryptEncryptionKey(envelope,
-        { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', dataKeyPurpose: 'artifact' });
+    const encryption = await resolveAccountContextEncryption(account);
+    const dataKey = encryption && await openDiscussionArtifactDataKey(encryption, envelope,
+        { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', signal }, artifact.kindHint);
     const opened = dataKey && await openArtifactForSealing(dataKey, null, { ...artifact, id: artifactId });
     return dataKey && opened ? { mode: 'e2ee' as const, dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
 }

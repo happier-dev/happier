@@ -2657,6 +2657,7 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     ...(promptLibraryStore?.organization ? { artifactFolders: promptLibraryStore.organization, promptStacks: promptLibraryStore.organization,
       ...(accountContext ? { skillRules: { ...promptLibraryStore.organization,
+        ...(promptLibraryStore.readHeadersByIds ? { readHeadersByIds: promptLibraryStore.readHeadersByIds } : {}),
         // A rule intent is applied to the current row. A retained UI projection can
         // miss another device's revision; CAS still refuses a race after this read.
         readCatalog: (signal, key) => key === 'skill-rules'
@@ -5934,8 +5935,14 @@ function deferActionPort<T>(create: () => T): () => T {
           declaration, providerConfig, preference: value });
         if (admitted.kind === 'unavailable') return { ok: false, errorCode: admitted.reason, error: admitted.reason };
       }
+      let contextIntent: Awaited<ReturnType<typeof admitSessionContextIntentV1>> | undefined;
       if (fieldId === 'intent.context') {
-        await withUiPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, reader.readArtifactHeader), {
+        const sessionHome = serverId ?? accountContext?.serverId ?? getActiveServerSnapshot().serverId;
+        contextIntent = await withUiPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, async ref => {
+          const artifact = await reader.readArtifactHeader(ref);
+          return !artifact || !ref.serverId || areServerProfileIdentifiersEquivalent(ref.serverId, sessionHome)
+            ? artifact : { header: artifact.header };
+        }), {
           serverId, signal: context.signal, accountContext,
         });
         throwIfAborted(context.signal);
@@ -5951,7 +5958,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const result = await writeUiSessionStateField({
         sessionId: sid, fieldId,
-        value: fieldId === 'display.title' ? { title: String(value), updatedAt } : value,
+        value: fieldId === 'display.title' ? { title: String(value), updatedAt } : contextIntent ?? value,
         metadataReason: `ui-${actionId}`,
         expectedMetadataRevision: 'expectedMetadataRevision' in write ? write.expectedMetadataRevision : undefined,
         expectedValue: 'expectedValue' in write ? write.expectedValue : undefined,

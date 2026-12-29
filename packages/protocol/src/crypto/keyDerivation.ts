@@ -50,6 +50,7 @@ const encryptedDataKeyPurposes = [
   'embed-session-recipient-binding',
   'external-action-request',
   'artifact',
+  'library-item',
   'review',
   'plugin-archive',
   'artifact-provenance',

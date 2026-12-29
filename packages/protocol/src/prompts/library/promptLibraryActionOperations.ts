@@ -52,6 +52,7 @@ export type PromptLibraryStoredArtifact = Readonly<{
   provenance?: ArtifactRevisionProvenanceV1;
   /** Observed access on the qualified Artifact read, never inferred from headers. */
   owned?: boolean;
+  authoredBy?: 'account';
   access?: ArtifactCallerAccessV1;
   owner?: ArtifactOwnerV1;
   ownerDisplayName?: string | null;
@@ -69,9 +70,9 @@ export type PromptLibraryArtifactStore = Readonly<{
     coverage: 'complete' | 'partial' | 'unavailable';
     nextCursor?: string;
   }>>;
-  read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<PromptLibraryStoredArtifact | null>;
+  read(artifactId: string, options?: Readonly<{ signal?: AbortSignal; ownLibraryItemIds?: ReadonlySet<string> }>): Promise<PromptLibraryStoredArtifact | null>;
   /** A transport batch keeps per-identity refusal and not-found semantics in input order. */
-  readMany?(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
+  readMany?(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; ownLibraryItemIds?: ReadonlySet<string> }>): Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
   /** Same admitted selected transport, without opening bundle bodies. */
   readHeadersByIds?(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
   update(input: Readonly<{
@@ -94,7 +95,7 @@ export type PromptLibraryArtifactStore = Readonly<{
     savedBy?: ArtifactSavedByV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
     signal?: AbortSignal;
-  }>): Promise<string | Readonly<{ artifactId: string; revision: PromptLibraryStoredArtifact['revision']; acknowledgedBody?: ArtifactBodyV1 | null }>>;
+  }>): Promise<string | Readonly<{ artifactId: string; revision: PromptLibraryStoredArtifact['revision']; acknowledgedBody?: ArtifactBodyV1 | null; own?: true }>>;
   delete?(input: Readonly<{ artifactId: string; expectedRevision: PromptLibraryStoredArtifact['revision']; signal?: AbortSignal }>): Promise<void>;
 }>;
 
@@ -573,7 +574,7 @@ export async function createPromptBundleInLibrary(params: Readonly<{
     folderId?: string | null; tags?: readonly string[]; owner?: ArtifactOwnerV1; origin?: 'built_in' | 'user' | 'imported' }>;
   nowMs?: () => number;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ ok: true; artifactId: string; revision?: PromptLibraryStoredArtifact['revision'] }>> {
+}>): Promise<Readonly<{ ok: true; artifactId: string; revision?: PromptLibraryStoredArtifact['revision']; own?: true }>> {
   throwIfAborted(params.signal);
   if (!params.store.create) throw new Error('prompt_bundle_create_unavailable');
   const authored = PromptBundleCreateActionInputV1Schema.safeParse({ title: params.request.title,
@@ -594,7 +595,7 @@ export async function createPromptBundleInLibrary(params: Readonly<{
   const revision = typeof created === 'string' ? undefined : created.revision;
   if (hasOrganization) await persistPromptArtifactOrganizationV1({ store: params.store, artifactId, request: params.request, signal: params.signal,
     ...(revision ? { contentRevision: revision } : {}) });
-  return { ok: true, artifactId, ...(revision ? { revision } : {}) };
+  return { ok: true, artifactId, ...(revision ? { revision } : {}), ...(typeof created !== 'string' && created.own ? { own: created.own } : {}) };
 }
 
 export async function setPromptDocFavorite(params: Readonly<{

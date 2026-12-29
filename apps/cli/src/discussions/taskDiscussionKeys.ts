@@ -1,4 +1,5 @@
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -44,10 +45,19 @@ export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials
   // The caller's own envelope comes first. Without one, whoever opens the commented item opens its comments with that key.
   if (row.artifactKey && row.encryptionMode === 'e2ee' && row.dataEncryptionKey === null) {
     const { wrappedDiscussionKey, encryptedArtifactKey } = row.artifactKey;
-    const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, purpose: 'artifact', history });
-    if (artifact.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
-    return openWrappedKey((wrapped, key, open) => openDiscussionArtifactWrappedKeyV1(row.id, wrapped, key, open),
-      wrappedDiscussionKey, artifact.dataKey, artifact.historical);
+    // The current key answers for every purpose before the recovery history is asked.
+    const attempts = [undefined, ...(history ? [history] : [])].flatMap(keys =>
+      artifactDataKeyOpeningPurposesV1(undefined).map(purpose => ({ purpose, history: keys })));
+    for (const attempt of attempts) {
+      const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, ...attempt })
+        .catch((error: unknown) => {
+          if (error instanceof ResourceDataKeyUnavailableError) return null;
+          throw error;
+        });
+      if (artifact?.mode === 'e2ee') return openWrappedKey((wrapped, key, open) => openDiscussionArtifactWrappedKeyV1(row.id, wrapped, key, open),
+        wrappedDiscussionKey, artifact.dataKey, artifact.historical);
+    }
+    throw new ResourceDataKeyUnavailableError();
   }
   return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion', history });
 }

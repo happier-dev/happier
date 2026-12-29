@@ -41,7 +41,7 @@ import type { StartSkillV1 } from '../../deployments/machineSessionSecretGrantV1
 import type { SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { listSessionSkillCandidatesV1, resolveSessionCapabilitiesV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
 import { isReachPlaceApplicableV1, isReachRuleAgentApplicableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
-import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
+import type { StoredSkillRuleV1 } from '../../reach/reachRuleV1.js';
 import type { FeatureId } from '../../features/catalog.js';
 import { readKeptOwnAgentVersionV1, type KeptOwnAgentVersionV1, type OwnAgentVersionSourceV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { ScmGitIdentitySchema, type ScmGitIdentity } from '../../scm/gitIdentity.js';
@@ -357,7 +357,7 @@ export type RestrictedStartSecretRevisionsV1 = ReadonlyMap<string, number | 'lin
 
 /** This person's own rules for where a Skill is on, and what this device knows about the start they apply to. */
 export type RestrictedStartSkillRulesV1 = Readonly<{
-  rules: readonly SkillRuleV1[];
+  rules: readonly StoredSkillRuleV1[];
   machineId: string;
   /** The Project of the start's folder, null for none and undefined while that is unknown. Asked only for a rule that names a Project. */
   readProjectKey(directory: string): Promise<string | null | undefined>;
@@ -386,7 +386,7 @@ export function readStartSkillArtifactV1({ skillId, sourceFolderName, files }: S
  * could add more and only the other Machine or a later read can tell. While no rule can be judged, only the chosen ones go.
  */
 export async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Parameters<typeof prepareRestrictedSessionStartV1>[0], 'spawnInput' | 'readSkillRules'>,
-): Promise<Readonly<{ selected: readonly Readonly<{ skillId: string; rule?: true }>[]; incomplete?: true }>> {
+): Promise<Readonly<{ selected: readonly Readonly<{ skillId: string; rule?: true; own?: true }>[]; incomplete?: true }>> {
   const chosen = spawnInput.capabilitySelection?.skills;
   const directory = spawnInput.directory?.kind === 'path' ? spawnInput.directory.path : null;
   try {
@@ -402,7 +402,8 @@ export async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Par
       // Its Machine follows links and `~` when it compares folders. This device only has the text.
       const undecided = directory !== null && rules.some(rule => rule.enabled && !settled.has(rule.skillId) && rule.target.t === 'workspace'
         && rule.target.machineId === machineId && isReachRuleAgentApplicableV1(rule, context.agentId) && !isReachPlaceApplicableV1(rule.target, context));
-      return { selected: items.filter(item => item.selected).map(item => ({ skillId: item.id, ...(item.sessionOverride === 'added' ? {} : { rule: true as const }) })),
+      return { selected: items.filter(item => item.selected).map(item => ({ skillId: item.id,
+        ...(item.sessionOverride === 'added' ? {} : { rule: true as const }), ...(item.own ? { own: item.own } : {}) })),
         ...(undecided ? { incomplete: true } : {}) };
     }
   } catch {
@@ -558,7 +559,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** The account a Pool of this person uses now. */
   readPoolAccount(pool: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>): Promise<string | null>;
   /** One Skill of this person's own library as it is stored. */
-  readSkillArtifact(skillId: string): Promise<StoredSkillV1 | null>;
+  readSkillArtifact(skillId: string, own?: true): Promise<StoredSkillV1 | null>;
   readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
   readGitIdentity(): Promise<ScmGitIdentity | null>;
   /** This person's own Project in this folder of the addressed Machine. */
@@ -707,11 +708,11 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }
 
   const { selected, incomplete: skillsIncomplete } = await selectStartSkills(input);
-  const skills = await Promise.all(selected.map(async ({ skillId, ...origin }) => {
+  const skills = await Promise.all(selected.map(async ({ skillId, own, ...origin }) => {
     const builtIn = FIRST_PARTY_SKILLS_V1.find(skill => skill.skillId === skillId);
     if (builtIn) return { skillId, name: builtIn.name, ...origin };
     try {
-      const stored = isPluginSkillIdV1(skillId) ? null : await input.readSkillArtifact(skillId);
+      const stored = isPluginSkillIdV1(skillId) ? null : await (own ? input.readSkillArtifact(skillId, own) : input.readSkillArtifact(skillId));
       return { skillId, name: skillId, ...(stored ? projectStartSkill(skillId, stored) : {}), ...origin };
     } catch {
       // As on the person's own Machine, a Skill that can't be read doesn't stop the Session, which names it.

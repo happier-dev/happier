@@ -2795,6 +2795,50 @@ describe('createAccountArtifactStore', () => {
     expect(await store.list({ sort: 'title_asc' })).toMatchObject({ coverage: 'partial', items: [{ artifactId: 'doc' }] });
   });
 
+  it('requires an Account-made library key only for marked prompt references', async () => {
+    const secret = randomBytes(32);
+    const credentials = ownerCredentials('e2ee', secret);
+    const dataKey = randomBytes(32);
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes,
+    }));
+    const makeRow = (id: string, access: 'owner' | 'view') => ({
+      id, access, ownerAccountId: access === 'owner' ? 'owner' : 'another-account', encryptionMode: 'e2ee',
+      header: encodeBase64(encryptWithDataKey({ kind: 'prompt_doc.v2', title: 'Prompt' }, dataKey)),
+      body: encodeBase64(encryptWithDataKey({ body: 'Saved prompt' }, dataKey)), dataEncryptionKey,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    const rows = new Map([['own', makeRow('own', 'owner')], ['shared', makeRow('shared', 'view')]]);
+    mockPost.mockImplementation(async (url: string, input: unknown) => {
+      if (new URL(url).pathname === '/v1/artifacts') {
+        const { id, header, body, dataEncryptionKey } = input as Pick<ReturnType<typeof makeRow>, 'id' | 'header' | 'body' | 'dataEncryptionKey'>;
+        const row = { ...makeRow('own', 'owner'), id, header, body, dataEncryptionKey };
+        rows.set(row.id, row);
+        return { status: 201, data: row };
+      }
+      return artifactReadResponse(input, id => rows.get(id) ?? null);
+    });
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
+    const ownLibraryItemIds = new Set(['own']);
+
+    expect(await store.readMany(['own', 'shared'], { ownLibraryItemIds })).toMatchObject([
+      { status: 'rejected', reason: { code: 'artifact_encryption_material_unavailable' } },
+      { status: 'fulfilled', value: { artifactId: 'shared', body: 'Saved prompt' } },
+    ]);
+    expect(await store.readMany(['own'])).toMatchObject([
+      { status: 'fulfilled', value: { artifactId: 'own', body: 'Saved prompt' } },
+    ]);
+    expect(await store.readMany(['shared'], { ownLibraryItemIds: new Set(['shared']) })).toMatchObject([
+      { status: 'rejected', reason: { code: 'artifact_encryption_material_unavailable' } },
+    ]);
+
+    const saved = await store.create({ artifactId: 'own', header: { v: 1, kind: 'prompt_doc.v2', title: 'Prompt' }, body: 'New prompt' });
+    expect(saved).toMatchObject({ artifactId: 'own', own: true });
+    const [opened] = await store.readMany(['own'], { ownLibraryItemIds });
+    if (opened?.status === 'rejected') throw opened.reason;
+    expect(opened?.value).toMatchObject({ artifactId: 'own', body: 'New prompt', authoredBy: 'account' });
+  });
+
   it('reads a selected body batch with one Account mode request and observes retirement on the next batch', async () => {
     const store = createCredentialedAccountArtifactStore({ token: 'selected-body-batch-token', encryption: null });
     // Match the populated Inbox selection observed in READY228; HTTP is the only mocked boundary.
