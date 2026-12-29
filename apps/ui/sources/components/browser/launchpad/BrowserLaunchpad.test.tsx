@@ -25,6 +25,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import { BrowserLaunchpad, resolveAgentBrowserPrerequisite, type BrowserLaunchpadOpenTargetOptions } from './BrowserLaunchpad';
+import { EntranceView, resetPlayedEntrancesForTests } from '@/components/settings/usage/usageEntrance';
 import { BrowserFirstUseFailurePresentationContext, useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
@@ -357,6 +358,16 @@ describe('BrowserLaunchpad', () => {
             .map((node) => node.props.testID))).toEqual([
             ['browser-launchpad-section-running-label'], ['browser-launchpad-section-recent-label'],
         ]);
+    });
+
+    it('brings running services in one after the other, and other rows with the page', async () => {
+        resetPlayedEntrancesForTests();
+        const second = { ...serviceLaunchpadRows[0]!, id: 'service:second', serviceRow: { ...serviceRows[0]!, id: 'second' } };
+        const screen = await renderScreen(<BrowserLaunchpad rows={[...serviceLaunchpadRows, second, rows.at(-1)!]}
+            platform="web" refreshStatus="idle" />);
+        const arriving = screen.findAllByType(EntranceView);
+        expect(arriving.map(({ props }) => [props.index, props.staggerStepMs])).toEqual([[0, 40], [1, 40]]);
+        expect(arriving.some((row) => row.findAll((node) => node.props.testID === 'browser-launchpad-card:recent:external_docs').length > 0)).toBe(false);
     });
 
     it('keeps rows visible while refreshing', async () => {

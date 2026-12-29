@@ -1,11 +1,13 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Text } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
 import type {
     UsageSummaryActivityPoint,
     UsageTrendPoint,
 } from '@/sync/api/account/usageAnalytics';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { EntranceView, resetPlayedEntrancesForTests, useEntrancesEnabled } from './usageEntrance';
 import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -21,6 +23,9 @@ import { usageActivityGridPresentation, useUsageActivityGridTooltip } from './us
  * kit-consuming components render their final state immediately when the
  * surrounding section's entrance already played this session.
  */
+
+const withDelay = vi.hoisted(() => vi.fn((_delay: number, animation: unknown) => animation));
+vi.mock('react-native-reanimated', async (importOriginal) => ({ ...await importOriginal<object>(), withDelay }));
 
 type StyleRecord = Record<string, unknown>;
 
@@ -55,6 +60,23 @@ const activityPoints: UsageSummaryActivityPoint[] = Array.from({ length: 6 }, (_
     cost: index,
 }));
 
+
+describe('EntranceView arrival', () => {
+    afterEach(() => {
+        setReducedMotionPreferenceOverride(null);
+        withDelay.mockClear();
+        resetPlayedEntrancesForTests();
+    });
+
+    it.each([
+        { reduced: false, waits: true },
+        { reduced: true, waits: false },
+    ])('a later sibling waits its turn, and never under reduced motion (%j)', async ({ reduced, waits }) => {
+        setReducedMotionPreferenceOverride(reduced);
+        await renderScreen(<EntranceView entranceId="arrival" index={2} staggerStepMs={40}><Text>row</Text></EntranceView>);
+        expect(new Set(withDelay.mock.calls.map(([delay]) => delay))).toEqual(new Set([waits ? 80 : 0]));
+    });
+});
 
 describe('no-replay on revisit remount (R-L6 F1)', () => {
     afterEach(() => {

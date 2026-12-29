@@ -32,6 +32,8 @@ import {
     evaluateBrowserTargetPolicy,
     resolveBrowserTargetProfileUnavailableReason,
 } from '@/sync/domains/browser/policy/evaluate';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { EntranceView } from '@/components/settings/usage/usageEntrance';
 import { t } from '@/text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -531,10 +533,10 @@ export function BrowserLaunchpad(props: Readonly<{
                         surface="none"
                         selectableItemCountOverride={rows.length}
                     >
-                        {rows.map((row) => {
+                        {rows.map((row, index) => {
                             if (row.serviceRow) {
                                 const serviceRowId = row.serviceRow.id;
-                                return (
+                                const serviceRow = (
                                     <ServiceRowView
                                         key={row.id}
                                         row={row.serviceRow}
@@ -547,6 +549,9 @@ export function BrowserLaunchpad(props: Readonly<{
                                         testID={`${testID}-service:${serviceRowId}`}
                                     />
                                 );
+                                return section === 'running'
+                                    ? <RunningRowEntrance key={row.id} rowId={row.id} index={index}>{serviceRow}</RunningRowEntrance>
+                                    : serviceRow;
                             }
                             const openDisabled = row.launchMode === 'currentView'
                                 ? !props.onNavigateInPlace
@@ -588,6 +593,21 @@ export function BrowserLaunchpad(props: Readonly<{
         >
             {list.children}
         </ItemList>
+    );
+}
+
+/** Running services arrive one after the other, once each. Its group gives a row its divider; this passes it on. */
+function RunningRowEntrance(props: Readonly<{
+    rowId: string;
+    index: number;
+    showDivider?: boolean;
+    children: React.ReactElement<{ showDivider?: boolean }>;
+}>): React.ReactElement {
+    return (
+        <EntranceView entranceId={`browser-launchpad:${props.rowId}`} index={props.index}
+            staggerStepMs={motionTokens.successMoment.fillStaggerMs}>
+            {React.cloneElement(props.children, { showDivider: props.showDivider })}
+        </EntranceView>
     );
 }
 
