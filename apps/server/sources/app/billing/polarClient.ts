@@ -1,10 +1,9 @@
 import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { z } from "zod/mini";
 
+import { BILLING_PROVIDER_REQUEST_TIMEOUT_MS } from './billingProviderRequestTimeout';
 import { BILLING_SERVER_CONFIG } from './billingServerConfig';
 
-/** Polar answers webhooks within 10 s; a provider read must never hold a delivery past that. */
-const POLAR_READ_TIMEOUT_MS = 10_000;
 /** Polar's documented page-size maximum for list endpoints. */
 const POLAR_PAGE_LIMIT = 100;
 // Unit pricing and dispute reconciliation use Polar's 2026-10 contract.
@@ -301,7 +300,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                 },
                 body: options.body ? JSON.stringify(options.body) : undefined,
                 redirect: "error",
-                signal: AbortSignal.timeout(POLAR_READ_TIMEOUT_MS),
+                signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS),
             });
         } catch (error) {
             const name = error instanceof Error ? error.name : "Error";

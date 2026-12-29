@@ -2,6 +2,7 @@ import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
 import { readServerConfig, type ServerConfigEnv } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { z } from "zod/mini";
 
+import { BILLING_PROVIDER_REQUEST_TIMEOUT_MS } from "./billingProviderRequestTimeout";
 import { BILLING_SERVER_CONFIG } from "./billingServerConfig";
 
 const date = z.iso.datetime({ offset: true });
@@ -140,7 +141,7 @@ export function createRevenueCatClient(secret: string, fetchImpl: typeof fetch =
             const result = await fetchImpl(`https://api.revenuecat.com/v1/subscribers/${path}`, {
                 headers: expiryMs === undefined ? headers : { ...headers, "content-type": "application/json" },
                 ...(expiryMs === undefined ? {} : { method: "POST", body: JSON.stringify({ expiry_time_ms: expiryMs }) }),
-                signal: AbortSignal.timeout(10_000),
+                signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS),
             });
             if (expiryMs === undefined && result.status === 404) return null;
             if (!result.ok) throw new RevenueCatRequestError(`RevenueCat answered ${result.status}`);

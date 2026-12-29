@@ -26,6 +26,7 @@ import { registerSupporterWalletRoutes } from "@/app/supporter/wallet/registerSu
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
+import { BILLING_PROVIDER_REQUEST_TIMEOUT_MS } from "./billingProviderRequestTimeout";
 import {
     hasAccountSupporterPerksInTx, shouldClearSupporterRingAfterGrantLossInTx, SUPPORTER_RECORD_SELECT,
     toSupporterFactsV1, writeAccountSupporterRecordInTx,
@@ -46,7 +47,9 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         schema: { response: { 200: SupporterCreditsResultV1Schema, 502: SupporterCreditsUnavailableV1Schema } },
     }, async (_request, reply) => {
         try {
-            const response = await fetchImpl(SUPPORTERS_WALL_URL, { redirect: 'error' });
+            const response = await fetchImpl(SUPPORTERS_WALL_URL, {
+                redirect: 'error', signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS),
+            });
             if (response.ok) return reply.send(projectSupporterCreditsResult(SupportersWallV1Schema.parse(await response.json())));
         } catch {
             // An unavailable or malformed feed must not be reported as an empty wall.
@@ -60,7 +63,8 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
     });
     const requestCloud = (path: '/v1/supporter/lookup' | '/v1/supporter/profile', method: 'POST' | 'PATCH', body: unknown) =>
         fetchImpl(`${HAPPIER_CLOUD_ORIGIN}${path}`, { method, redirect: 'error',
-            headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+            signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS) });
 
     gated.get(SUPPORTER_PROFILE_PATH_V1, {
         preHandler: app.authenticate,
