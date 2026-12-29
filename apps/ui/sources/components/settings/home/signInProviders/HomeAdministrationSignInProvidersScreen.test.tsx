@@ -201,9 +201,10 @@ describe('Sign-in providers page', () => {
         harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
         harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture() });
         harness.answer(serverId, '/v1/identity/providers/list', { status: 503, body: { error: 'unavailable' } });
-        harness.answer(serverId, '/v1/home/identity/connections/list', { body: { items: [], eligibleProviders: [companyChoice('home')] } });
+        harness.answer(serverId, '/v1/home/identity/connections/list', { body: { items: [companyConnection(null)], eligibleProviders: [companyChoice('home')] } });
         const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-identity-providers-unavailable')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-identity-connection:company-connection')).not.toBeNull());
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('home-identity-provider-add')?.props.accessibilityState).toMatchObject({ disabled: false }));
         await act(async () => { screen.pressByTestId('home-identity-provider-add'); });
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('home-eligible-provider:oidc')).not.toBeNull());

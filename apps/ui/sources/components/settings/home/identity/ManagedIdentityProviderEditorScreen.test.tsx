@@ -82,6 +82,46 @@ beforeEach(async () => {
 });
 
 describe('Home identity provider editor observation', () => {
+    it('creates a provider without prompting to read the provider list', async () => {
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        await harness.requireUiApproval(serverId, 'identity.providers.list');
+        harness.answer(serverId, '/v1/identity/providers/list', { status: 503, body: { error: 'unavailable' } });
+        harness.answer(serverId, '/v1/identity/providers/create', { body: provider(1) });
+        const screen = await renderScreen(<ManagedIdentityProviderEditorScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')).not.toBeNull());
+
+        await act(async () => {
+            screen.changeTextByTestId('identity-provider-name', 'Corporate OIDC');
+            screen.changeTextByTestId('identity-provider-issuer', 'https://id.example');
+            screen.changeTextByTestId('identity-provider-client-id', 'client-1');
+            screen.changeTextByTestId('identity-provider-client-secret', 'secret-1');
+        });
+        await screen.pressByTestIdAsync('identity-provider-save');
+
+        expect(harness.requestsFor('/v1/identity/providers/create')).toHaveLength(1);
+        expect(harness.requestsFor('/v1/identity/providers/list')).toHaveLength(0);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
+        expect(screen.getTextContent()).not.toContain('identityAdministration.companySignInReadFailed');
+    });
+
+    it('asks to validate again when the editor adopts a newer provider revision', async () => {
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [provider(4)], unreadableCount: 0 } });
+        harness.answer(serverId, '/v1/identity/providers/validate', { body: provider(5) });
+        const screen = await renderScreen(<ManagedIdentityProviderEditorScreen serverId={serverId} providerId="provider-1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-test')).not.toBeNull());
+        await screen.pressByTestIdAsync('identity-provider-test');
+        expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-test')!, 'Text', 'identityAdministration.validated')).toBeDefined();
+
+        harness.answer(serverId, '/v1/identity/providers/list', { body: {
+            items: [{ ...provider(6), displayName: 'Updated OIDC' }], unreadableCount: 0,
+        } });
+        await act(async () => publishHomeAccountChange(serverId));
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')?.props.value).toBe('Updated OIDC'));
+        expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-test')!, 'Text', 'identityAdministration.validated')).toBeUndefined();
+    });
+
     it.each([
         { status: 400, code: 'identity_provider_invalid', message: 'homeGovernance.invalidRead' },
         { status: 403, code: 'identity_provider_forbidden', message: 'homeGovernance.forbiddenBody' },
