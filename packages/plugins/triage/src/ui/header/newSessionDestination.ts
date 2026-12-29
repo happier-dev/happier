@@ -161,11 +161,11 @@ export function triageNewSessionDraftSeedV1(
  * choices a start carries, except the Session folder, which belongs to the
  * place the first choice ran in.
  */
-export function projectTriageNextChoiceV1(settlement: unknown): Readonly<Record<string, JsonValue>> | null {
+export function projectTriageNextChoiceV1(settlement: unknown) {
     const draft = TriageStartEntrySessionSettledDraftV1Schema.safeParse(settlement);
     if (!draft.success) return null;
     const { organizationPlacement: _organizationPlacement, ...choices } = draft.data;
-    return choices as Readonly<Record<string, JsonValue>>;
+    return choices;
 }
 
 export type TriageNewSessionDestinationRefusalV1 =

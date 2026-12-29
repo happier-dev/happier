@@ -676,12 +676,25 @@ describe('mounted Session server-start recipe composer', () => {
     });
 
     it.each([
-        { name: 'canonical Home', aliasHost: false, aliasRecipe: false, fresh: false, managed: false },
-        { name: 'saved recipe Home alias', aliasHost: false, aliasRecipe: true, fresh: false, managed: false },
-        { name: 'mounted and saved Home aliases', aliasHost: true, aliasRecipe: true, fresh: false, managed: false },
-        { name: 'fresh connected Codex recipe without a launch profile', aliasHost: false, aliasRecipe: false, fresh: true, managed: false },
-        { name: 'fresh managed directory seed', aliasHost: false, aliasRecipe: false, fresh: true, managed: true },
-    ])('composes a mounted external plugin recipe with $name and all authoring controls', async ({ aliasHost, aliasRecipe, fresh, managed }) => {
+        { name: 'canonical Home', aliasHost: false, aliasRecipe: false, fresh: false, managed: false, previous: null },
+        { name: 'saved recipe Home alias', aliasHost: false, aliasRecipe: true, fresh: false, managed: false, previous: null },
+        { name: 'mounted and saved Home aliases', aliasHost: true, aliasRecipe: true, fresh: false, managed: false, previous: null },
+        { name: 'fresh connected Codex recipe without a launch profile', aliasHost: false, aliasRecipe: false, fresh: true, managed: false, previous: null },
+        { name: 'fresh managed directory seed', aliasHost: false, aliasRecipe: false, fresh: true, managed: true, previous: null },
+        { name: 'prior Agent and model for a fresh checkout', aliasHost: false, aliasRecipe: false, fresh: true, managed: false, previous: 'same-home' },
+        { name: 'prior Agent and model from another Home', aliasHost: false, aliasRecipe: false, fresh: true, managed: false, previous: 'other-home' },
+    ])('composes a mounted external plugin recipe with $name and all authoring controls', async ({ aliasHost, aliasRecipe, fresh, managed, previous }) => {
+        const previousAgentChoice = {
+            serverId: previous === 'other-home' ? otherServerId : serverAlias,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'acme.recipe', localId: 'agent' } },
+            modelSelection: { v: 1, updatedAt: 12, ref: {
+                agentTargetKey: 'agent:acme.recipe/agent', providerConnectionId: null, modelId: 'chosen-model',
+            } },
+        };
+        if (previous) {
+            await act(async () => storage.setState(state => ({ ...state, authoringMemory: { ...state.authoringMemory,
+                recentMachinePaths: [{ machineId: 'machine-1', path: '/different-checkout' }] } })));
+        }
         const draft = recipe();
         const requestedDraft = aliasRecipe
             ? { ...draft, executionTarget: { ...draft.executionTarget, serverId: serverAlias } }
@@ -702,7 +715,9 @@ describe('mounted Session server-start recipe composer', () => {
             accountEncryptionMode: 'plain', targetedContributions: undefined, mount: { kind: 'destination',
                 destination: { pluginId: requestSurface.pluginId, localId: 'settings' }, container: 'appPage' } });
         const request = { hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
-            draft: PluginUiJsonObjectV1Schema.parse({ ...(fresh
+            draft: PluginUiJsonObjectV1Schema.parse({ ...(previous
+                ? { previousAgentChoice, ...(previous === 'other-home' ? { agentId: 'codex' } : {}) }
+                : fresh
                 ? { ...(managed ? { directoryIntent: { kind: 'managed' } } : { directory: '/tmp' }), agentId: 'codex', permissionMode: 'default' }
                 : { existingDraft: requestedDraft }),
                 candidates: [{ projectKey: { id: 'project-intake' }, serverId: aliasRecipe ? serverAlias : serverId,
@@ -757,9 +772,9 @@ describe('mounted Session server-start recipe composer', () => {
                 await dialog.pressByTestIdAsync('agent-input-path-chip');
                 const picker = dialog.findByType(NewSessionPathSelectionContent);
                 expect(picker.props.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId });
-                expect(picker.props.selectedPath).toBe(managed ? '' : fresh ? '/tmp' : '/repo');
+                expect(picker.props.selectedPath).toBe(previous ? '/different-checkout' : managed ? '' : fresh ? '/tmp' : '/repo');
                 expect(picker.props.noFolderOption?.selected).toBe(managed);
-                if (fresh) {
+                if (fresh && !previous) {
                     await act(async () => {
                         dialog.findAllByType(SessionAuthoringControls)[0]!.props.onChangeFields({
                             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -782,7 +797,21 @@ describe('mounted Session server-start recipe composer', () => {
                     expect(submit.props.disabled).toBe(false);
                     await act(async () => { submit.props.onPress(); });
                 } finally { await footer.unmount(); }
-                if (fresh) {
+                if (previous) {
+                    const settled = await selection;
+                    expect(settled).toMatchObject({ kind: 'serverStartDraft', draft: {
+                        executionTarget: { serverId, machineId: 'machine-1' },
+                        directory: { kind: 'path', path: '/different-checkout' },
+                        agentTarget: previous === 'same-home' ? previousAgentChoice.agentTarget
+                            : { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    } });
+                    if (!settled || settled.kind !== 'serverStartDraft') throw new Error('Missing recipe settlement');
+                    if (previous === 'same-home') {
+                        expect(settled.draft.modelSelection).toEqual(previousAgentChoice.modelSelection);
+                    } else {
+                        expect(settled.draft).not.toHaveProperty('modelSelection');
+                    }
+                } else if (fresh) {
                     const settled = await selection;
                     expect(settled).toMatchObject({ kind: 'serverStartDraft', draft: {
                         executionTarget: { serverId, machineId: 'machine-1' },

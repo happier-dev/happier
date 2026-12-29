@@ -100,11 +100,19 @@ export async function requestTriageNewSessionDraft(
         const seed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
         const placed = placement?.directory !== undefined || placement?.directoryIntent !== undefined;
         const previous = input.previousChoice;
-        const existingDraft = previous !== undefined && (placed || (placement === undefined && previous.keepsFolder))
-            ? projectTriageNextChoiceV1(previous.settlement) : null;
+        const choices = previous && projectTriageNextChoiceV1(previous.settlement);
+        const previousSeed = choices
+            ? placed || (placement === undefined && previous?.keepsFolder)
+                ? { existingDraft: choices }
+                : { previousAgentChoice: {
+                    serverId: choices.executionTarget.serverId,
+                    agentTarget: choices.agentTarget,
+                    ...(choices.modelSelection === undefined ? {} : { modelSelection: choices.modelSelection }),
+                } }
+            : null;
         const selected = await host.selectActionInput({
             hostAction: NEW_SESSION_DRAFT_REQUEST,
-            ...(seed || existingDraft ? { draft: { ...seed, ...(existingDraft ? { existingDraft } : {}) } } : {}),
+            ...(seed || previousSeed ? { draft: { ...seed, ...previousSeed } } : {}),
         }, options);
         if (selected.kind === 'cancelled') return { status: 'cancelled' };
         if (selected.kind !== 'serverStartDraft') return { status: 'unavailable' };

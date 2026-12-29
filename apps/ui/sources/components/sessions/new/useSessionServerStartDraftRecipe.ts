@@ -32,6 +32,7 @@ import {
     type SessionServerStartSpawnDraftEdits,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { resolveSessionModelSelectionForAgentTarget } from '@/components/sessions/authoring/sessionModelSelectionValue';
 
 import type {
     SessionServerStartDraftSeed,
@@ -126,7 +127,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         requireWorkspaceWriteDenial: props.requireWorkspaceWriteDenial,
     });
     const agentTargets = catalogFacts.agentTargets ?? [];
-    const [selection, setSelection] = React.useState<RecipeSelection>(() => (
+    const [selectionFields, setSelection] = React.useState<RecipeSelection>(() => (
         existingDraft
             ? selectionFromDraft(existingDraft)
             : { permissionMode: props.seed.permissionMode ?? 'default', ...(props.seed.profileId ? { profileId: props.seed.profileId } : {}) }
@@ -134,7 +135,12 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const [edited, setEdited] = React.useState<ReadonlySet<keyof RecipeSelection>>(() => new Set());
     // A new recipe starts on the seeded Agent, else the one default-Agent owner's
     // answer for this Machine, once this Machine lists its Agents.
-    const seededAgentTarget = props.seed.agentTarget;
+    const previousAgentChoice = props.seed.previousAgentChoice;
+    // Provider connection ids belong to the requesting Home.
+    const offeredPreviousChoice = !existingDraft && previousAgentChoice
+        && areServerProfileIdentifiersEquivalent(selectedTarget.serverId, previousAgentChoice.serverId)
+        ? previousAgentChoice : undefined;
+    const seededAgentTarget = props.seed.agentTarget ?? offeredPreviousChoice?.agentTarget;
     const namedAgentTarget = agentTargets.find((option) => seededAgentTarget
         ? backendTargetKeysMatch(option.id, seededAgentTarget) : option.agentId === props.seed.agentId)?.target;
     // The default is an Agent that can run on this Machine, so a recipe that names none asks which ones can.
@@ -146,9 +152,17 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         ?? (props.requireWorkspaceWriteDenial ? agentTargets[0]?.target : null);
     React.useEffect(() => {
         // The Machine's readiness can answer after its catalog; until the person edits, the recipe follows that answer.
-        if (!initialAgentTarget || (selection.agentTarget && (existingDraft || edited.size > 0))) return;
+        if (!initialAgentTarget || (selectionFields.agentTarget && (existingDraft || edited.size > 0))) return;
         setSelection((current) => ({ ...current, agentTarget: initialAgentTarget }));
-    }, [edited, existingDraft, initialAgentTarget, selection.agentTarget !== undefined]);
+    }, [edited, existingDraft, initialAgentTarget, selectionFields.agentTarget !== undefined]);
+    const offeredModel = offeredPreviousChoice?.modelSelection;
+    const selection = React.useMemo(() => {
+        if (!offeredModel || !selectionFields.agentTarget || edited.has('agentTarget') || edited.has('modelSelection')) {
+            return selectionFields;
+        }
+        const modelSelection = resolveSessionModelSelectionForAgentTarget(offeredModel, selectionFields.agentTarget);
+        return modelSelection ? { ...selectionFields, modelSelection } : selectionFields;
+    }, [edited, offeredModel, selectionFields]);
     const defaultAgentPending = !existingDraft && !selection.agentTarget && !initialAgentTarget && machineReady
         && (agentReadiness === 'idle' || agentReadiness === 'loading');
     const facts = React.useMemo(() => defaultAgentPending ? { ...catalogFacts, defaultAgentPending } : catalogFacts,

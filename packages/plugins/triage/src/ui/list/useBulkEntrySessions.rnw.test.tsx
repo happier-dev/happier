@@ -646,7 +646,11 @@ describe('bulk placement ownership', () => {
         expect(controller?.phase.kind).toBe('settled');
     });
 
-    it('offers the first choice again only where it cannot carry one repository\'s folder into another', async () => {
+    it('offers the first Agent and model again without carrying a different repository or Review folder', async () => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } };
+        const modelSelection = { v: 1, updatedAt: 12, ref: {
+            agentTargetKey: 'agent:happier.test.agent/agent', providerConnectionId: null, modelId: 'chosen-model',
+        } };
         const seedsFor = async (entries: Parameters<NonNullable<typeof controller>['run']>[0]['entries']) => {
             const seeds: unknown[] = [];
             await mount({
@@ -656,7 +660,8 @@ describe('bulk placement ownership', () => {
                     seeds.push(request.draft);
                     return { kind: 'serverStartDraft', draft: {
                         executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
-                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+                        agentTarget,
+                        modelSelection,
                         directory: { kind: 'path', path: '/workspaces/chosen' },
                         organizationPlacement: { folderId: 'chosen-folder', tagIds: [] },
                     } };
@@ -674,13 +679,17 @@ describe('bulk placement ownership', () => {
         // The Session folder belongs to the first choice's workspace, so each row places its own.
         expect(second).not.toHaveProperty('existingDraft.organizationPlacement');
         const [, other] = await seedsFor([repositoryEntry('17', REPOSITORY_A), repositoryEntry('18', REPOSITORY_B)]);
-        expect(other ?? {}).not.toHaveProperty('existingDraft');
+        expect(other).toMatchObject({ previousAgentChoice: { serverId: 'server-a', agentTarget, modelSelection } });
+        expect(other).not.toHaveProperty('existingDraft');
+        expect(other).not.toHaveProperty('directory');
         // A Review names no repository, but its code has a folder: where that isn't known, another Review's is no answer.
         const review = (reviewId: string) => ({ ...ENTRY, key: `review-${reviewId}`, workflowSubject: 'issue' as const,
             entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1(reviewId) } });
         const reviews = await seedsFor([review('first'), review('second')]);
         expect(reviews).toHaveLength(2);
-        expect(reviews[1] ?? {}).not.toHaveProperty('existingDraft');
+        expect(reviews[1]).toMatchObject({ previousAgentChoice: { serverId: 'server-a', agentTarget, modelSelection } });
+        expect(reviews[1]).not.toHaveProperty('existingDraft');
+        expect(reviews[1]).not.toHaveProperty('directory');
     });
 
     it.each(['differentRepositories', 'mixedErrorAndRepository'] as const)('asks for an explicit shared project without inferring one from mismatched identities: %s', async (selection) => {

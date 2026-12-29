@@ -20,7 +20,14 @@ import { z as mini } from 'zod/mini';
 import { isPermissionMode, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
+const PreviousSessionAgentChoiceSchema = z.strictObject({
+    serverId: SessionServerStartSpawnDraftV1Schema.shape.executionTarget.shape.serverId,
+    agentTarget: SessionServerStartSpawnDraftV1Schema.shape.agentTarget,
+    modelSelection: SessionServerStartSpawnDraftV1Schema.shape.modelSelection,
+});
+
 const SessionServerStartDraftSeedSchema = z.strictObject({
+    previousAgentChoice: z.optional(PreviousSessionAgentChoiceSchema),
     existingDraft: mini.optional(SessionServerStartSpawnDraftV1Schema),
     directory: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096))),
     directoryIntent: z.optional(SessionDirectoryIntentV1Schema),
@@ -41,6 +48,8 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
 
 export type SessionServerStartDraftSeed = Readonly<{
     existingDraft?: SessionServerStartSpawnDraftV1;
+    /** Prior Agent and model from this press, independent of the next checkout. */
+    previousAgentChoice?: z.infer<typeof PreviousSessionAgentChoiceSchema>;
     directory?: string;
     directoryIntent?: SessionDirectoryIntentV1;
     agentId?: string;
@@ -115,6 +124,7 @@ function readSeed(draft: PluginUiJsonObjectV1 | undefined): ReadSeed | null {
     return {
         seed: {
             ...(existingDraft ? { existingDraft } : {}),
+            ...(parsed.data.previousAgentChoice ? { previousAgentChoice: parsed.data.previousAgentChoice } : {}),
             ...(parsed.data.directory ? { directory: parsed.data.directory } : {}),
             ...(parsed.data.directoryIntent ? { directoryIntent: parsed.data.directoryIntent } : {}),
             ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
