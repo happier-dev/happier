@@ -3449,7 +3449,7 @@ describe('composed Workflow front door and claimed execution', () => {
     expect(launches).toBe(scenario === 'uncertain_sibling' ? 3 : 2);
   });
 
-  it('settles a personless Workflow Action refusal through the accepted context and coordinator', async () => {
+  it.each(['workflow', 'test'] as const)('settles a personless %s Action refusal through the accepted context and coordinator', async purpose => {
     const runId = '17171717-1717-4717-8717-171717171718';
     const directory = await projectDirectory();
     const input = {
@@ -3458,7 +3458,7 @@ describe('composed Workflow front door and claimed execution', () => {
     };
     getActionSpec('discussion.post').inputSchema.parse(input);
     const acceptedEnvelope = await sealDirectAccepted({ runId, directory, deliverResult: true,
-      definition: { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [{ kind: 'action',
+      definition: { version: 1, ...(purpose === 'test' ? { purpose } : {}), inputs: [], defaults: retainedConversationDefaults(), blocks: [{ kind: 'action',
         id: 'publish', actionId: 'discussion.post', input: Object.fromEntries(Object.entries(input)
           .map(([key, value]) => [key, { kind: 'literal', value }])) }] } });
     const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
@@ -3475,7 +3475,7 @@ describe('composed Workflow front door and claimed execution', () => {
         defaultSessionId: execution.originSessionId, serverId: 'server-1', runtimeAccountId: accountId }),
       observeRun: async () => { throw new Error('No native Run should start'); },
     } })({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
-    expect(result).toMatchObject({ state: 'failed' });
+    expect(result).toMatchObject({ state: 'failed', ...(purpose === 'test' ? { reason: 'workflow_not_set_up' } : {}) });
     const leaf = rowFor(kit, 'publish');
     expect(leaf).toMatchObject({ lifecycle: 'failed' });
     expect(openRowProgress(kit, leaf!)).toMatchObject({ reason: { code: 'approval_requester_unavailable' } });

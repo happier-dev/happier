@@ -21,6 +21,7 @@ const TEST_INBOX_NOT_SET_UP_CODES_V1 = [
 export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boolean {
   return code === WORKFLOW_NOT_SET_UP
     || code === 'browser_request_unanswered' || code === 'browser_request_rules_unsupported'
+    || code === 'approval_requester_unavailable'
     || TEST_INBOX_NOT_SET_UP_CODES_V1.some(inboxCode => inboxCode === code)
     || SUITE_DATABASE_NOT_SET_UP_CODES_V1.some(databaseCode => databaseCode === code);
 }
