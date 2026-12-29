@@ -231,6 +231,21 @@ const BUILT_IN_APP_TEMPLATE_CATALOGS_V1: readonly Readonly<{
   },
 ];
 
+export const BUILT_IN_ACP_REGISTRY_SOURCE_V1 = {
+  id: 'builtin:acp-registry', title: 'ACP Registry', format: 'acp-registry', kinds: ['agent'],
+  url: 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', enabled: true,
+  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+} satisfies RegistryRemoteSourceDescriptorV1;
+
+/** Registry imports and retained Agent references share this definition identity. */
+export function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string): string {
+  return `registry-${deriveRegistrySourceIdV1(sourceUrl).slice('registry:'.length)}-${itemId}`;
+}
+
+export function readBuiltInAcpRegistryDefinitionIdV1(itemId: string): string {
+  return deriveAcpRegistryDefinitionId(BUILT_IN_ACP_REGISTRY_SOURCE_V1.url, itemId);
+}
+
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescriptorV1[] = [{
   id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
@@ -244,11 +259,7 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescript
 }, {
   id: 'builtin:mcp-registry', title: 'MCP Registry', format: 'mcp-registry', kinds: ['mcpServer'],
   url: 'https://registry.modelcontextprotocol.io', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: 'builtin:acp-registry', title: 'ACP Registry', format: 'acp-registry', kinds: ['agent'],
-  url: 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', enabled: true,
-  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
+}, BUILT_IN_ACP_REGISTRY_SOURCE_V1, {
   id: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, title: 'Community npm', format: 'happier-npm', kinds: ['plugin', 'agent'],
   url: `${PUBLIC_NPM_REGISTRY_ORIGIN_V1}/-/v1/search`, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {

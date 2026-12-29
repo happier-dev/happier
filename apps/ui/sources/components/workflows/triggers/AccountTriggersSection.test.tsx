@@ -6,6 +6,7 @@ import type { presentActionInputForm } from '@/components/plugins/actions/presen
 import { t } from '@/text';
 import * as React from 'react';
 import { View } from 'react-native';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -3439,6 +3440,32 @@ describe('Account Workflow Library and settings', () => {
             await act(async () => read.resolve());
         }
     });
+    it('offers Add Registry Agent on a retained 0.2 Goose schedule', async () => {
+        home.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } },
+        });
+        rows = [AutomationDefinitionDetailSchema.parse({
+            id: 'digest', name: 'Morning digest', description: null, enabled: true, workflowDefinitionId: null,
+            scopeSessionId: null, templateVersion: 1, targetType: 'newSession', existingSessionId: null,
+            lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: project.machineId, enabled: true, priority: 0, updatedAt: 1 }],
+            triggers: [trigger('t1')],
+            templateCiphertext: JSON.stringify({ kind: 'happier_automation_template_plain_v1', payload: {
+                directory: '/repo', prompt: 'Review the release', agent: 'goose',
+                backendTarget: { kind: 'builtInAgent', agentId: 'goose' },
+            } }),
+        })];
+        installRow('digest');
+
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column:trigger:digest');
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-prompt')?.props.value)
+            .toBe('Review the release'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('missing-registry-agent-add')).not.toBeNull());
+    });
+
     it.each([true, false])('keeps a retained encrypted trigger paused until its device review is explicitly saved (trigger enabled: %s)', async (triggerEnabled) => {
         answerMachine('m2');
         const retained = fixture(true, [{ ...trigger('t1'), enabled: triggerEnabled }]);

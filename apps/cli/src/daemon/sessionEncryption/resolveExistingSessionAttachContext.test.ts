@@ -765,6 +765,23 @@ describe('resolveExistingSessionAttachContext', () => {
       await expect(stageAttach(metadata)()).resolves.toEqual({ ok: false, reason });
     });
 
+    it('opens a 0.2.29 Goose Session with its original native id and the ACP Registry target', async () => {
+      const open = stageAttach({
+        path: '/work',
+        host: 'machine',
+        flavor: 'goose',
+        acpTransportV1: { v: 1, provider: 'goose' },
+        gooseSessionId: '20261229_7',
+      });
+      const first = await open();
+      expect(first).toMatchObject({
+        ok: true,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'registry-f6f3c5c8f04a-goose' },
+        vendorResumeId: '20261229_7',
+      });
+      expect(await open()).toEqual(first);
+    });
+
     it('keeps the descriptor and native id written by 0.3', async () => {
       await expect(stageAttach(current)()).resolves.toMatchObject({
         ok: true,

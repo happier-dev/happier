@@ -187,6 +187,7 @@ import { SessionHandoffFailureNotice } from "@/components/sessions/handoff/Sessi
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
 import { dispatchProviderRecoveryAction, resolveSessionProviderRecoveryTarget } from '@/providers/connection/recovery';
 import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
+import { MissingRegistryAgentNotice } from "@/components/settings/agents/add/MissingRegistryAgentNotice";
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
 import { SessionComputerPresenceLine } from "@/components/computer/SessionComputerPresenceLine";
@@ -2772,6 +2773,12 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               )}
               {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
+              {!embedded && hasWriteAccess && !session.active && !isEncryptedSessionLocked && sessionAccountScope ? (
+                  <MissingRegistryAgentNotice
+                      backendTarget={resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }))}
+                      scope={sessionAccountScope}
+                  />
+              ) : null}
               {sessionAccountScope && !isEncryptedSessionLocked
                   ? <SessionHandoffFailureNotice scope={sessionAccountScope} sessionId={sessionId} /> : null}
           </>

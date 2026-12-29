@@ -42,6 +42,7 @@ import { useActiveServerAccountScope, useSessionReferenceTarget } from '@/sync/d
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
@@ -99,7 +100,7 @@ import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { formatNotificationSendTo, useNotificationSendToChoice } from './useNotificationSendToChoice';
 import { useNotifyMeChannelOptions, useTriggerWorkflowDefinition, type SendToOption } from './useTriggerThenOptions';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SessionTriggerPullRequestPicker } from './SessionTriggerPullRequestPicker';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import type { WorkflowReferenceOption } from '../presentation/workflowReferenceOptions';
@@ -902,6 +903,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         sendToOptions={notifyChannels.result?.kind === 'failed' ? EMPTY_SEND_TO_OPTIONS : notifyChannels.result?.options ?? EMPTY_SEND_TO_OPTIONS}
                                         sendToFailure={sendToFailure}
                                         scope={triggerScope}
+                                        accountScope={props.accountLifetime === null ? null : props.accountLifetime?.scope}
                                         machineId={props.machineId ?? null}
                                         sessionPlacement={props.sessionPlacement}
                                         serverId={props.serverId ?? null}
@@ -1121,6 +1123,7 @@ export function ThenRows(props: Readonly<{
     sendToOptions: readonly SendToOption[] | null;
     sendToFailure: SendToFailure | null;
     scope: 'session' | 'account';
+    accountScope?: ServerAccountScope | null;
     machineId: string | null;
     sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     serverId: string | null;
@@ -1149,7 +1152,7 @@ export function ThenRows(props: Readonly<{
                     {props.scope === 'account' && then.runsIn?.kind !== 'session' ? (
                         <PromptAgentRows testID={props.testID} then={then} onChange={props.onChange}
                             machineId={props.machineId} sessionPlacement={props.sessionPlacement}
-                            serverId={props.serverId} directory={props.directory} />
+                            serverId={props.serverId} accountScope={props.accountScope} directory={props.directory} />
                     ) : null}
                     <Item
                         title={t('workflows.triggers.then.promptLabel')}
@@ -1255,6 +1258,7 @@ export function PromptAgentRows(props: Readonly<{
     machineId: string | null;
     sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     serverId: string | null;
+    accountScope?: ServerAccountScope | null;
     directory: string | null;
 }>) {
     const activeScope = useActiveServerAccountScope();
@@ -1275,11 +1279,16 @@ export function PromptAgentRows(props: Readonly<{
         if (values.agentTarget != null || retainedEngine !== undefined || defaultAgentTarget == null) return;
         props.onChange({ ...props.then, selection: { ...props.then.selection, agentTarget: defaultAgentTarget } });
     }, [values.agentTarget, retainedEngine, defaultAgentTarget, props.then, props.onChange]);
-    return <SessionAuthoringControls presentation="fields" fields={['agentTarget', 'connectedServices']} values={values}
-        facts={facts} testIDPrefix={`${props.testID}-agent`}
-        onChangeFields={(fields) => props.onChange({ ...props.then, selection: { ...props.then.selection, ...fields } })}
-        onChangeField={(field, value) => props.onChange({ ...props.then,
-            selection: { ...props.then.selection, [field]: value } })} />;
+    return (
+        <>
+            <SessionAuthoringControls presentation="fields" fields={['agentTarget', 'connectedServices']} values={values}
+                facts={facts} testIDPrefix={`${props.testID}-agent`}
+                onChangeFields={(fields) => props.onChange({ ...props.then, selection: { ...props.then.selection, ...fields } })}
+                onChangeField={(field, value) => props.onChange({ ...props.then,
+                    selection: { ...props.then.selection, [field]: value } })} />
+            <MissingRegistryAgentNotice backendTarget={values.agentTarget} serverId={serverId} scope={props.accountScope} />
+        </>
+    );
 }
 
 const RUNS_IN_KINDS = ['newSession', 'session', 'backgroundRun'] as const;

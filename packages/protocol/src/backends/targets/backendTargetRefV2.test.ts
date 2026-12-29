@@ -6,6 +6,14 @@ import { normalizeLegacyContinueWithReplayRpcParamsInput } from './compat/contin
 import { backendTargetKeysMatch, buildBackendTargetKeyV2, BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, parseBackendTargetKeyV2, readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from './backendTargetRefV2.js';
 
 describe('BackendTargetRefV2 compatibility', () => {
+  it('reads the released last-used Goose target as an exact configured Agent choice', () => {
+    const target = { kind: 'builtInAgent' as const, agentId: 'goose' };
+    expect(protocol.readBackendTargetRefV2(target)).toEqual({
+      kind: 'backend', backendId: 'registry-f6f3c5c8f04a-goose',
+      configuredBackendId: 'registry-f6f3c5c8f04a-goose', sourceKind: 'configured',
+    });
+    expect(readBackendTargetKeyV2({ kind: 'backend', backendId: 'goose' })).toBe('backend:goose');
+  });
   it('normalizes valid routing targets and keys without throwing strict JSON errors for a nonmatching arm', () => {
     const NativeError = globalThis.Error;
     let strictJsonErrors = 0;

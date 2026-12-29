@@ -2744,6 +2744,7 @@ const agentAddTranslations = {
           uv: "uv ツール",
       },
       addAgent: "エージェントを追加",
+      requiredOnce: ({ name }: Readonly<{ name: string }>) => `ここで使うには、${name} を一度追加してください。`,
       openAgent: ({ name }: Readonly<{ name: string }>) => `${name} を開く`,
       footerNote: "このエージェントでセッションを始めるまで何も実行されません。",
       detail: {

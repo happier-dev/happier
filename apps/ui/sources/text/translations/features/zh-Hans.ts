@@ -2708,6 +2708,7 @@ const agentAddTranslations = {
           uv: "uv 工具",
       },
       addAgent: "添加智能体",
+      requiredOnce: ({ name }: Readonly<{ name: string }>) => `在这里使用 ${name} 前，需要先添加一次。`,
       openAgent: ({ name }: Readonly<{ name: string }>) => `打开 ${name}`,
       footerNote: "用它开始会话之前，不会运行任何内容。",
       detail: {

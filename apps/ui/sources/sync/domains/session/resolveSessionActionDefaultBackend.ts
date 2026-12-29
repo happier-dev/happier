@@ -1,6 +1,7 @@
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { projectReleasedConfiguredAcpNativeResumeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV2, PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -121,9 +122,11 @@ export function resolveSessionActionDefaultBackend(params: Readonly<{
   enabledAgentIds?: readonly AgentId[] | null;
   fallbackAgentId?: AgentId | null;
 }>): ResolvedSessionActionDefaultBackend | null {
-  const metadata = params.session
-    ? readSessionOwnerMetadataView(params.session)
-    : null;
+  const storedMetadata = params.session ? readSessionOwnerMetadataView(params.session) : null;
+  const released = projectReleasedConfiguredAcpNativeResumeV1(storedMetadata);
+  const metadata = released?.ok
+    ? { ...storedMetadata, runtimeDescriptorV1: released.runtimeDescriptorV1 }
+    : storedMetadata;
   const enabledAgentIds = normalizeEnabledAgentIds(params.enabledAgentIds);
   const configuredBackend = readAcpConfiguredBackendV1FromMetadata(metadata);
   const defaultBuiltInAgentId = resolveDefaultBuiltInAgentId({

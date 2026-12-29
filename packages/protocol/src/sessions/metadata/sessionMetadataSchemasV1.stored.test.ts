@@ -14,6 +14,11 @@ import {
 } from './sessionMetadataSchemasV1.js';
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
+import { mapAcpRegistryAgentToDefinitionV1 } from '../../acp/catalog/registry/mapAcpRegistryAgentV1.js';
+import { ACP_REGISTRY_V1_FIXTURE } from '../../registries/formats/fixtures/acpRegistryV1Fixture.js';
+import { acpRegistryAdapterV1 } from '../../registries/formats/acpRegistry.js';
+import { BUILT_IN_REGISTRY_SOURCES_V1 } from '../../registries/registrySourcesV1.js';
+import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
 
 describe('Session share statement', () => {
   it('survives the rewrite every metadata writer performs, and stays out of owner-private metadata', () => {
@@ -196,5 +201,51 @@ describe('retained metadata projection', () => {
       metadata: { work: { viewPreferences: { toolCalls: 'hidden' } } },
     });
     expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { toolCalls: 'hidden' } } } });
+  });
+});
+
+describe('released Goose Session metadata', () => {
+  it('retains the native Session id when the 0.2.29 record is brought into the owner layout', async () => {
+    // cli-v0.2.29 (c239aa8416e): createSessionMetadata and createVendorResumeIdMetadataPublisher.
+    const metadata = {
+      path: '/work',
+      host: 'machine',
+      homeDir: '/home/example',
+      happyHomeDir: '/home/example/.happier',
+      happyLibDir: '/opt/happier',
+      happyToolsDir: '/opt/happier/tools/unpacked',
+      flavor: 'goose',
+      acpTransportV1: { v: 1, provider: 'goose' },
+      gooseSessionId: '20261229_7',
+    };
+    const converted = createSessionOwnerMetadataV1({ metadata }, 'stored');
+    if (!converted.ok) throw new Error(JSON.stringify(converted.unsupportedFields));
+    expect(converted.ownerMetadata.nativeSession?.nativeResumeIdentityV1).toEqual({
+      v: 1, vendorResumeId: '20261229_7',
+    });
+    const source = BUILT_IN_REGISTRY_SOURCES_V1.find((entry) => entry.format === 'acp-registry')!;
+    const unused = async (): Promise<never> => { throw new Error('Unexpected registry transport'); };
+    const item = await acpRegistryAdapterV1.read({
+      http: { getJson: async () => ({ ok: true, value: ACP_REGISTRY_V1_FIXTURE, fetchedAt: 1 }),
+        getText: unused, getBytes: unused },
+    }, { source, kind: 'agent', itemId: 'goose' });
+    if (item.payload.kind !== 'agent') throw new Error('Missing Goose registry fixture');
+    const installed = mapAcpRegistryAgentToDefinitionV1({
+      agent: item.payload.agent,
+      provenance: { sourceId: source.id, sourceUrl: source.url, format: 'acp-registry',
+        itemId: item.summary.itemId, ref: { kind: 'version', version: item.payload.agent.version }, importedAt: 1 },
+      nowMs: 1,
+    });
+    if (!installed.ok) throw new Error('Goose registry fixture could not be added');
+    expect(converted.ownerMetadata.nativeSession?.runtimeDescriptorV1)
+      .toEqual(buildConfiguredAcpAgentSelectionV1(installed.definition.id).runtimeDescriptorV1);
+    expect(createSessionOwnerMetadataV1({ metadata })).toMatchObject({
+      ok: false, unsupportedFields: expect.arrayContaining(['gooseSessionId']),
+    });
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    const projected = projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: converted.ownerMetadata });
+    expect(createSessionOwnerMetadataV1({ metadata: projected }, 'stored')).toMatchObject({
+      ok: true, ownerMetadata: { nativeSession: converted.ownerMetadata.nativeSession },
+    });
   });
 });

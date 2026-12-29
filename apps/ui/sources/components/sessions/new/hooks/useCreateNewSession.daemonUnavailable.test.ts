@@ -2039,10 +2039,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(authored, JSON.stringify(modalAlertSpy.mock.calls)).toMatchObject({ multiProviderPoolId: 'work' });
     expect(authored).not.toHaveProperty('agentTarget');
     expect(authored).not.toHaveProperty('connectedServices');
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('multi_provider_pool_unavailable');
-    const buttons = modalAlertSpy.mock.calls.at(-1)?.[2] as ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
-    await act(async () => { buttons?.find(button => button.text === 'multiProviderPools.startWithoutPool')?.onPress?.(); });
+    const refusal = hook.getCurrent().startFailureLine;
+    expect(refusal?.text).toContain('multi_provider_pool_unavailable');
+    expect(refusal?.action?.label).toBe('multiProviderPools.startWithoutPool');
+    await act(async () => { refusal?.action?.onPress(); });
     expect(clear).toHaveBeenCalledOnce();
+    expect(hook.getCurrent().startFailureLine).toBeNull();
     await hook.unmount();
   });
 

@@ -1,5 +1,5 @@
-import { resolveAgentIdFromSessionMetadata, resolveDeclaredAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
-import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata, resolveDeclaredAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { buildConfiguredAcpAgentSelectionV1, isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { isInvalidNestedLegacyCustomAcpPlaceholder, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -51,8 +51,11 @@ export function resolveBackendTargetFromSessionMetadata(
   const declaredAgentId = legacyBackendId || invalidFlavor
     ? resolveDeclaredAgentIdFromSessionMetadata(metadata, admittedLinkedSession)
     : null;
-  const configuredBackendId = readNonEmptyString(readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId)
+  const recordedBackendId = readNonEmptyString(readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId)
     ?? (declaredAgentId ? null : legacyBackendId);
+  const target = recordedBackendId ? null : resolveAgentExecutionTargetFromSessionMetadata(metadata, undefined, admittedLinkedSession);
+  const configuredBackendId = recordedBackendId
+    ?? (target && isCustomAcpAgentContributionIdentityV1(target.identity) ? target.definitionId : undefined);
   if (configuredBackendId) {
     if (!isConcreteLegacyConfiguredBackendId(configuredBackendId)
       || isInvalidNestedLegacyCustomAcpPlaceholder(configuredBackendId)) return null;

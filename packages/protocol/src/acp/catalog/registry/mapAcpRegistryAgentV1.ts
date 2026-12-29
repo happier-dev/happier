@@ -1,5 +1,5 @@
 import type { AcpRegistryAgentV1, RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
-import { BUILT_IN_REGISTRY_SOURCES_V1, deriveRegistrySourceIdV1 } from '../../../registries/registrySourcesV1.js';
+import { BUILT_IN_ACP_REGISTRY_SOURCE_V1, deriveAcpRegistryDefinitionId } from '../../../registries/registrySourcesV1.js';
 import { PinnedArchiveAssetsByPlatformSchema } from '../../../installables/sourceKind.js';
 import type { AgentSessionModeDescriptor } from '../../../plugins/contributions/agentSessionCapabilities.js';
 import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1, type AcpBackendLaunchV1 } from '../settingsV1.js';
@@ -10,10 +10,6 @@ import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1, type AcpBack
  * drawn in theme ink.
  */
 export const ACP_REGISTRY_ICONS_MONOCHROME_V1 = true;
-
-function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string): string {
-  return `registry-${deriveRegistrySourceIdV1(sourceUrl).slice('registry:'.length)}-${itemId}`;
-}
 
 // Goose opens in `auto`, which runs every action, unless the person set another mode.
 export const GOOSE_PERMISSION_MODE_MAPPING = Object.freeze({
@@ -33,9 +29,9 @@ export function resolveAcpRegistryRuntimeV1(definition: AcpBackendDefinitionV1):
   definition: AcpBackendDefinitionV1;
   registryRuntime?: 'goose';
 }> {
-  const source = BUILT_IN_REGISTRY_SOURCES_V1.find(entry => entry.format === 'acp-registry');
+  const source = BUILT_IN_ACP_REGISTRY_SOURCE_V1;
   const provenance = definition.origin?.provenance;
-  if (!source || definition.launch.kind === 'command' || provenance?.sourceId !== source.id || provenance.sourceUrl !== source.url
+  if (definition.launch.kind === 'command' || provenance?.sourceId !== source.id || provenance.sourceUrl !== source.url
     || provenance.format !== source.format || provenance.itemId !== 'goose' || provenance.ref.kind !== 'version'
     || definition.id !== deriveAcpRegistryDefinitionId(source.url, provenance.itemId)) return { definition };
 

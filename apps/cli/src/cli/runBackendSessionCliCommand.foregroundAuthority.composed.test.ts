@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { mapAcpRegistryAgentToDefinitionV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -83,6 +85,7 @@ type ForegroundAuthorityCase = Readonly<{
   /** What the person typed after the Agent's name. */
   typed?: 'text' | 'unknown-option';
   configuredLiteral?: 'direct' | 'preset';
+  releasedGoose?: boolean;
   rootPrompt?: readonly string[];
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
@@ -120,6 +123,7 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: 'profile-choice', missingCli: false, profileRouting: true },
     { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, rootPrompt: ['--prompt', 'say hello'] },
     { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, rootPrompt: ['--started-by=terminal', '--prompt=say', '--', '--help', '--resume', 'literal'] },
+    { prior: undefined, definitionId: undefined, missingCli: true, releasedGoose: true },
     { prior: undefined, definitionId: 'literal-direct', missingCli: false, typed: 'text', configuredLiteral: 'direct' },
     { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, configuredLiteral: 'preset' },
     { prior: undefined, definitionId: 'profile-disabled', missingCli: false, profileRouting: true, disabled: true },
@@ -132,8 +136,8 @@ describe('foreground CLI runner authority scope', () => {
       prior: undefined, definitionId: undefined, missingCli: false, fileStoreAgent, hostedScope,
     }))),
   ];
-  it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral, legacyDeepSeek, rootPrompt }) => {
+  it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.releasedGoose ? 'released Goose command' : testCase.presetModel ? 'Preset supplies model'
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral, releasedGoose, legacyDeepSeek, rootPrompt }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -141,7 +145,7 @@ describe('foreground CLI runner authority scope', () => {
     }) : null;
     const implicitLocalTui = profileRouting && definitionId === undefined && !diagnosticDebug;
     // An unnamed profile launch is a person at a terminal; the root refuses it from a pipe.
-    const restoreTty = (profileRouting && !explicitProfile && !rootPrompt) || legacyDeepSeek ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
+    const restoreTty = (profileRouting && !explicitProfile && !rootPrompt) || legacyDeepSeek || releasedGoose ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
       'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SESSION_AUTOSTART_DAEMON',
       HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY, HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -158,10 +162,26 @@ describe('foreground CLI runner authority scope', () => {
     const restoreLogger = diagnosticLogger ? bindProcessLogger(diagnosticLogger) : null;
     const attachHandoff = policyHandoff === 'attach' || policyHandoff === 'member-attach';
     let agentId = legacyDeepSeek ? 'claude' : attachHandoff ? 'codex' : 'acme.foreground/fixture';
-    const agentTarget = definitionId === undefined ? undefined : {
-      kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId,
+    const gooseDefinition = (() => {
+      if (!releasedGoose) return undefined;
+      const source = BUILT_IN_REGISTRY_SOURCES_V1.find(entry => entry.format === 'acp-registry')!;
+      const version = '1.63.0';
+      const mapped = mapAcpRegistryAgentToDefinitionV1({
+        agent: { id: 'goose', name: 'Goose', version, description: 'Goose Agent',
+          distributions: { binary: { 'linux-x64': { archiveUrl: 'https://example.test/goose.tar.gz',
+            command: 'goose', args: ['acp'], env: {} } } } },
+        provenance: { sourceId: source.id, sourceUrl: source.url, format: 'acp-registry', itemId: 'goose',
+          ref: { kind: 'version', version }, importedAt: 1 },
+        nowMs: 1,
+      });
+      if (!mapped.ok) throw new Error('Goose fixture could not be mapped');
+      return mapped.definition;
+    })();
+    const configuredDefinitionId = gooseDefinition?.id ?? definitionId;
+    const agentTarget = configuredDefinitionId === undefined ? undefined : {
+      kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: configuredDefinitionId,
     };
-    const configuredCatalog = agentTarget ? AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+    const configuredCatalog = agentTarget ? AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [gooseDefinition ?? {
       id: agentTarget.definitionId, name: agentTarget.definitionId, title: agentTarget.definitionId,
       launch: { kind: 'command', command: 'unreachable-before-home-refusal', args: [] }, env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
     }] }) : undefined;
@@ -288,6 +308,9 @@ describe('foreground CLI runner authority scope', () => {
             return respond(200, legacyAdmission);
           }
           if (configuredLiteral) expect(admission.runtimeDescriptorV1?.agent?.definitionId).toBe(definitionId);
+          if (releasedGoose) expect(admission).toMatchObject({
+            agentTarget, runtimeDescriptorV1: { agent: { definitionId: gooseDefinition?.id } }, sessionBirth: {},
+          });
           if (admittedPermission) expect(admission).toMatchObject({ permissionMode: 'read-only', permissionModeUpdatedAt: 1 });
           if (nativeForkPolicy) expect(admission.nativeFork).toBe(true);
           if (nativeForkPolicy === 'sandbox') return respond(200, await prepareForegroundAgentRuntimeAdmission({ ...admission, machineId: 'policy-machine' }, {
@@ -532,7 +555,9 @@ describe('foreground CLI runner authority scope', () => {
         return;
       }
       const literalPrompt = '--help --backend other';
-      const invoke = () => legacyDeepSeek ? dispatchCli({
+      const invoke = () => releasedGoose ? dispatchCli({
+        args: ['goose'], rawArgv: ['happier', 'goose'], terminalRuntime: null,
+      }) : legacyDeepSeek ? dispatchCli({
         args: ['claude', '--profile', 'deepseek'], rawArgv: [], terminalRuntime: null,
       }) : rootPrompt ? dispatchCli({
         args: ['--profile', profile.id, ...rootPrompt], rawArgv: [], terminalRuntime: null,

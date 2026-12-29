@@ -7,6 +7,21 @@ import {
 } from './executionRuns.js';
 
 describe('retained execution-run launch facts', () => {
+  it('reopens the released Goose Run marker and keeps the original vendor session id', () => {
+    const backendTarget = { kind: 'builtInAgent', agentId: 'goose' };
+    const marker = DaemonExecutionRunMarkerPersistenceReadSchema.parse({
+      happyHomeDir: '/happier', pid: 123, happySessionId: 'session_1', runId: 'run_1', callId: 'call_1',
+      sidechainId: 'side_1', intent: 'delegate', backendTarget, runClass: 'long_lived', ioMode: 'streaming',
+      retentionPolicy: 'resumable', status: 'running', startedAtMs: 1, updatedAtMs: 2,
+      resumeHandle: { kind: 'vendor_session.v1', backendTarget, vendorSessionId: '20261229_7' },
+    });
+    const configured = { kind: 'backend', backendId: 'registry-f6f3c5c8f04a-goose',
+      configuredBackendId: 'registry-f6f3c5c8f04a-goose', sourceKind: 'configured' };
+    expect(marker).toMatchObject({
+      backendTarget: configured,
+      resumeHandle: { kind: 'provider_session.v1', backendTarget: configured, providerSessionId: '20261229_7' },
+    });
+  });
   it.each(['current', 'legacy', 'remote'] as const)('opens %s facts and encoded selections with retired fields', (source) => {
     const serviceId = source === 'current' ? 'happier.agent.codex/openai-codex' : 'openai-codex';
     const selection = { kind: 'profile', serviceId, profileId: 'profile_1' };

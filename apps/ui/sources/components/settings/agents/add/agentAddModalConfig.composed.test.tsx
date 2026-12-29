@@ -52,12 +52,16 @@ function observeReads() {
     return calls;
 }
 
-async function setup(suffix: string, definitions: readonly AcpBackendDefinitionV1[] = []) {
+async function setup(suffix: string, definitions: readonly AcpBackendDefinitionV1[] = [], registryAgentId?: string) {
     const sourceUrl = `https://agent-add-${suffix}.test/plugins.json`;
     const plugins = createRegistryPluginCatalogFixture({ sourceUrl, entries: [{ pluginId: 'sample.agent', title: 'Plugin Agent' }] });
     const curated = createRegistryPluginCatalogFixture({ sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [] });
     const agents = Array.from({ length: 100 }, (_, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, version: '1.2.3',
         description: 'An executable coding agent.', distribution: { npx: { package: `agent-${index}@1.2.3`, args: ['--acp'] } } }));
+    if (registryAgentId) agents.unshift({
+        id: registryAgentId, name: 'Goose', version: '1.78.2', description: 'An executable coding agent.',
+        distribution: { npx: { package: 'registry-acp-fixture@1.78.2', args: ['--acp'] } },
+    });
     let acpContent: unknown = { t: 'plain', v: { v: 1, definitions } };
     let acpRevision = 1;
     let acpWrites = 0;
@@ -582,4 +586,26 @@ it.each(['default', 'allow', 'decline'] as const)('updates a registry Agent usin
     expect(questions).toHaveLength(decision === 'default' ? 0 : 1);
     expect(questions.map(([title]) => title)).not.toContain('capabilities.agentAdd.confirm.title');
     expect(Modal.alert).not.toHaveBeenCalled();
+});
+
+it('adds the current Registry Goose from a retained choice in one press and clears the notice', async () => {
+    const boundary = await setup('retained-goose', [], 'goose');
+    const { MissingRegistryAgentNotice } = await import('./MissingRegistryAgentNotice');
+    const { readPersistedBackendTargetRefV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const backendTarget = readPersistedBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'goose' });
+    const screen = await renderSettingsView(<MissingRegistryAgentNotice backendTarget={backendTarget} />);
+    const button = 'missing-registry-agent-add';
+    await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(button)?.props.disabled).toBe(false);
+    });
+    await screen.pressByTestIdAsync(button);
+    await waitForHomeGovernance(() => expect(boundary.acpWrites()).toBe(1));
+    const saved = AcpCatalogRowMutationV1Schema.shape.content.parse(boundary.acpContent());
+    if (saved.t !== 'plain') throw new Error('Expected the plain Account catalog');
+    expect(saved.v.definitions).toEqual([expect.objectContaining({
+        id: backendTarget.kind === 'agent' ? backendTarget.definitionId : backendTarget.configuredBackendId,
+        origin: expect.objectContaining({ provenance: expect.objectContaining({ sourceId: ACP, itemId: 'goose',
+            ref: { kind: 'version', version: '1.78.2' } }) }),
+    })]);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(button)).toBeNull());
 });

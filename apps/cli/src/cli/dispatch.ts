@@ -29,6 +29,7 @@ import type { EphemeralResolvedServerSelection } from '@/server/serverSelection'
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { isRootPromptFlag, readCliInvocationOptionArgs } from './invocationOptionArgs';
 import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
+import { resolveReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function isCredentialFreeInvocation(args: readonly string[]): boolean {
@@ -671,6 +672,25 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
       await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand! },
         describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+      return;
+    }
+    const releasedAgent = await resolveReleasedRegistryAgentCommand(subcommand, signal);
+    if (releasedAgent?.kind === 'add') {
+      await reportUnavailableCommand(globalOptionArgs, { code: 'agent_not_added', command: subcommand ?? null },
+        `Add Goose with \`${readCliToolName()} agents add ${releasedAgent.selector}\`.`);
+      return;
+    }
+    if (releasedAgent?.kind === 'catalog-unavailable') {
+      await reportUnavailableCommand(globalOptionArgs, { code: 'ACP_CATALOG_UNAVAILABLE', command: subcommand ?? null },
+        `Configured ACP catalog is unavailable: ${releasedAgent.reason}`);
+      return;
+    }
+    if (releasedAgent?.kind === 'launch') {
+      applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
+      const { handleConfiguredAcpCatalogCliCommand } = await import('@/agent/acp/catalog/configured/handleCatalogCliCommand');
+      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(
+        ['--backend', releasedAgent.definitionId, ...args.slice(1)], true,
+      ));
       return;
     }
     if (rootPrompt && wantsJson(globalOptionArgs)) {

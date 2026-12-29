@@ -375,12 +375,15 @@ type ProfileLaunchFailure = Readonly<{
     }>;
 }>;
 
+type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' }>;
+
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
     | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
-    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean }>
+    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean;
+        poolRecovery?: Pick<AgentSessionStartBlockLine, 'action' | 'secondaryAction'> }>
     | (ProfileLaunchFailure & Readonly<{ kind: 'profile'; profile: AIBackendProfile | null }>)
 );
 
@@ -561,6 +564,7 @@ export function useCreateNewSession(params: Readonly<{
     /** Readiness of that exact scoped Settings record; defaults are not launch-safe. */
     pluginSettingsReadiness?: AgentPluginSettingsReadiness | null;
     backendTarget?: PersistedBackendTargetRefV2;
+    configuredTargetBlocksStart?: boolean;
     spawnBackendTarget?: BackendTargetRefV2Input;
     transcriptStorage?: 'persisted' | 'direct';
     executionRunsEnabled?: boolean;
@@ -581,6 +585,8 @@ export function useCreateNewSession(params: Readonly<{
     poolLaunchSelection?: Readonly<{
         hasExplicitBindings: boolean;
         suppliesLaunchRoute: boolean;
+        // With a configured Agent, send the matching Pool or explicitly skip its unrelated Account default.
+        configuredAgentPoolId?: string | null;
         defaultPoolId?: string | null;
         clear(): void;
         manage?(poolId?: string | null): void;
@@ -686,7 +692,7 @@ export function useCreateNewSession(params: Readonly<{
     providerLaunchError: ProviderErrorV1 | null;
     agentLaunchRefusal: AgentLaunchRefusal | null;
     /** Why the last start from this composer failed, for the line above it. */
-    startFailureLine: AgentSessionStartBlockLine | null;
+    startFailureLine: NewSessionActionFailureLine | null;
     profileLaunchFailure: ProfileLaunchFailure | null;
     retryProviderLaunch: () => void;
     useOwnAccountForThisStart: (() => void) | undefined;
@@ -912,6 +918,10 @@ export function useCreateNewSession(params: Readonly<{
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
         const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
         const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        if (launchesSession && current.configuredTargetBlocksStart) {
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            return;
+        }
         if (launchesSession && current.authoringDraft?.initialTriggers?.length) {
             const now = Date.now();
             if (current.authoringDraft.initialTriggers.some(({ trigger }) => trigger.enabled && hasElapsedOnceSchedule(trigger, now))) {
@@ -975,7 +985,10 @@ export function useCreateNewSession(params: Readonly<{
         };
         const { settings, settingsScope } = storage.getState();
         const poolSuppliesLaunchRoute = current.poolLaunchSelection?.suppliesLaunchRoute === true;
-        const poolSuppliesAgent = poolSuppliesLaunchRoute && !current.authoringDraft?.agentTarget;
+        const configuredAgentPoolId = current.poolLaunchSelection?.configuredAgentPoolId;
+        const keepsConfiguredAgent = configuredAgentPoolId !== undefined;
+        const launchPoolId = keepsConfiguredAgent ? configuredAgentPoolId : current.authoringDraft?.multiProviderPoolId;
+        const poolSuppliesAgent = poolSuppliesLaunchRoute && !keepsConfiguredAgent && !current.authoringDraft?.agentTarget;
         let managedCreation: SessionManagedCreationV1 | undefined;
         let foregroundCreationSetup: import('@/sync/api/externalActionAccountTransport').ForegroundManagedCreationSetup | undefined;
         let managedProjectFiles: SessionProjectFilesV1 | undefined;
@@ -1344,7 +1357,7 @@ export function useCreateNewSession(params: Readonly<{
                             draft: { ...submitted.authoringDraft, organizationPlacement: preparedOrganizationPlacement,
                                 // The new computer has no memory of the Agent shown here, so the Start names it.
                                 agentTarget: submitted.authoringDraft.agentTarget
-                                    ?? (poolSuppliesLaunchRoute || startDefaultsSupplyAgent(submitted) ? null
+                                    ?? (poolSuppliesAgent || (!keepsConfiguredAgent && startDefaultsSupplyAgent(submitted)) ? null
                                         : resolveAgentExecutionTargetForBackendTarget({
                                             backendTarget: submitted.spawnBackendTarget ?? resolveNewSessionOperationalBackendTarget({
                                                 backendTarget: submitted.backendTarget ?? { kind: 'backend', backendId: submitted.agentType },
@@ -1353,6 +1366,7 @@ export function useCreateNewSession(params: Readonly<{
                                             daemonMergedProjectionInputs: submitted.daemonMergedProjectionInputs,
                                             forNewMachine: true,
                                         })),
+                                multiProviderPoolId: launchPoolId,
                                 sessionName: submittedSessionName,
                                 promptStack: submittedPromptStack, prompt: opts.inputTextOverride ?? '',
                                 displayText: opts.inputTextOverride ?? '' },
@@ -1815,14 +1829,15 @@ export function useCreateNewSession(params: Readonly<{
             }) as typeof Modal.confirm,
         };
         // A failed start says why above the composer that still holds the text; a dialog only where that composer has moved on.
-        const showStartFailure = (failure: Parameters<typeof alertActionFailure>[0], retryable: boolean) => {
+        const showStartFailure = (failure: Parameters<typeof alertActionFailure>[0], retryable: boolean,
+            poolRecovery?: Pick<AgentSessionStartBlockLine, 'action' | 'secondaryAction'>) => {
             const scopeKey = buildLaunchErrorScopeKey(current, undefined, 'start');
             if (launchOutlivesSurfaceRef.current || presentedSessionHref || !mountedRef.current || failure.code === DEMO_UNAVAILABLE
                 || scopeKey !== buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'start')) {
                 alertActionFailure(failure, launchDialogs.alert);
                 return;
             }
-            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey });
+            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey, poolRecovery });
         };
         const launchRouter = {
             replace: (path: unknown, options?: Record<string, unknown>) => {
@@ -2496,14 +2511,14 @@ export function useCreateNewSession(params: Readonly<{
                 initialTriggers: current.authoringDraft?.initialTriggers,
                 prompt: normalizedSessionPrompt,
                 displayText: normalizedSessionPrompt,
-                agentTarget: poolSuppliesLaunchRoute || inheritsStartAgent
+                agentTarget: keepsConfiguredAgent ? agentTarget : poolSuppliesLaunchRoute || inheritsStartAgent
                     ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
                 profileId: current.selectedProfileId ?? '',
                 authoredAgentChoice: current.authoringDraft?.authoredAgentChoice,
                 keepRunningAsBot: current.authoringDraft?.keepRunningAsBot,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,
-                multiProviderPoolId: current.authoringDraft?.multiProviderPoolId,
+                multiProviderPoolId: launchPoolId,
                 environmentVariables: environmentVariables ?? null,
                 resumeSessionId: resumeId ?? null,
                 permissionMode: spawnPermissionMode,
@@ -2997,16 +3012,21 @@ export function useCreateNewSession(params: Readonly<{
                         && (!current.draftScope || areServerAccountScopesEqual(current.draftScope, latestParamsRef.current.draftScope))
                         && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature;
                     if (!launcherLeftForDestination) {
-                        launchDialogs.alert(t('multiProviderPools.missingPool'),
-                            resolveSessionSpawnNewResultFailureMessage(spawnFailure, !actionResult.ok ? actionResult.requestId : undefined), [
-                                ...(selection?.manage ? [{ text: t('multiProviderPools.manage'), onPress: () => {
-                                    if (canEditSubmittedDraft()) selection.manage?.(authoringDraft.multiProviderPoolId ?? selection.defaultPoolId);
-                                } }] : []),
-                                ...(selection ? [{ text: t('multiProviderPools.startWithoutPool'), onPress: () => {
-                                    if (canEditSubmittedDraft()) selection.clear();
-                                } }] : []),
-                                { text: t('common.cancel'), style: 'cancel' },
-                            ]);
+                        const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);
+                        showStartFailure({ ...startFailureTitle(failure.errorCode), code: failure.errorCode,
+                            failureCause: failure.failureCause, context: spawnFailureContext,
+                            reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure),
+                            requestId: !actionResult.ok ? actionResult.requestId : undefined,
+                        }, false, {
+                            ...(selection ? { action: { label: t('multiProviderPools.startWithoutPool'), onPress: () => {
+                                if (!canEditSubmittedDraft()) return;
+                                selection.clear();
+                                setLaunchFailure(null);
+                            } } } : {}),
+                            ...(selection?.manage ? { secondaryAction: { label: t('multiProviderPools.manage'), onPress: () => {
+                                if (canEditSubmittedDraft()) selection.manage?.(authoringDraft.multiProviderPoolId ?? selection.defaultPoolId);
+                            } } } : {}),
+                        });
                     }
                     current.setIsCreating(false);
                     return;
@@ -3797,9 +3817,9 @@ export function useCreateNewSession(params: Readonly<{
         if (kind !== 'provider' && kind !== 'start') return;
         void handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
-    const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
+    const startFailureLine = React.useMemo((): NewSessionActionFailureLine | null => {
         if (visibleLaunchFailure?.kind !== 'start') return null;
-        const { failure, retryable } = visibleLaunchFailure;
+        const { failure, retryable, poolRecovery } = visibleLaunchFailure;
         const { code } = failure;
         const details = code ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
             onPress: () => showActionFailureDetails({ code, failureCause: failure.failureCause,
@@ -3807,8 +3827,10 @@ export function useCreateNewSession(params: Readonly<{
         const uncertain = code !== null && isActionOutcomeUnknownErrorCodeV1(code);
         const retry = retryable && !uncertain
             ? { label: t('common.retry'), testID: 'new-session-start-failure-retry', onPress: retryProviderLaunch } : undefined;
-        return { text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
-            ...(retry ? { action: retry, secondaryAction: details } : { action: details }) };
+        return { refusalSource: poolRecovery ? 'pool' : 'start',
+            text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
+            action: poolRecovery?.action ?? retry ?? details,
+            secondaryAction: poolRecovery?.secondaryAction ?? (poolRecovery?.action || retry ? details : undefined) };
     }, [retryProviderLaunch, visibleLaunchFailure]);
 
     const retryWithOwnAccount = React.useCallback(() => {

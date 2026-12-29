@@ -2729,6 +2729,7 @@ const agentAddTranslations = {
           uv: "uv 工具",
       },
       addAgent: "新增代理",
+      requiredOnce: ({ name }: Readonly<{ name: string }>) => `在這裡使用 ${name} 前，需要先新增一次。`,
       openAgent: ({ name }: Readonly<{ name: string }>) => `開啟 ${name}`,
       footerNote: "用它開始工作階段之前，不會執行任何內容。",
       detail: {

@@ -54,6 +54,7 @@ import {
 export { parseSessionModelCatalogV1, readSessionModelCatalogV1, type SessionOwnerModelCatalogV1 } from './sessionModelCatalogV1.js';
 import { AgentNativeResumeIdentityV1Schema } from '../../agents/nativeResumeIdentityV1.js';
 import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourcesV1.js';
 import { readLegacyConfiguredAcpBackendId } from '../../backends/targets/compat/customAcp.js';
 import { readAcpConfiguredBackendV1FromMetadata } from './acpConfiguredBackendV1.js';
 import {
@@ -1922,12 +1923,25 @@ export function projectSessionOwnerCompatibilityViewV1(
 }
 
 /**
- * Released configured ACP metadata attributed its opaque native id to the Account backend id.
- * The first owner-layout adapter kept that id but did not project its runtime descriptor.
+ * Released ACP metadata carries an opaque native id. Configured ACP names the
+ * Account backend, and Goose now names its definition in the built-in ACP Registry.
  */
 export function projectReleasedConfiguredAcpNativeResumeV1(metadata: UnknownRecord | null) {
   if (!metadata || metadata.runtimeDescriptorV1 != null || metadata.agentRuntimeDescriptorV1 != null
     || metadata.externalSessionV1 != null || metadata.directSessionV1 != null) return null;
+  if (metadata.flavor === 'goose') {
+    const transport = normalizeAgentVocabularyRecord(metadata.acpTransportV1, 'provider');
+    if (transport?.v !== 1 || transport.agentId !== 'goose') return null;
+    const nativeResumeIdentity = AgentNativeResumeIdentityV1Schema.safeParse(metadata.nativeResumeIdentityV1
+      ?? { v: 1, vendorResumeId: metadata.gooseSessionId });
+    if (!nativeResumeIdentity.success) return null;
+    const definitionId = readBuiltInAcpRegistryDefinitionIdV1('goose');
+    return {
+      ok: true,
+      nativeResumeIdentityV1: nativeResumeIdentity.data,
+      runtimeDescriptorV1: buildConfiguredAcpAgentSelectionV1(definitionId).runtimeDescriptorV1,
+    } as const;
+  }
   const flavorBackendId = readLegacyConfiguredAcpBackendId(metadata.flavor);
   if (!flavorBackendId) return null;
   const nativeResumeIdentity = AgentNativeResumeIdentityV1Schema.safeParse(metadata.nativeResumeIdentityV1
@@ -2056,7 +2070,8 @@ export function projectAdmittedSessionOwnerCompatibilityViewV1(
   });
   const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(canonical);
   return projectSessionMetadataAgentVocabularyWriteCompatibilityV1(releasedAcp?.ok
-    ? { ...canonical, runtimeDescriptorV1: releasedAcp.runtimeDescriptorV1 }
+    ? { ...canonical, runtimeDescriptorV1: releasedAcp.runtimeDescriptorV1,
+        nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1 }
     : canonical);
 }
 
@@ -2509,6 +2524,7 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
     ...(typeof metadata.customAcpSessionId === 'string' && metadata.customAcpSessionId.trim()
       ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: metadata.customAcpSessionId } } : {}),
     ...copyPresentKeys(metadata, NATIVE_SESSION_SCALAR_OWNER_KEYS),
+    ...(releasedAcp?.ok ? { nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1 } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
     ...linkedSessionVariants,
   };

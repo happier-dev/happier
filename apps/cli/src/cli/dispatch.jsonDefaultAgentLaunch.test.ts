@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import axios from 'axios';
+import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { mapAcpRegistryAgentToDefinitionV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
@@ -48,6 +51,12 @@ vi.mock(
   },
 );
 
+vi.mock('@/persistence', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/persistence')>();
+  return { ...actual, readStoredCredentials: vi.fn(async () => null) };
+});
+
+import { readStoredCredentials } from '@/persistence';
 import { dispatchCli } from './dispatch';
 
 function withTerminal(interactive: boolean): () => void {
@@ -121,6 +130,63 @@ describe('dispatchCli invocation that names no command', () => {
     const args = ['--system-prompt', '--json', '--started-by', 'terminal'];
     await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
     expect(defaultHandlerSpy).toHaveBeenCalledWith(expect.objectContaining({ args }));
+  });
+
+  it('points the released Goose command at the ACP Registry when Goose has not been added', async () => {
+    const output = captureConsoleText();
+    try {
+      await dispatchCli({ args: ['goose'], rawArgv: ['happier', 'goose'], terminalRuntime: null });
+      expect(output.text()).toContain('happier agents add builtin:acp-registry/goose');
+      expect(output.text()).not.toContain('Unknown command');
+      expect(defaultHandlerSpy).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('dispatches the released Goose command through configured ACP when the Account has added Goose', async () => {
+    const source = BUILT_IN_REGISTRY_SOURCES_V1.find(entry => entry.format === 'acp-registry')!;
+    const version = '1.63.0';
+    const mapped = mapAcpRegistryAgentToDefinitionV1({
+      agent: { id: 'goose', name: 'Goose', version, description: 'Goose Agent',
+        distributions: { binary: { 'linux-x64': { archiveUrl: 'https://example.test/goose.tar.gz',
+          command: 'goose', args: ['acp'], env: {} } } } },
+      provenance: { sourceId: source.id, sourceUrl: source.url, format: 'acp-registry', itemId: 'goose',
+        ref: { kind: 'version', version }, importedAt: 1 },
+      nowMs: 1,
+    });
+    if (!mapped.ok) throw new Error('Goose fixture could not be mapped');
+    vi.mocked(readStoredCredentials).mockResolvedValue({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'goose-cli-test' })).toString('base64url')}.fixture`,
+      encryption: null,
+    });
+    const http = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (path === '/v1/account/entity-rows/acp') return { status: 200, data: {
+        status: 'present', revision: 1,
+        content: { t: 'plain', v: { v: 1, definitions: [mapped.definition] } },
+      } };
+      throw new Error(`Unexpected Account read: ${path}`);
+    });
+    const output = captureConsoleText();
+    try {
+      const args = ['goose', '--help'];
+      await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+      expect(output.text()).toContain('Usage: happier acp-catalog --backend <backend-id>');
+      expect(output.text()).not.toContain('Unknown command');
+      expect(defaultHandlerSpy).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      output.restore();
+      http.mockRestore();
+      vi.mocked(readStoredCredentials).mockResolvedValue(null);
+    }
   });
 
   it('refuses a single unknown word in an interactive terminal', async () => {

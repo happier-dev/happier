@@ -2798,6 +2798,7 @@ const agentAddTranslations = {
           uv: "Outil uv",
       },
       addAgent: "Ajouter l’agent",
+      requiredOnce: ({ name }: Readonly<{ name: string }>) => `Ajoutez ${name} une fois pour pouvoir l’utiliser ici.`,
       openAgent: ({ name }: Readonly<{ name: string }>) => `Ouvrir ${name}`,
       footerNote: "Rien ne s’exécute tant que tu ne démarres pas une session avec lui.",
       detail: {

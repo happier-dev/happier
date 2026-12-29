@@ -22,6 +22,19 @@ import {
 } from './read.js';
 
 describe('readAiLaunchProfileCollection', () => {
+  it('keeps the released Goose default and compatibility through Profile transfer', () => {
+    const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:goose',
+      compatibilityByTargetKey: { 'agent:goose': false }, createdAt: 1, updatedAt: 2 }] };
+    const transfer = prepareLegacyProfileRecordsV1(raw);
+    expect(transfer.status).toBe('complete');
+    for (const result of [readAiLaunchProfileCollection(raw.profiles), readAiLaunchProfileRecords(transfer.records)]) {
+      const entry = result.entries[0];
+      if (entry?.kind !== 'legacy') throw new Error('Expected released legacy Profile');
+      expect(entry.profile.defaultBackendTargetKey)
+        .toBe('agent:happier.agent.custom-acp/custom-acp:definition:registry-f6f3c5c8f04a-goose');
+      expect(isProfileCompatibleWithBackendTarget(entry.profile, entry.profile.defaultBackendTargetKey!)).toBe(false);
+    }
+  });
   it('retains the predecessor backend preference through collection, transfer and opened rows', () => {
     const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'acpBackend:review', compatibilityByTargetKey: { 'agent:custom-acp': true }, createdAt: 1, updatedAt: 2 }] };
     const collection = readAiLaunchProfileCollection(raw.profiles);

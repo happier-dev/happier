@@ -4,6 +4,7 @@ import { useLocalSearchParams, useNavigation, useRouter } from '@/components/app
 import { StyleSheet } from 'react-native-unistyles';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
+import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -11,6 +12,7 @@ import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema'
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { collectPresetTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
@@ -634,6 +636,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             profileFacts={profileFacts}
             lastUsed={!isDraft && !builtIn && listModel.lastUsedProfile === profile.id}
         />
+        {!isDraft && !removed ? (
+            <MissingRegistryAgentNotice backendTarget={getProfileDefaultBackendTarget(profile)}
+                serverId={accountScope?.serverId ?? null} scope={accountScope} />
+        ) : null}
         {removed ? <SurfaceStateCard testID="settings.profiles.detail.notFound" kind="unavailable"
             title={t('profilesPage.notFoundTitle')} reason={t('profilesPage.notFoundDescription')} /> : null}
         {isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? <ArtifactCreateOwnerField

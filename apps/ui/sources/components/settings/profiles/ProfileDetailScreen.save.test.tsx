@@ -15,6 +15,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import {
     createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { prepareLegacyProfileRecordsV1 } from '@happier-dev/protocol/profiles/read';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -88,6 +90,7 @@ const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profi
 
 async function setupAcknowledgedSave(options: Readonly<{
     artifacts?: Pick<ArtifactStoreBoundary, 'handle'>;
+    emptyAgentCatalog?: boolean;
     initialRecord?: ProfileRecordV1 | ((homeId: string) => ProfileRecordV1);
     holdInitialCatalog?: boolean;
     wrapChatCodeBlocks?: boolean;
@@ -153,6 +156,9 @@ async function setupAcknowledgedSave(options: Readonly<{
                         approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] },
                     }) } : {}),
                 } } });
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1 && options.emptyAgentCatalog) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+            }
             const artifactResponse = options.artifacts?.handle(`${path}${new URL(String(url)).search}`, init);
             if (artifactResponse) return artifactResponse;
             // An exact-kind read (shared launch Profiles) answers the filtered envelope.
@@ -414,6 +420,19 @@ describe('Profile editor acknowledged save', () => {
 
         expect(screen.findByTestId('settings.profiles.detail.lastUsed')).not.toBeNull();
         expect(save.writtenRecord()).toBeNull();
+    });
+
+    it('offers Add Registry Agent on a Preset transferred from 0.2 with Goose', async () => {
+        const profile = { id: 'release-with-goose', name: 'Release with Goose', defaultBackendTargetKey: 'agent:goose',
+            createdAt: 1, updatedAt: 2 };
+        const transfer = prepareLegacyProfileRecordsV1({ profiles: [profile] });
+        if (transfer.status !== 'complete') throw new Error('Expected the predecessor Preset to transfer');
+        await setupAcknowledgedSave({ initialRecord: transfer.records[0], emptyAgentCatalog: true });
+
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: profile.id }} />);
+
+        expect(screen.findHostByTestId('settings.profiles.detail.start')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('missing-registry-agent-add')).not.toBeNull());
     });
 
     it('opens the ordinary composer with the saved Preset without editing the record', async () => {

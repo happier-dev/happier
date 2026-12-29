@@ -32,6 +32,7 @@ export const en = {
     uv: 'uv tool',
   },
   addAgent: 'Add agent',
+  requiredOnce: ({ name }: Name) => `You need to add ${name} once to use it here.`,
   openAgent: ({ name }: Name) => `Open ${name}`,
   footerNote: 'Nothing runs until you start a session with it.',
   detail: {
