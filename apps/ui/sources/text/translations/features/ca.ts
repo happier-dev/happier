@@ -21397,6 +21397,7 @@ const catalan: TeamsTranslationRoot = {
             invalidTitle: 'Aquest enllaç d’invitació no és vàlid',
             unresolvedHomeTitle: 'Aquest enllaç no identifica el seu Home',
             unresolvedHomeBody: 'Aquest dispositiu no pot saber quin Home ha emès aquesta invitació, així que no s’ha enviat res. Demana un enllaç nou a qui gestioni l’equip.',
+            homeIdentityMismatchTitle: "Aquesta invitació és per a un altre Home",
             unknownHomeTitle: 'Aquest Home encara no és en aquest dispositiu',
             unknownHomeBody: 'Afegeix el Home d’aquest equip i torna a obrir l’enllaç.',
             askForNew: 'Demana una invitació nova a un responsable de l’equip.',

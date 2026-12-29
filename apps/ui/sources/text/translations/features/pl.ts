@@ -21412,6 +21412,7 @@ const polish: TeamsTranslationRoot = {
             invalidTitle: 'Ten link zapraszający jest nieprawidłowy',
             unresolvedHomeTitle: 'Ten link nie wskazuje swojego Home',
             unresolvedHomeBody: 'To urządzenie nie potrafi ustalić, który Home wystawił to zaproszenie, więc nic nie zostało wysłane. Poproś osobę zarządzającą zespołem o nowy link.',
+            homeIdentityMismatchTitle: "To zaproszenie dotyczy innego Home",
             unknownHomeTitle: 'Tego Home nie ma jeszcze na tym urządzeniu',
             unknownHomeBody: 'Dodaj Home tego Teamu, a potem ponownie otwórz link.',
             askForNew: 'Poproś osobę zarządzającą zespołem o nowe zaproszenie.',

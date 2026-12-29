@@ -21320,6 +21320,7 @@ const japanese: TeamsTranslationRoot = {
             invalidTitle: 'この招待リンクは無効です',
             unresolvedHomeTitle: 'このリンクは Home を特定できません',
             unresolvedHomeBody: 'この端末では、どの Home がこの招待を発行したか判別できないため、どこにも送信していません。チーム管理者に新しいリンクを依頼してください。',
+            homeIdentityMismatchTitle: "この招待は別の Home 宛てです",
             unknownHomeTitle: 'この Home はまだこの端末に追加されていません',
             unknownHomeBody: 'このチームの Home を追加してから、もう一度リンクを開いてください。',
             askForNew: 'チームの管理者に新しい招待を依頼してください。',

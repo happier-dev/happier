@@ -21369,6 +21369,7 @@ const portuguese: TeamsTranslationRoot = {
             invalidTitle: 'Esta ligação de convite não é válida',
             unresolvedHomeTitle: 'Este link não identifica o seu Home',
             unresolvedHomeBody: 'Este dispositivo não consegue saber qual Home emitiu este convite, por isso nada foi enviado. Peça um novo link a quem gere a equipa.',
+            homeIdentityMismatchTitle: "Este convite destina-se a outro Home",
             unknownHomeTitle: 'Este Home ainda não está neste dispositivo',
             unknownHomeBody: 'Adicione o Home desta equipa e abra o link novamente.',
             askForNew: 'Peça um novo convite a um responsável da equipa.',

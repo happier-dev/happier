@@ -1119,6 +1119,8 @@ describe('TeamJoinScreen', () => {
         );
 
         await waitForTestId(rendered, 'team-join-unreachable-home');
+        expect(rendered.getTextContent()).toContain('This invitation is for a different Home');
+        expect(rendered.getTextContent()).toContain('Ask a Team manager for a new invitation.');
         expect(rendered.getTextContent()).toContain('https://fresh-home.example');
         // The Home answered and named itself; only that made it the wrong one.
         expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).toContain('https://fresh-home.example/v1/features');
@@ -1127,7 +1129,8 @@ describe('TeamJoinScreen', () => {
             expect(String(call[0])).not.toContain('/v1/team-invitations');
         }
         expect(listServerProfiles().some((profile) => profile.serverIdentityId === 'srv_fresh_home')).toBe(false);
-        expect(rendered.findByTestId('team-join-retry-home')).not.toBeNull();
+        expect(rendered.findByTestId('team-join-retry-home')).toBeNull();
+        expect(rendered.findByTestId('team-join-add-home')).toBeNull();
     });
 
     it('presents an administratively disabled Teams feature as unavailable, not update-required', async () => {

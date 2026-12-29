@@ -21281,6 +21281,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             invalidTitle: '此邀請連結無效',
             unresolvedHomeTitle: '此連結未標明所屬 Home',
             unresolvedHomeBody: '此裝置無法判斷哪個 Home 簽發了該邀請，因此沒有向任何 Home 傳送內容。請向團隊管理者索取新的連結。',
+            homeIdentityMismatchTitle: "此邀請適用於另一個 Home",
             unknownHomeTitle: '此裝置尚未新增該 Home',
             unknownHomeBody: '新增此團隊的 Home，然後再次開啟連結。',
             askForNew: '請向團隊管理者索取新的邀請。',

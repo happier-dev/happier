@@ -21319,6 +21319,7 @@ const spanish: TeamsTranslationRoot = {
             invalidTitle: 'Este enlace de invitación no es válido',
             unresolvedHomeTitle: 'Este enlace no identifica su Home',
             unresolvedHomeBody: 'Este dispositivo no puede saber qué Home emitió esta invitación, así que no se envió nada. Pide un enlace nuevo a quien gestione el equipo.',
+            homeIdentityMismatchTitle: "Esta invitación es para otro Home",
             unknownHomeTitle: 'Este Home todavía no está en este dispositivo',
             unknownHomeBody: 'Añade el Home de este equipo y vuelve a abrir el enlace.',
             askForNew: 'Pide una invitación nueva a un responsable del equipo.',

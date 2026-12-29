@@ -1217,6 +1217,7 @@ export const english = {
             invalidTitle: 'This invitation link is not valid',
             unresolvedHomeTitle: 'This link does not identify its Home',
             unresolvedHomeBody: 'This device cannot tell which Home issued this invitation, so nothing was sent to any Home. Ask a Team manager for a new link.',
+            homeIdentityMismatchTitle: "This invitation is for a different Home",
             unknownHomeTitle: 'This Home is not on this device yet',
             unknownHomeBody: 'Add this Team’s Home, then open the link again.',
             askForNew: 'Ask a Team manager for a new invitation.',

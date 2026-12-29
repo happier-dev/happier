@@ -21260,6 +21260,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             invalidTitle: '此邀请链接无效',
             unresolvedHomeTitle: '此链接未标明所属 Home',
             unresolvedHomeBody: '此设备无法判断哪个 Home 签发了该邀请，因此没有向任何 Home 发送内容。请向团队管理者索取新的链接。',
+            homeIdentityMismatchTitle: "此邀请适用于另一个 Home",
             unknownHomeTitle: '此设备尚未添加该 Home',
             unknownHomeBody: '添加此团队的 Home，然后再次打开链接。',
             askForNew: '请向团队管理者索取新的邀请。',

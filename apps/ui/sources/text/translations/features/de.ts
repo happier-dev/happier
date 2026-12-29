@@ -21183,6 +21183,7 @@ const german: TeamsTranslationRoot = {
             invalidTitle: 'Dieser Einladungslink ist ungültig',
             unresolvedHomeTitle: 'Dieser Link nennt sein Home nicht',
             unresolvedHomeBody: 'Dieses Gerät kann nicht feststellen, welches Home diese Einladung ausgestellt hat; es wurde nichts gesendet. Bitte eine Team-Verwaltung um einen neuen Link.',
+            homeIdentityMismatchTitle: "Diese Einladung gilt für ein anderes Home",
             unknownHomeTitle: 'Dieses Home ist noch nicht auf diesem Gerät',
             unknownHomeBody: 'Füge das Home dieses Teams hinzu und öffne den Link dann erneut.',
             askForNew: 'Bitte die Teamverwaltung um eine neue Einladung.',

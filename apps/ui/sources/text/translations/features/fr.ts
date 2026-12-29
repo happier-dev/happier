@@ -21457,6 +21457,7 @@ const french: TeamsTranslationRoot = {
             invalidTitle: 'Ce lien d’invitation n’est pas valide',
             unresolvedHomeTitle: 'Ce lien n’identifie pas son Home',
             unresolvedHomeBody: 'Cet appareil ne peut pas déterminer quel Home a émis cette invitation ; rien n’a donc été envoyé. Demande un nouveau lien à un responsable de l’équipe.',
+            homeIdentityMismatchTitle: "Cette invitation concerne un autre Home",
             unknownHomeTitle: 'Ce Home n’est pas encore sur cet appareil',
             unknownHomeBody: 'Ajoutez le Home de cette équipe, puis rouvrez le lien.',
             askForNew: 'Demande une nouvelle invitation à un responsable de l’équipe.',

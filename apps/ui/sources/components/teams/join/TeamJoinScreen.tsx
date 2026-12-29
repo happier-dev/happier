@@ -234,6 +234,17 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     }
 
     if (target.kind === 'acquisition_failed') {
+        if (target.reason === 'identity_mismatch') {
+            return (
+                <TeamJoinStateStep
+                    stepId="acquisition-failed"
+                    testID="team-join-unreachable-home"
+                    title={t('teams.join.homeIdentityMismatchTitle')}
+                    subtitle={`${target.canonicalServerUrl}\n${t('teams.join.askForNew')}`}
+                    onBack={exit}
+                />
+            );
+        }
         const repair = target.certificateRepair;
         const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
         const repairAction = createHomeCertificateRepairAction(repair, 'team-join-use-client-certificate');
