@@ -249,6 +249,7 @@ export function resolveDirectJavaScriptRuntimeCommand(params: Readonly<{
   isBunRuntime: boolean;
   processEnv?: NodeJS.ProcessEnv;
   currentExecPath?: string | null;
+  cwd?: string;
 }>): string | null {
   const runtimeCommand = resolveJavaScriptRuntimeCommand(params);
   if (!runtimeCommand) return null;

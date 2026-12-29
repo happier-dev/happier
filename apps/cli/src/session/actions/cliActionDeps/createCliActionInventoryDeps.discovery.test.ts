@@ -222,14 +222,18 @@ describe('native Action configuration discovery', () => {
             sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
             preflightSessionControls: {
             probeModes: async () => [{ id: 'plan', name: 'Plan with Discovery Assistant' }],
-            probeModels: async () => {
+            probeModels: async ({ configOptionOverrides }) => {
+              if (configOptionOverrides?.provider === 'alternate') return [{ id: 'alternate-model', name: 'Alternate model' }];
               const observation = ++modelProbes;
               await Promise.resolve();
               return [
               { id: 'small', name: 'Small', description: 'model-probe-' + observation, modelOptions: [effort(['low', 'high'])] },
               { id: 'large', name: 'Large', modelOptions: [effort(['medium', 'ultra'])] }
             ]; },
-            probeConfigOptions: async () => {
+            probeConfigOptions: async ({ configOptionOverrides }) => {
+              if (configOptionOverrides?.provider === 'alternate') return [{
+                id: 'provider', name: 'Provider', type: 'select', options: [{ value: 'alternate', name: 'Alternate' }],
+              }];
               const observation = ++configProbes;
               await Promise.resolve();
               return [effort(['session-only']),
@@ -297,6 +301,14 @@ describe('native Action configuration discovery', () => {
       const foreignHome = await inventory.agentsConfigOptionsList!({ agentId, backendTargetKey, modelId: 'small',
         machineId: 'machine', serverId: 'other-home' });
       expect(foreignHome).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
+
+      const draft = { agentId, backendTargetKey, probe: { configOptionOverrides: { provider: 'alternate' } } };
+      expect.soft(await executor.execute('agents.models.list', draft, context)).toMatchObject({
+        ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ id: 'alternate-model' })]) },
+      });
+      expect.soft(await executor.execute('agents.config_options.list', draft, context)).toMatchObject({
+        ok: true, result: { items: [{ id: 'provider', options: [{ value: 'alternate' }] }] },
+      });
     } finally { await fixture.dispose(); }
   });
 });

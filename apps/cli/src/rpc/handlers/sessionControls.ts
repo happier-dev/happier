@@ -1,6 +1,7 @@
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { z } from 'zod/mini';
 import { awaitGoalAcknowledgement } from '@/session/goalControls/awaitGoalAcknowledgement';
 import { isGoalAcceptedForTurnEnd } from '@/session/goalControls/answerGoalDuringTurn';
@@ -257,8 +258,8 @@ function readCurrentGoalObjective(getSessionMetadata?: (() => Metadata | null) |
 }
 
 function readCatalogRuntimeOptions(rawCwd: string | undefined): Readonly<{ cwd?: string }> {
-  const cwd = typeof rawCwd === 'string' ? rawCwd.trim() : '';
-  return cwd.length > 0 ? { cwd } : {};
+  const cwd = readWorkspacePathSpellingV1(rawCwd);
+  return cwd ? { cwd } : {};
 }
 
 function readUsageLimitWaitResumeEnableRequest(raw: unknown): Readonly<{

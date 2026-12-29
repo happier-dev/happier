@@ -237,7 +237,10 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
     await expect(resolveRootHelpEntries(happyHomeDir)).rejects.toThrow('no canonical runtime catalog');
   });
 
-  it('uses the installed replacement consistently for executable commands, help and Agent listing', async () => {
+  it.each([
+    'Development Codex',
+    { key: 'agent.title', fallback: '{environment} Codex', params: { environment: 'Development' } },
+  ] as const)('uses the installed replacement consistently for executable commands, help and Agent listing (%j)', async (title) => {
     const happyHomeDir = await temporaryDirectory();
     const pluginRoot = await temporaryDirectory();
     const pluginId = 'happier.agent.codex';
@@ -247,8 +250,8 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
     const manifest = PluginManifestV2Schema.parse({ ...bundled.manifest, version: '2.0.0', entrypoints: { daemon: './daemon.mjs' }, contributes: {
       ...bundled.manifest.contributes,
       agents: bundled.manifest.contributes.agents.map(agent => ({
-        ...agent, title: 'Development Codex',
-        ...(agent.cli ? { cli: { ...agent.cli, displayName: 'Development Codex' } } : {}),
+        ...agent, title,
+        ...(agent.cli ? { cli: { ...agent.cli, displayName: undefined } } : {}),
       })),
     } });
     await mkdir(dirname(manifestPath), { recursive: true });
@@ -261,12 +264,12 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
     const { resolveAdmittedAgentListingContributions } = await import('@/plugins/projection/registry/admittedAgents');
     const { agents } = await resolveAdmittedAgentListingContributions(happyHomeDir);
     expect(agents.filter(agent => agent.identity?.pluginId === pluginId)).toEqual([
-      expect.objectContaining({ richDefinition: expect.objectContaining({ definition: expect.objectContaining({ title: 'Development Codex' }) }) }),
+      expect.objectContaining({ richDefinition: expect.objectContaining({ definition: expect.objectContaining({ title }) }) }),
     ]);
     const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
     const merged = await resolveMergedContributionRegistry({ happyHomeDir });
     expect(merged.agents.filter(agent => agent.pluginId === pluginId)).toEqual([
-      expect.objectContaining({ source: { kind: 'path' }, richDefinition: expect.objectContaining({ definition: expect.objectContaining({ title: 'Development Codex' }) }) }),
+      expect.objectContaining({ source: { kind: 'path' }, richDefinition: expect.objectContaining({ definition: expect.objectContaining({ title }) }) }),
     ]);
     expect(merged.activationTargets.filter(target => target.pluginId === pluginId)).toHaveLength(1);
     const installedCommand = `${pluginId}/codex`;
@@ -281,8 +284,18 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
     vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
     try {
       reloadConfiguration();
-      const { tryPrintFamilyHelp } = await import('./familyHelp');
+      const { handleAgentsCommand } = await import('./commands/agents');
       const { captureConsoleText } = await import('@/testkit/logger/captureOutput');
+      const listing = captureConsoleText();
+      try {
+        await handleAgentsCommand(['list', '--json']);
+        expect(JSON.parse(stripVTControlCharacters(listing.text()))).toMatchObject({
+          ok: true, data: { agents: expect.arrayContaining([expect.objectContaining({ id: installedCommand, title: 'Development Codex' })]) },
+        });
+      } finally {
+        listing.restore();
+      }
+      const { tryPrintFamilyHelp } = await import('./familyHelp');
       for (const invoked of ['agents', 'install', 'connect']) {
         const output = captureConsoleText();
         try {
@@ -337,22 +350,48 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
       runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => ({}) }) },
     });
     await store.initialize();
-    const pluginId = 'happier.agent.pi';
-    const commandVisible = async () => (await resolveRootHelpEntries(happyHomeDir)).some(entry => entry.command === 'pi');
-    const commandCompletes = async () => (await resolveReadOnlyCommandCompletionDeclarations(happyHomeDir, ['p'])).paths
-      .some(path => path.length === 1 && path[0] === 'pi');
+    const pluginId = 'happier.agent.codex';
+    const commandVisible = async () => (await resolveRootHelpEntries(happyHomeDir)).some(entry => entry.command === 'codex');
+    const { handleAgentsCommand } = await import('./commands/agents');
+    const { reloadConfiguration } = await import('@/configuration');
+    const { captureConsoleText } = await import('@/testkit/logger/captureOutput');
+    const checkAgentInventory = async (enabled: boolean) => {
+      vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
+      reloadConfiguration();
+      try {
+        for (const command of ['list', 'status']) {
+          const output = captureConsoleText();
+          try {
+            await handleAgentsCommand([command, '--json']);
+            const envelope = JSON.parse(stripVTControlCharacters(output.text()));
+            expect.soft(envelope.ok).toBe(true);
+            expect.soft(envelope.data.agents.some((agent: { id: string }) => agent.id === 'codex')).toBe(enabled);
+          } finally {
+            output.restore();
+          }
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+      }
+    };
+    await checkAgentInventory(true);
+    const commandCompletes = async () => (await resolveReadOnlyCommandCompletionDeclarations(happyHomeDir, ['c'])).paths
+      .some(path => path.length === 1 && path[0] === 'codex');
     expect(await commandVisible()).toBe(true);
     expect(await commandCompletes()).toBe(true);
     expect((await store.setEnabledWithResult(pluginId, false))?.transaction.status).toBe('committed');
     expect(await commandVisible()).toBe(false);
     expect(await commandCompletes()).toBe(false);
     await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir });
-    expect(findCommandDispatchDescriptor('pi')).toBeNull();
+    expect(findCommandDispatchDescriptor('codex')).toBeNull();
+    await checkAgentInventory(false);
     expect((await store.setEnabledWithResult(pluginId, true))?.transaction.status).toBe('committed');
     expect(await commandVisible()).toBe(true);
     expect(await commandCompletes()).toBe(true);
     await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir });
-    expect(findCommandDispatchDescriptor('pi')?.handler).toBeTypeOf('function');
+    expect(findCommandDispatchDescriptor('codex')?.handler).toBeTypeOf('function');
+    await checkAgentInventory(true);
   });
 
   it('publishes Session commands for Session Agents while retaining bundled execution reviewers', async () => {

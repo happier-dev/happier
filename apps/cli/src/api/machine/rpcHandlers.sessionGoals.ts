@@ -4,6 +4,7 @@ import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryFieldIntoMetadata';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 import { DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
@@ -446,11 +447,10 @@ async function executeCatalogControl(params: Readonly<{
   if (!parsed.success) return invalidParameters();
 
   return await withActionDeps({ sessionId: parsed.data.sessionId, access: 'read', deps: params.deps, context: params.context }, async resolved => {
+    const cwd = readWorkspacePathSpellingV1(parsed.data.cwd);
     const request = {
       sessionId: resolved.sessionId,
-      ...(typeof parsed.data.cwd === 'string' && parsed.data.cwd.trim().length > 0
-        ? { cwd: parsed.data.cwd.trim() }
-        : {}),
+      ...(cwd ? { cwd } : {}),
     };
 
     if (params.operation === 'vendorPlugins') {

@@ -480,7 +480,7 @@ describe('registerSessionHandlers session controls', () => {
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_VENDOR_PLUGIN_CATALOG_LIST)?.({ cwd: ' /override ' })).resolves.toEqual({
       vendorPlugins: [{ vendorPluginRef: 'plugin://gmail@openai-curated', name: 'gmail' }],
     });
-    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST)?.({ cwd: ' /override ' })).resolves.toEqual({
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST)?.({ cwd: '/override ' })).resolves.toEqual({
       skills: [{ name: 'reviewer', origin: 'codex_native' }],
     });
 
@@ -497,7 +497,7 @@ describe('registerSessionHandlers session controls', () => {
     });
 
     expect(listVendorPlugins).toHaveBeenCalledWith({ cwd: '/override' });
-    expect(listSkills).toHaveBeenCalledWith({ cwd: '/override' });
+    expect(listSkills).toHaveBeenCalledWith({ cwd: '/override ' });
     expect(startInlineReview).toHaveBeenCalledWith(reviewRequest);
   });
 

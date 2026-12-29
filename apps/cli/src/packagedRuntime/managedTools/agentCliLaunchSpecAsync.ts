@@ -38,6 +38,7 @@ export async function buildAgentCliLaunchSpecFromResolutionAsync(
   opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; cwd?: string }> = {},
 ): Promise<AgentCliLaunchSpec | null> {
   const processEnv = opts.processEnv ?? sessionProcessEnvironment();
+  const cwd = opts.cwd ?? sessionWorkingDirectory();
   const platform = opts.platform ?? process.platform;
 
   if (platform === 'win32' && isWindowsShellShimPath(resolved.command)) {
@@ -49,6 +50,7 @@ export async function buildAgentCliLaunchSpecFromResolutionAsync(
     const runtimeCommand = resolveDirectJavaScriptRuntimeCommand({
       isBunRuntime: isBun(),
       processEnv,
+      cwd,
       currentExecPath: process.execPath,
     });
     if (!runtimeCommand) return null;
@@ -71,7 +73,7 @@ export async function buildAgentCliLaunchSpecFromResolutionAsync(
   }
 
   const runtimeCommand = await resolveAgentCliJavaScriptRuntimeCommandAsync(resolved.command, processEnv, {
-    cwd: opts.cwd ?? sessionWorkingDirectory(),
+    cwd,
     isBunRuntime: isBun(),
     currentExecPath: process.execPath,
   });
@@ -82,6 +84,7 @@ export async function buildAgentCliLaunchSpecFromResolutionAsync(
       ? ((await import('@happier-dev/cli-common/agents/managedJavaScriptRuntime')).resolveDirectJavaScriptRuntimeCommand({
           isBunRuntime: isBun(),
           processEnv,
+          cwd,
           currentExecPath: process.execPath,
         }) ?? runtimeCommand)
       : runtimeCommand;

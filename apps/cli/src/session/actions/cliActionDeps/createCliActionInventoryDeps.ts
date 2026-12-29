@@ -236,6 +236,7 @@ async function probeActionModelsBestEffort(params: Readonly<{
       cwd,
       ...(probe?.timeoutMs !== undefined ? { timeoutMs: probe.timeoutMs } : {}),
       ...(probe?.runtimeDescriptorV1 ? { runtimeDescriptorV1: probe.runtimeDescriptorV1 } : {}),
+      ...(probe?.configOptionOverrides ? { configOptionOverrides: probe.configOptionOverrides } : {}),
       ...(probe?.bypassCache !== undefined ? { bypassCache: probe.bypassCache } : {}),
       ...params.account,
     });
@@ -307,6 +308,7 @@ async function probeActionConfigOptionsBestEffort(params: Readonly<{
       cwd,
       ...(probe?.timeoutMs !== undefined ? { timeoutMs: probe.timeoutMs } : {}),
       ...(probe?.runtimeDescriptorV1 ? { runtimeDescriptorV1: probe.runtimeDescriptorV1 } : {}),
+      ...(probe?.configOptionOverrides ? { configOptionOverrides: probe.configOptionOverrides } : {}),
       ...params.account,
     });
   } catch (error) {

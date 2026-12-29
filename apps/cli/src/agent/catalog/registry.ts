@@ -63,7 +63,7 @@ export const AGENTS: Record<string, AgentCatalogEntry> = new Proxy(AGENT_PROXY_T
     if (typeof property !== 'string') {
       return Reflect.has(_target, property);
     }
-    return Object.prototype.hasOwnProperty.call(readAgentCatalogSnapshot({ agentId: property }).catalogEntriesById, property);
+    return findCatalogEntry(property) !== null;
   },
   ownKeys() {
     return Reflect.ownKeys(readAgentCatalogSnapshot().catalogEntriesById);
@@ -94,7 +94,8 @@ const NO_DECLARED_CONNECTED_ACCOUNT_SERVICE_KEYS: readonly ConnectedAccountServi
  * that lease's entry directly.
  */
 export function findCatalogEntry(agentId: string): AgentCatalogEntry | null {
-  return (readAgentCatalogSnapshot({ agentId }).catalogEntriesById[agentId] as AgentCatalogEntry | undefined) ?? null;
+  const entries = readAgentCatalogSnapshot({ agentId }).catalogEntriesById;
+  return Object.hasOwn(entries, agentId) ? (entries[agentId] as AgentCatalogEntry | undefined) ?? null : null;
 }
 
 /**

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute } from 'node:path';
 
 import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
+import { isExecutableFileAsync, resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
@@ -101,15 +101,6 @@ function createDeniedSystemToolError(params: Readonly<{
             },
         })]),
     });
-}
-
-async function isExecutableFile(path: string): Promise<boolean> {
-    try {
-        await access(path, constants.X_OK);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 async function isReadableJavaScriptFile(path: string): Promise<boolean> {
@@ -223,7 +214,7 @@ export async function resolveReadySystemToolLaunch<T>(params: Readonly<{
     for (const name of tool.readiness.legacyExecutableNames) {
         for (const candidate of resolveSystemToolLookupCandidates(name, env, platform, true)) {
             assertNotAborted(request.signal);
-            if (await isExecutableFile(candidate)) legacyCandidates.push(candidate);
+            if (await isExecutableFileAsync(candidate, platform)) legacyCandidates.push(candidate);
         }
     }
     assertNotAborted(request.signal);
@@ -482,7 +473,7 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                     && request.preferredPath?.trim() === candidate
                     && await isReadableJavaScriptFile(candidate)
                 );
-                if (!(await isExecutableFile(candidate) || isCanonicalReadableJavaScriptPath)) {
+                if (!(await isExecutableFileAsync(candidate, params.platform) || isCanonicalReadableJavaScriptPath)) {
                     return null;
                 }
                 return isCanonicalReadableJavaScriptPath

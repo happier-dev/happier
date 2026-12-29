@@ -680,12 +680,15 @@ export async function invokeCliPreflightMethod(
                 await launchDisposePromise;
             }
         };
+        const reportCleanupFailure = (error: unknown) => {
+            logger.warnLocalFile('[agent-preflight] Prepared model probe launch cleanup failed', {
+                agentId,
+                error: projectActionFailureCauseV1(error, 'capabilities.preflight.cleanup', { allowUnknownErrorCode: false }),
+            });
+        };
         const dispose = async () => {
-            try {
-                await disposePreparedLaunch();
-            } finally {
-                await connectedEnv.cleanup?.();
-            }
+            await disposePreparedLaunch().catch(reportCleanupFailure);
+            await connectedEnv.cleanup?.().catch(reportCleanupFailure);
         };
 
         try {
@@ -754,14 +757,7 @@ export async function invokeCliPreflightMethod(
                     });
                 }
                 if (preparationLifetime.signal.aborted || options.signal?.aborted) {
-                    try {
-                        await disposePreparedLaunch();
-                    } catch (cleanupError) {
-                        logger.warnLocalFile('[agent-preflight] Prepared model probe launch cleanup failed', {
-                            agentId,
-                            error: cleanupError,
-                        });
-                    }
+                    await disposePreparedLaunch().catch(reportCleanupFailure);
                     options.signal?.throwIfAborted();
                 }
                 if (method === 'probeModels' && !isProviderSourceModelCatalogConfidenceUsable(preparedLaunch.catalogConfidence)) {

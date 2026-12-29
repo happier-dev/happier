@@ -241,24 +241,24 @@ describe('rpcHandlers.sessionGoals', () => {
 
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_VENDOR_PLUGIN_CATALOG_LIST)?.({
       sessionId: 'session-prefix',
-      cwd: '/repo',
+      cwd: '/repo ',
     })).resolves.toEqual({
       vendorPlugins: [{ name: 'gmail', vendorPluginRef: 'plugin://gmail@openai-curated' }],
     });
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_SKILL_CATALOG_LIST)?.({
       sessionId: 'session-prefix',
-      cwd: '/repo',
+      cwd: '/repo ',
     })).resolves.toEqual({
       skills: [{ name: 'review', origin: 'codex_native' }],
     });
 
     expect(sessionVendorPluginCatalogList).toHaveBeenCalledWith({
       sessionId: 'resolved-session',
-      cwd: '/repo',
+      cwd: '/repo ',
     });
     expect(sessionSkillCatalogList).toHaveBeenCalledWith({
       sessionId: 'resolved-session',
-      cwd: '/repo',
+      cwd: '/repo ',
     });
   });
 

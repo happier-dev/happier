@@ -88,6 +88,7 @@ export function buildAgentCliLaunchSpecFromResolution(
   opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; cwd?: string }> = {},
 ): AgentCliLaunchSpec | null {
   const processEnv = opts.processEnv ?? sessionProcessEnvironment();
+  const cwd = opts.cwd ?? sessionWorkingDirectory();
   const platform = opts.platform ?? process.platform;
 
   if (platform === 'win32' && isWindowsShellShimPath(resolved.command)) {
@@ -98,6 +99,7 @@ export function buildAgentCliLaunchSpecFromResolution(
     const runtimeCommand = resolveDirectJavaScriptRuntimeCommand({
       isBunRuntime: isBun(),
       processEnv,
+      cwd,
       currentExecPath: process.execPath,
     });
     if (!runtimeCommand) return null;
@@ -110,7 +112,7 @@ export function buildAgentCliLaunchSpecFromResolution(
   }
 
   const runtimeCommand = resolveAgentCliJavaScriptRuntimeCommand(resolved.command, processEnv, {
-    cwd: opts.cwd ?? sessionWorkingDirectory(),
+    cwd,
     isBunRuntime: isBun(),
     currentExecPath: process.execPath,
   });
@@ -138,6 +140,7 @@ export function buildAgentCliLaunchSpecFromResolution(
       ? (resolveDirectJavaScriptRuntimeCommand({
           isBunRuntime: isBun(),
           processEnv,
+          cwd,
           currentExecPath: process.execPath,
         }) ?? runtimeCommand)
       : runtimeCommand;

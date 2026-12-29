@@ -310,6 +310,23 @@ describe('buildPluginProjectionV2', () => {
         expect(admitted.installedPackagesById[pluginId]?.executionTarget).toEqual({ default: 'installation', autoPick: false });
     });
 
+    it.each([
+        ['Plain Agent', 'Plain Agent'],
+        [{ key: 'agent.title', fallback: '{provider} Agent', params: { provider: 'Review' } }, 'Review Agent'],
+    ] as const)('projects the declared Agent title %j in Machine inventory', (title, expected) => {
+        const contributes = PluginContributesV2Schema.parse({ agents: [{
+            id: 'reviewer', title, runtime: { kind: 'custom' }, primary: 'sessions',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        }] });
+        const agent = projectManifestAgentContribution({
+            definition: contributes.agents[0]!, pluginId: 'acme.review',
+            provenance: 'external', source: { kind: 'path' },
+        });
+        const registry = { ...createEmptyResolvedContributionRegistry(), agents: [agent] };
+        const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+        expect(projection.agentsById[agent.id]?.title).toBe(expected);
+    });
+
     it('projects installed Agent output capabilities without inferring them for undeclared Agents', () => {
         const readProjectedAgent = (entry: ResolvedAgentContribution) => {
             const registry = { ...createEmptyResolvedContributionRegistry(), agents: [entry] };

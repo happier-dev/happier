@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
@@ -62,6 +62,25 @@ describe('daemon spawn hook substrate', () => {
     await expect(context.resolveSystemTool({
       toolId: 'fixture/native', lookupNames: [process.execPath], reason: 'Declared native executable',
     })).resolves.toMatchObject({ ok: true, command: process.execPath, source: 'system' });
+  });
+
+  it.skipIf(process.platform === 'win32')('runs a declared executable symlink after a PATH directory named gh', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-preflight-tool-path-'));
+    try {
+      await mkdir(join(root, 'first', 'gh'), { recursive: true });
+      await mkdir(join(root, 'second'));
+      const binary = join(root, 'fixture');
+      await writeFile(binary, '#!/bin/sh\nprintf signed-in\n', { mode: 0o755 });
+      await symlink(binary, join(root, 'second', 'gh'));
+      const context = daemonSpawnHooks.createDaemonSpawnToolResolutionContext({
+        processEnv: { PATH: [join(root, 'first'), join(root, 'second')].join(delimiter) },
+      });
+      await expect(context.runSystemTool({
+        toolId: 'gh', lookupNames: ['gh'], args: ['auth', 'status'], reason: 'GitHub sign-in status', timeoutMs: 2_000,
+      })).resolves.toMatchObject({ ok: true, exitCode: 0, stdout: 'signed-in' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('runs a JavaScript Agent override without system Node on PATH', async () => {
