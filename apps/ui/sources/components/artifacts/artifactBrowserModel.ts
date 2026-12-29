@@ -5,7 +5,7 @@ import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifac
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -89,7 +89,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review' | 'design' | 'designSystem';
+export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -97,6 +97,7 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
     [REVIEW_ARTIFACT_KIND_V1, 'review'],
     [DESIGN_WORK_ARTIFACT_KIND_V1, 'design'],
     [DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'designSystem'],
+    [ASSET_PACK_ARTIFACT_KIND_V1, 'assetPack'],
 ]);
 
 export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {

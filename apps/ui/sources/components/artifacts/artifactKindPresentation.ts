@@ -20,6 +20,7 @@ export const ARTIFACT_KIND_ICONS: Readonly<Record<ArtifactViewKind, IconName>> =
     review: 'list-checks',
     design: 'pencil-simple',
     designSystem: 'pencil-simple',
+    assetPack: 'image',
 };
 
 /** A kind's name for one artifact ("Board"). */
@@ -40,6 +41,7 @@ export function artifactKindLabel(kind: ArtifactViewKind): string {
         case 'review': return t('detailsSurface.review.title');
         case 'design': return t('artifacts.browser.kindOne.design');
         case 'designSystem': return t('artifacts.browser.kindOne.designSystem');
+        case 'assetPack': return t('capabilities.store.kindWord.asset');
     }
 }
 

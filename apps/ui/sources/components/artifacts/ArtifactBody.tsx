@@ -2,6 +2,8 @@ import * as React from 'react';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 
+import { parseInstalledAssetPackArtifact } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { StoreAssetPackGallery } from '@/components/store/StoreAssetPackGallery';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
@@ -36,6 +38,8 @@ export function ArtifactBody(props: ArtifactBodyProps) {
 
 function ArtifactBodyFallback(props: ArtifactBodyProps) {
     const artifact = props.artifact;
+    const assetPack = React.useMemo(() => parseInstalledAssetPackArtifact(artifact), [artifact]);
+    if (assetPack) return <StoreAssetPackGallery pack={assetPack.pack} />;
     if (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)) return <ArtifactHtmlBody
         artifactId={artifact.id} headerVersion={artifact.headerVersion} bodyVersion={artifact.bodyVersion}
         body={artifact.body} name={artifact.title || t('artifacts.untitled')} readPreview={sync.fetchArtifactHtmlPreview}

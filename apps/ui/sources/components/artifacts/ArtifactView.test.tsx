@@ -42,6 +42,7 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRe
     ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema,
     type ReviewCommentPrepareMutationResponseV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { TeamSharedKindScreen } from '@/components/settings/teams/shared/TeamSharedKindScreen';
@@ -1270,6 +1271,28 @@ describe('Artifact composed view reads', () => {
             expect(screen.findByTestId('artifact:share')).toBeNull();
             expect(served.requests.filter(request => request.path === `/v1/artifacts/${row.id}`
                 || request.path === '/v1/artifacts/read')).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+    it('shows an asset pack as its pictures, not as the data it is stored in', async () => {
+        const { head, row } = await setup('document');
+        const header = { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Brand marks' };
+        const body = JSON.stringify({ kind: 'asset', version: '1', itemType: 'icon', items: [
+            { id: 'item-1', label: 'Mark', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
+            { id: 'item-2', label: 'Wordmark', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
+        ] });
+        head.header = encodePlainArtifactStoredContent(header);
+        head.body = encodePlainArtifactStoredContent({ body });
+        const artifact = { ...row, title: header.title, header, rawHeader: header, body };
+        getStorage().getState().addArtifact(artifact);
+        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={artifact} />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Wordmark'), { timeout: 10_000 });
+            expect(screen.findAllByTestId('store.asset.gallery.picture').length).toBeGreaterThan(0);
+            expect(screen.getTextContent()).toContain('capabilities.store.kindWord.asset');
+            expect(screen.getTextContent()).not.toContain('contentBase64');
+            expect(screen.findByTestId('artifact:edit')).toBeNull();
         } finally {
             await screen.unmount();
         }
