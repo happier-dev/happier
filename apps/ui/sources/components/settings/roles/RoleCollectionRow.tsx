@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
-import { List } from '@happier-dev/plugin-ui/components';
+import { List, type CollectionRowActions } from '@happier-dev/plugin-ui/components';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -32,8 +32,13 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
 ) {
   const { entry, presentation, onCopyTo } = props;
   const dimmed = !entry.role.enabled;
+  const menu: CollectionRowActions = onCopyTo ? {
+    secondaryActions: [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }],
+    onSecondaryAction: (_id, selection) => onCopyTo(selection),
+  } : {};
   return (
     <List.Item
+      {...menu}
       rowRole="catalogRow"
       testID={props.testID}
       title={roleDisplayName(entry.role)}
@@ -51,10 +56,6 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
         </HappierCollectionListMark>
       }
       onPress={props.onPress}
-      {...(onCopyTo ? {
-        secondaryActions: [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }],
-        onSecondaryAction: (_id: string, selection: RowMenuSelection) => onCopyTo(selection),
-      } : {})}
       density={presentation === 'rail' ? 'compact' : undefined}
       showChevron={presentation === 'page'}
       expanded={props.children != null}
