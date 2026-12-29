@@ -995,9 +995,7 @@ function SetupRow(
   const stopping = stop.pending || stop.stopRequested;
   const stepCount = t('projects.scripts.setup.steps', { count: steps });
   // The review is the approval prompt: while it is on screen, held or opened by the person, Setup waits for them.
-  const expanded = props.compact
-    ? props.controller.setupReviewOpen
-    : props.controller.setupReviewOpen || reviewing || open;
+  const expanded = props.controller.setupReviewOpen || (!props.compact && open);
   const showsOutput = !reviewing && Boolean(props.operation) && !props.compact;
   // While the review is on screen it owns Run: the row keeps only its disclosure caret, never a second Run.
   const inReview = reviewing || (expanded && !showsOutput && !presentation.live);
@@ -1112,8 +1110,8 @@ function SetupRow(
         testID={`${props.testID}.disclosure`}
         expanded={expanded}
         onExpandedChange={(next) => {
-          setOpen(next);
-          if (next && props.compact) props.controller.openSetupReview();
+          setOpen(next && !reviewing);
+          if (next && (props.compact || reviewing)) props.controller.openSetupReview();
           if (!next) props.controller.dismissConsent();
         }}
         header={({ headerProps }) =>

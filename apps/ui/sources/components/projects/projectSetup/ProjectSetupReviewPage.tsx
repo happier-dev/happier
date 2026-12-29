@@ -162,7 +162,10 @@ export function ProjectSetupReviewPage(
           sharedRunAs={review.machine.sharedRunAs}
           pending={review.pending}
           onRun={review.packageManagerBlocksRun ? null : review.run}
-          onNotNow={review.dismiss}
+          onNotNow={() => {
+            review.dismiss();
+            onBack();
+          }}
         />
       </PagePinnedBar>
     </View>

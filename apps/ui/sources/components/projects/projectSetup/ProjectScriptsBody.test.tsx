@@ -2899,6 +2899,32 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.scripts.setup.consequenceUntilChanged'));
   });
 
+  it.each([true, false])('closes and can reopen a held review after Not now (phone=%s)', async (phone) => {
+    present();
+    shared.device = phone ? 'phone' : null;
+    const review = phone ? 'scripts.setup.reviewPage' : 'scripts.setup.review';
+    const entry = phone ? 'scripts.setup.reviewEntry' : 'scripts.setup';
+    const screen = await render('page', phone ? entry : review);
+    if (phone) await act(async () => { await screen.pressByTestIdAsync(entry); });
+    await vi.waitFor(() => expect(screen.findByTestId(`${review}.notNow`)).toBeTruthy());
+
+    await act(async () => { await screen.pressByTestIdAsync(`${review}.notNow`); });
+    if (phone) {
+      expect(screen.findByTestId(review)).toBeNull();
+    } else {
+      expect(screen.findByTestId(entry)?.props.accessibilityState?.expanded).toBe(false);
+    }
+    expect(shared.trustMutations).toHaveLength(0);
+
+    await act(async () => { await screen.pressByTestIdAsync(entry); });
+    if (phone) {
+      expect(screen.findByTestId(review)).toBeTruthy();
+    } else {
+      expect(screen.findByTestId(entry)?.props.accessibilityState?.expanded).toBe(true);
+    }
+    await vi.waitFor(() => expect(screen.findByTestId(`${review}.notNow`)).toBeTruthy());
+  });
+
   it('updates the open phone review when setup readiness changes after a package-manager refusal', async () => {
     const inspection = present();
     const facts = { tool: 'bun', requestedVersion: '1.1.0' };
