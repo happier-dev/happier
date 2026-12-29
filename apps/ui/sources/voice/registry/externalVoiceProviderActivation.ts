@@ -563,7 +563,7 @@ export function createExternalProtocol(
   attemptPreparationByAttemptId = new Map<number, StandaloneAttemptPreparation>(),
   supportsProviderConversation = false,
 ): VoiceRealtimeProtocolAdapter {
-  const providerConfigByAttemptId = new Map<number, Readonly<{
+  type AttemptProviderSnapshot = Readonly<{
     providerConfig: VoiceRealtimeJsonValue;
     inUseVoice: VoiceConversationInUseVoice | null;
     targetSessionAddress: SessionAddress | null;
@@ -572,7 +572,8 @@ export function createExternalProtocol(
     voiceHomeScope: ServerAccountScope | null;
     accountOperations?: VoiceAccountOperationService;
     isCurrent(): boolean;
-  }>>();
+  }>;
+  const providerConfigByAttemptId = new Map<number, AttemptProviderSnapshot>();
   const providerConversationFactory = supportsProviderConversation
     ? getProviderConversationServiceFactory(host, providerId)
     : null;
@@ -607,10 +608,11 @@ export function createExternalProtocol(
     const resolved = resolveSessionVoicePreference({ providerContributionId: providerId, declaration,
       providerConfig: config, preference, catalog });
     if (resolved.kind === 'unavailable') return { kind: 'declined' as const, code: resolved.reason };
-    return { kind: 'ready' as const, snapshot: Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
+    const snapshot: AttemptProviderSnapshot = Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
       targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
       isCurrent: () => accountLifetime.isCurrent()
-        && !readVoiceTargetOwnerPart(target).missing }) };
+        && !readVoiceTargetOwnerPart(target).missing });
+    return { kind: 'ready' as const, snapshot };
   };
   return Object.freeze({
     ...leaf,

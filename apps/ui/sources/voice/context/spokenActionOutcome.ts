@@ -160,7 +160,8 @@ const describeUnconfirmedMessage = () => `${t('session.askRecord.unsure')}. ${t(
 function describeHeldMessage(message: Extract<SessionMessageSendResultV1, { status: 'held' }>): string {
   const errorCode = record(message.failureCause)?.errorCode;
   const queued = t('session.pendingActivation.queued.title');
-  return errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : queued;
+  const failureMessage = errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : null;
+  return failureMessage ?? queued;
 }
 
 function describeResumeFailure(errorDetail: unknown): string {

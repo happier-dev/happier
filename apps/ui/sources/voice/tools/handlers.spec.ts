@@ -4240,7 +4240,7 @@ describe('voice tool handlers', () => {
     const refusal = JSON.parse(await tools.sendSessionMessage(input, { personTurnSeq, turnOrigin: 'person', effectId: 'unknown-recipient' }));
     expect(refusal).toMatchObject({ ok: false, errorCode: 'session_not_found' });
     const listed = await listSessionsForVoiceTool({});
-    if (!listed.ok || !('sessions' in listed)) throw new Error('Expected the Voice summary page');
+    if (!('ok' in listed) || !listed.ok || !('sessions' in listed)) throw new Error('Expected the Voice summary page');
     const titles = listed.sessions.flatMap(row =>
       'title' in row && typeof row.title === 'string' && row.title ? [{ title: row.title }] : []);
     if (shareSessionSummary) {

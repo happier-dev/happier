@@ -263,7 +263,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         const stopBridge = openVoiceSession(socket as Parameters<typeof openVoiceSession>[0], 'hosted-arrow', 'conversation', {
             llm: createGeminiLlm({ model: 'gemini-2.5-flash-lite', apiKey: 'fixture' }),
             stt() { throw new Error('Expected text input in the socket probe'); },
-            tts: async function* () {},
+            tts: { async *synthesize() {} },
         }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
         (code) => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true, audioInput: false });
         const ask = async (text: string) => {

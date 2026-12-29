@@ -2989,7 +2989,8 @@ describe('declared settings owner', () => {
     it('disallows Off for a selected conversation service that always speaks', async () => {
         const { resolveVoiceAdapterSurfaceCapabilities } = await import('@/voice/session/voiceAdapterRegistry');
         const selected = voiceSettingsDeclarationRegistry.list().flatMap(entry => {
-            if (entry.declaration?.kind !== 'conversation' || !entry.providerSettings || entry.declaration.capabilities.turn.textReplies === true) return [];
+            if (entry.kind !== 'voice.conversation-provider.v1' || !entry.declaration || !entry.providerSettings
+                || entry.declaration.capabilities.turn.textReplies === true) return [];
             const voice = { ...writeVoiceProviderSettingsConfig(settingsDefaults.voice, entry.providerId, entry.providerSettings.defaultConfig),
                 providerId: entry.providerId, spokenReplies: 'off' as const };
             const capabilities = resolveVoiceAdapterSurfaceCapabilities(entry.providerId, voice);

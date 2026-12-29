@@ -1980,7 +1980,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await act(async () => { await lifecycle.toggle(null); });
       // The Home takes its time to list the Sessions.
       const answersAtOnce = voiceRequest.getMockImplementation()!;
-      voiceRequest.mockImplementation(path => path === '/v2/sessions' ? answersSessions.promise : answersAtOnce(path));
+      voiceRequest.mockImplementation((path, init, url) =>
+        path === '/v2/sessions' ? answersSessions.promise : answersAtOnce(path, init, url));
       const socket = XaiVoiceWebSocket.instances.at(-1)!;
       const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
       const sent = () => socket.sent.map(frame => JSON.parse(frame));
@@ -3027,11 +3028,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       });
     }
     const answerVoiceRequest = voiceRequest.getMockImplementation();
-    voiceRequest.mockImplementation(async (path, init) => {
+    voiceRequest.mockImplementation(async (path, init, url) => {
       if (path === '/v1/machines') return Response.json([delivery.machine]);
       if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === delivery.machine.id ? delivery.machine : null);
       if (path === `/v1/machines/${delivery.machine.id}`) return Response.json({ machine: delivery.machine });
-      return await delivery.handle(new URL(path, serverUrl), init) ?? await answerVoiceRequest?.(path, init);
+      return await delivery.handle(new URL(path, serverUrl), init) ?? await answerVoiceRequest?.(path, init, url);
     });
     const providerId = openAiEntry().providerId;
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
@@ -3235,6 +3236,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const send = await createExternalActionAccountHttpBoundary({ ...scope, actionId: 'session.message.send',
       async execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
+        if (!('message' in message) || typeof message.sessionId !== 'string' || !requestId) {
+          throw new Error('Expected a text send with an exact Session ID and an Action request ID');
+        }
         requests.push(message);
         const localId = losesReceipt ? message.localId ?? deriveActionRequestPendingLocalId(requestId) : requestId;
         const sessionId = message.sessionId;

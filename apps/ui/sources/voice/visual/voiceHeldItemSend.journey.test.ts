@@ -35,7 +35,6 @@ import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionRea
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
-import { t } from '@/text';
 
 const upload = vi.hoisted(() => vi.fn());
 // The file transfer to the Session's Machine is the network boundary; admission and drafts above it stay real.

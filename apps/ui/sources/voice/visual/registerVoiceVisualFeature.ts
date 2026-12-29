@@ -167,7 +167,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
         /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
-        offer(binding: VoiceVisualComputerBinding, start: (continuing: boolean) => Promise<string | null>): void;
+        offer(binding: VoiceVisualComputerBinding, start: (continuing?: boolean) => Promise<string | null>): void;
         /** Start watching the current share: what the person marked there, else all of it. A code says why it could not. */
         startShared(continuing?: boolean): Promise<string | null>;
     }>;
@@ -805,7 +805,7 @@ export async function registerVoiceVisualFeature(
     } | null = null;
     let regionWatchState: RegionWatchState | null = null;
     let regionWatchSpoken = false;
-    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing: boolean) => Promise<string | null> }> | null = null;
+    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing?: boolean) => Promise<string | null> }> | null = null;
     const publishRegion = (state: RegionWatchState) => {
         regionWatchState = state;
         if (state.status === 'unavailable') regionReports = {};

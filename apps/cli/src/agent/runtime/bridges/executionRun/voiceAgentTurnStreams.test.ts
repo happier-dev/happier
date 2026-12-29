@@ -170,7 +170,7 @@ async function createTurnStreamFixture(options: Readonly<{
         observations.push(observation);
         const messageSeq = ++seq;
         homeMessages.push({ id: `message-${messageSeq}`, seq: messageSeq, localId: observation.localId,
-          content: typeof observation.content === 'string' ? { t: 'encrypted', c: observation.content } : observation.content,
+          content: SessionStoredMessageContentSchema.parse(observation.content),
           messageRole: observation.messageRole, createdAt: Date.now() });
         if (observation.messageRole === 'user') {
           currentSocket.trigger('update', { id: `echo-${messageSeq}`, createdAt: Date.now(), body: { t: 'new-message', delivery: 'full' as const, sid: sessionId, message: {
