@@ -35,6 +35,7 @@ import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionRea
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
+import { t } from '@/text';
 
 const upload = vi.hoisted(() => vi.fn());
 // The file transfer to the Session's Machine is the network boundary; admission and drafts above it stay real.
@@ -141,10 +142,20 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const directory = await mkdtemp(join(tmpdir(), 'happier-voice-held-'));
     const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const registry = createMachineLiveStreamCaptureRegistry();
+    let nativeCaptureId = 0;
     const source = createComputerCaptureSource({ sourceIdentity: { kind: 'machine-person', personId: accountId },
         target: { kind: 'window', displayId: ':0', pid: 10, windowId: 20 }, ...(useComputer ? { access: 'use' } : {}),
         // The native program: a status read asks it for the grants of the desktop.
-        createDriver: async () => ({ checkPermissions: async () => ({ capture: 'granted', input: 'granted' }), close: async () => {} }) as unknown as
+        createDriver: async () => ({
+            checkPermissions: async () => ({ capture: 'granted', input: 'granted' }),
+            async capture() {
+                return { captureId: `still-${++nativeCaptureId}`, png: Buffer.from([1, 2, 3]),
+                    geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+                        originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+                    accessibility: { complete: true, nodes: [] } };
+            },
+            close: async () => {},
+        }) as unknown as
             Awaited<ReturnType<NonNullable<Parameters<typeof createComputerCaptureSource>[0]['createDriver']>>> });
     registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source,
         capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
@@ -290,12 +301,12 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         execute: (input: unknown, context: Readonly<{ requestId?: string }>) => unknown) =>
         answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
             additionalMachines: [{ machineId: TARGET_MACHINE }], actionId, execute });
+    await answerOnSource(COMPUTER_CAPTURE_ACTION_ID, (input, { requestId }) => onDaemon(COMPUTER_CAPTURE_ACTION_ID, input, requestId));
+    await home.setActionPolicy(serverId, COMPUTER_CAPTURE_ACTION_ID, 'voice', captureAsks ? 'ask' : 'allowed');
     if (captureAsks) {
         // The native input is acknowledged by the Machine. The App must initiate the next capture itself.
         await answerOnSource(COMPUTER_INPUT_ACTION_ID, () => ({ sourceId: source.sourceId, target: source.target, provider: source.provider, status: 'dispatched' }));
-        await answerOnSource(COMPUTER_CAPTURE_ACTION_ID, (input, { requestId }) => onDaemon(COMPUTER_CAPTURE_ACTION_ID, input, requestId));
         await home.setActionPolicy(serverId, COMPUTER_INPUT_ACTION_ID, 'voice', 'allowed');
-        await home.setActionPolicy(serverId, COMPUTER_CAPTURE_ACTION_ID, 'voice', 'ask');
     }
     if (useComputer && !captureAsks) {
         await answerOnSource(COMPUTER_INPUT_ACTION_ID, input => routes.dispatch(COMPUTER_INPUT_ACTION_ID, input,
@@ -439,6 +450,15 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         spokenContinue: () => feature.controlSharedWork('continue', { continueOnlyIfHeld: true }),
         canStop: () => feature.canStopSharedWork(),
         captures: () => captures,
+        async automaticPicture() {
+            const result = await feature.executeComputerAction(COMPUTER_CAPTURE_ACTION_ID, {}, scope,
+                async input => {
+                    const captured = await routes.dispatch(COMPUTER_CAPTURE_ACTION_ID, input,
+                        { surface: 'ui', authority: 'present_user', machineAdmission });
+                    return { ok: true, result: captured };
+                }, viewer.signal, share, 'automatic');
+            return result;
+        },
         hearApprovalQuestion: () => ledger.markReadoutBegun(),
         holdStopAnswer() {
             const received = createDeferred<void>();
@@ -452,7 +472,6 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
         scope, serverId, share, started, received, spoken, told, waiting, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
-        /** The reply is over, so the marks of its question leave the screen. */
         replyEnds: () => finishVoiceVisualTurn(ledger, turn),
         /** How the request ended, as the model hears it: once. */
         async ending() {
@@ -668,6 +687,23 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(canvas.encodeCount()).toBe(1);
         expect(canvas.events).toEqual(['drawImage', 'vectorStroke', 'opaqueFill']);
         expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), mimeType: 'image/png' });
+    });
+
+    it('reviews an explicitly requested unmarked picture and refuses a picture from ordinary conversation', async () => {
+        installImageAnnotationCanvasBoundary();
+        expect(await held.automaticPicture()).toMatchObject({ ok: true, result: { status: 'captured' } });
+        expect(await held.send({ kind: 'picture' })).toMatchObject({
+            ok: false, details: { reason: 'held_item_unavailable' },
+        });
+        expect(upload).not.toHaveBeenCalled();
+        expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+            .toMatchObject({ ok: true, result: { status: 'captured' } });
+        const card = await asks({ kind: 'picture' });
+        expect(card.request).toMatchObject({ preview: { summary: t('voicePresence.heldPicture.screen') } });
+        expect(upload).not.toHaveBeenCalled();
+        await card.approve();
+        expect((await held.ending()).text).toContain('It is the Save button.');
+        expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' });
     });
 
     it.each([{ kind: 'picture' }, { kind: 'recording', recordingId: 'never-recorded' }])('refuses when the call holds no such item: %j', async heldItem => {

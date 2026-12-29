@@ -18,14 +18,14 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { mountVoiceBrowserPicker } from './browserPicker.js';
 import { createBrowserPictures } from './browserPictures.js';
-import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment, shouldReuseComputerPicture } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
 import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
-export { readComputerPictureConcealment, recordComputerPicturePoint } from './computerSharing.js';
+export { readComputerPictureConcealment, recordComputerPicturePoint, shouldReuseComputerPicture } from './computerSharing.js';
 
 const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
@@ -178,15 +178,15 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const readHeldResult = (): ActionExecuteResult | undefined => {
                     const held = share.marks.read();
                     if (!held) return;
-                    const concealment = readComputerPictureConcealment(held.person);
-                    if (actionId === COMPUTER_QUERY_ACTION_ID && concealment) return refuse('access_denied');
-                    const needsNewPicture = refreshPicture || held.picture.id === outdatedPictureId;
-                    if (actionId === COMPUTER_CAPTURE_ACTION_ID && (concealment || (!needsNewPicture && (held.person.marks.length || held.voice.marks.length)))) {
-                        if (needsNewPicture) return refuse('access_denied');
-                        if (!held.picture.geometry) return refuse('target_unavailable');
-                        if (awaitingLook === share) awaitingLook = null;
-                        return { ok: true, result: computerCaptureReceipt(held.picture.id, held.picture.geometry) };
-                    }
+                    if (actionId === COMPUTER_QUERY_ACTION_ID && readComputerPictureConcealment(held.person)) return refuse('access_denied');
+                    if (actionId !== COMPUTER_CAPTURE_ACTION_ID) return;
+                    const needsNewPicture = refreshPicture === true || held.picture.id === outdatedPictureId;
+                    if (!shouldReuseComputerPicture(held.person, !needsNewPicture && refreshPicture === 'automatic')) return;
+                    if (needsNewPicture) return refuse('access_denied');
+                    if (!held.picture.geometry) return refuse('target_unavailable');
+                    if (refreshPicture === false) share.marks.present({ ...held.picture, chosen: true });
+                    if (awaitingLook === share) awaitingLook = null;
+                    return { ok: true, result: computerCaptureReceipt(held.picture.id, held.picture.geometry) };
                 };
                 const heldResult = readHeldResult();
                 if (heldResult) return heldResult;
@@ -208,7 +208,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     if ((actionId === COMPUTER_CAPTURE_ACTION_ID && status === 'captured')
                         || (actionId === COMPUTER_QUERY_ACTION_ID && status === 'queried')) awaitingLook = null;
                 }
-                return readHeldResult() ?? (actionId === COMPUTER_CAPTURE_ACTION_ID ? presentComputerCapture(share, result) : result);
+                return readHeldResult() ?? (actionId === COMPUTER_CAPTURE_ACTION_ID ? presentComputerCapture(share, result, refreshPicture === false) : result);
             } catch (error) {
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
                 throw error;

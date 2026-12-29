@@ -252,7 +252,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
 
     async function annotate() {
         if (!active || active.signal.aborted) return;
-        if (picture?.uri) { setEditing(true); return; }
+        const still = active.marks.read()?.picture;
+        if (still?.uri) {
+            active.marks.present({ ...still, chosen: true });
+            setEditing(true);
+            return;
+        }
         const paneSignal = mount.current?.signal;
         if (!paneSignal || paneSignal.aborted) return;
         setPending(true);

@@ -22363,7 +22363,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         nativeGuidance: { point: "指示", viewerFallback: "屏幕引导不可用。请使用共享查看器。", localMacOnly: "屏幕引导需要在共享屏幕的 Mac 上运行 Happier。请使用共享查看器。" },
         runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", failed: "运行失败了。", cancelled: "运行已取消。", unavailable: "无法关注此运行。" },
         sessionWatch: { unnamed: "会话", finished: ({ name }) => `${name}已完成。`, failed: ({ name }) => `${name}失败了。`, cancelled: ({ name }) => `${name}已停止。`, unavailable: ({ name }) => `无法关注${name}。` },
-        heldPicture: { marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", watchRegion: "监视区域", watch: "监视", stopWatch: "停止监视区域", watching: "正在监视一个区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
+        heldPicture: { screen: "屏幕图片", marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", watchRegion: "监视区域", watch: "监视", stopWatch: "停止监视区域", watching: "正在监视一个区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
         browser: {
             chooseTab: "共享浏览器标签页", changeShare: "更改共享", noTabs: "先在会话或项目的浏览器中打开一个标签页，它就会显示在这里。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",
             shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字、结构和截图发送给 ${processor}。提交表单需要你确认。`,

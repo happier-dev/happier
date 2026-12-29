@@ -467,11 +467,11 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const uri = `data:image/png;base64,${Buffer.from(pixels).toString('base64')}`;
         const signal = new AbortController().signal;
         let turn = 0;
-        const getPicture = async (localVoice = false) => {
+        const getPicture = async (localVoice = false, expectedPixels = viewportPixels) => {
             const result = await draft.feature.prepareSharedSpokenTurn(`picture-${++turn}`, 'Voice', signal, localVoice);
             expect(result?.status).toBe('sent');
             const picture = result?.status === 'sent' ? result.result.images[0] : null;
-            expect(picture?.bytes).toEqual(viewportPixels);
+            expect(picture?.bytes).toEqual(expectedPixels);
             expect(picture?.captureId).toBeTruthy();
             return picture!.captureId!;
         };
@@ -531,6 +531,11 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         // An ordinary next sentence leaves the marks. Voice draws only on the picture it saw last, and that replaces them.
         expect(shownMarks()).toEqual(['arrow']);
         expect(await draw(second, 'late')).toMatchObject({ ok: false });
+        expect(await apply(newest, { operations: [{ kind: 'mark.remove', id: 'missing' }] }))
+            .toMatchObject({ ok: false });
+        expect(await apply(newest, { operations: [{ kind: 'mark.reorder', id: 'arrow', index: 0 }] }))
+            .toMatchObject({ ok: true });
+        expect(shownGuidance()?.heldPictureId).toBe(second);
         expect(shownMarks()).toEqual(['arrow']);
         expect(await apply(newest, { operations: [{
             ...operations[0]!, mark: { ...operations[0]!.mark, id: 'button-on-left', to: { x: 0, y: 1000 } },
@@ -616,7 +621,16 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await showDraft(matchingDraft);
         expect(await draw(await getPicture())).toMatchObject({ ok: true });
         const { document } = matchingDraft.annotationDraftByViewId[viewId]!;
-        const coveredPicture = await getPicture();
+        const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+        const canvas = installImageAnnotationCanvasBoundary();
+        let coveredPicture: string;
+        try {
+            coveredPicture = await getPicture(false, new Uint8Array([9, 8, 7]));
+            expect(canvas.encodeCount()).toBe(1);
+            expect(canvas.events).toContain('vectorFill');
+        } finally {
+            vi.unstubAllGlobals();
+        }
         await showDraft(updateBrowserAnnotationDocument(matchingDraft, { viewId, document: { ...document,
             marks: [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 }, size: 's' }] } }));
         expect(await draw(coveredPicture)).toMatchObject({ ok: false, details: {

@@ -567,6 +567,36 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
+    it('discloses a covered Browser drawing once to Hosted Voice and never replaces it with fresh pixels', async () => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView } = await mountBrowserControl(selection);
+        const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView);
+        const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+        const canvas = installImageAnnotationCanvasBoundary();
+        try {
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+                id: 'secret', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 }, size: 's',
+            } }] });
+            const first = await feature.prepareSharedSpokenTurn('first', 'Happier Voice', attempt.signal);
+            expect(first).toMatchObject({ status: 'sent', result: { images: [{
+                bytes: new Uint8Array([9, 8, 7]),
+            }] } });
+            if (first?.status !== 'sent') throw new Error('Expected the covered Browser picture');
+            expect(first.result.images[0]?.captureId).toBeUndefined();
+            expect(canvas.events).toContain('opaqueFill');
+            first.result.source.didSendImage?.();
+            expect(await feature.prepareSharedSpokenTurn('second', 'Happier Voice', attempt.signal)).toBeNull();
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(canvas.encodeCount()).toBe(1);
+        } finally {
+            vi.unstubAllGlobals();
+            stopAnnotation();
+            stopControl();
+            attempt.abort();
+            machineRpc.mockReset();
+        }
+    });
+
     it('never requests fresh Browser pixels while the shared view has a concealed draft', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);

@@ -1042,7 +1042,7 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
-    it('draws and clears an arrow on the held picture using the capture ID from the provider input', async () => {
+    it('preserves both authors between turns and applies a follow-up to the Voice arrow only', async () => {
         const f = await createSharedPictureFixture('supported');
         try {
             await f.share();
@@ -1087,17 +1087,36 @@ describe('Voice streaming through retained initialization, execution transport a
             expect(validate({ target, operations })).toBe(true);
             expect(f.readShownPicture()).toMatchObject({
                 picture: { id: modelCaptures[0] },
-                person: { marks: [] },
+                person: { marks: [{ id: 'circle' }] },
                 voice: { marks: [{ ...arrow, to: { x: 2, y: 1 } }] },
+            });
+            f.daemon.script.push(annotate('move', { operations: [
+                { kind: 'mark.update', mark: { ...arrow, to: { x: 750, y: 1000 } } },
+            ] }));
+            await f.say('Move that arrow.');
+            expect(modelPictures[1]?.note).toContain(arrow.id);
+            expect(f.readShownPicture()).toMatchObject({
+                person: { marks: [{ id: 'circle' }] },
+                voice: { marks: [{ ...arrow, to: { x: 3, y: 2 } }] },
             });
             f.daemon.script.push(annotate('clear', { reset: true }));
             await f.say('Take that arrow away.');
-            expect(modelCaptures).toEqual(['CA==', 'CA==']);
-            expect(modelPictures[1]?.note).toContain(arrow.id);
-            expect(modelPictures[1]?.note).toContain('mark.remove');
+            expect(modelCaptures).toEqual(['CA==', 'CA==', 'CA==']);
+            expect(modelPictures[2]?.note).toContain('mark.remove');
             expect(f.readShownPicture()).toMatchObject({
-                picture: { id: modelCaptures[0] }, voice: { marks: [] }, person: { marks: [] },
+                picture: { id: modelCaptures[0] }, voice: { marks: [] }, person: { marks: [{ id: 'circle' }] },
             });
+            await f.say('Thanks.');
+            // Removing the Voice arrow is a drawing change. The following untouched turn sends no picture.
+            const firstAfterReset = f.daemon.bodies.at(-1);
+            expect(JSON.stringify(firstAfterReset)).toContain('data:image/png;base64,CA==');
+            const next = f.daemon.bodies.length;
+            await f.say('One last question.');
+            const untouchedTurn = JSON.stringify(f.daemon.bodies[next]);
+            expect(untouchedTurn).toContain('One last question.');
+            expect(untouchedTurn).not.toContain('data:image/png;base64,CA==');
+            await f.stopSharing();
+            expect(f.readShownPicture()).toBeUndefined();
         } finally {
             await f.close();
         }

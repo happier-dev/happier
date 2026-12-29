@@ -147,6 +147,8 @@ export type VoiceVisualHeldPicture = Readonly<{
     image: ImageMarksImageV1;
     uri?: string;
     geometry?: ComputerCaptureGeometryV1;
+    /** This still was requested or selected by the person. */
+    chosen?: true;
 }>;
 type PictureMarks = Readonly<{
     picture: VoiceVisualHeldPicture;
@@ -370,7 +372,7 @@ export type VoiceVisualFeatureModule = Readonly<{
     subscribeShare(listener: () => void): () => void;
     executeComputerAction(actionId: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>> | null,
         scope: AccountScope, dispatch: ComputerVoiceActionDispatch, signal?: AbortSignal,
-        heldShare?: VoiceVisualComputerBinding | null, refreshPicture?: boolean): Promise<ActionExecuteResult>;
+        heldShare?: VoiceVisualComputerBinding | null, refreshPicture?: boolean | 'automatic'): Promise<ActionExecuteResult>;
     executeComputerAnnotation(request: MediaAnnotationActionRequestV1):
         MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1;
     presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult;

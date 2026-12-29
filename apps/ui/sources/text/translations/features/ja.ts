@@ -22423,7 +22423,7 @@ const voicePresenceTranslations = { ja: {
         nativeGuidance: { point: "指し示す", viewerFallback: "画面上のガイドは利用できません。共有ビューアーを使ってください。", localMacOnly: "画面上のガイドには共有中の Mac 上の Happier が必要です。共有ビューアーを使ってください。" },
         runWatch: { start: "Voiceで実行を見守る", stop: "実行の見守りを停止", finished: "実行が終了しました。", failed: "実行に失敗しました。", cancelled: "実行はキャンセルされました。", unavailable: "この実行を見守れませんでした。" },
         sessionWatch: { unnamed: "セッション", finished: ({ name }) => `${name}が完了しました。`, failed: ({ name }) => `${name}は失敗しました。`, cancelled: ({ name }) => `${name}は停止しました。`, unavailable: ({ name }) => `${name}を見守れませんでした。` },
-        heldPicture: { marked: "書き込みを入れた画像", modes: "ポインター", interact: "操作", point: "指し示す", draw: "描画", watchRegion: "範囲を見守る", watch: "見守る", stopWatch: "範囲の見守りを停止", watching: "範囲を見守り中", changed: "範囲が変わりました。", unavailable: "範囲を見守れませんでした。" },
+        heldPicture: { screen: "画面の画像", marked: "書き込みを入れた画像", modes: "ポインター", interact: "操作", point: "指し示す", draw: "描画", watchRegion: "範囲を見守る", watch: "見守る", stopWatch: "範囲の見守りを停止", watching: "範囲を見守り中", changed: "範囲が変わりました。", unavailable: "範囲を見守れませんでした。" },
         browser: {
             chooseTab: "ブラウザーのタブを共有", changeShare: "共有を変更", noTabs: "まずセッションかプロジェクトのブラウザーでタブを開いてください。ここに表示されます。", shareUnavailable: "タブが変更されました。共有するには選び直してください。",
             shareDetails: ({ processor }) => `音声機能はこのタブのページのテキスト、構造、スクリーンショットを${processor}に送信できます。フォームを送信する際は確認が必要です。`,

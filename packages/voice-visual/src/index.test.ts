@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import type { ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import type { VoiceVisualBrowserPictureDraft } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { createVoiceVisualFeature } from './index.js';
 
@@ -75,7 +76,7 @@ it('takes only a tab shared with See and use as consent for a step on it', async
     }), expect.objectContaining({ authority: 'account_automation', shareConsentGranted: true }));
 });
 
-it('keeps the marked picture instead of capturing over it', async () => {
+it('keeps personal marks for automatic turns and replaces them on an explicit look', async () => {
     const { feature, scope, attempt, pickerInput } = setup();
     const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
     const share = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Provider' },
@@ -83,16 +84,20 @@ it('keeps the marked picture instead of capturing over it', async () => {
     if (!('marks' in share)) throw new Error('Expected the Computer share');
     const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
         originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } };
+    let shot = 0;
     const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'captured', sourceId: share.sourceId,
-        target: source.target, provider: source.provider, captureId: 'held', geometry, frame: { mimeType: 'image/png', base64: 'cG5n' } } }));
+        target: source.target, provider: source.provider, captureId: `new-${++shot}`, geometry, frame: { mimeType: 'image/png', base64: 'cG5n' } } }));
     const original = await feature.executeComputerAction('computer.capture', {}, scope, dispatch);
     const picture = share.marks.read()?.picture;
     if (!picture) throw new Error('Expected the frame in the live viewer');
     expect(picture.uri).toBe('data:image/png;base64,cG5n');
     share.marks.update(picture, 'person', [{ id: 'question', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
         color: 'red', size: 'm' }]);
-    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(original);
-    expect(dispatch).toHaveBeenCalledTimes(1);
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, share, 'automatic')).resolves.toEqual(original);
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toMatchObject({
+        result: { captureId: 'new-2' },
+    });
+    expect(share.marks.read()?.person.marks).toEqual([]);
 });
 
 it.each(['query', 'held marked capture'] as const)('allows Computer input after consent for the same running source and a fresh %s', async (observation) => {
@@ -125,8 +130,8 @@ it.each(['query', 'held marked capture'] as const)('allows Computer input after 
         if (!picture) throw new Error('Expected the new picture in the share viewer');
         upgraded.marks.update(picture, 'person', [{ id: 'button', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
             color: 'red', size: 'm' }]);
-        await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toMatchObject({ ok: true,
-            result: { status: 'captured', captureId: picture.id } });
+        await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, upgraded, 'automatic'))
+            .resolves.toMatchObject({ ok: true, result: { status: 'captured', captureId: picture.id } });
         expect(dispatch).not.toHaveBeenCalled();
     }
     await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ ok: true });
@@ -134,7 +139,8 @@ it.each(['query', 'held marked capture'] as const)('allows Computer input after 
 });
 
 it('moves and removes what Voice drew before on the new picture of the same page', () => {
-    const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => null, subscribe: () => () => {} });
+    let draft: VoiceVisualBrowserPictureDraft | null = null;
+    const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => draft, subscribe: () => () => {} });
     expect(disclose('second')?.share()).toBe(true);
     const viewer = feature.readBrowserPictures(scope, second)!;
     const present = (id: string, size = 1000) => viewer.present({ id, uri: `picture:${id}`, image: { width: size, height: size, scale: 1 } }, 1);
@@ -142,12 +148,24 @@ it('moves and removes what Voice drew before on the new picture of the same page
     const apply = (captureRef: string, ...operations: ImageMarksOperationV1[]) => feature.executeComputerAnnotation({
         actionId: 'media.annotation.apply', input: { scope, target: { kind: 'capture', captureRef }, operations } });
     const shown = () => {
-        const held = viewer.readGuidance(null);
+        const held = viewer.readGuidance(draft);
         return held && [held.picture.id, ...held.voice.marks.map(mark => `${mark.id}:${mark.kind === 'arrow' ? mark.to.x : ''}`)];
     };
     present('one');
     apply('one', { kind: 'mark.add', mark: arrow('save', 100) }, { kind: 'mark.add', mark: arrow('name', 200) });
+    const held = viewer.readGuidance(null)!;
     present('two', 500);
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 100) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'save:100', 'name:200']);
+    expect(apply('two', { kind: 'mark.reorder', id: 'name', index: 0 })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'name:200', 'save:100']);
+    expect(apply('two', { kind: 'mark.reorder', id: 'save', index: 0 })).toEqual({ status: 'replaced' });
+    draft = { source: { ...held.picture.image, uri: held.picture.uri }, document: held.person };
+    expect(apply('one', { kind: 'mark.update', mark: arrow('save', 300) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'save:300', 'name:200']);
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 500) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'save:500', 'name:200']);
+    draft = null;
     expect(apply('two', { kind: 'mark.update', mark: arrow('save', 600) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['two', 'save:300', 'name:100']);
     present('three', 500);
