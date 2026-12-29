@@ -125,6 +125,21 @@ export function resolveAccountVoiceCredentialSourceSelection(params: Readonly<{
   });
 }
 
+export function resolveConversationCredentialSourceKind(
+  entry: VoiceProviderRegistryEntry | null,
+  settings: Pick<Settings, 'voiceSettingsV1' | 'secrets'>,
+  connectedPurposes: ConnectedPurposeCatalogV1 | null,
+) {
+  if (entry?.kind !== 'voice.conversation-provider.v1' || entry.declaration?.kind !== 'conversation') return null;
+  const credentials = entry.declaration.credentials;
+  if (!credentials || !connectedPurposes) return null;
+  const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
+  return resolveAccountVoiceCredentialSourceSelection({
+    settings, connectedPurposes, contribution, credentialSlotId: credentials.slot.id,
+    purpose: { consumer: contribution, purpose: credentials.slot.purpose },
+  }).selection.kind;
+}
+
 /** Current references for the provider entries a surface actually consumes. */
 export function listVoiceCredentialSavedSecretReferences(input: Readonly<{
   entries: readonly VoiceProviderRegistryEntry[];

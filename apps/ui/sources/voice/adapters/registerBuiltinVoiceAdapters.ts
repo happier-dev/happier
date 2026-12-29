@@ -13,6 +13,7 @@ import {
 } from '@/voice/registry/bundledConversationRuntimeHost';
 import { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } from '@/voice/registry/hostedVoiceRuntimeEntry';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
+import { isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
 import { getExternalVoiceProviderProjectionAuthority } from '@/voice/registry/externalVoiceProviderRegistrations';
 
 export type BuiltinVoiceAdapterAssembly = Readonly<{
@@ -47,11 +48,11 @@ export function createBuiltinVoiceAdapterAssembly(input: Readonly<{
       if (disposed) return Promise.resolve();
       const pending = activations.get(providerId);
       if (pending) return pending;
-      // The daemon projection owns the plugin set. The hosted entry belongs
-      // to the app and is available without a daemon or plugin installation.
+      // Hosted and bundled native Session Voice have App executables.
+      // Other bundled entries defer to an authoritative daemon projection.
       const entry = HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY?.providerId === providerId
         ? HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY
-        : getExternalVoiceProviderProjectionAuthority() === null
+        : isBundledAgentSessionRealtimeProvider(providerId) || getExternalVoiceProviderProjectionAuthority() === null
           ? bundledEntries.find(candidate => candidate.providerId === providerId)
           : undefined;
       if (!entry) return Promise.resolve();

@@ -484,7 +484,7 @@ describe('VoiceExecutionMachineSection', () => {
 
   it.each([
     ['Connected Account', 'connectedAccount', 1],
-    ['SavedSecret', 'savedSecret', 1],
+    ['SavedSecret', 'savedSecret', 0],
   ] as const)('uses the selected %s source when projecting execution-machine visibility', async (_label, sourceKind, expectedCount) => {
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const {
@@ -540,6 +540,7 @@ describe('VoiceExecutionMachineSection', () => {
       );
       const dropdowns = screen.findAll((node) => node.type === SessionMachineField);
       expect(dropdowns).toHaveLength(expectedCount);
+      if (expectedCount === 0) return;
       const dropdown = dropdowns[0];
       expect(dropdown).toBeTruthy();
       await act(async () => dropdown!.props.onSelectMachine(createMachineFixture({ id: 'chosen-machine' })));

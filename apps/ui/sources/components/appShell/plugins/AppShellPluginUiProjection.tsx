@@ -111,6 +111,7 @@ import {
 } from '@/voice/registry/bundledConversationRuntimeGeneration';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import { usePluginUiExecutableConsumerDemand } from '@/components/plugins/reactNative/clientExecutableConsumerDemand';
+import { isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
 import { useVoiceProviderRuntimeDemand } from '@/voice/session/useVoiceProviderRuntimeDemand';
 import { getExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { bindVoiceProviderRuntimeDemandActivation, rejectVoiceProviderRuntimeDemands } from '@/voice/session/voiceProviderRuntimeDemand';
@@ -663,7 +664,10 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     }, [phase, pluginUiProjection]);
     const platform = resolvePluginUiProjectionPlatform();
     const clientExecutablePlatform = resolvePluginUiClientExecutablePlatform();
-    const voiceProviderIds = useVoiceProviderRuntimeDemand();
+    const voiceRuntimeDemand = useVoiceProviderRuntimeDemand();
+    const voiceProviderIds = React.useMemo(() => new Set(
+        [...voiceRuntimeDemand].filter(id => !isBundledAgentSessionRealtimeProvider(id)),
+    ), [voiceRuntimeDemand]);
     const consumerDemand = usePluginUiExecutableConsumerDemand(accountLifetime?.scope ?? null);
     const selectedVoiceProviderId = useSettingsSelector(settings => resolveStoredVoiceProviderId(settings.voiceSettingsV1.providerId), ['voiceSettingsV1']);
     // A selected Voice provider needs its catalog at startup. Only an active

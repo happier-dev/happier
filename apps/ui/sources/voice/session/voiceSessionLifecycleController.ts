@@ -26,7 +26,12 @@ import {
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { createVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { getBundledVoiceProviderEntry } from '@/voice/registry/internalContributions';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
+import { resolveConversationCredentialSourceKind } from '@/voice/credentials/accountVoiceCredential';
+import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { getBundledVoiceProviderEntry, isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
 import { resolveVoiceConversationAdapterMachineReadiness } from '@/voice/registry/readiness';
 import { projectVoiceExecutionMachineReadiness, resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
 import { recoverVoiceExecutionMachine } from '@/voice/runtime/execution/recoverVoiceExecutionMachine';
@@ -1069,26 +1074,51 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         const sessionId = requestedTargetSessionAddress?.sessionId ?? '';
         let adapter = resolveConfiguredAdapter();
         const providerId = configuredProviderId;
-        const machine = !adapter ? resolveVoiceExecutionMachineSelectionFromState(storage.getState()) : null;
-        const readiness = machine && providerId && providerId !== 'off'
+        const bundledNative = !!providerId && isBundledAgentSessionRealtimeProvider(providerId);
+        const exactSession = bundledNative && resolveVoiceExecutionRoot(requestedTargetSessionAddress) !== null;
+        const state = storage.getState();
+        const machine = !adapter && !exactSession ? resolveVoiceExecutionMachineSelectionFromState(state) : null;
+        const catalogEntry = providerId && providerId !== 'off' && (bundledNative || machine)
+            ? createDefaultVoiceProviderRegistry().get(providerId) : null;
+        const entry = machine && providerId && providerId !== 'off'
+            ? catalogEntry ?? getBundledVoiceProviderEntry(providerId) : null;
+        let credentialSourceKind: ReturnType<typeof resolveConversationCredentialSourceKind> = null;
+        if (machine && entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.credentials) {
+            const scope = selectActiveServerAccountScopeForServer(state.settingsScope, getAppliedActiveServerSnapshot().serverId);
+            const purposes = getConnectedAccountCatalogValue(scope, 'purposes');
+            try {
+                credentialSourceKind = resolveConversationCredentialSourceKind(
+                    entry, state.settings, purposes.status === 'ready' && !purposes.stale ? purposes.value : null,
+                );
+            } catch {
+                // Acquisition owns the typed credential refusal; allow no route exemption here.
+            }
+        }
+        const readiness = machine && entry
             ? resolveVoiceConversationAdapterMachineReadiness({
-                entry: createDefaultVoiceProviderRegistry().get(providerId) ?? getBundledVoiceProviderEntry(providerId),
+                entry,
+                credentialSourceKind,
                 role: 'realtime_conversation',
                 executionMachine: projectVoiceExecutionMachineReadiness(machine.kind, machine.kind === 'none' ? null : machine.machineId),
             }) : null;
-        let failure = readiness ? createVoiceMachineError({
+        // A warm bundled executable does not re-admit a service the catalog withdrew.
+        let failure = bundledNative && !catalogEntry ? createVoiceMachineError({
+            kind: 'service_temporarily_unavailable',
+            reason: 'provider_unavailable',
+        }) : readiness ? createVoiceMachineError({
             kind: readiness.recoveryAction === 'select_execution_machine' ? 'execution_machine_unavailable' : 'service_temporarily_unavailable',
             reason: readiness.code,
         }) : undefined;
-        const activation = !failure && !adapter && providerId && providerId !== 'off'
-            ? getCurrentAppShellVoiceProviderActivation(providerId) ?? deps?.activateProvider?.(providerId) : null;
-        if (activation && providerId && providerId !== 'off') {
+        const useBundledKey = credentialSourceKind === 'savedSecret' && machine?.kind !== 'resolved';
+        const projectedActivation = !failure && !adapter && providerId && providerId !== 'off' && !bundledNative && !useBundledKey
+            ? getCurrentAppShellVoiceProviderActivation(providerId) : null;
+        if (!failure && !adapter && providerId && providerId !== 'off' && (projectedActivation || deps?.activateProvider)) {
             const request = { waitingFor: 'activation' as const, providerId, conversationSelection, startMuted, muteChoice,
                 sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID, requestedTargetSessionAddress };
             pendingStart = request;
             publishSnapshot();
             try {
-                await activation;
+                await (projectedActivation ?? deps?.activateProvider?.(providerId));
             } catch (error) {
                 failure = createVoiceMachineError({
                     kind: 'service_temporarily_unavailable',
@@ -1200,8 +1230,15 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     };
 
     const toggle = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean): Promise<void> => {
-        if (disposed || cancelPendingStart()) return;
+        if (disposed) return;
+        const pending = pendingStart;
+        if (pending && cancelPendingStart() && (pending.requestedTargetSessionAddress === requestedTargetSessionAddress
+            || areSessionAddressesEqual(pending.requestedTargetSessionAddress, requestedTargetSessionAddress))) return;
         retirementFailure = null;
+        if (startingAdapter && publishedSnapshot.status === 'connecting' && requestedTargetSessionAddress
+            && !areSessionAddressesEqual(startingAdapter.requestedTargetSessionAddress, requestedTargetSessionAddress)) {
+            void endAdapterAttempt(startingAdapter.adapter, startingAdapter.sessionId).catch(() => undefined);
+        }
         const retiringStops = [...adapterStopPromises.values()].filter((stop) => stop.retireAttempt)
             .map((stop) => stop.failed
                 ? stopAdapter(stop.adapter, stop.sessionId, true, stop.reason)

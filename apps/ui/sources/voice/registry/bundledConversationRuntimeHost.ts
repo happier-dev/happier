@@ -56,6 +56,9 @@ import {
   captureServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import { applyVoiceSessionTargetSelection } from '@/voice/binding/applyVoiceSessionTargetSelection';
 import { resolveToolSessionAddress } from '@/voice/tools/resolveToolSessionId';
@@ -444,12 +447,16 @@ function readCandidateAgentSessionBasis(sessionAddress: SessionAddress): Candida
 }
 
 const AGENT_REALTIME_SESSION_AVAILABLE = Object.freeze({ available: true as const });
+const AGENT_REALTIME_SESSION_MACHINE_OFFLINE = Object.freeze({
+  available: false as const, code: 'VOICE_AGENT_TARGET_MACHINE_OFFLINE' as const,
+});
 
 async function readAgentRealtimeSessionCandidacy(
   sessionAddress: SessionAddress,
   agent: ContributionRef,
   signal?: AbortSignal,
-): Promise<AgentRealtimeSessionAvailability> {
+): Promise<Exclude<AgentRealtimeSessionAvailability, { available: true }>
+  | Readonly<{ available: true; machineId: string | null }>> {
   const reading = readCandidateAgentSessionBasis(sessionAddress);
   if (!reading.candidate) return Object.freeze({ available: false as const, code: reading.code });
   const expectedTarget = await resolveQualifiedAgentBackendTargetForMachine({
@@ -468,7 +475,7 @@ async function readAgentRealtimeSessionCandidacy(
     return Object.freeze({ available: false as const, code: 'session_unavailable' as const });
   }
   return expectedTarget?.backendId === live.basis.backendId
-    ? AGENT_REALTIME_SESSION_AVAILABLE
+    ? Object.freeze({ available: true as const, machineId: live.basis.machineId })
     : Object.freeze({ available: false as const, code: 'feature_unavailable' as const });
 }
 
@@ -486,13 +493,22 @@ async function inspectAgentRealtimeSession(input: Readonly<{
   // below proves the exact qualified Agent ref through the daemon's normalized projection.
   const candidacy = await readAgentRealtimeSessionCandidacy(input.sessionAddress, input.agent, input.signal);
   if (!candidacy.available) return candidacy;
+  const { serverId, sessionId } = input.sessionAddress;
+  const isOffline = () => {
+    if (!candidacy.machineId) return false;
+    const state = storage.getState();
+    const machine = resolveMachineForActiveServerFromState(state, candidacy.machineId, { serverId });
+    const scope = selectActiveServerAccountScopeForServer(state.profileScope, serverId);
+    return machine !== null && resolveMachineReachability(scope, machine) === 'unreachable';
+  };
+  if (isOffline()) return AGENT_REALTIME_SESSION_MACHINE_OFFLINE;
   try {
     const raw = await sessionRpcWithServerScope({
-      sessionId: input.sessionAddress.sessionId,
+      sessionId,
       // The session's own server, not whichever server happens to be active:
       // an Account/server switch mid-inspect would otherwise ask server B
       // about a server-A session and read the miss as unavailability.
-      serverId: input.sessionAddress.serverId,
+      serverId,
       method: SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_INSPECT,
       signal: input.signal,
       payload: { v: 1, provider: input.provider },
@@ -505,7 +521,8 @@ async function inspectAgentRealtimeSession(input: Readonly<{
       ? code : reason ?? null;
     return Object.freeze({ available: false as const, code: refusal });
   } catch {
-    return Object.freeze({ available: false as const, code: null });
+    input.signal.throwIfAborted();
+    return isOffline() ? AGENT_REALTIME_SESSION_MACHINE_OFFLINE : Object.freeze({ available: false as const, code: null });
   }
 }
 

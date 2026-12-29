@@ -169,16 +169,17 @@ export function resolveVoiceConversationAdapterMachineReadiness(input: Readonly<
   entry: VoiceProviderRegistryEntry | null;
   role: VoiceReadinessRole;
   executionMachine: VoiceReadinessFact | undefined;
+  credentialSourceKind?: VoiceProviderCredentialSourceKind | null;
 }>): VoiceRoleReadiness | null {
   // The adapter-only admission path has no selected-mode requirements yet. Placement
   // still comes from the same owner as the full Settings/readiness projection.
-  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, null, [])?.includes('execution_machine')) return null;
+  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, input.credentialSourceKind, [])?.includes('execution_machine')) return null;
   return projectVoiceReadinessRequirement(input.role, input.entry.providerId, 'execution_machine', input.executionMachine);
 }
 
 /** Sole owner for descriptor and selected-mode requirement projection. */
 export function projectVoiceProviderRequirements(
-  entry: Pick<VoiceProviderRegistryEntry, 'providerId' | 'kind' | 'source' | 'requirements' | 'requirementsByMode'>,
+  entry: VoiceProviderRegistryEntry,
   modeId: string | null | undefined,
   credentialSourceKind?: VoiceProviderCredentialSourceKind | null,
   settingsRequirements?: readonly VoiceReadinessRequirement[],
@@ -188,8 +189,16 @@ export function projectVoiceProviderRequirements(
     : !modeId || !Object.prototype.hasOwnProperty.call(entry.requirementsByMode, modeId)
       ? null
       : entry.requirementsByMode[modeId] ?? null);
+  // A bundled client can prepare directly with an admitted SavedSecret. The
+  // credential owner still enforces the recipient, policy and actual use route.
+  const preparesWithOwnKey = credentialSourceKind === 'savedSecret'
+    && entry.source.kind === 'bundled' && entry.kind === 'voice.conversation-provider.v1'
+    && entry.declaration?.kind === 'conversation'
+    && entry.declaration.credentials?.sources.some(source => source.kind === 'savedSecret'
+      && source.operationProjections?.some(operation =>
+        operation.kind === 'recipientCredential' && operation.phase === 'prepare'));
   const requiresMachine = credentialSourceKind === 'connectedAccount'
-    || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in');
+    || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in' && !preparesWithOwnKey);
   if (!requiresMachine && declaredRequirements?.includes('execution_machine') && getBundledDirectSpeech(entry)) {
     return declaredRequirements.filter(requirement => requirement !== 'execution_machine');
   }

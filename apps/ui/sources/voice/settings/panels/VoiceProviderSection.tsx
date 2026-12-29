@@ -989,11 +989,12 @@ export function useVoiceConversationsReadinessModel(props: {
   // presenter. Configuration-only row readiness cannot establish that every role is ready.
   const selectedPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderRow?.credentialResolving,
+    credentialSourceKind: selectedProviderRow?.credentialSourceKind,
     voice, registry, serviceTitle: selectedServiceTitle, readiness: effectiveSelectedProviderReadiness,
     localSpeechReadiness: selectedLocalSpeechReadiness,
     localThinkReadiness: localConversationReadinessFacts.thinkReadiness,
     machine: { machineId: executionMachineSelectedId, machineLabel: null },
-  }), [selectedProviderRow?.credentialResolving, voice, selectedServiceTitle, effectiveSelectedProviderReadiness,
+  }), [selectedProviderRow?.credentialResolving, selectedProviderRow?.credentialSourceKind, voice, selectedServiceTitle, effectiveSelectedProviderReadiness,
     selectedLocalSpeechReadiness, localConversationReadinessFacts.thinkReadiness, executionMachineSelectedId, language, registryRevision]);
   const selectedPipelinePresentation = React.useMemo(() => selectedPipeline
     ? presentVoicePipeline(selectedPipeline.pipeline, translateVoiceReadiness, selectedPipeline.cardReadiness,
@@ -1163,7 +1164,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
     selectedExternalRawReviewGrants,
     selectedDeclarativeSettings, selectedDeclarativeSettingsSource, declarativeSettingsGroup, selectedDeclarativeConfig,
-    selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider,
+    selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider, selectedProviderRow,
   } = useVoiceConversationsReadinessModel({ ...props, autoCheckReadiness: 'provider' });
   const executionMachine = useVoiceExecutionMachinePresentation();
   const machineReadiness = projectVoiceExecutionMachineReadiness(executionMachine.selectionKind, executionMachine.selectedMachineId);
@@ -1180,6 +1181,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   const selectedServiceTitle = serviceTiles.find((tile) => tile.selected)?.title ?? null;
   const conversationsPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderCredentialResolving,
+    credentialSourceKind: selectedProviderRow?.credentialSourceKind,
     voice,
     registry,
     serviceTitle: selectedServiceTitle,
@@ -1187,7 +1189,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     localSpeechReadiness: selectedLocalSpeechReadiness,
     localThinkReadiness: selectedLocalThinkReadiness,
     machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
-  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedProviderCredentialResolving, selectedProviderReadiness, selectedServiceTitle, voice]);
+  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedProviderCredentialResolving, selectedProviderReadiness, selectedProviderRow?.credentialSourceKind, selectedServiceTitle, voice]);
 
   // Each selection row's mode, decided by the protocol mode owner. Who pays for a service is part of its mode
   // (Happier Voice vs your own account), so Pay with offers only the current mode's ways to pay.

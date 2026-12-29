@@ -45,6 +45,7 @@ import {
     canDismissVoiceSessionFailedAttempt,
     getVoiceSessionAttemptStartedAt,
     getVoiceSessionPresentedAttemptId,
+    projectVoiceSnapshotForSession,
     getVoiceSessionFirstSuccessAttemptId,
     getVoiceSessionArrivedAttemptId,
     getVoiceSessionEndedAttempt,
@@ -370,7 +371,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const router = useRouter();
     const navigateWithFocusReturn = useNavigationFocusReturn();
     const readAttempt = useShallow((_state: void) => {
-        const { hostedLeaseWarningMinutes: _warning, errorEffectAttempted: _effect, agentRuntime: _runtime, ...controls } = getVoiceSessionSnapshot();
+        const snapshot = projectVoiceSnapshotForSession(getVoiceSessionSnapshot(),
+            idleTarget.kind === 'session' ? idleTarget.sessionAddress : null, voiceSessionManager.getAttemptTargetSessionAddress());
+        const { hostedLeaseWarningMinutes: _warning, errorEffectAttempted: _effect, agentRuntime: _runtime, ...controls } = snapshot;
         return { ...controls, expectedAttempt: getVoiceSessionPresentedAttemptId() };
     });
     const snap = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);

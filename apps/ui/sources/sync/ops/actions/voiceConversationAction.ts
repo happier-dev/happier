@@ -19,7 +19,7 @@ import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoicePr
 import { canVoiceAdapterStartNewConversation, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
-    getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
+    projectVoiceSnapshotForSession, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { resolveVoiceStartAdmission, resolveCurrentVoiceRuntimePlatform } from '@/components/voice/surface/resolveVoiceStartAdmission';
@@ -63,6 +63,11 @@ import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCa
 
 const registry = createDefaultVoiceProviderRegistry();
 
+function readSnapshot(target: VoiceStartIntent | VoiceIdleTarget, snapshot = voiceSessionManager.getSnapshot()) {
+    return projectVoiceSnapshotForSession(snapshot,
+        target.kind === 'session' ? target.sessionAddress : null, voiceSessionManager.getAttemptTargetSessionAddress());
+}
+
 async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartIntent = { kind: 'default' }, presentUser = false): Promise<Readonly<{
     voice: VoiceConversationStatus;
     idleTarget: VoiceIdleTarget;
@@ -75,7 +80,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
 }>> {
     let state = storage.getState();
     let voiceSettings = voiceSettingsParse(state.settings.voice);
-    let snapshot = voiceSessionManager.getSnapshot();
+    let snapshot = readSnapshot(target);
     let providerId = resolveVoicePresentedProviderId(snapshot, voiceSettings, registry) ?? 'off';
     let capabilities = resolveVoiceAdapterSurfaceCapabilities(providerId, voiceSettings);
     let voiceAgentEnabled = true;
@@ -87,7 +92,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
         voiceAgentEnabled = snapshot.status !== 'disconnected' || capabilities?.requiresVoiceAgentFeature !== true
             || await isRuntimeFeatureEnabled({ featureId: 'voice.agent' });
         const latestState = storage.getState();
-        const latestSnapshot = voiceSessionManager.getSnapshot();
+        const latestSnapshot = readSnapshot(target);
         if (latestState.settings.voice === state.settings.voice && latestSnapshot.adapterId === snapshot.adapterId) {
             state = latestState;
             break;
@@ -117,25 +122,27 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
             connectedPurposes: getConnectedAccountCatalogValue(state.profileScope, 'purposes').value,
             resolveSavedSecret: ref => resolveSavedSecretReference(state.profileScope, state.settings.secrets, ref, { includeMaterial: false }) } });
     // Feature probes can await: read the incumbent again before any command is offered or dispatched.
-    snapshot = voiceSessionManager.getSnapshot();
+    const incumbent = voiceSessionManager.getSnapshot();
+    snapshot = readSnapshot(idleTarget, incumbent);
     const attemptId = getVoiceSessionPresentedAttemptId();
-    const capturedTarget = voiceSessionManager.getAttemptTargetSessionAddress();
-    const binding = getVoiceSessionPresentedBinding()
+    const presentedAttemptId = snapshot === incumbent ? attemptId : null;
+    const capturedTarget = presentedAttemptId ? voiceSessionManager.getAttemptTargetSessionAddress() : null;
+    const binding = (presentedAttemptId ? getVoiceSessionPresentedBinding() : null)
         ?? (snapshot.sessionId ? resolveVoiceBindingBySessionId({ sessionId: snapshot.sessionId, adapterId: snapshot.adapterId }) : null);
-    const ended = snapshot.status === 'disconnected' ? getVoiceSessionEndedAttempt() : null;
+    const ended = presentedAttemptId && snapshot.status === 'disconnected' ? getVoiceSessionEndedAttempt() : null;
     const visibleEnded = ended && areServerAccountScopesEqual(ended.accountScope, state.profileScope) ? ended : null;
-    const bindingScope = attemptId ? (capturedTarget ? 'session' : 'global') : idleTarget.kind;
+    const bindingScope = presentedAttemptId ? (capturedTarget ? 'session' : 'global') : idleTarget.kind;
     const startAddress = idleTarget.kind === 'session' ? idleTarget.sessionAddress : null;
-    const recoveryAddress = capturedTarget ?? (attemptId ? null : startAddress);
+    const recoveryAddress = capturedTarget ?? (presentedAttemptId ? null : startAddress);
     const recoverySession = recoveryAddress ? state.sessions[recoveryAddress.sessionId] : null;
     const metadata = recoverySession?.serverId === recoveryAddress?.serverId && recoverySession ? readSessionOwnerMetadataView(recoverySession) : null;
-    const executionMachine = attemptId ? null : resolveVoiceExecutionMachinePresentationFromState(state);
+    const executionMachine = presentedAttemptId ? null : resolveVoiceExecutionMachinePresentationFromState(state);
     const admittedRecovery = snapshot.recoveryTarget;
-    const agent = attemptId ? admittedRecovery?.agentRuntime : capabilities?.agentRuntime;
-    const machineId = attemptId ? admittedRecovery?.machineId
+    const agent = presentedAttemptId ? admittedRecovery?.agentRuntime : capabilities?.agentRuntime;
+    const machineId = presentedAttemptId ? admittedRecovery?.machineId
         : bindingScope === 'session' ? metadata?.machineId : executionMachine?.machineId;
     const runtimeRecoveryTarget = resolveVoiceAttemptRecoveryRuntimeTarget({ agentRuntime: agent ?? null, machineId,
-        serverId: attemptId ? admittedRecovery?.serverId
+        serverId: presentedAttemptId ? admittedRecovery?.serverId
             : bindingScope === 'session' ? recoveryAddress?.serverId : state.profileScope?.serverId });
     const entry = registry.get(providerId);
     const context = { attemptSessionId: snapshot.sessionId, startSessionId: startAddress?.sessionId ?? null,
@@ -156,7 +163,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
         hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && resolveVoiceAttemptRecoveryAvailable(recovery, context, setupIncomplete),
         setupOffered: ownsVoiceRuntime && (idleTarget.kind === 'global' || startAddress !== null) });
     const voice: VoiceConversationStatus = { attemptId, adapterId: snapshot.adapterId, sessionId: snapshot.sessionId,
-        status: snapshot.status, mode: snapshot.mode, target: attemptId
+        status: snapshot.status, mode: snapshot.mode, target: presentedAttemptId
             ? (visibleEnded?.targetSessionAddress ?? capturedTarget) ? { kind: 'session', sessionAddress: visibleEnded?.targetSessionAddress ?? capturedTarget } : { kind: 'global' }
             : idleTarget,
         conversationSessionAddress: ended ? visibleEnded?.conversationSessionAddress ?? null
@@ -171,7 +178,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
         canDismissEnded: ended !== null, recoveryAction, availability: control.availability,
         inUseVoice: snapshot.status === 'connected' ? snapshot.inUseVoice ?? null : null,
         presentation: projectVoiceAttemptPresentation({
-            control, attemptId, ended: visibleEnded !== null, errorCode: snapshot.errorCode, errorMessage: snapshot.errorMessage,
+            control, attemptId: presentedAttemptId, ended: visibleEnded !== null, errorCode: snapshot.errorCode, errorMessage: snapshot.errorMessage,
             errorConnectedServiceDiagnostic: snapshot.errorConnectedServiceDiagnostic,
             errorProviderMessage: snapshot.errorProviderMessage,
             errorProviderError: snapshot.errorProviderError,
@@ -180,7 +187,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
             recoveryAction, recoveryContext: context,
             serviceTitle: entry ? resolveVoiceServiceTitle(entry, tLoose, createPluginLocalizedTextResolver({ projection: null })) : t('voicePresence.title'),
             agentTitle: agent ? resolveAgentCatalogTitle(agent.localId) : null,
-            agentMachineLabel: attemptId ? admittedRecovery?.machineLabel ?? null
+            agentMachineLabel: presentedAttemptId ? admittedRecovery?.machineLabel ?? null
                 : runtimeRecoveryTarget?.machineId === executionMachine?.machineId ? executionMachine?.machineLabel ?? null : null,
         }) };
     const navigationBinding = ended ? visibleEnded : binding;
@@ -381,7 +388,7 @@ export async function executeVoiceConversationAction(
         } finally { deps.signal?.removeEventListener('abort', cancel); }
     };
     if (actionId === 'ui.voice_global.start' || actionId === 'ui.voice_global.new_conversation' || actionId === 'ui.voice_global.continue_conversation') {
-        const latest = voiceSessionManager.getSnapshot();
+        const latest = readSnapshot(current.idleTarget);
         if (!current.voice.canStart || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_start_unavailable');
         if (actionId === 'ui.voice_global.new_conversation') {
             if (!canVoiceAdapterStartNewConversation(current.capabilities, current.idleTarget.kind)) {
@@ -391,7 +398,7 @@ export async function executeVoiceConversationAction(
         }
         await startConversation('muted' in value && value.muted === true);
     } else if (actionId === 'ui.voice_global.hold_begin' && 'expectedAttempt' in value && value.expectedAttempt === null) {
-        const latest = voiceSessionManager.getSnapshot();
+        const latest = readSnapshot(current.idleTarget);
         if (!current.voice.canHoldToTalk || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_hold_unavailable');
         // Letting go while it connects ends the start itself: nothing was captured, so nothing is sent.
         const abandon = () => { void voiceSessionManager.stop(voiceSessionManager.getSnapshot().sessionId ?? '').catch(() => undefined); };

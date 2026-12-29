@@ -16,7 +16,7 @@ export type AgentRealtimeVoiceBindingDeclineCode = Extract<
   | 'unsupported_runtime'
   | 'update_required'
   | 'feature_unavailable'
-> | typeof CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE;
+> | typeof CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE | 'VOICE_AGENT_TARGET_MACHINE_OFFLINE';
 
 /**
  * Whether an Agent-realtime conversation can be bound to a session, and — when

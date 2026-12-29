@@ -1,3 +1,11 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import * as realtimeMicSession from '@/voice/runtime/mic/createRealtimeMicSession';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
@@ -5,7 +13,7 @@ import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachi
 import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi, type Mock } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import type {
   BundledRealtimeProviderRuntimeHost,
@@ -58,6 +66,16 @@ import { writeVoiceConversationScopeMetadata } from '@/voice/persistence/voiceCo
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import type { AgentSessionRealtimeWatchResultV1 } from '@happier-dev/protocol/voice/realtime/agentSession';
+
+vi.mock('expo-audio', async () => (await import('@/dev/testkit/mocks/expoAudio')).expoAudioModuleMock());
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ pathname: '/', params: {}, segments: [] }).module;
+});
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock({ Platform: { OS: 'web' } });
+});
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -301,7 +319,7 @@ describe('realtime_codex normal web composed gate', () => {
         if (sessionResponse) return sessionResponse;
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
-        if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }));
+        if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: { voice: { enabled: true } }, capabilities: {} }));
         if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: globalCreationSettings }, version: settingsRevision });
         if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
         if (path === '/v1/machines') return Response.json(Object.keys(daemonMachines).map(machineRow));
@@ -413,8 +431,8 @@ describe('realtime_codex normal web composed gate', () => {
     installDirectSessionState();
     // Browser environment leaves select the real host's browser audio branch;
     // its generation guard and lease lifetime are not replaced by the fixture.
-    vi.stubGlobal('window', Object.freeze({}));
-    vi.stubGlobal('document', Object.freeze({}));
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', new EventTarget());
   });
 
   afterEach(async () => {
@@ -1052,6 +1070,210 @@ describe('realtime_codex normal web composed gate', () => {
       await runtime.dispose();
       hostLease.revoke();
       browser.restore();
+    }
+  });
+
+  it('starts cold with the Session machine and re-inspects after reloading the App', async () => {
+    const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
+    const { voiceSessionManager } = await import('@/voice/session/voiceSession');
+    const { getVoiceAdapterRegistry } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+    const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+      await import('@/voice/registry/externalVoiceProviderRegistrations');
+    const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+    if (!globalCreationAccount) throw new Error('Expected the restored Account');
+    const { settings, settingsScope, settingsVersion, applySettingsForScope } = storage.getState();
+    if (!settingsScope) throw new Error('Expected the settings scope');
+    const mountedSettings = {
+      ...settings, experiments: true,
+      ...normalizeVoiceSettingsLocalDelta({
+        voice: { ...settings.voice, executionMachine: { mode: 'fixed', machineId: 'offline-voice' } },
+      }, settings),
+    };
+    globalCreationSettings = mountedSettings;
+    applySettingsForScope(settingsScope, mountedSettings, (settingsVersion ?? 0) + 1);
+    const address = { serverId: activeServerId, sessionId: 'codex-direct-session' };
+    const willow = { ...address, sessionId: 'codex-willow-session' };
+    const cedar = storage.getState().sessions[address.sessionId];
+    if (!cedar) throw new Error('Expected the Cedar fixture');
+    daemonSessions[willow.sessionId] = createSessionFixture({ ...cedar, id: willow.sessionId });
+    storage.setState((state) => ({ sessions: { ...state.sessions, ...daemonSessions } }));
+    const scope = storage.getState().profileScope;
+    if (!scope) throw new Error('Expected the Account scope');
+    const cedarMachine = createMachineFixture({
+      id: 'machine-direct', active: true, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, displayName: 'Cedar workstation' },
+    });
+    const providerId = readEntryProviderId(codexEntry());
+    const { localStorage, sessionStorage } = globalThis;
+    const renderApp = () => renderScreen(
+      React.createElement(InjectedAuthProvider, { credentials: globalCreationAccount!.credentials, children:
+        React.createElement(MainAppTabStateProvider, { children:
+          React.createElement(AppPaneProvider, { children:
+            React.createElement(AppShellPluginUiProjectionProvider, { children: React.createElement(VoiceSessionRuntimeHost) }),
+          }),
+        }),
+      }),
+    );
+    const mountBrowserEvents = () => {
+      vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL('https://app.example/') }));
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    };
+    for (const visit of ['first', 'reload']) {
+      if (visit === 'reload') {
+        await restoreGlobalCreationAccount(mountedSettings);
+        installDirectSessionState();
+      }
+      mountBrowserEvents();
+      const restored = storage.getState();
+      if (!restored.settingsScope) throw new Error('Expected the restored Account settings scope');
+      restored.applySettingsForScope(restored.settingsScope, mountedSettings, (restored.settingsVersion ?? 0) + 1);
+      const browser = installVoiceWebRtcBrowserBoundary();
+      const mic = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+      const watch = createDeferred<AgentSessionRealtimeWatchResultV1>();
+      let refusal: 'unsupported_runtime' | 'feature_unavailable' | null = null;
+      const capturesAtInspect: number[] = [];
+      let waiting: ReturnType<typeof createDeferred<void>> | null = null;
+      rpcBoundary.sessionRpc.mockImplementation(async ({ method, sessionId }) => {
+        if (method.endsWith('.inspect')) {
+          capturesAtInspect.push(browser.captures.length);
+          if (waiting && sessionId === address.sessionId) await waiting.promise;
+          if (refusal) return { ok: false, status: 'unavailable', reason: refusal, code: 'agent_realtime_declaration_unavailable', message: 'Unavailable in this test' };
+          return { ok: true, status: 'available', transport: 'webrtc' };
+        }
+        if (method.endsWith('.start')) return {
+          ok: true, status: 'started', transport: { kind: 'webrtc', answerSdp: 'v=0\r\na=test-answer\r\n' },
+          preparedInstructionsFor: { serverId: activeServerId, sessionId },
+        };
+        if (method.endsWith('.watch')) return watch.promise;
+        if (method.endsWith('.stop')) return { ok: true, status: 'stopped' };
+        throw new Error(`Unexpected Session RPC: ${method}`);
+      });
+      const screen = await renderApp();
+      const projection = {};
+      let stage = 'mounted';
+      onTestFailed(() => { console.error('Mounted Voice gate stopped at', visit, stage); });
+      const start = (session: typeof address) => {
+        const operation = voiceSessionManager.toggle(session);
+        void operation.catch(() => undefined);
+        return operation;
+      };
+      try {
+        expect(getVoiceAdapterRegistry().get(providerId), visit).toBeNull();
+        let starting!: Promise<void>;
+        let target = address;
+        if (visit === 'first') {
+          for (const reason of ['unsupported_runtime', 'feature_unavailable'] as const) {
+            refusal = reason;
+            stage = `refusing ${reason}`;
+            await act(async () => { starting = start(address); });
+            await Promise.allSettled([starting]);
+            expect(voiceSessionManager.getSnapshot()).toMatchObject({ canStop: false, errorMessage: reason });
+          }
+          stage = `offline start`;
+          refusal = null;
+          await act(async () => { await publishMachineInventoryForTest(scope, [{ ...cedarMachine, active: false, activeAt: 0 }]); });
+          const beforeOfflineStart = rpcBoundary.sessionRpc.mock.calls.length;
+          await act(async () => { starting = start(address); });
+          await Promise.allSettled([starting]);
+          expect(voiceSessionManager.getSnapshot()).toMatchObject({
+            canStop: false, errorCode: 'execution_machine_unavailable',
+            recoveryTarget: { machineId: cedarMachine.id, machineLabel: expect.stringContaining('Cedar workstation') },
+          });
+          expect(rpcBoundary.sessionRpc.mock.calls.length).toBe(beforeOfflineStart);
+          stage = `Willow controls`;
+          expect(await executeVoiceConversationAction('ui.voice_global.get', {
+            target: { kind: 'session', sessionAddress: willow },
+          }, { navigate: () => undefined })).toMatchObject({
+            status: 'completed', voice: { status: 'disconnected', canStart: true },
+          });
+          await act(async () => { await publishMachineInventoryForTest(scope, [cedarMachine]); });
+          for (const replace of [false, true]) {
+            stage = `waiting for inspect (replace=${replace})`;
+            const inspect = createDeferred<void>();
+            waiting = inspect;
+            const prior = rpcBoundary.sessionRpc.mock.calls.length;
+            await act(async () => { starting = start(address); });
+            await Promise.race([
+              waitForTestEvent(subscribeRpc, () => expect(rpcBoundary.sessionRpc.mock.calls.slice(prior)).toContainEqual([
+                expect.objectContaining({ sessionId: address.sessionId, method: 'session.agentRealtime.inspect' }),
+              ])),
+              starting.then(() => { throw new Error('Cedar settled before the pending inspect'); }),
+            ]);
+            stage = `cancel while inspecting (replace=${replace})`;
+            if (replace) {
+              target = willow;
+              const superseded = starting;
+              await act(async () => { starting = start(target); });
+              await Promise.allSettled([superseded]);
+            } else {
+              await act(async () => { await voiceSessionManager.stop(address.sessionId); });
+              await Promise.allSettled([starting]);
+              expect(voiceSessionManager.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            }
+            waiting = null;
+            inspect.resolve();
+          }
+        } else {
+          const descriptor = createDefaultVoiceProviderRegistry().get(providerId);
+          if (!descriptor) throw new Error('Expected the bundled Codex descriptor');
+          await act(async () => {
+            replaceExternalVoiceProviderProjectionAuthority(null, projection,
+              new Map([[providerId, 'installed-codex']]), undefined, [descriptor]);
+          });
+          await act(async () => { starting = start(target); });
+        }
+        stage = `WebRTC transport`;
+        const first = await Promise.race([
+          browser.peerCreated().then(peer => peer.dataChannelCreated).then(() => 'transport'),
+          starting.then(() => voiceSessionManager.getSnapshot().errorMessage),
+        ]);
+        expect(first, JSON.stringify({
+          visit, methods: rpcBoundary.sessionRpc.mock.calls.map(([call]) => call.method),
+          status: voiceSessionManager.getSnapshot().status,
+          scope: storage.getState().settingsScope,
+          accepted: storage.getState().settings.voice.privacy.hostedProcessingAcceptedV1,
+        })).toBe('transport');
+        expect(rpcBoundary.sessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+          sessionId: target.sessionId, method: 'session.agentRealtime.inspect',
+        }));
+        expect(capturesAtInspect.length).toBeGreaterThan(0);
+        expect(capturesAtInspect).toEqual(capturesAtInspect.map(() => 0));
+        await act(async () => { browser.peer.channel.open(); await starting; });
+        expect(voiceSessionManager.getSnapshot()).toMatchObject({ status: 'connected' });
+        if (visit === 'reload') {
+          stage = 'an answered catalog withdraws the warm service';
+          await act(async () => { await voiceSessionManager.stop(target.sessionId); });
+          expect(getVoiceAdapterRegistry().get(providerId)).not.toBeNull();
+          // The answered catalog changes independently of App executable lifetime.
+          await act(async () => { replaceExternalVoiceProviderProjectionAuthority(projection, projection, new Map()); });
+          expect(createDefaultVoiceProviderRegistry().get(providerId)).toBeNull();
+          expect(await executeVoiceConversationAction('ui.voice_global.get', {
+            target: { kind: 'session', sessionAddress: target },
+          }, { navigate: () => undefined })).toMatchObject({
+            status: 'completed', voice: { canStart: false },
+          });
+          const beforeStart = rpcBoundary.sessionRpc.mock.calls.length;
+          refusal = 'feature_unavailable'; // Settle an unexpected inspect promptly.
+          await act(async () => { await Promise.allSettled([start(target)]); });
+          expect(rpcBoundary.sessionRpc.mock.calls.length).toBe(beforeStart);
+          expect(voiceSessionManager.getSnapshot()).toMatchObject({
+            status: 'disconnected', canStop: false,
+          });
+        }
+      } finally {
+        await act(async () => { removeExternalVoiceProviderRegistration(projection); });
+        waiting?.resolve();
+        watch.resolve({ ok: true, status: 'terminal', event: { kind: 'terminal', reason: 'stopped' } });
+        await act(async () => { await voiceSessionManager.stop(voiceSessionManager.getSnapshot().sessionId ?? address.sessionId); });
+        await screen.unmount();
+        mic.mockRestore();
+        browser.restore();
+        // Keep the existing browser storage across the simulated page reload.
+        vi.stubGlobal('localStorage', localStorage);
+        vi.stubGlobal('sessionStorage', sessionStorage);
+      }
     }
   });
 

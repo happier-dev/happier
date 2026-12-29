@@ -9,7 +9,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
+import { resolveConversationCredentialSourceKind } from '@/voice/credentials/accountVoiceCredential';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import {
@@ -59,28 +59,12 @@ export function VoiceExecutionMachineSection(props: VoiceExecutionMachineSection
     ? projectVoiceProviderSettings(entry, providerEnvelope)
     : null;
   let credentialSourceKind: VoiceProviderCredentialSourceKind | null = null;
-  if (
-    entry?.kind === 'voice.conversation-provider.v1'
-    && entry.declaration?.kind === 'conversation'
-    && entry.declaration.credentials
-  ) {
-    try {
-      credentialSourceKind = resolveAccountVoiceCredentialSourceSelection({
-        settings: accountSettings,
-        connectedPurposes: purposes.status === 'ready' && !purposes.stale ? purposes.value : null,
-        contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
-        credentialSlotId: entry.declaration.credentials.slot.id,
-        purpose: {
-          consumer: { pluginId: entry.pluginId, localId: entry.declaration.id },
-          purpose: entry.declaration.credentials.slot.purpose,
-        },
-        machineId: null,
-      }).selection.kind;
-    } catch {
-      // An unreadable source cannot establish a machine dependency. The
-      // canonical credential resolver retains its own fail-closed readiness.
-      credentialSourceKind = null;
-    }
+  try {
+    credentialSourceKind = resolveConversationCredentialSourceKind(
+      entry, accountSettings, purposes.status === 'ready' && !purposes.stale ? purposes.value : null,
+    );
+  } catch {
+    // The credential owner retains its fail-closed readiness.
   }
   const conversationRequiresExecutionMachine = entry && (
     settingsProjection === null || settingsProjection.status === 'ready'

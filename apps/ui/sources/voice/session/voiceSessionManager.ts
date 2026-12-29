@@ -1,7 +1,7 @@
 import type { VoiceSessionSnapshot } from './types';
 import { getVoiceSessionSnapshot, getVoiceSessionPresentedAttemptId } from './voiceSessionStore';
 import type { VoiceSessionLifecycleController } from './voiceSessionLifecycleController';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceConversationSelection, VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 
@@ -36,8 +36,10 @@ export function createVoiceSessionManager(deps: Readonly<{
 
   const toggle = async (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean) => {
     if (preparing) {
-      preparing.cancellation.abort();
-      return;
+      const previous = preparing;
+      preparing = null;
+      previous.cancellation.abort();
+      if (previous.target === targetSessionAddress || areSessionAddressesEqual(previous.target, targetSessionAddress)) return;
     }
     if (deps.requestRuntime && !getVoiceSessionSnapshot().canStop) {
       const request = { cancellation: new AbortController(), target: targetSessionAddress };
