@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/usage/contextUsage';
 
 export function getContextWarning({
+    contextPercentUsed,
     contextSize,
     contextWindowTokens,
     contextSnapshot,
@@ -15,6 +16,7 @@ export function getContextWarning({
     alwaysShow = false,
     theme,
 }: {
+    contextPercentUsed: number;
     contextSize: number;
     contextWindowTokens: number | null;
     contextSnapshot?: SessionContextUsageSnapshotV1;
@@ -28,7 +30,7 @@ export function getContextWarning({
     }
 
     const safeContextSize = Number.isFinite(contextSize) && contextSize >= 0 ? contextSize : 0;
-    const percentageUsed = computeContextPercentUsed(contextSnapshot
+    const warningPercentUsed = computeContextPercentUsed(contextSnapshot
         ? { ...contextSnapshot, windowTokens: contextWindowTokens }
         : {
             v: 1,
@@ -42,10 +44,10 @@ export function getContextWarning({
             observedAtMs: 0,
             source: 'derived_estimate',
         });
-    if (percentageUsed === null) return null;
-    const percentageRemaining = Math.max(0, Math.min(100, 100 - percentageUsed));
+    if (warningPercentUsed === null) return null;
+    const percentageRemaining = Math.max(0, Math.min(100, 100 - contextPercentUsed));
 
-    const tone = resolveUsageTone(percentageUsed);
+    const tone = resolveUsageTone(warningPercentUsed);
     if (tone === 'danger') {
         return { text: t('agentInput.context.remaining', { percent: Math.round(percentageRemaining) }), color: theme.colors.state.danger.textForeground };
     } else if (tone === 'warn') {

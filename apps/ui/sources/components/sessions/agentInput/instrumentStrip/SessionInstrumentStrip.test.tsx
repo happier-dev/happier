@@ -79,9 +79,6 @@ vi.mock('../components/AgentInputContentPopover', () => ({
     AgentInputContentPopover: (props: { open: boolean; content: React.ReactNode }) =>
         props.open ? React.createElement('Popover', { testID: 'overflow-popover' }, props.content as React.ReactNode) : null,
 }));
-vi.mock('../resolveContextWarningWindowTokens', () => ({
-    resolveContextWarningWindowTokens: () => 200_000,
-}));
 vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit/mocks/storage')).createStorageModuleStub({ useSetting: () => false }));
 // The Account-scope hook reads the sync runtime singleton (a boundary); the strip only needs "no bound scope".
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
@@ -391,7 +388,7 @@ describe('SessionInstrumentStrip', () => {
         expect(badge('work-badge').props.accessibilityState).toEqual({ expanded: false });
     });
 
-    it('honors hidden style and accounts for the provider baseline in the text warning', () => {
+    it('shows the same baseline-adjusted percentage in the gauge and the text warning', () => {
         modelStore.state.current = modelWith({ context: {
             ...CONTEXT_MODEL, usedPct: 88, usedTokens: 188_000, baselineTokens: 100_000,
         } });
@@ -399,6 +396,12 @@ describe('SessionInstrumentStrip', () => {
         act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} />); });
         layout(tree!, 420);
         expect(tree!.root.findAll((n) => n.props?.testID === 'ctx')).toHaveLength(0);
+        act(() => tree!.unmount());
+
+        motionState.contextGaugeStyle = 'gauge';
+        act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} />); });
+        layout(tree!, 420);
+        expect(tree!.root.findByProps({ testID: 'ctx' }).props['data-pct']).toBe(88);
         act(() => tree!.unmount());
 
         motionState.contextGaugeStyle = 'text';

@@ -225,6 +225,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                 : undefined,
         });
         return getContextWarning({
+            contextPercentUsed: model.context?.usedPct ?? 0,
             contextSize: model.context?.usedTokens ?? 0,
             contextWindowTokens: windowTokens,
             baselineTokens: model.context?.baselineTokens,
