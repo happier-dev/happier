@@ -410,9 +410,9 @@ export type WorkflowsActionInputById = {
         workflow: string;
     };
     readonly "workflow.definition.create": {
-        definitionId: string;
         definition: WorkflowsActionDefinition8;
         metadata: ActionDtoShape_115d4dda65483b56;
+        definitionId?: string | undefined;
         owner?: ActionDtoShape_7329bd0273040256;
         intendedTriggers?: ActionDtoShape_6e939e3119a61bcc;
         schedule?: undefined | {
