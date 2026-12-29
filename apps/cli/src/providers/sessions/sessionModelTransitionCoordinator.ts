@@ -438,6 +438,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     selection: SessionModelRef,
     context: Readonly<{
       source: Proposal['source'];
+      connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
       /** Startup echo of the validated launch handoff; other metadata reauthorizes. */
       reuseInitialAdmission?: boolean;
       applyTiming?: 'immediate' | 'next_prompt';
