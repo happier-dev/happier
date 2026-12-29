@@ -467,6 +467,27 @@ describe('mounted Session server-start recipe composer', () => {
         await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.directory).toBe('/work/repo'));
     });
 
+    it('defaults a recipe on a shared Machine to the requester workspace', async () => {
+        await act(async () => {
+            const machine = storage.getState().machines['machine-1']!;
+            storage.getState().applyMachines([{
+                ...machine, isShared: true, metadataVersion: machine.metadataVersion + 1,
+                metadata: { ...machine.metadata!, platform: 'linux', homeDir: '/custodian/private',
+                    agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } },
+            }], true, { sourceServerId: serverId });
+        });
+        network.setRpcAckResponder(async request => request.method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS
+            ? { ok: true, result: { protection: 'member_separated', status: { kind: 'effective', platform: 'linux' },
+                directories: { home: '/member/home', workspace: '/member/workspace' } } }
+            : { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{}}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody)
+                .props.model.directory).toBe('/member/workspace'));
+        } finally { await screen.unmount(); }
+    });
+
     it("names the model of a Provider connection as the connection does", async () => {
         const modelId = 'deepseek/deepseek-v4.1-flash';
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 2, agentsById: { opencode: { id: 'opencode',

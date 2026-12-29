@@ -20,7 +20,8 @@ import {
     buildSessionFolderSelectionOptions,
 } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
-import { resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
+import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
+import { hasUnresolvedRequesterDirectories, resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
 import { useStableRecentPathsForMachine } from '@/utils/sessions/useStableRecentPathsForMachine';
 import { useNewSessionPlacementSessions } from './hooks/screenModel/useNewSessionPlacementSessions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -93,17 +94,19 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
     }).status === 'ready';
     const [directoryChoice, setDirectoryChoice] = React.useState<SessionDirectoryIntentV1>();
-    const homeDirectory = machine?.metadata?.homeDir?.trim();
-    // With no folder named, a start begins where New Session does: the folder last used on this Machine, else its home.
+    const ownIsolation = useMachineOwnIsolationStatus({
+        machineId: selectedTarget.machineId, machine, serverId: selectedTarget.serverId,
+        enabled: directoryChoice === undefined && seededDirectoryIntent === undefined
+            && hasUnresolvedRequesterDirectories({ machine }),
+    });
     const recentPaths = useStableRecentPathsForMachine({
         machineId: selectedTarget.machineId,
         recentMachinePaths: useAuthoringMemoryField('recentMachinePaths'),
         sessions: useNewSessionPlacementSessions(),
     });
-    const defaultDirectory = resolveDefaultDirectoryForMachine({
-        machineId: selectedTarget.machineId, machines: machine ? [machine] : [], recentPaths,
+    const initialDirectory = resolveDefaultDirectoryForMachine({
+        machineId: selectedTarget.machineId, machines: machine ? [machine] : [], recentPaths, ownStatus: ownIsolation.status,
     });
-    const initialDirectory = defaultDirectory && defaultDirectory !== '~' ? defaultDirectory : homeDirectory;
     const directoryIntent = directoryChoice ?? seededDirectoryIntent
         ?? (initialDirectory ? { kind: 'path' as const, path: initialDirectory } : undefined);
     const directory = directoryIntent?.kind === 'path' ? directoryIntent.path.trim() : '';
