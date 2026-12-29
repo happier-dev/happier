@@ -9,7 +9,7 @@ import { createServerFeatureGatePreHandler } from "@/app/features/catalog/server
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
-import { readHomeSlackAppConfiguration } from "@/app/plugins/webhooks/homeSlackApp";
+import { readHomeSlackAppConfiguration, readHomeSlackInstallationRefusal } from "@/app/plugins/webhooks/homeSlackApp";
 import { slackProviderInstallationIdV1 } from "@/app/plugins/webhooks/routingKind";
 import { authorizeHomeSlackInstallationInTx, resolveHomeSlackInstallationRoute } from "@/app/plugins/webhooks/homeSlackWebhookInstallation";
 import { decryptString, encryptString } from "@/modules/encrypt";
@@ -66,6 +66,7 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
         provider: "slack",
         installPath: SLACK_HOME_APP_INSTALLATION_V1.installPath,
         ask: z.unknown(),
+        readRefusal: readHomeSlackInstallationRefusal,
         readConfig: (env, initialize) => readSlackInstallationConfig(env, initialize ? "initialize" : "read"),
         identity: ({ appId, clientId, routeId }) => ({ appId, clientId, routeId }),
         visit: ({ config, redirectUri, state }) => ({ url: createSlackInstallationAuthorizeUrl({ ...config, redirectUri, state }) }),
@@ -107,11 +108,14 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
             body: z.strictObject({ pending: z.string() }),
             response: {
                 200: SlackHomeAppInstallationCompletedV1Schema,
+                503: z.strictObject({ error: z.literal("broker_operation_unavailable") }),
                 403: z.union([z.strictObject({ error: z.literal("installation_conflict") }), PresentUserRequiredResponseSchema]),
             },
         },
     }, async (request, reply) => {
         reply.header("Cache-Control", "no-store");
+        const refusal = readHomeSlackInstallationRefusal(env);
+        if (refusal) return reply.code(503).send({ error: refusal });
         if (readPrivateDeploymentBrokerOrigin(env)) {
             return reply.code(403).send({ error: "installation_conflict" });
         }

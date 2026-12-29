@@ -468,8 +468,13 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     material: cryptoMaterial, payload, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             });
             for (const value of ["initial", "rotated"]) {
+                let plainMemberId: string | null = null;
                 if (value === "rotated") {
                     await writeSource(value);
+                    const plainMember = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+                    plainMemberId = plainMember.id;
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: plainMemberId, role: "member" } });
+                    vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://api.happier.dev");
                 }
                 const snapshot = createConnectedAccountTeamCredentialSourceSnapshot({ source, authenticationKind: "manual",
                     material: await established.readMaterialSnapshot({ account }), isPersistedSourceCurrent: () => true });
@@ -487,15 +492,23 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     withdrawPublication: async body => ({ ok: (await fetch(url, { method: "DELETE", headers,
                         body: JSON.stringify(body) })).ok }),
                 });
-                expect(result).toEqual({ ok: true, prepared: 2 });
+                expect(result).toEqual(plainMemberId
+                    ? { ok: false, reason: "broker_operation_unavailable", prepared: 2 }
+                    : { ok: true, prepared: 2 });
                 expect(writes).toBe(1);
+                if (plainMemberId) {
+                    await expect(db.teamCredentialRecipientMaterial.count({ where: {
+                        resourceId: resource.id, recipientAccountId: plainMemberId,
+                    } })).resolves.toBe(0);
+                }
                 // A fresh process/reloaded registry has its own occurrence, but the persisted declaration contract is unchanged.
                 occurrence += ":next";
                 registry = { connectedAccountContributions: createRegistry() };
                 await established.refreshExportProjection({ account });
                 const census = TeamCredentialDirectMaterialCensusOutputV1Schema.parse(
                     await (await fetch(`${url}?view=census`, { headers })).json());
-                expect(census.recipients.map(row => row.readiness)).toEqual(["ready", "ready"]);
+                expect(census.recipients.filter(row => row.recipientAccountId !== plainMemberId).map(row => row.readiness))
+                    .toEqual(["ready", "ready"]);
                 const opened = await client.open({ teamId: team.id, resourceId: resource.id,
                     consumer: { kind: "session", sessionId: session.id }, slot: { kind: "connected_service_purpose", purpose },
                     disclosedMember: account });
@@ -541,6 +554,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: recipient.id } });
             await expect(client.open(startBeforeRemoval)).resolves.toMatchObject({ ok: false });
         } finally {
+            vi.unstubAllEnvs();
             await app.close();
         }
     });
@@ -613,6 +627,24 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             const before = await openMaterial();
             expect(before.statusCode, before.body).toBe(200);
             expect(before.json()).toMatchObject({ status: "ready" });
+
+            const legacyCopies = () => db.teamCredentialRecipientMaterial.findMany({ where: { resourceId: resource.id } });
+            const deliveryActivity = () => db.teamCredentialActivityEvent.findMany({ where: { resourceId: resource.id } });
+            const copiesBeforeCloud = await legacyCopies();
+            await db.teamCredentialActivityEvent.deleteMany({ where: { resourceId: resource.id, kind: "direct_delivered" } });
+            const activityBeforeCloud = await deliveryActivity();
+            for (const url of ["https://api.happier.dev", "https://api-alpha.happier.dev"]) {
+                vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", url);
+                try {
+                    const refused = await openMaterial();
+                    expect.soft(refused.statusCode, url).toBe(503);
+                    expect.soft(refused.json(), url).toEqual({ error: "broker_operation_unavailable" });
+                    await expect.soft(legacyCopies()).resolves.toEqual(copiesBeforeCloud);
+                    await expect.soft(deliveryActivity()).resolves.toEqual(activityBeforeCloud);
+                } finally {
+                    vi.unstubAllEnvs();
+                }
+            }
 
             const replacement = {
                 enabled: true, sessionUsePolicy: "personal_allowed", requestPolicy: null,

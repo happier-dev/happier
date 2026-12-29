@@ -1219,6 +1219,7 @@ export function registerAutomationV3Routes(
             custodianAccountId: request.userId,
             machineId: body.machineId, claimRequest, includeOwnExecution: fullCustodian,
         }) : undefined;
+        if (pressedTarget?.claimRefusal && !fullCustodian) return reply.code(409).send({ error: pressedTarget.claimRefusal });
         const pressed = pressedClaim || (fullCustodian && pressedTarget?.runId)
             ? { custodianAccountId: request.userId, runId: pressedTarget?.runId } : undefined;
         const includeWorkflowSnapshot = !hostedRestrictedClaim
@@ -1241,8 +1242,10 @@ export function registerAutomationV3Routes(
         const result = claimedForOwner ? ownerClaim : await claimAutomationRun({
             ...claimOptions, accountId, scope: pressed ? 'workflow' : body.scope,
             ...(pressed ? { pressedRestrictedClaim: pressed } : {}),
+            deferEmptyClaim: Boolean(pressedTarget?.claimRefusal),
         });
-        if (result.hostedClaimRefusal) return reply.code(409).send({ error: result.hostedClaimRefusal });
+        const refusal = result.claimRefusal ?? (!result.run && !result.receiptReplay ? pressedTarget?.claimRefusal : undefined);
+        if (refusal) return reply.code(409).send({ error: refusal });
         const claim = toAutomationV3WorkerClaimResponse(result, accountId);
         if (claim.restrictedRunGrant) {
             const sealedRunSignIns = await sealHeldRunSignIns(claim.restrictedRunGrant);

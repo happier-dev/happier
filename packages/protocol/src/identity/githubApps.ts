@@ -308,6 +308,7 @@ export const ManagedGitHubAppErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'github_enterprise_origin_not_approved',
   'github_installation_revision_conflict',
   'github_app_not_configured',
+  'broker_operation_unavailable',
   'github_manifest_exchange_failed',
   'github_app_already_registered',
   'github_installation_evidence_invalid',

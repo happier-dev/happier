@@ -1,5 +1,6 @@
 import { claimIdentityEligibilityCheck, prepareIdentityLink, readIdentityEligibilityStatus, unlinkIdentity, refreshIdentity } from "../accountIdentityLifecycle";
 import { evaluateOidcIdentityEligibility } from "./oidcEligibility";
+import { resolveProviderSignInTokenStorage } from "../providerSignInTokenStorage";
 import type { IdentityProvider } from "@/app/auth/providers/identityProviders/types";
 import type { Context } from "@/context";
 import type { AuthPolicy } from "@/app/auth/authPolicy";
@@ -86,9 +87,10 @@ export function createOidcIdentityProvider(
             throw new Error("not-eligible");
         }
 
+        const canStoreRefreshToken = instance.storeRefreshToken && resolveProviderSignInTokenStorage() === "home";
         const refreshToken = params.refreshToken?.trim() ?? "";
         const tokenToPersist =
-            instance.storeRefreshToken && refreshToken
+            canStoreRefreshToken && refreshToken
                 ? encryptString(["user", userId, providerId, "refresh_token"], refreshToken)
                 : null;
 
@@ -110,7 +112,7 @@ export function createOidcIdentityProvider(
             providerLogin: normalized.value.login,
             profile: createOidcIdentityProfile(normalized.value, instance.claims),
             token: tokenToPersist,
-            ...(instance.storeRefreshToken ? { requireRefreshTokenToRecoverEligibility: true } : {}),
+            ...(canStoreRefreshToken ? { requireRefreshTokenToRecoverEligibility: true } : {}),
             eligibility: {
                 eligibilityStatus: "eligible",
                 eligibilityReason: null,
@@ -202,16 +204,17 @@ export function createOidcIdentityProvider(
                     || teamConnection.allow.groupsAll.length > 0
                 ));
 
-            const canRefresh =
+            const refreshConfigured =
                 Boolean(params.policy.offboarding.enabled) &&
                 Boolean(instance.storeRefreshToken) &&
                 Boolean(identity.token);
-            const shouldRefresh = canRefresh &&
+            const shouldRefresh = refreshConfigured &&
+                resolveProviderSignInTokenStorage() === "home" &&
                 (!identity.eligibilityNextCheckAt || identity.eligibilityNextCheckAt.getTime() <= now.getTime());
 
             // The issuer couldn't be reached at the last check, which stays due until it answers. Not due here
             // means another request is asking right now: strict mode doesn't admit before that answer.
-            const awaitingAnswer = canRefresh && restrictionsConfigured && params.policy.offboarding.strict &&
+            const awaitingAnswer = refreshConfigured && restrictionsConfigured && params.policy.offboarding.strict &&
                 identity.eligibilityStatus === "unknown" &&
                 identity.eligibilityReason === "eligibility-check-upstream-error";
 

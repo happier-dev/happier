@@ -33,7 +33,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   WORKFLOW_BROWSER_CHECK_NOT_MET,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
   'not_authenticated',
-  'admission_unavailable', 'invalid_token',
+  'admission_unavailable', 'invalid_token', 'broker_operation_unavailable',
   'run_not_found', 'visible_team_not_granted',
   'approval_required', 'approval_stale', 'workflow_requester_confirmation_required', 'present_user_required',
   'missing_reference', 'invalid_reference_scope',

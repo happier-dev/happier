@@ -62,7 +62,7 @@ import {
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
 import { resolveGitHubApiUserEndpoint } from "@/app/auth/providers/github/endpoints";
 import { createExternalAuthorizeAttempt } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { isHappierCloudCredentialDeployment, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { isManagedGitHubHostApprovedByHome } from "./githubAppInstallationEligibility";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
@@ -397,7 +397,14 @@ const registrationSelect = {
     updatedAt: true,
 } as const;
 
+export type GitHubAppRegistrationWriteRefusal = Readonly<{ status: "broker_operation_unavailable" }>;
+
+export function readGitHubAppRegistrationWriteRefusal(env?: NodeJS.ProcessEnv): GitHubAppRegistrationWriteRefusal | null {
+    return isHappierCloudCredentialDeployment(env) ? { status: "broker_operation_unavailable" } : null;
+}
+
 export type CreateHomeGitHubAppRegistrationResult =
+    | GitHubAppRegistrationWriteRefusal
     | Readonly<{ status: "created"; registration: GitHubAppRegistrationView }>
     | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_app_already_registered" }>;
 
@@ -413,6 +420,8 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
         secrets: GitHubAppRegistrationSecretsV1;
     }>;
 }>): Promise<CreateHomeGitHubAppRegistrationResult> {
+    const refusal = readGitHubAppRegistrationWriteRefusal(params.env);
+    if (refusal) return refusal;
     if (params.input.githubAppId <= 0n || (params.input.githubOwnerId !== null
         && params.input.githubOwnerId !== undefined && params.input.githubOwnerId <= 0n)) {
         throw new RangeError("GitHub identifiers must be positive");
@@ -571,6 +580,7 @@ export async function listGitHubAppRegistrations(
 }
 
 export type UpdateHomeGitHubAppRegistrationResult =
+    | GitHubAppRegistrationWriteRefusal
     | Readonly<{ status: "updated"; registration: GitHubAppRegistrationView }>
     | Readonly<{ status: "not_found" | GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" }>
     | Readonly<{ status: "revision_conflict"; registration: GitHubAppRegistrationView }>;
@@ -585,6 +595,10 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         secrets?: GitHubAppRegistrationSecretReplacementV1;
     }>;
 }>): Promise<UpdateHomeGitHubAppRegistrationResult> {
+    if (params.patch.secrets !== undefined) {
+        const refusal = readGitHubAppRegistrationWriteRefusal(params.env);
+        if (refusal) return refusal;
+    }
     return await inTx(async (tx) => {
         const recheckAdmission = await acquireGitHubAppMutationAdmissionInTx(tx, params);
         const authority = await authorizeGitHubAppManagementInTx(tx, params);

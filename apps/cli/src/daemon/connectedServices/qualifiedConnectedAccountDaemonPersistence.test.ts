@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import credentialAxios from '@/api/client/credentialAxios';
@@ -306,6 +307,36 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
       post.mockRestore();
     }
   });
+
+
+  it.each([HAPPIER_CLOUD_ORIGIN, 'https://api-alpha.happier.dev'])(
+    'keeps the confidential OAuth grant off the wire to %s', async home => {
+      const post = vi.spyOn(credentialAxios, 'post').mockResolvedValue({
+        status: 200, data: { accessToken: 'access-two', refreshToken: 'refresh-one', expiresAtMs: 4_000 },
+      });
+      try {
+        const persistence = runWithServerHttpBaseUrl(home, () =>
+          createQualifiedConnectedAccountDaemonPersistence({
+            credentials: { token: 'token-1', encryption: null },
+            getAccountEncryptionMode: async () => 'e2ee',
+            secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+          }));
+        const grants = [
+          { kind: 'refreshToken' as const, refreshToken: 'fixture-refresh' },
+          { kind: 'authorizationCode' as const, code: 'fixture-code', verifier: 'fixture-verifier', redirectUri: 'https://own.example/return' },
+        ];
+        for (const grant of grants) {
+          await expect.soft(runWithServerHttpBaseUrl('https://other-home.example', async () =>
+            await persistence.configuration.exchangeConfidentialOAuth?.({
+              target: { kind: 'account', account: { service, accountId: 'work' }, modeId: 'oauth' }, clientId: 'home-client', grant,
+            }))).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+        }
+        expect(post).not.toHaveBeenCalled();
+      } finally {
+        post.mockRestore();
+      }
+    },
+  );
 
   it('refuses OAuth creation when durable transaction support is missing', async () => {
     const persistence = createQualifiedConnectedAccountDaemonPersistence({

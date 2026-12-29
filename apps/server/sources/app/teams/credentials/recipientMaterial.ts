@@ -1,4 +1,8 @@
-import { decodeTeamCredentialRecipientMaterial, encodeTeamCredentialRecipientMaterial } from "./recipientMaterialStorage";
+import {
+    decodeTeamCredentialRecipientMaterial,
+    encodeTeamCredentialRecipientMaterial,
+    readPlainTeamCredentialRecipientMaterialStorageRefusal,
+} from "./recipientMaterialStorage";
 import type { TeamCredentialActionOperationConsumerV1 } from '@happier-dev/protocol/teams/credentials/actionOperationV1';
 import { admitTeamCredentialDirectActionDeclarationInTx } from './actionDeclarationAdmission';
 import type { CurrentPluginDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -45,12 +49,12 @@ type RecipientMode = "plain" | "e2ee";
 export type TeamCredentialRecipientMaterialReadResult =
     | Readonly<{ ok: true; resourceId: string; sourceMemberKey: string; sourceVersion: string; recipientMode: RecipientMode;
         recipientContentPublicKeyFingerprint: string | null; stored: TeamCredentialDirectMaterialStoredV1 }>
-    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_mode_mismatch" | "resource_corrupt" }>;
+    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_mode_mismatch" | "resource_corrupt" | "broker_operation_unavailable" }>;
 
 export type TeamCredentialRecipientMaterialUpsertResult =
     /** `changed` is false when the same logical tuple was already stored. */
     | Readonly<{ ok: true; resourceId: string; recipientAccountId: string; sourceMemberKey: string; sourceVersion: string; changed: boolean }>
-    | Readonly<{ ok: false; reason: "resource_not_found" | "source_owner_required" | "access_removed" | "disabled" | "invalid_material" | "resource_corrupt" | "resource_changed" | "source_changed" | "recipient_binding_changed" | "material_changed" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" }>;
+    | Readonly<{ ok: false; reason: "resource_not_found" | "source_owner_required" | "access_removed" | "disabled" | "invalid_material" | "resource_corrupt" | "resource_changed" | "source_changed" | "recipient_binding_changed" | "material_changed" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" | "broker_operation_unavailable" }>;
 
 /**
  * Whether a stored tuple is the current one for its recipient: bound to the
@@ -517,8 +521,10 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
     }
     const binding = input.bindings.read.find(candidate => matchesTeamCredentialRecipientBinding(row, candidate));
     if (!binding) return { ok: false, reason: "recipient_mode_mismatch" };
-    const stored = decodeTeamCredentialRecipientMaterial({ ...input, recipientMode: binding.mode }, row.storedMaterial);
-    if (!stored || stored.t !== binding.format) return { ok: false, reason: "resource_corrupt" };
+    const decoded = decodeTeamCredentialRecipientMaterial({ ...input, recipientMode: binding.mode }, row.storedMaterial);
+    if (!decoded.ok) return decoded;
+    const { stored } = decoded;
+    if (stored.t !== binding.format) return { ok: false, reason: "resource_corrupt" };
     return {
         ok: true,
         resourceId: row.resourceId,
@@ -544,7 +550,7 @@ export type CurrentTeamCredentialRecipientMaterialResult =
     }>
     | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" | "team_seat_required" }>
     | Readonly<{ ok: false; outcome: "operation_error"; error: "team_authentication_required" | "team_authentication_policy_unavailable"
-        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" }>;
+        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" | "broker_operation_unavailable" }>;
 
 export async function readCurrentTeamCredentialRecipientMaterialInTx(
     tx: Tx,
@@ -684,6 +690,9 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         bindings,
     });
     if (!material.ok) {
+        if (material.reason === "broker_operation_unavailable") {
+            return { ok: false, outcome: "operation_error", error: material.reason };
+        }
         // Stored recipient binding mismatches share this boundary's vocabulary.
         return {
             ok: false as const,
@@ -1056,6 +1065,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         }
     };
 
+    const plainStorageRefusal = readPlainTeamCredentialRecipientMaterialStorageRefusal();
     for (const item of input.items) {
         if (resource.revision !== item.expectedResourceRevision) {
             results.push({ ok: false, reason: "resource_changed" });
@@ -1140,6 +1150,10 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         const existing = existingByTupleKey.get(tupleKey);
         if ((existing?.sourceVersion ?? null) !== item.expectedStoredSourceVersion) {
             results.push({ ok: false, reason: "source_changed" });
+            continue;
+        }
+        if (plainStorageRefusal && stored.t === "plain") {
+            results.push({ ok: false, reason: plainStorageRefusal });
             continue;
         }
         if (existing

@@ -1355,7 +1355,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             ownerAccountId: account.accountId };
         const resources: AutomationArmingGrantV1['resources'] = [pin, namedLogin];
         const uncoveredResources: AutomationArmingGrantV1['resources'] = [pin, siblingLogin];
-        process.env.HAPPIER_CANONICAL_SERVER_URL = legalEnv.HAPPIER_CANONICAL_SERVER_URL;
+        const ownHomeUrl = 'https://own-home.example.test';
+        const cloudUrls = ['https://api.happier.dev', 'https://api-alpha.happier.dev'];
+        process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
         const accountBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.accountId));
         if (!accountBinding) throw new Error('Expected current Account signing binding');
         const automationId = randomUUID();
@@ -1473,6 +1475,24 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect((await settingsRequest('GET')).json()).toEqual({ enabled: true });
             expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
 
+            if (transport === 'sandbox') {
+                try {
+                    for (const url of cloudUrls) {
+                        const cloudScope = { ...scope, automationId: randomUUID(), armingGrantId: randomUUID() };
+                        const { envelope } = await makeArm(cloudScope, resources);
+                        process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                        const refused = await app.inject({ method: 'POST', url: '/v3/automations',
+                            headers: { 'x-test-user-id': account.accountId }, payload: { ...payload,
+                                automationId: cloudScope.automationId, restrictedArmingGrant: envelope,
+                            } });
+                        expect.soft({ status: refused.statusCode, body: refused.json() }, url)
+                            .toMatchObject({ status: 400, body: { error: 'broker_operation_unavailable' } });
+                        expect.soft(await db.automation.count({ where: { id: cloudScope.automationId } }), url).toBe(0);
+                    }
+                } finally {
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+                }
+            }
             const uncovered = await app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': account.accountId }, payload: { ...payload, restrictedArmingGrant: uncoveredArm } });
             expect(uncovered.statusCode, uncovered.body).toBe(400);
@@ -1633,6 +1653,25 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             }));
             const job = await issue(queued.run.id);
             expect(job.hostedEscrowArmingGrantId).toBe(scope.armingGrantId);
+            try {
+                for (const url of cloudUrls) {
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+                    const candidate = await queueRun();
+                    if (candidate.kind !== 'admitted') throw new Error(`Expected admitted Run, got ${candidate.kind}`);
+                    const candidateJob = await issue(candidate.run.id);
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                    const outcome = await admitHostedPresetSandbox({ job: candidateJob }).then(
+                        () => 'admitted', error => error instanceof ManagedMachineError ? error.code : 'unexpected_error',
+                    );
+                    expect.soft(outcome, url).toBe('broker_operation_unavailable');
+                    const where = { homeId, admittedActionRequestId: candidate.run.id };
+                    expect.soft(await db.managedMachine.count({ where }), url).toBe(0);
+                    if (outcome === 'admitted') await db.managedMachine.deleteMany({ where });
+                    await db.automationRun.delete({ where: { id: candidate.run.id } });
+                }
+            } finally {
+                process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+            }
             const admission = await admitHostedPresetSandbox({ job });
             const allocated = await db.managedMachine.findUniqueOrThrow({ where: { id: admission.machine.id } });
             const readWake = () => inTx(async tx => {
@@ -1775,6 +1814,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await db.managedMachine.findUnique({ where: { id: machine.id } })).toMatchObject({
                 allocation: 'bound', resource: null,
             });
+            try {
+                for (const url of cloudUrls) {
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                    const outcome = await openMade().then(
+                        () => 'opened', error => error instanceof ManagedMachineError ? error.code : 'unexpected_error',
+                    );
+                    expect.soft(outcome, url).toBe('broker_operation_unavailable');
+                    expect.soft(await openHostedPresetSnapshot(allocated), url).toBeNull();
+                }
+            } finally {
+                process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+            }
             const enroll = (pinnedJob = job, guest = guestInstallation, resource = nativeResource) => {
                 const enrollment = {
                     job: pinnedJob, managedId: machine.id, nativeResource: resource,

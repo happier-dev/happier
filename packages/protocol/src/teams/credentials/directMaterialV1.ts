@@ -431,7 +431,7 @@ export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(
       status: z.literal('unavailable'),
       recipientAccountId: BoundedIdentitySchema,
       sourceMemberKey: SourceVersionSchema,
-      reason: DirectMaterialUnavailableReasonSchema,
+      reason: z.union([DirectMaterialUnavailableReasonSchema, z.literal('broker_operation_unavailable')]),
     }),
   ])).check(z.maxLength(100)),
 }));

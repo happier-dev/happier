@@ -21,9 +21,11 @@ import {
     createGitHubAppRegistration,
     projectGitHubAppManagementAuthenticationV1,
     readGitHubAppRegistrationRuntime,
+    readGitHubAppRegistrationWriteRefusal,
     type BeginGitHubAppInstallationVerificationResult,
     type GitHubAppManagementAuthorizationInput,
     type GitHubAppRegistrationView,
+    type GitHubAppRegistrationWriteRefusal,
 } from "./githubManagedAppLifecycle";
 import {
     GitHubAppManagementAuthenticationV1Schema,
@@ -118,6 +120,7 @@ const GitHubManifestConversionSchema = z.looseObject({
 
 export type BeginGitHubAppManifestSetupResult =
     | Readonly<{ status: "ready"; authorizeUrl: string }>
+    | GitHubAppRegistrationWriteRefusal
     | Readonly<{ status: GitHubAppManagementRefusal | "github_app_not_configured" }>;
 
 export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAuthorizationInput & Readonly<{
@@ -125,6 +128,8 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
     githubOwner: Readonly<{ kind: "account" }> | Readonly<{ kind: "organization"; login: string }>;
     env: NodeJS.ProcessEnv;
 }>): Promise<BeginGitHubAppManifestSetupResult> {
+    const refusal = readGitHubAppRegistrationWriteRefusal(params.env);
+    if (refusal) return refusal;
     const authority = await inTx(async (tx) => await authorizeGitHubAppManagementInTx(tx, params));
     if (authority.status !== "authorized") return { status: authority.status };
     const authentication = projectGitHubAppManagementAuthenticationV1(params);
@@ -397,6 +402,7 @@ export function renderGitHubAppManifestSubmissionPage(
 }
 
 export type CompleteGitHubAppManifestSetupResult =
+    | GitHubAppRegistrationWriteRefusal
     | Readonly<{ status: "created"; registration: GitHubAppRegistrationView }>
     | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_manifest_exchange_failed" }>
     | Readonly<{ status: "github_app_already_registered" }>;
@@ -410,6 +416,8 @@ export async function completeGitHubAppManifestSetup(
         env: NodeJS.ProcessEnv;
     }>,
 ): Promise<CompleteGitHubAppManifestSetupResult> {
+    const refusal = readGitHubAppRegistrationWriteRefusal(params.env);
+    if (refusal) return refusal;
     const prepared = await inTx(async (tx) => {
         const authority = await authorizeGitHubAppManagementInTx(tx, params);
         if (authority.status !== "authorized") {

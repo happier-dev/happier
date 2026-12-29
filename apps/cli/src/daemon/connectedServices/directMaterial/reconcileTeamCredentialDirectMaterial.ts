@@ -98,6 +98,7 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
   let cursor: string | undefined;
   let prepared = 0;
   let skippedUnencryptedRecipient = false;
+  let skippedBrokerRequiredRecipient = false;
   for (;;) {
     try {
       input.signal?.throwIfAborted();
@@ -225,6 +226,8 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
             if (result.sourceVersion !== item.sourceVersion) throw new TeamCredentialDirectMaterialHttpContractError();
             publishedSourceVersion = result.sourceVersion;
             prepared++;
+          } else if (result.reason === 'broker_operation_unavailable') {
+            skippedBrokerRequiredRecipient = true;
           } else {
             reason ??= result.reason;
           }
@@ -304,5 +307,6 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         : { ok: false, reason: 'source_unavailable', prepared };
     }
   }
+  if (skippedBrokerRequiredRecipient) return { ok: false, reason: 'broker_operation_unavailable', prepared };
   return skippedUnencryptedRecipient ? { ok: false, reason: 'unencrypted_recipient_not_shared', prepared } : { ok: true, prepared };
 }

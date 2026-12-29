@@ -5,6 +5,7 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../../types";
 import { auth } from "@/app/auth/auth";
 import { encryptString } from "@/modules/encrypt";
+import { resolveProviderSignInTokenStorage } from "@/app/auth/providers/providerSignInTokenStorage";
 import { db } from "@/storage/db";
 import { readUsernameAvailabilityInTx } from "@/app/social/usernameUpdate";
 import { consumeValidOAuthStateAttempt } from "../connectRoutes.oauthStateAttempt";
@@ -53,7 +54,6 @@ async function createConnectPending(params: Readonly<{
     accessToken: string;
     refreshToken?: string;
     suggestedUsername?: string;
-    /** `false` for a provider whose token was only the profile proof; see `OAuthFlowProvider#accessTokenCustody`. */
     retainAccessToken: boolean;
 }>): Promise<string> {
     const pendingKey = createOAuthPendingKey("externalIdentity");
@@ -566,7 +566,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         }
 
         try {
-            const { accessToken, refreshToken, profile } = await exchangeOAuthCodeForProfile({
+            const { accessToken, refreshToken: exchangedRefreshToken, profile } = await exchangeOAuthCodeForProfile({
                 provider,
                 env: requestHomeEnv,
                 code,
@@ -586,6 +586,9 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 }));
             }
             const login = provider.getLogin(profile) ?? "";
+            const retainTokens = resolveProviderSignInTokenStorage() === "home";
+            const retainAccessToken = retainTokens && provider.accessTokenCustody !== "identity_proof_only";
+            const refreshToken = retainTokens ? exchangedRefreshToken : undefined;
 
             if (isIdentityConnectionTest) {
                 if (flow !== "connect" || !userId || securityBinding.purpose !== "identity_connection_test") {
@@ -800,7 +803,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                             error: "team_authentication_required",
                         }));
                     }
-                    const tokenEnc = provider.accessTokenCustody === "identity_proof_only"
+                    const tokenEnc = !retainAccessToken
                         ? undefined
                         : privacyKit.encodeBase64(
                             encryptString(["auth", "external", providerId, "pending_v2", pendingKey, "token"], accessToken),
@@ -891,7 +894,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectParams, pending: pendingKey }));
                 }
 
-                const tokenEnc = provider.accessTokenCustody === "identity_proof_only"
+                const tokenEnc = !retainAccessToken
                     ? undefined
                     : privacyKit.encodeBase64(
                         encryptString(["auth", "external", providerId, "pending", pendingKey, publicKeyHex!], accessToken),
@@ -984,7 +987,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                         profile,
                         accessToken,
                         ...(refreshToken ? { refreshToken } : {}),
-                        retainAccessToken: provider.accessTokenCustody !== "identity_proof_only",
+                        retainAccessToken,
                     });
 
                     return reply.redirect(buildRedirectUrl(webAppUrl, {
@@ -1020,7 +1023,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 accessToken,
                 suggestedUsername: username,
                 ...(refreshToken ? { refreshToken } : {}),
-                retainAccessToken: provider.accessTokenCustody !== "identity_proof_only",
+                retainAccessToken,
             });
             return reply.redirect(buildRedirectUrl(webAppUrl, {
                 ...redirectBaseParams,

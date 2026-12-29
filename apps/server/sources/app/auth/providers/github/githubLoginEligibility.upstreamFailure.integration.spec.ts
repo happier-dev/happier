@@ -129,6 +129,24 @@ describe("GitHub login eligibility upstream failures (integration)", () => {
         expect(await check(accountId, now)).toEqual({ allowed: true, stored: "eligible", owesCheck: false });
     });
 
+    it("refuses a due Cloud membership check that requires a legacy user token", async () => {
+        harness.resetEnv({
+            HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev",
+            AUTH_GITHUB_ALLOWED_ORGS: "acme",
+            AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token",
+            AUTH_OFFBOARDING_ENABLED: "true",
+        });
+        const membershipCheck = vi.fn(async () => new Response(null, { status: 204 }));
+        vi.stubGlobal("fetch", membershipCheck);
+
+        const now = new Date();
+        const accountId = await createEligibleAccount({ now });
+        await expect(enforceGitHubLoginEligibility({
+            accountId, env: process.env, policy: resolveAuthPolicyFromEnv(process.env), now,
+        })).resolves.toEqual({ ok: false, statusCode: 403, error: "not-eligible" });
+        expect(membershipCheck).not.toHaveBeenCalled();
+    });
+
     it("fails open in non-strict mode when upstream is down and the user was previously eligible", async () => {
         harness.resetEnv({
             AUTH_GITHUB_ALLOWED_ORGS: "acme",

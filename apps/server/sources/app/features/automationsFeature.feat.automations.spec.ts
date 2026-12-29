@@ -26,5 +26,9 @@ describe('resolveWorkflowsFeature', () => {
         expect(resolveWorkflowsFeature({ HAPPIER_SERVER_STORAGE_KEYRING: keyring }).features?.workflows?.hostedEscrow)
             .toEqual({ enabled: true });
         expect(resolveWorkflowsFeature({}).features?.workflows?.hostedEscrow).toEqual({ enabled: false });
+        for (const url of ['https://api.happier.dev', 'https://api-alpha.happier.dev']) {
+            expect(resolveWorkflowsFeature({ HAPPIER_SERVER_STORAGE_KEYRING: keyring, HAPPIER_CANONICAL_SERVER_URL: url })
+                .features?.workflows?.hostedEscrow, url).toEqual({ enabled: false });
+        }
     });
 });

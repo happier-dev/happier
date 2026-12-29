@@ -253,11 +253,12 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'begun' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamPlacement: 'team-grant' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamPlacement: 'team-pool' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, cloudCredential: true },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'owner-due-first' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'owner-skips-first' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'skip-undeliverable' },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true },
-    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement)", async fixture => {
+    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement, Cloud credential: $cloudCredential)", async fixture => {
         const { mode, miswired, omitCleanup } = fixture;
         const pressed = 'pressed' in fixture;
         const accessAfterAdmission = 'accessAfterAdmission' in fixture ? fixture.accessAfterAdmission : undefined;
@@ -644,6 +645,23 @@ describe("composed saved Workflow start admission", () => {
                     providerKeys: [{ ref: 'shared-secret:fixture', content: { value: 'different-key' } }],
                 } },
             } }) : undefined;
+            const cloudUrls = ['https://api.happier.dev', 'https://api-alpha.happier.dev'];
+            if ('cloudCredential' in fixture) {
+                const priorUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
+                try {
+                    for (const url of cloudUrls) {
+                        process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                        const result = await execute({ actionId: 'workflow.run.start', input, context });
+                        expect.soft(result, url).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                        expect.soft(await db.automationRun.count({ where: { id: runId } }), url).toBe(0);
+                        expect.soft(await db.automationRunAssignment.count({ where: { runId } }), url).toBe(0);
+                    }
+                } finally {
+                    if (priorUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+                    else process.env.HAPPIER_CANONICAL_SERVER_URL = priorUrl;
+                }
+                return;
+            }
             const started = await execute({ actionId: "workflow.run.start", input, context });
             const read = await execute({ actionId: "workflow.run.get", input: { runId }, context });
             if (miswired) {
@@ -757,6 +775,23 @@ describe("composed saved Workflow start admission", () => {
                     }
                     const claimNonce = randomUUID();
                     const claimIssuedAt = Date.now();
+                    const assertCloudClaimRefused = async (phase: 'fresh' | 'replayed') => {
+                        const priorUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
+                        try {
+                            for (const url of cloudUrls) {
+                                process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                                const refused = await claim({ machineId, installationId, keyPair }, workerBearer, claimNonce, claimIssuedAt);
+                                const context = `${phase} claim at ${url}`;
+                                expect.soft({ status: refused.statusCode, error: refused.json().error }, context)
+                                    .toEqual({ status: 409, error: 'broker_operation_unavailable' });
+                                expect.soft(refused.payload.includes(scopedProviderKey), context).toBe(false);
+                            }
+                        } finally {
+                            if (priorUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+                            else process.env.HAPPIER_CANONICAL_SERVER_URL = priorUrl;
+                        }
+                    };
+                    if (mode === 'plain' && !fullWorker) await assertCloudClaimRefused('fresh');
                     const beforeGuestClaim = statementAttempts;
                     const claimed = await claim({ machineId, installationId, keyPair }, workerBearer, claimNonce, claimIssuedAt);
                     console.info('Workflow claim statements', accessAfterAdmission ?? teamPlacement ?? fullWorker ?? mode, 'guest', statementAttempts - beforeGuestClaim);
@@ -780,6 +815,7 @@ describe("composed saved Workflow start admission", () => {
                         ...(mode === 'plain' ? { workflowRunProviderSignIns } : {}),
                     });
                     expect(JSON.stringify(claimedRun.workflowSnapshot)).not.toContain(scopedProviderKey);
+                    if (mode === 'plain' && !fullWorker) await assertCloudClaimRefused('replayed');
                     const replay = await claim({ machineId, installationId, keyPair }, workerBearer, claimNonce, claimIssuedAt);
                     expect(replay.statusCode, replay.payload).toBe(200);
                     expect(replay.json()).toMatchObject({ run: { id: runId, attempt: claimedRun.run?.attempt },

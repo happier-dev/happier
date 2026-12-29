@@ -19,6 +19,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 
 import { publishHomeGovernanceChangedInTx } from '@/app/home/governance/governanceChanges';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { teamOwnsComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
@@ -67,6 +68,7 @@ function hostedTeardownCopyDataKeyStoragePath(row: HostedTeardownCopyKeyScope): 
  * computer, and nothing else: never make one, start a Run or rewrite the report. Its name is the stored one, from when it only deleted.
  */
 export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, copyDataKey: Uint8Array): string {
+    if (isHappierCloudCredentialDeployment()) throw new ManagedMachineError('broker_operation_unavailable');
     if (!(copyDataKey instanceof Uint8Array) || copyDataKey.length !== HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES) {
         throw new ManagedMachineError('invalid_request');
     }
@@ -79,6 +81,8 @@ export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, c
 }
 
 function openHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, sealed: string): Uint8Array | null {
+    // Clean-up goes over many rows: one that can't be opened must not stop the others.
+    if (isHappierCloudCredentialDeployment()) return null;
     try {
         const encrypted = new Uint8Array(decodeBase64(sealed));
         const opened = decryptBytes(hostedTeardownCopyDataKeyStoragePath(row), encrypted);

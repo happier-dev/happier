@@ -879,6 +879,65 @@ it("returns a conflict when the same GitHub App is registered twice", async () =
     }
 });
 
+it.each(["https://api.happier.dev", "https://api-alpha.happier.dev"])(
+    "refuses GitHub App key writes at %s before the manifest exchange",
+    async (origin) => {
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://own-home.example.test");
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://own-home.example.test");
+        const actorAccountId = await createAccount();
+        const token = await auth.createToken(actorAccountId, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user" });
+        const app = Fastify();
+        enableSchemaValidation(app);
+        const typed = app as unknown as AppFastify;
+        enableAuthentication(typed);
+        registerManagedGitHubAppRoutes(typed);
+        const fetch = vi.fn(async () => Response.json({
+            id: 443, slug: "fixture-443", client_id: "fixture-443", client_secret: "fixture-secret",
+            pem: "fixture-key", owner: { id: 69, login: "fixture-owner" },
+        }));
+        const outbound = vi.spyOn(outboundIdentityFetch, "createOutboundIdentityFetch")
+            .mockReturnValue({ fetch, close: async () => {} });
+        const owner = { kind: "home" } as const;
+        const create = (githubAppId: string) => app.inject({ method: "POST", url: "/v1/identity/github-apps/create",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { owner, githubHost: "https://github.com", githubAppId,
+                githubClientId: "fixture-app", secrets: { privateKey: "fixture-key" } } });
+        const start = () => app.inject({ method: "POST", url: "/v1/identity/github-apps/manifest-setup/start",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { owner, appName: "Fixture App", githubOwner: { kind: "account" } } });
+        try {
+            expect((await start()).statusCode).toBe(200);
+            const first = await create("440");
+            expect(first.statusCode).toBe(200);
+            const { id, revision } = first.json().registration;
+
+            vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", origin);
+            const update = await app.inject({ method: "POST", url: "/v1/identity/github-apps/update",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { owner, registrationId: id, expectedRevision: revision,
+                    patch: { secrets: { privateKey: "replacement-key" } } } });
+
+            for (const response of [await start(), await create("441"), update]) {
+                expect.soft(response.statusCode).toBe(503);
+                expect.soft(response.json()).toEqual({ error: "broker_operation_unavailable" });
+            }
+            const completed = await completeGitHubAppManifestSetup({
+                actorAccountId, owner, code: "fixture-code", env: process.env,
+            });
+            expect.soft(completed).toEqual({ status: "broker_operation_unavailable" });
+            expect.soft(fetch).not.toHaveBeenCalled();
+            await expect(db.gitHubAppRegistration.findMany({
+                select: { githubAppId: true, revision: true },
+            })).resolves.toEqual([{ githubAppId: 440n, revision }]);
+        } finally {
+            outbound.mockRestore();
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    },
+);
+
 it("returns the same duplicate App result from the manifest callback owner", async () => {
     const actorAccountId = await createAccount();
     const outbound = vi.spyOn(outboundIdentityFetch, "createOutboundIdentityFetch").mockReturnValue({

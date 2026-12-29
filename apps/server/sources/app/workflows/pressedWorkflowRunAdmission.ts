@@ -5,6 +5,7 @@ import { WorkflowRunProviderSignInsV1Schema, type WorkflowRunProviderSignInsV1 }
 import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { workflowRunHeldByMachineWhere } from './workflowRunHeldByMachine';
 import type { Tx } from '@/storage/inTx';
@@ -21,6 +22,12 @@ type PressedWorkflowRunIdentity = Readonly<{
 function workflowRunProviderSignInsPath(identity: PressedWorkflowRunIdentity): string[] {
     return ['storage', 'workflow-run-provider-sign-ins', identity.accountId, identity.runId,
         identity.custodianAccountId, identity.machineId, identity.installationId];
+}
+
+export type PressedWorkflowSignInsRefusal = 'broker_operation_unavailable';
+
+export function readPressedWorkflowSignInsRefusal(): PressedWorkflowSignInsRefusal | undefined {
+    return isHappierCloudCredentialDeployment() ? 'broker_operation_unavailable' : undefined;
 }
 
 export function storePressedWorkflowRunAssignment(
@@ -91,6 +98,8 @@ export function readPressedWorkflowClaimDelivery(raw: unknown, identity: Pressed
     const { pressedWorkflowStart, providerSignInsCiphertext } = assignment;
     if (providerSignInsCiphertext === undefined) return { pressedWorkflowStart };
     if (pressedWorkflowStart.binding.accountEncryptionMode !== 'plain' || typeof providerSignInsCiphertext !== 'string') return null;
+    const refusal = readPressedWorkflowSignInsRefusal();
+    if (refusal) return { refusal };
     try {
         const plaintext = decryptString(workflowRunProviderSignInsPath(identity), decodeBase64(providerSignInsCiphertext));
         const workflowRunProviderSignIns = WorkflowRunProviderSignInsV1Schema.parse(JSON.parse(plaintext));

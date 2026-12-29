@@ -73,7 +73,7 @@ import {
     workerLeaseActiveWhere,
 } from "@/app/workers/workerLeaseContract";
 
-import { pressedWorkflowRunAssignmentWhere, readPressedWorkflowClaimDelivery } from '@/app/workflows/pressedWorkflowRunAdmission';
+import { pressedWorkflowRunAssignmentWhere, readPressedWorkflowClaimDelivery, type PressedWorkflowSignInsRefusal } from '@/app/workflows/pressedWorkflowRunAdmission';
 
 type ClaimCandidateState = "queued" | "claimed" | "running" | "pause_requested";
 
@@ -97,7 +97,7 @@ type AutomationClaimResult = Readonly<{
     restrictedRunGrant?: AutomationV3WorkerClaimResponse["restrictedRunGrant"];
     pressedWorkflowStart?: AutomationV3WorkerClaimResponse["pressedWorkflowStart"];
     workflowRunProviderSignIns?: AutomationV3WorkerClaimResponse["workflowRunProviderSignIns"];
-    hostedClaimRefusal?: "automation_rearm_required";
+    claimRefusal?: "automation_rearm_required" | PressedWorkflowSignInsRefusal;
     /** Exact frozen V3 wire payload when this result rejoins a receipt. */
     receiptReplay?: Readonly<{
         run: AutomationV3WorkerClaimedRun;
@@ -814,6 +814,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     const pressedDelivery = params.pressedCustodianAccountId && pressedAssignment?.admittedMachineInstallationId === params.machineInstallationId
         ? readPressedWorkflowClaimDelivery(pressedAssignment.restrictedRunGrant, { runId: run.id, accountId: params.accountId,
             custodianAccountId: params.pressedCustodianAccountId, machineId: params.machineId, installationId: params.machineInstallationId }) : null;
+    if (pressedDelivery?.refusal) return { run: null, accountCurrentness: null, claimRefusal: pressedDelivery.refusal };
     if (params.pressedCustodianAccountId && !pressedDelivery) {
         return { run: null, accountCurrentness: null };
     }
@@ -913,7 +914,8 @@ async function createClaimReceiptTx(params: Readonly<{
 export async function selectPressedWorkflowClaimTarget(params: Readonly<{
     custodianAccountId: string; machineId: string; claimRequest: AutomationClaimRequest;
     includeOwnExecution?: boolean;
-}>): Promise<Readonly<{ accountId: string; runId?: string; dueOrder?: ClaimDueOrder }>> {
+}>): Promise<Readonly<{ accountId: string; runId?: string; dueOrder?: ClaimDueOrder;
+    claimRefusal?: PressedWorkflowSignInsRefusal }>> {
     return await inReadSnapshot(async tx => {
         const { machineId, custodianAccountId, claimRequest } = params;
         const now = new Date();
@@ -939,6 +941,7 @@ export async function selectPressedWorkflowClaimTarget(params: Readonly<{
         };
         const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [{ dueAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }];
         let afterId: string | undefined;
+        let claimRefusal: PressedWorkflowSignInsRefusal | undefined;
         for (;;) {
             const page = await tx.automationRun.findMany({
                 where, orderBy, take: CLAIM_CANDIDATE_PAGE_SIZE,
@@ -947,14 +950,18 @@ export async function selectPressedWorkflowClaimTarget(params: Readonly<{
                     assignments: { where: assignment, take: 1, select: { restrictedRunGrant: true } } },
             });
             for (const candidate of page) {
-                if (!readPressedWorkflowClaimDelivery(candidate.assignments[0]?.restrictedRunGrant, {
+                const delivery = readPressedWorkflowClaimDelivery(candidate.assignments[0]?.restrictedRunGrant, {
                     runId: candidate.id, accountId: candidate.accountId, custodianAccountId,
                     machineId, installationId: claimRequest.machineInstallationId,
-                })) continue;
+                });
+                if (!delivery || delivery.refusal) {
+                    claimRefusal ??= delivery?.refusal;
+                    continue;
+                }
                 return { accountId: candidate.accountId, runId: candidate.id,
                     dueOrder: { id: candidate.id, dueAt: candidate.dueAt, createdAt: candidate.createdAt } };
             }
-            if (page.length < CLAIM_CANDIDATE_PAGE_SIZE) return { accountId: custodianAccountId };
+            if (page.length < CLAIM_CANDIDATE_PAGE_SIZE) return { accountId: custodianAccountId, claimRefusal };
             afterId = page.at(-1)?.id;
         }
     }, { transactionClass: 'pressed-workflow-claim-target' });
@@ -974,6 +981,7 @@ export async function claimAutomationRun(params: {
     pressedRestrictedClaim?: Readonly<{ runId?: string; custodianAccountId: string }>;
     /** An empty search ahead of this guest leaves the signed request open for the guest claim. */
     beforePressedRun?: ClaimDueOrder;
+    deferEmptyClaim?: boolean;
     /** Pre-verified Machine snapshot from publisher-proof admission to avoid a duplicate Machine read. */
     verifiedMachine?: Readonly<{
         accountId: string;
@@ -996,7 +1004,7 @@ export async function claimAutomationRun(params: {
         || params.accountId !== hostedClaim.accountId || params.machineId !== hostedClaim.machineId
         || params.claimRequest?.machineInstallationId !== hostedClaim.installationId
         || params.verifiedMachine?.accountId !== hostedClaim.accountId)) {
-        return { run: null, accountCurrentness: null, hostedClaimRefusal: "automation_rearm_required" };
+        return { run: null, accountCurrentness: null, claimRefusal: "automation_rearm_required" };
     }
     if (restrictedGrant && (params.scope !== "workflow" || params.accountId !== restrictedGrant.accountId
         || params.machineId !== restrictedGrant.machineId || params.claimRequest?.machineInstallationId !== restrictedGrant.installationId)) {
@@ -1095,7 +1103,7 @@ export async function claimAutomationRun(params: {
             })
             : null;
         const settleClaimRequest = async (result: AutomationClaimResult) =>
-            claimRequestNonceDigest && (!params.beforePressedRun || result.run)
+            claimRequestNonceDigest && (result.run || !params.beforePressedRun && !params.deferEmptyClaim)
                 ? await createClaimReceiptTx({
                     tx,
                     accountId: params.accountId,
@@ -1148,7 +1156,7 @@ export async function claimAutomationRun(params: {
         }
         const hostedGrant = hostedClaim ? await readHostedRestrictedWorkflowClaimGrantInTx(tx, { target: hostedClaim, now }) : null;
         if (hostedClaim && (!hostedGrant || "status" in hostedGrant)) {
-            return { run: null, accountCurrentness: null, ...(hostedGrant ? { hostedClaimRefusal: hostedGrant.status } : {}) };
+            return { run: null, accountCurrentness: null, ...(hostedGrant ? { claimRefusal: hostedGrant.status } : {}) };
         }
         if (claimRequestNonceDigest) {
             const replayed = await resolveClaimReceiptTx({
@@ -1199,6 +1207,7 @@ export async function claimAutomationRun(params: {
         };
 
         let retainedReadinessHold: Awaited<ReturnType<typeof readRetainedAutomationRunHoldInTx>> | undefined;
+        let claimRefusal: PressedWorkflowSignInsRefusal | undefined;
         while (candidates.length > 0) {
         for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
             let candidate = candidates[candidateIndex]!;
@@ -1210,6 +1219,10 @@ export async function claimAutomationRun(params: {
                     accountId: params.accountId, custodianAccountId: pressedClaim.custodianAccountId,
                     machineId: params.machineId, installationId: machineInstallationId })
                 : null;
+            if (pressedDelivery?.refusal) {
+                claimRefusal ??= pressedDelivery.refusal;
+                continue;
+            }
             if (pressedClaim && !pressedDelivery
                 || !pressedClaim && candidate.originKind === 'direct' && candidateAssignment?.restrictedRunGrant != null) continue;
             if (candidate.triggerId) {
@@ -1730,6 +1743,7 @@ export async function claimAutomationRun(params: {
             }
         }
 
+        if (claimRefusal) return { run: null, accountCurrentness: null, claimRefusal };
         return await settleClaimRequest({ run: null, accountCurrentness: null });
     }, { transactionClass: "automation-run-claim" });
 
@@ -1751,7 +1765,7 @@ export async function claimAutomationRun(params: {
             }
             const hostedGrant = hostedClaim ? await readHostedRestrictedWorkflowClaimGrantInTx(tx, { target: hostedClaim, now }) : null;
             if (hostedClaim && (!hostedGrant || "status" in hostedGrant)) {
-                return { run: null, accountCurrentness: null, ...(hostedGrant ? { hostedClaimRefusal: hostedGrant.status } : {}) };
+                return { run: null, accountCurrentness: null, ...(hostedGrant ? { claimRefusal: hostedGrant.status } : {}) };
             }
             const result = await resolveClaimReceiptTx({
                 tx,

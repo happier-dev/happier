@@ -32,6 +32,7 @@ type HomeAppInstallation<Config extends Readonly<{ publicUrl: string }>, Ask> = 
     installPath: string;
     /** What the person chose in the app; it comes back unchanged with the approval. */
     ask: z.ZodMiniType<Ask>;
+    readRefusal?: (env: NodeJS.ProcessEnv) => 'broker_operation_unavailable' | undefined;
     /** The Home's app, or null while it isn't fully set up. A start may finish setting up its route. */
     readConfig: (env: NodeJS.ProcessEnv, starting: boolean) => Promise<Config | null>;
     /** The values that name the app: an approval only counts for the app it was started with. */
@@ -89,6 +90,8 @@ export function registerHomeAppInstallationRoutes<Config extends Readonly<{ publ
         schema: { body: installation.ask },
     }, async (request, reply) => {
         reply.header("Cache-Control", "no-store");
+        const installationRefusal = installation.readRefusal?.(env);
+        if (installationRefusal) return reply.code(503).send({ error: installationRefusal });
         const homeEnv = options.env ?? await readRequestHomeEnv(request);
         const accountId = request.userId;
         const ask = request.body as Ask;
@@ -116,6 +119,8 @@ export function registerHomeAppInstallationRoutes<Config extends Readonly<{ publ
         const homeEnv = options.env ?? await readRequestHomeEnv(request);
         // The person is on the provider's page: whatever happened, they land back in the app, which says so.
         const refuse = (error: string) => reply.redirect(buildHomeChannelAppReturnUrl(homeEnv, provider, { error }));
+        const installationRefusal = installation.readRefusal?.(env);
+        if (installationRefusal) return refuse(installationRefusal);
         const { state, code, error } = request.query;
         if (!state) return refuse("approval_not_started");
         const attempt = await consumeValidOAuthStateAttempt(stateKey(state));

@@ -21,7 +21,7 @@ import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readK
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { storePressedWorkflowRunAssignment } from './pressedWorkflowRunAdmission';
+import { readPressedWorkflowSignInsRefusal, storePressedWorkflowRunAssignment, type PressedWorkflowSignInsRefusal } from './pressedWorkflowRunAdmission';
 import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowSkippedReasonV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowSkippedReasonV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -125,7 +125,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "feature_disabled" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
+    constructor(readonly code: "invalid_input" | "feature_disabled" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | PressedWorkflowSignInsRefusal | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
@@ -704,6 +704,10 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             || workflowRunProviderSignIns && (!pressed || pressed.accountEncryptionMode !== 'plain'
                 || params.accountCurrentness.mode !== 'plain')) {
             throw new WorkflowRunServiceError('run_access_denied');
+        }
+        if (workflowRunProviderSignIns) {
+            const refusal = readPressedWorkflowSignInsRefusal();
+            if (refusal) throw new WorkflowRunServiceError(refusal);
         }
         if (requesterConfirmation && (requesterConfirmation.workflowRequesterConfirmation.runId !== params.runId
             || requesterConfirmation.accountId !== params.accountId || requesterConfirmation.machineId !== params.machineId)) {

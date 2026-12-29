@@ -118,14 +118,15 @@ export function managedGitHubAppRefusalCode(
     status: string,
     otherwise: ManagedGitHubAppRouteErrorCode | "forbidden" = "github_app_forbidden",
 ): ManagedGitHubAppRouteErrorCode {
-    if (status === "team_authentication_required" || status === "team_authentication_unavailable") return status;
+    if (status === "team_authentication_required" || status === "team_authentication_unavailable"
+        || status === "broker_operation_unavailable") return status;
     return status === "forbidden" || otherwise === "forbidden" ? "github_app_forbidden" : otherwise;
 }
 
 function errorStatus(code: ManagedGitHubAppRouteErrorCode): 403 | 404 | 409 | 502 | 503 {
     if (code === "github_app_forbidden" || code === "github_enterprise_origin_not_approved") return 403;
     if (code === "team_authentication_required") return 403;
-    if (code === "team_authentication_unavailable") return 503;
+    if (code === "team_authentication_unavailable" || code === "broker_operation_unavailable") return 503;
     if (code === "github_app_not_found") return 404;
     if (code === "github_administrator_evidence_unavailable" || code === "github_installation_evidence_invalid") {
         return 502;

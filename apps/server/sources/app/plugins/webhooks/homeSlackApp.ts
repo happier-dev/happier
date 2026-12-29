@@ -1,9 +1,13 @@
 import { readPrivateDeploymentBrokerOrigin } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { isHappierCloudCredentialDeployment, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+
+export function readHomeSlackInstallationRefusal(env: NodeJS.ProcessEnv): 'broker_operation_unavailable' | undefined {
+    return isHappierCloudCredentialDeployment(env) ? 'broker_operation_unavailable' : undefined;
+}
 
 /** This Home's own Slack app, or null when it is not fully set up: then nothing offers it and no install starts. */
 export function readHomeSlackAppConfiguration(env: NodeJS.ProcessEnv) {
-    if (readPrivateDeploymentBrokerOrigin(env)) return null;
+    if (readPrivateDeploymentBrokerOrigin(env) || readHomeSlackInstallationRefusal(env)) return null;
     const publicUrl = resolveConfiguredPublicServerUrl(env);
     const app = readOperatorSlackAppConfiguration(env);
     const opaqueRouteId = env.HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID?.trim();

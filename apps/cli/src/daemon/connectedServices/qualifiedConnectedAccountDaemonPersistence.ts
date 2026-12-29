@@ -1,3 +1,4 @@
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -448,7 +449,12 @@ export function createQualifiedConnectedAccountDaemonPersistence(
     }),
     configuration: Object.freeze<ConnectedAccountDaemonPersistence['configuration']>({
       async exchangeConfidentialOAuth(request, options) {
-        const response = await axios.post(`${resolveExchangeHome()}/v1/connect/qualified/oauth/token`, {
+        const home = resolveExchangeHome();
+        if (isHappierCloudHomeOrigin(home)) {
+          const code = 'broker_operation_unavailable';
+          throw Object.assign(new Error(code), { code });
+        }
+        const response = await axios.post(`${home}/v1/connect/qualified/oauth/token`, {
           service: request.target.kind === 'account' ? request.target.account.service : request.target.service,
           modeId: request.target.modeId,
           clientId: request.clientId, grant: request.grant,

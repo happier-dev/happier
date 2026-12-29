@@ -5781,5 +5781,26 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const page = ChangesResponseSchema.parse(feed.json());
         expect(page.changes.map(change => change.entityId).sort()).toEqual(["team-credential-material", TEAM_CHANGE_ENTITY_ID].sort());
         expect(page.nextCursor).toBe((await db.account.findUniqueOrThrow({ where: { id: recipient.id } })).seq);
+
+        for (const url of ["https://api.happier.dev", "https://api-alpha.happier.dev"]) {
+            // Withdraw on the own Home first so both Cloud addresses see an unpublished source.
+            expect((await withdraw()).statusCode).toBe(200);
+            await clearWakes();
+            const before = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+            vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", url);
+            try {
+                const refused = await upload("synthetic-cloud-token", null);
+                expect.soft(refused.statusCode, url).toBe(200);
+                expect.soft(refused.json(), url).toEqual({ results: [{
+                    status: "unavailable", recipientAccountId: recipient.id, sourceMemberKey, reason: "broker_operation_unavailable",
+                }] });
+                await expect.soft(db.teamCredentialRecipientMaterial.count({ where: { resourceId: resource.id } })).resolves.toBe(0);
+                await expect.soft(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } }))
+                    .resolves.toEqual(before);
+                await expect.soft(materialWakes()).resolves.toEqual([]);
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        }
     });
 });

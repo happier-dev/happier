@@ -349,19 +349,24 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     expect(published).toBe('source-v1');
   });
 
-  it('consumes paginated current preparation and publishes each recipient through the canonical producer', async () => {
+  it.each([
+    { deployment: 'own Home', refused: false },
+    { deployment: 'Cloud', refused: true },
+  ])('publishes the next recipient page on $deployment', async ({ refused }) => {
+    const homeServerIdentityId = 'srv_team_direct';
+    const { census } = await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId, recipientAccountId: 'b' });
     const firstPage = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
-        homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+        homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 4,
         source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
         sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'source-v1',
         recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
         nextCursor: 'next',
       });
     const secondPage = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
-        homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+        homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 4,
         source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
-        sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'source-v2',
-        recipients: [{ recipientAccountId: 'b', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: 'source-v1', storedTupleCurrent: false }],
+        sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: refused ? 'source-v1' : 'source-v2',
+        recipients: [{ ...census, expectedStoredSourceVersion: 'source-v1', storedTupleCurrent: false }],
         nextCursor: null,
       });
     const fetchPreparation = vi.fn(async (input: Readonly<{
@@ -373,7 +378,17 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     }>) => (
       input.cursor === 'next' ? secondPage : firstPage
     ));
-    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
+    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => {
+      const first = body.items[0]!;
+      if (!refused || first.recipientMode === 'e2ee') return storedBatch(body);
+      return { results: [{
+        status: 'unavailable' as const,
+        recipientAccountId: first.recipientAccountId,
+        sourceMemberKey: first.sourceMemberKey,
+        reason: 'broker_operation_unavailable' as const,
+      }] };
+    });
+    const withdrawPublication = vi.fn(async () => ({ ok: true }));
 
     await expect(reconcileTeamCredentialDirectMaterial({
       shareAdmission: plainShareAdmission(),
@@ -381,13 +396,17 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       fetchPreparation,
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
       upsert,
-      withdrawPublication: async () => ({ ok: true }),
-    })).resolves.toEqual({ ok: true, prepared: 2 });
+      withdrawPublication,
+    })).resolves.toEqual(refused
+      ? { ok: false, reason: 'broker_operation_unavailable', prepared: 1 }
+      : { ok: true, prepared: 2 });
 
     expect(fetchPreparation).toHaveBeenNthCalledWith(1, expect.objectContaining({ cursor: undefined }));
     expect(fetchPreparation).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'next' }));
     expect(upsert).toHaveBeenCalledTimes(2);
-    expect(upsert.mock.calls.map(([body]) => body.items[0]?.expectedPublishedSourceVersion)).toEqual(['source-v1', 'source-v2']);
+    expect(upsert.mock.calls.map(([body]) => body.items[0]?.expectedPublishedSourceVersion)).toEqual(['source-v1', refused ? 'source-v1' : 'source-v2']);
+    expect(upsert.mock.calls[1]?.[0].items[0]?.stored.t).toBe('encrypted-other');
+    expect(withdrawPublication).not.toHaveBeenCalled();
   });
 
   it('counts a stored recipient even when the same batch refuses another recipient', async () => {

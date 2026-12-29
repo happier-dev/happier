@@ -1396,6 +1396,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   encryption_setup_required: workflowProblemCopy.encryptionBody,
   waiting_for_keys: workflowProblemCopy.keysBody,
   storage_unavailable: workflowProblemCopy.storageBody,
+  broker_operation_unavailable: workflowProblemCopy.generic,
   source_unavailable: workflowProblemCopy.sourceUnavailable,
   [PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE]: workflowProblemCopy.projectFilesCloneSourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
