@@ -27,6 +27,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
 
 type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAdmission' | 'verifyMachineAdmissionCurrent'
     | 'admittedHostWorkflowRequester'
+    | 'actingAccountId'
     | 'requesterApprovalDecision'
     | 'requesterSessionBootstrap' | 'admittedStopSessionId' | 'sessionActionOrigin' | 'callerInputAuthorization' | 'callerInputConstraints'
     | 'workspaceSyncSourceRouting' | 'workspaceSyncTargetRouting' | 'workspaceSyncSourceWriterTargetRouting' | 'workspaceSyncSeedRouting'
@@ -202,6 +203,7 @@ export function buildActionExecutorContextForRpc(
         ...(params.requesterSessionBootstrap ? { requesterSessionBootstrap: params.requesterSessionBootstrap } : {}),
         ...(params.admittedStopSessionId ? { admittedStopSessionId: params.admittedStopSessionId } : {}),
         ...(params.sessionActionOrigin ? { sessionActionOrigin: params.sessionActionOrigin } : {}),
+        ...(params.actingAccountId ? { actingAccountId: params.actingAccountId } : {}),
         ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
         ...(params.callerInputConstraints ? { callerInputConstraints: params.callerInputConstraints } : {}),
         ...(params.workspaceSyncSourceRouting ? { workspaceSyncSourceRouting: params.workspaceSyncSourceRouting } : {}),

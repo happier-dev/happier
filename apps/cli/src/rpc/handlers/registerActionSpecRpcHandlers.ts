@@ -523,6 +523,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.callerAuthority ? { callerAuthority: context.callerAuthority } : {}),
                     ...(transportPluginCaller ? { transportPluginCaller } : {}),
                     ...(context?.sessionActionOrigin ? { sessionActionOrigin: context.sessionActionOrigin } : {}),
+                    ...(context?.actingAccountId ? { actingAccountId: context.actingAccountId } : {}),
                     ...(typedActionId === 'approval.request.decide' && context?.requesterApprovalDecision
                         ? { requesterApprovalDecision: context.requesterApprovalDecision } : {}),
                     ...(context?.authorization?.kind === 'session.write'

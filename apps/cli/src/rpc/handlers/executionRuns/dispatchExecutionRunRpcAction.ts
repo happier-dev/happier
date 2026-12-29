@@ -339,10 +339,9 @@ function readRunAdmission(
 ): Pick<ExecutionRunReviewRoundCustody, 'admittedAccountId' | 'admittedWithoutAccount'> {
   const request = withoutSessionOwnerReceipt(sessionId, caller);
   const { rpcSessionAuthorization: receipt, ...withoutReceipt } = request ?? {};
-  const sessionReceipt = sessionId !== null && receipt?.kind === 'session.write' && receipt.sessionId === sessionId;
   const admittedAccountId = readAdmittedActionRequesterAccountId(request, authorization) ?? null;
   // A Home that names the owner never sends a start with only this receipt.
-  return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && sessionReceipt
+  return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && readRunSessionWriteReceipt(sessionId, receipt)
     && !carriesNonLocalRequesterAuthority(withoutReceipt) ? 'session_receipt' : undefined };
 }
 
@@ -360,19 +359,38 @@ function readCallingRunRequester(
   return asker !== undefined && asker === runtimeAccountId ? undefined : callingRun;
 }
 
-/** Who a Session's Run works for. A person's own request, such as a start in the App, names them only through its admission. */
+function readRunSessionWriteReceipt(sessionId: string | null, receipt: RpcActionExecutorContext['rpcSessionAuthorization']) {
+  return sessionId !== null && receipt?.kind === 'session.write' && receipt.sessionId === sessionId ? receipt : undefined;
+}
+
+/** Start and Send read the turn's requester separately from Run custody. */
 function readRunRequestAttribution(
   host: ExecutionRunRpcActionContext,
   sessionId: string | null,
   caller: RpcActionExecutorContext | undefined,
-  accountId: string | null | undefined,
+  admittedAccountId: string | null | undefined,
 ): ExecutionRunRequestedBy {
   if (caller?.actionRequestAttributionV1) return caller.actionRequestAttributionV1;
-  const { serverId } = host;
-  // An Agent's call that names nobody comes from an older host: it isn't proof of the owner's own request.
-  if (accountId && accountId === host.runtimeAccountId && caller?.authority === 'present_user') return 'account_owner';
-  if (!sessionId || !serverId || !accountId || accountId === host.runtimeAccountId) return 'not_named';
-  return { requestRef: caller?.actionRequestId ?? randomUUID(), requester: { serverId, accountId },
+  const origin = caller?.sessionActionOrigin;
+  if (origin?.actionRequestAttributionV1) return origin.actionRequestAttributionV1;
+
+  const receipt = readRunSessionWriteReceipt(sessionId, caller?.rpcSessionAuthorization);
+  const ownerReceipt = receipt?.authority === 'sessionOwner';
+  const { runtimeAccountId } = host;
+  const ownerPresent = !origin && caller?.authority === 'present_user' && !!runtimeAccountId
+    && (ownerReceipt || (!receipt && admittedAccountId === runtimeAccountId));
+  if (ownerPresent) return 'account_owner';
+
+  const requester = ownerReceipt ? (origin ? null : runtimeAccountId)
+    : receipt ? caller?.actingAccountId
+    : admittedAccountId !== runtimeAccountId ? admittedAccountId : null;
+  const serverId = receipt ? host.readHomeServerIdentityId?.() : host.serverId;
+  if (!sessionId || !serverId || (!receipt && !requester)) return 'not_named';
+
+  // An unattributed owner Agent starts a fresh unnamed turn, even after a guest.
+  return { requestRef: caller?.actionRequestId ?? randomUUID(),
+    requester: requester ? { serverId, accountId: requester } : null,
+    ...(requester || ownerReceipt ? {} : { fromAnotherPerson: true }),
     persona: { serverId, sessionId }, origin: null };
 }
 
@@ -1242,8 +1260,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Workflow observation requires an exact local input id' };
       }
       const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
-      const requestedBy = readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
-        readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId);
+      const caller = actionOptions?.runtimeAccountContext;
+      const requestedBy = readRunRequestAttribution(params.context, sessionId, caller,
+        readRunAdmission(sessionId, caller, actionOptions?.externalActionExecutionAuthorization).admittedAccountId);
+      // A Home-admitted turn must not inherit the last requester if Home identity is unavailable.
+      if (requestedBy === 'not_named' && readRunSessionWriteReceipt(sessionId, caller?.rpcSessionAuthorization)) return executionRunScopeMismatch();
       const startEnvironment = readRunInvocation(actionOptions?.runtimeAccountContext)?.heldStartEnvironment;
       const sent = await params.manager.send(parsed.runId, {
         ...(startEnvironment ? { startEnvironment } : {}),
@@ -1801,7 +1822,9 @@ export function createExecutionRunRpcActionExecutor(
         const ownerAccountId = (await host.readRequesterWorkAttributionV1?.())?.accountId ?? host.runtimeAccountId;
         const homeId = host.readHomeServerIdentityId?.() ?? host.serverId;
         const actionRequestAttributionV1 = readRunRequestAttribution({ ...host, serverId: homeId, runtimeAccountId: ownerAccountId },
-          sessionId, { actionRequestId: callerContext.actionRequestId }, starter.accountId);
+          sessionId, { actionRequestId: callerContext.actionRequestId,
+            actionRequestAttributionV1: callerContext.actionRequestAttributionV1, sessionActionOrigin: callerContext.sessionActionOrigin,
+          }, starter.accountId);
         if (!ownerAccountId || typeof actionRequestAttributionV1 === 'string') return invalidParams();
         const { modelId, modelSelection, teamCredentialModel } = selected.selection;
         const grant = callerContext.externalActionCredential?.grant;

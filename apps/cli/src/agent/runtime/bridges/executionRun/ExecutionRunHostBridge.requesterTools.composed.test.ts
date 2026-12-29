@@ -513,7 +513,8 @@ it('a Run\'s later turns act for the person each one came from, on every road th
       } satisfies AgentSessionRuntime;
     });
     const settled = async (runId: string, expected: readonly string[]) => {
-      await vi.waitFor(() => { expect([failures, turns]).toEqual([[], expected]); }, { timeout: 60_000 });
+      await vi.waitFor(() => expect(turns).toHaveLength(expected.length), { timeout: 60_000 });
+      expect([failures, turns]).toEqual([[], expected]);
       await vi.waitFor(async () => { expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
         { signal: new AbortController().signal, callerAuthority: 'present_user' })).toMatchObject({
         run: { status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } } }); }, { timeout: 60_000, interval: 500 });
@@ -534,6 +535,46 @@ it('a Run\'s later turns act for the person each one came from, on every road th
     await settled(runId, ['guest', 'owner']);
     accepted(await askIn('guest', 'execution.run.send', { ...resume, localInputId: 'third' }));
     await settled(runId, ['guest', 'owner', 'guest']);
+
+    // The Session process also receives raw input from the Home on its authenticated socket.
+    const sendFromHome = async (id: string, actingAccountId: string | undefined, isOwner = false,
+      callerAuthority: 'present_user' | 'account_automation' = 'present_user', targetRunId = runId) => {
+      const sent = await fixture.rpc.handleRequest({
+        method: `${session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_SEND}`,
+        params: { ...resume, runId: targetRunId, sessionId: session.sessionId, localInputId: id },
+        callerAuthority,
+        authorization: { kind: 'session.write', sessionId: session.sessionId, ...(isOwner ? { authority: 'sessionOwner' } : {}) },
+        ...(actingAccountId ? { actingAccountId } : {}),
+      }, undefined, 'authenticated_home_socket');
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+    };
+    accepted(await askIn('alice', 'execution.run.send', { ...resume, localInputId: 'fourth' }));
+    await settled(runId, ['guest', 'owner', 'guest', 'owner']);
+    await sendFromHome('fifth', 'guest');
+    await settled(runId, ['guest', 'owner', 'guest', 'owner', 'guest']);
+    await sendFromHome('sixth', 'alice', true);
+    await settled(runId, ['guest', 'owner', 'guest', 'owner', 'guest', 'owner']);
+    await sendFromHome('seventh', undefined);
+    await settled(runId, ['guest', 'owner', 'guest', 'owner', 'guest', 'owner', 'guest']);
+
+    const ownStart = [...turns, 'owner'];
+    const ownRun = accepted(await askIn('alice', 'execution.run.start', start));
+    await settled(ownRun.runId, ownStart);
+    for (const [road, actingAccountId] of [['workflow', 'alice'], ['token', undefined]] as const) {
+      // The Run's last sender cannot supply the identity of this new turn.
+      for (const target of [ownRun.runId, runId]) {
+        if (target === runId) {
+          const expected = [...turns, 'guest'];
+          accepted(await askIn('guest', 'execution.run.send', { ...resume, localInputId: `${road}-guest` }));
+          await settled(target, expected);
+        }
+        const previousTurns = turns.length;
+        await sendFromHome(`${road}-${target}`, actingAccountId, true, 'account_automation', target);
+        await vi.waitFor(() => expect(turns).toHaveLength(previousTurns + 1), { timeout: 60_000 });
+        expect.soft(turns.at(-1), `${road} on ${target === runId ? 'the guest’s last Run' : 'the owner’s Run'}`).toBe('owner');
+        await settled(target, [...turns]);
+      }
+    }
 
     // The owner's review: a guest's follow-up is the guest's work.
     turns.length = 0;
@@ -603,6 +644,18 @@ it('a Run that goes on asks before a command, as its first turn did, and never m
     const reading = await askIn('alice', 'yolo', 'execution.run.start', start('read_only'));
     expect(reading.outcome).toMatch(/^declined/);
     expect.soft((await goOn('alice', 'yolo', reading.runId)).outcome, 'a read-only Run stays one').toBe(reading.outcome);
+    const resumed = await fixture.rpc.handleRequest({
+      method: `${fixture.session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_SEND}`,
+      params: { sessionId: fixture.session.sessionId, runId: reading.runId, message: 'Go on.',
+        resume: true, localInputId: 'owner-socket-follow-up' },
+      callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', sessionId: fixture.session.sessionId, authority: 'sessionOwner' },
+      actingAccountId: 'alice',
+    }, undefined, 'authenticated_home_socket');
+    expect(resumed).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(outcomes).toHaveLength(turns + 1), { timeout: 60_000 });
+    expect(outcomes.at(-1)).toBe(reading.outcome);
+    expect(failures).toEqual([]);
   } });
 }, 400_000);
 

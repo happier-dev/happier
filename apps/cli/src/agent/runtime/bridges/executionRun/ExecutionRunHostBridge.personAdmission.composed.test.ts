@@ -16,6 +16,7 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import * as daemonControl from '@/daemon/controlClient';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { gcExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { reattestRunningExecutionRunConnectedServices } from '@/daemon/connectedServices/runs/rehydrateExecutionRunTargets';
@@ -23,7 +24,7 @@ import { withSessionInputRequestV1, type SessionInputRequestV1 } from '@happier-
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
-import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import type { ExecutionRunProviderLaunchServices } from './runtime/providerLaunch';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -63,6 +64,59 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture, actionsSettings?
     const { runtimeAccountId } = context;
     return { actions, bridge, context, runtimeAccountId };
 }
+
+it("keeps an unattributed owner Agent's resumed turn separate from the last guest", { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { actions, bridge, context, runtimeAccountId } = admittedRunActions(fixture);
+        const { sessionId, serverId } = context;
+        const deps = createExecutionRunRpcActionDeps({ manager: bridge,
+            context: { ...context, readHomeServerIdentityId: () => serverId }, isExecutionRunsEnabled: () => true,
+            policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        });
+        const guest = { requestRef: 'guest-turn', requester: { serverId, accountId: 'guest' },
+            persona: { serverId, sessionId }, origin: null };
+        const started = await actions.execute('execution.run.start', {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            instructions: 'Answer the chat.', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+            modelSelection: null, connectedServices: null,
+        }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, defaultSessionId: sessionId,
+            actionRequestAttributionV1: guest });
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        const finish = async (turn: number) => {
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(turn), { timeout: 30_000 });
+            native.complete(JSON.stringify({ summary: 'Done.', deliverables: [] }));
+            await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({
+                status: 'succeeded', lifecycle: { state: 'recoverable_with_input' },
+            }), { timeout: 30_000 });
+        };
+        try {
+            await finish(1);
+            expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.actionRequestAttributionV1).toEqual(guest);
+
+            // Exercise the Run action with the verified Session Action context from the Home.
+            const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: 'follow-wake',
+                sourceTurnId: 'woken-turn', callerPermissionMode: 'read-only',
+                caller: { kind: 'session', sessionId: 'following-session', starterDepth: 0, turnDepth: 0 },
+                causalPermissionAuthority: null, workspaceWrites: 'deny' });
+            const caller = buildActionExecutorContextForRpc({ callerAuthority: 'account_automation', sessionActionOrigin,
+                rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
+            const sent = await deps.detachedExecutionRunSend!(sessionId, {
+                runId, resume: true, message: 'Continue after the follow wake.', localInputId: 'follow-wake',
+            }, { authority: 'account_automation', runtimeAccountContext: caller });
+            expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+            await finish(2);
+            const attribution = (await readRetainedExecutionRunRecord(runId))?.state.launch?.actionRequestAttributionV1;
+            expect(attribution).toMatchObject({ requestRef: 'follow-wake', requester: null });
+            expect(attribution?.fromAnotherPerson).toBeUndefined();
+        } finally {
+            await bridge.stop(runId);
+        }
+    } });
+});
 
 it.each(['owner', 'colleague'] as const)('opens a Full access guest Session Run started by the %s on its inherited model', { timeout: 75_000 }, async starter => {
     const prepareHome = vi.spyOn(daemonControl, 'requestExecutionRunConnectedServicesMaterialization')

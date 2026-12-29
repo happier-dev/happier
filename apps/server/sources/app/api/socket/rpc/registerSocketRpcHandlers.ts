@@ -2188,6 +2188,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const sessionActionRequesterAccountId = sessionActionOrigin
                     ? sessionActionOrigin.actionRequestAttributionV1?.requester?.accountId
                     : actorAccountId;
+                const sharedRunStart = sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+                    && decision.routingSession != null && actorAccountId !== decision.routingSession.accountId;
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {
                     const startsAgentWork = sessionAuthorization.startsAgentWork === true;
                     const session = decision.routingSession;
@@ -2195,8 +2197,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         callback?.(buildForbiddenRpcResponse());
                         return;
                     }
-                    const sharedRunStart = sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-                        && actorAccountId !== session.accountId;
                     if (sharedRunStart && (viewer || params.ephemeralRunnerAdmission || requestAuthentication.sentByEmbedVisitor
                         || requestAuthentication.sessionRuntimePrincipal || archiveSigner)) {
                         callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.session'));
@@ -2249,7 +2249,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                                     error: 'The Session computer needs an update before a colleague can start an Agent Run.' });
                                 return;
                             }
-                            if (sharedRunStart) actingAccountId = sessionActionRequesterAccountId;
                             attachedWorkAdmission = admission;
                             attachedWorkSessionId = sessionId;
                         } else if (!await hasCurrentSessionScopedMachineAccessInTx(binding)) {
@@ -2310,11 +2309,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                                 && decision.access.level === 'owner'
                             ? { authority: "sessionOwner" as const } : {}),
                     };
-                if (sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET
-                    && authorization.kind === 'session.write' && !viewer
-                    && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
-                    && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal
-                    && !archiveSigner && !(verifiedExternalAction && 'grant' in verifiedExternalAction.binding)) {
+                if (authorization.kind === 'session.write' && (sharedRunStart && attachedWorkAdmission
+                    || (sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET
+                        || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
+                        && !viewer && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
+                        && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal
+                        && !archiveSigner && !(verifiedExternalAction && 'grant' in verifiedExternalAction.binding))) {
                     actingAccountId = sessionActionRequesterAccountId;
                 }
             }

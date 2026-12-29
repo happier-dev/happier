@@ -33,6 +33,8 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { handleSessionNewMessageUpdate } from '@/api/session/sessionNewMessageUpdate';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -298,6 +300,28 @@ describe('CLI input requester through protected custody and danger approval', ()
     publish?.({ kind: 'input-accepted', sequence: 0, sessionId, emittedAtMs: 0,
       inputIds: [original.requestRef], delivery: { kind: 'newTurn', turnId: 'doc-turn' } });
     publish?.({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId: 'doc-turn', startedBy: 'host' });
+    if (mode === 'plain') {
+      // Capture what the real Session Action executor asks Home to sign for the Send.
+      const prepare = vi.fn<NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']>>()
+        .mockResolvedValue({ ok: false, errorCode: 'test_home_boundary', error: 'test_home_boundary' });
+      const execute = createDaemonSessionAccountActionExecutor({
+        serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), token, credentials, machineId,
+        readAccountEncryptionMode: async () => 'plain', createExecutor: () => executor,
+        prepareExternalActionAuthorization: prepare,
+      });
+      const witness = native.readActiveTurnAdmissionWitness?.();
+      if (!witness) throw new Error('Missing active owner turn');
+      const send = await execute({ kind: 'action.execute', actionId: 'execution.run.send', surface: 'agent', requestId: 'owner-run-send',
+        input: { sessionId, runId: 'owner-run', message: 'Continue the Run.', resume: true },
+        witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness),
+      }, { sessionId, signal: new AbortController().signal, isCurrent: async () => true });
+      expect(send, JSON.stringify({ send, reads })).toMatchObject({ ok: false, errorCode: 'test_home_boundary' });
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({
+        sessionActionOrigin: expect.objectContaining({ actionRequestAttributionV1: expect.objectContaining({
+          requester: { serverId, accountId }, requestRef: original.requestRef,
+        }) }),
+      }));
+    }
     const agent = { surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: accountId,
       serverId, serverIdentityId: 'srv_request_attribution', defaultSessionId: sessionId, defaultSessionMachineId: machineId,
       actionCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
