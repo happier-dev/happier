@@ -3879,6 +3879,44 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).toContain('150');
   });
 
+  it('shows what a finished Action step was given beside its result, without confidential values', async () => {
+    const progress = (execution: Readonly<{ actionId: string; input: Record<string, unknown> }>) => ({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] },
+      blockKind: 'action',
+      attempt: '0',
+      logicalInvocationRecordId: 'inv-1',
+      execution: { kind: 'action', actionRequestId: 'request-1', localInputId: 'input-1', ...execution },
+      result: null,
+    }) as never;
+    const screen = await renderContent({
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'completed' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: progress({ actionId: 'notifications.notify_me',
+        input: { message: 'Two issues remain' } }),
+    });
+    expect(screen.findByTestId('workflow-run-invocation-input')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-invocation-result')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Two issues remain');
+
+    const plugin = await renderContent({
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'completed' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: progress({ actionId: 'happier.design/actions/work/list',
+        input: { projectKey: 'Launch page' } }),
+    });
+    expect(plugin.getTextContent()).toContain('Launch page');
+
+    const confidential = await renderContent({
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'completed' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: progress({ actionId: 'secrets.create',
+        input: { name: 'Deploy key', value: 'private-value' } }),
+    });
+    expect(confidential.getTextContent()).toContain('Deploy key');
+    expect(confidential.getTextContent()).not.toContain('private-value');
+  });
+
   it('leads a stopped step with one recovery card and reads its authored input as words (DESIGN-17 R1)', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),

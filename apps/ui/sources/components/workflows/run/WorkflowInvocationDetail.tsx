@@ -5,6 +5,8 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { View } from 'react-native';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 import {
     WorkflowAuthoredInputV1Schema,
@@ -223,8 +225,21 @@ function useReviewedContinuation(
     };
 }
 
-function prepareInvocationInput(progress: WorkflowProgressEnvelopeV1 | null, displayedWaitPrompt: string | null | undefined) {
-    const input = progress?.input;
+/**
+ * An Action step keeps what it was given on its execution. A plugin Action's is stored without its confidential
+ * values; a built-in Action's own observation projection leaves them out here.
+ */
+function readActionInvocationInput(execution: WorkflowProgressEnvelopeV1['execution'] | undefined): JsonValue | undefined {
+    if (execution?.kind !== 'action') return undefined;
+    const input = findActionSpec(execution.actionId) === undefined ? execution.input
+        : resolveApprovalPresentationInput({ actionId: execution.actionId, actionArgs: execution.input }) as JsonValue;
+    return isRecord(input) && Object.keys(input).length > 0 ? input as JsonValue : undefined;
+}
+
+function prepareInvocationInput(progress: WorkflowProgressEnvelopeV1 | null, displayedWaitPrompt: string | null | undefined,
+    machineSetupStep: boolean) {
+    // A Machine setup step shows its own software and technical lines instead.
+    const input = progress?.input ?? (machineSetupStep ? undefined : readActionInvocationInput(progress?.execution));
     if (input === undefined || progress?.blockKind !== 'wait' || !displayedWaitPrompt) return input;
     const authored = WorkflowAuthoredInputV1Schema.safeParse(input);
     if (!authored.success) return input;
@@ -454,7 +469,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     const showResult = props.resultShownAbove !== true && props.machineSetupStep !== true
         && !(failureDetails !== undefined && showRecoveryCard)
         && (visibleResult !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed')));
-    const visibleInput = prepareInvocationInput(props.progress, props.insideReviewCard === true || showResult ? props.waitPrompt : null);
+    const visibleInput = prepareInvocationInput(props.progress, props.insideReviewCard === true || showResult ? props.waitPrompt : null,
+        props.machineSetupStep === true);
     return (
         <View testID={`${testIDPrefix}-selected-detail`} style={styles.section}>
             {/* The state and the time are the pane's subtitle (DESIGN-16 D5); the body says what happened. */}
