@@ -99,7 +99,7 @@ describe('prepareSessionFollowSourceKey', () => {
         const requestGuest = vi.fn(async () => null);
         const baseDeps = createDeps();
         const deps = createDeps({
-            resolveContext: async () => ({ ...await baseDeps.resolveContext(), requestGuest }),
+            resolveContext: async (...args) => ({ ...await baseDeps.resolveContext(...args), requestGuest }),
             resolveDestination: vi.fn(() => ({
                 machineId: 'machine-a',
                 machine: { kind: 'persistent' as const, active: false, accessClass,
@@ -123,8 +123,8 @@ describe('prepareSessionFollowSourceKey', () => {
         const baseDeps = createDeps();
         const requestGuest = vi.fn(async () => ({}));
         const deps = createDeps({
-            resolveContext: async () => ({
-                ...await baseDeps.resolveContext(),
+            resolveContext: async (...args) => ({
+                ...await baseDeps.resolveContext(...args),
                 requestGuest,
                 resolveSourceCrypto: async () => crypto,
             }),

@@ -2491,7 +2491,7 @@ describe('scoped Account workflow Artifact operations', () => {
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain'
             ? { token } : { token, secret: encodeBase64(secret, 'base64url') });
-        let stored: Artifact | undefined;
+        let stored: (Artifact & { bodyVersion: number }) | undefined;
         const recipientCensus = () => {
             if (!stored) throw new Error('Expected stored Artifact');
             return { artifactId: stored.id, ownerAccountId: stored.ownerAccountId, access: stored.access, encryptionMode: stored.encryptionMode,
