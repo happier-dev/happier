@@ -309,6 +309,17 @@ describe('ReviewProfile', () => {
       .toBe('The config uses {"allow":true} exactly.');
     });
   });
+  it('hides quality-first Review output while retaining unrelated prose JSON', () => {
+    const project = createExecutionRunSidechainStreamText(ReviewProfile);
+    const prose = 'The config uses {"allow":true} exactly.';
+    let fullText = prose + '\n';
+    for (const chunk of ['{"qua', 'lity":', '{"status":"partial"}', ',"summary":"Review complete","findings":[]}']) {
+      const previousLength = fullText.length;
+      fullText += chunk;
+      expect(project(fullText, previousLength)).toBe(prose);
+    }
+    expect(ReviewProfile.computeSidechainStreamText?.({ fullText })).toBe(prose);
+  });
   it('does not slice the growing structured suffix on Review stream appends', () => {
     const project = createExecutionRunSidechainStreamText(ReviewProfile);
     const prose = 'The config still uses {"allow":{"summary":"example"}} exactly.\n';

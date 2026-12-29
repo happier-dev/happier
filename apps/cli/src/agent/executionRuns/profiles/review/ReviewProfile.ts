@@ -7,6 +7,7 @@ import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/act
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import { ScmDiffSummaryModelOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryReviewProvenance } from '@happier-dev/protocol';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -42,8 +43,8 @@ function readIntentInputRecord(value: unknown): Record<string, unknown> {
 }
 
 const REVIEW_OUTPUT_KEYS = [
-  'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
-  'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits', '$schema',
+  ...Object.keys(ReviewModelOutputV1Schema.shape),
+  'status', 'answerMarkdown', 'updatedFindings', 'proposedComments', 'limits', '$schema',
   ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
 ];
 
