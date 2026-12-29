@@ -68,6 +68,7 @@ import {
   BrowserRuntimeActionControlResponseSchema,
 } from './browser/actions/controlTransport';
 import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH } from './controlTokenHeader';
 import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
@@ -1674,19 +1675,22 @@ export function createDaemonControlApp({
       const machineAdmission = guest ?? admittedRequester;
       const localOwner = addressesSessionWorkspace && tracked && !bootstrap && !attribution
         && !tracked.scopedSessionRequester ? await readLocalOwnerCustody(lifetime.signal) : undefined;
+      const context: RpcActionExecutorContext = {
+        defaultSessionId: request.body.sessionId, signal: lifetime.signal, authority: 'account_automation',
+        ...(addressesSessionWorkspace ? { sessionWorkspaceRequesterExecution: 'agent' } : {}),
+        ...(accountId && !guest ? { runtimeAccountId: accountId } : {}),
+        ...(bootstrap ? { requesterSessionBootstrap: bootstrap } : {}),
+        ...(localOwner ? { authenticatedLocalRootCustody: localOwner } : {}),
+        // The retained admission belongs to this exact Session's live process.
+        ...(machineAdmission ? { machineAdmission,
+          verifyMachineAdmissionCurrent: async () => getChildren().some(child => child === tracked) } : {}),
+        ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
+        ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}),
+      };
       const result = await (runtimeActionExecute ?? createUnavailableRuntimeActionExecutor())({
         actionId: request.body.actionId,
         input: request.body.input,
-        context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
-          authority: 'account_automation',
-          ...(accountId && !guest ? { runtimeAccountId: accountId } : {}),
-          ...(bootstrap ? { requesterSessionBootstrap: bootstrap } : {}),
-          ...(localOwner ? { authenticatedLocalRootCustody: localOwner } : {}),
-          // The retained admission belongs to this exact Session's live process.
-          ...(machineAdmission ? { machineAdmission,
-            verifyMachineAdmissionCurrent: async () => getChildren().some(child => child === tracked) } : {}),
-          ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
-          ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}) },
+        context,
       });
       const response = BrowserRuntimeActionControlResponseSchema.safeParse({ result });
       return response.success ? response.data : {

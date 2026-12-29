@@ -103,7 +103,7 @@ export type FilesystemEffectAdmission = Readonly<{
    * Where an admitted Action's own effect on this Machine's disk runs: the daemon process, or the
    * requester's native member process (which then owns `requester` until it is disposed).
    */
-  resolveActionEffectPlacement?(context?: RpcActionExecutorContext): Promise<FilesystemEffectPlacement>;
+  resolveActionEffectPlacement?(context?: RpcActionExecutorContext, requesterExecution?: 'agent'): Promise<FilesystemEffectPlacement>;
   executeRpc?(method: string, input: unknown, context: RpcHandlerContext | undefined,
     ownerEffect: () => Promise<unknown>, projectFailure: (failure: FilesystemEffectFailure) => unknown,
     source?: WorkspaceSource): Promise<unknown>;
@@ -155,7 +155,8 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     }); } catch { /* Diagnostics cannot replace the original typed refusal. */ }
     return { ...unavailable, details: { reason } };
   };
-  const resolveRequester = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext }>): Promise<FilesystemEffectRequester> => {
+  const resolveRequester = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext;
+    requesterExecution?: 'agent' }>): Promise<FilesystemEffectRequester> => {
     if (input.actionContext) input = { ...input,
       actionContext: (await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy'))
         .projectVerifiedExternalActionRequesterContext(input.actionContext) };
@@ -180,10 +181,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
           sessionCustodianAccountId: host?.custodianAccountId } : {}),
         ...(params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
           ...(host ? { hostExecutionTarget: { machineId: host.machineId, installationId: host.installationId } } : {}) } : {}) });
-      // A private Session Workspace operation can carry the owner's custody without inheriting person placement.
-      const action = input.actionContext;
-      const identity = action?.authenticatedLocalRootCustody && action.authority === 'account_automation'
-        && action.authorization?.kind === 'session.write'
+      const identity = input.requesterExecution === 'agent'
         ? policy.resolveHostRequesterAgentExecutionIdentity(selectedIdentity) : selectedIdentity;
       return { identity, dispose, get canExecuteWorkspaceOnDaemon() {
         return policy.canReadRequesterCheckoutOnDaemonForHost(identity, params.readAgentIsolation);
@@ -255,8 +253,8 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),
     resolveRpcRequester: rpcContext => resolveRequester({ rpcContext }),
     resolveActionRequester: actionContext => resolveRequester({ actionContext }),
-    resolveActionEffectPlacement: async (actionContext): Promise<FilesystemEffectPlacement> => {
-      const requester = await resolveRequester({ actionContext });
+    resolveActionEffectPlacement: async (actionContext, requesterExecution): Promise<FilesystemEffectPlacement> => {
+      const requester = await resolveRequester({ actionContext, requesterExecution });
       let retained = false;
       try {
         const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');

@@ -47,6 +47,8 @@ export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterCont
         release?(): void;
     }> | null>;
     verifiedExternalActionRequester?: VerifiedExternalActionRequester;
+    /** In-process placement intent from the admitted Session Agent route. */
+    sessionWorkspaceRequesterExecution?: 'agent';
     signal?: AbortSignal;
     operationProgress?: NonNullable<RpcLocalActionContext['operationProgress']>;
     operationOwnerUpdate?: NonNullable<RpcLocalActionContext['operationOwnerUpdate']>;

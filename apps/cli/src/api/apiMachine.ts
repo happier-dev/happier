@@ -3837,7 +3837,8 @@ export class ApiMachineClient {
             if (failure) throw createActionExecuteFailureError({ ok: false, ...failure });
             return await runWithWorkspaceSourceDemand(source, read);
         }
-        const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(workspace.context);
+        const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(
+            workspace.context, context.sessionWorkspaceRequesterExecution);
         if (!placement) throw unavailable();
         if (placement.kind === 'unavailable') throw createActionExecuteFailureError({ ok: false, ...placement.failure });
         if (placement.kind === 'daemon') return await runWithWorkspaceSourceDemand(source, read);
@@ -3849,13 +3850,8 @@ export class ApiMachineClient {
                 callerInputAuthorization: context.externalActionExecutionAuthorization },
         });
         try {
-            const { FilesystemReadFileOutputSchema } = await import('@happier-dev/protocol/actions/filesystemActionFamily');
-            const result = FilesystemReadFileOutputSchema.parse(await channel.request({
-                kind: 'action', actionId: 'daemon.filesystem.readFile', input: { rootPath, path },
-            }));
-            if (!result.success) throw createActionExecuteFailureError({ ok: false,
-                errorCode: result.errorCode ?? 'browser_request_rules_recording_unavailable', error: result.error, details: result.details });
-            return Buffer.from(result.content, 'base64');
+            const { readNativeHarWorkspaceFile } = await import('@/daemon/browser/diagnostics/nativeHarWorkspaceFile');
+            return await readNativeHarWorkspaceFile(channel, { rootPath, path });
         } finally { await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId); }
     }
 
@@ -3868,7 +3864,8 @@ export class ApiMachineClient {
         const { rootPath, source } = workspace;
         context = workspace.context;
         if (source.kind === 'local') {
-            const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(context);
+            const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(
+                context, context.sessionWorkspaceRequesterExecution);
             if (!placement) return harFailure('workspace_target_unavailable');
             if (placement.kind === 'unavailable') return { ok: false, ...placement.failure };
             if (placement.kind === 'native') {
@@ -3879,13 +3876,8 @@ export class ApiMachineClient {
                         callerInputAuthorization: context.externalActionExecutionAuthorization },
                 });
                 try {
-                    const { FilesystemWriteFileOutputSchema } = await import('@happier-dev/protocol/actions/filesystemActionFamily');
-                    const result = FilesystemWriteFileOutputSchema.parse(await channel.request({
-                        kind: 'action', actionId: 'daemon.filesystem.writeFile',
-                        input: { rootPath, path: input.recordingFile, expectedHash: null, content: Buffer.from(input.bytes).toString('base64') },
-                    }));
-                    return result.success ? { recordingFile: input.recordingFile, hash: result.hash }
-                        : harFailure(result.errorCode ?? 'file_replace_failed', result.error);
+                    const { saveNativeHarWorkspaceFile } = await import('@/daemon/browser/diagnostics/nativeHarWorkspaceFile');
+                    return await saveNativeHarWorkspaceFile(channel, { ...input, rootPath, signal });
                 } finally {
                     await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId);
                 }
