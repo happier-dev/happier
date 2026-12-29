@@ -385,6 +385,29 @@ describe('ForgeCiRunWorkflowForm', () => {
 });
 
 describe('ForgeCiRunDetailView', () => {
+  it('shows why an artifact download failed and clears the failure after cancellation', async () => {
+    const b = boundary({ paged: true });
+    const view = createForgeCiMountedViewV1({ mountId: 'artifact-download-failure', phone: false });
+    const reason = 'A file already exists at the selected destination';
+    const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>()
+      .mockResolvedValueOnce({ success: false, status: 'failed', error: reason, errorCode: 'destination_exists' })
+      .mockResolvedValueOnce({ success: false, status: 'cancelled' });
+    try {
+      const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} selection={b.job.ref.selection} view={view}
+        presentation="pane" selectedJobId={null} onOpenJob={() => undefined} onOpenSummary={() => undefined} />,
+      undefined, b.controls, { downloadFile });
+      await fixture.getByText('First artifact');
+      const pressDownload = async () => {
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Download' })); });
+      };
+      await pressDownload();
+      expect(await fixture.queryByText(reason)).toBeDefined();
+      await pressDownload();
+      expect(await fixture.queryByText(reason)).toBeUndefined();
+      expect(downloadFile).toHaveBeenCalledTimes(2);
+    } finally { b.reads.retire(); }
+  });
+
   it.each(['page', 'pane'] as const)('loads additional CI detail pages in the %s on demand', async presentation => {
     const b = boundary({ paged: true, job: { annotationsCount: 2, checkRunId: 'check-202' } });
     const view = createForgeCiMountedViewV1({ mountId: 'paged-ci-details', phone: false });
