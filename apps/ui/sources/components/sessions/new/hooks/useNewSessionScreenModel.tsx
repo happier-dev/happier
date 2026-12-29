@@ -5631,7 +5631,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
         if (!failedProgram || !profileLaunchFailure) return actionStartFailureLine;
         const programVariable = ownsFailedPreset
-            ? failedPreset?.environmentVariables.findLast(variable => variable.name === failedProgram.envKey) : undefined;
+            ? failedPreset?.environmentVariables.filter(variable => variable.name === failedProgram.envKey).pop() : undefined;
         const path = programVariable?.isSecret ? undefined : programVariable?.value;
         return {
             text: path && failedPreset
