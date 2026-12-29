@@ -3511,3 +3511,104 @@ it('detail-navigation.T4 commits one addressed Discussion phone edit and opens M
         await editor.unmount();
     } finally { unsubscribe(); await screen.unmount(); restorePopoverGlobals(); }
 });
+
+it('session composer @: offers this Home\'s Discussions after Sessions from one list read and inserts the chosen one', async () => {
+    const { serverId, client, fixture } = await prepareDiscussionHome();
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { SESSION_COMPOSER_SUGGESTION_KINDS } = await import('@/components/autocomplete/composerSuggestionKinds');
+    const { useSessionComposerSuggestions } = await import('@/components/sessions/agentInput/useSessionComposerSuggestions');
+    const { storage } = await import('@/sync/domains/state/storage');
+    expect((await client.create({ creationLocalId: 'at-source', messageLocalId: 'at-root', title: 'Release talk',
+        content: { v: 1, parts: [{ t: 'text', text: 'Ship on Friday?' }] } })).kind).toBe('succeeded');
+    const created = structuredClone(fixture.stored()!.discussion);
+    const first = { ...created, latestMessage: { ...created.latestMessage, content: fixture.messages[0]!.content } };
+    const other = { v: 1 as const, accountId: 'person-1',
+        profile: { name: 'Person 1', firstName: null, lastName: null, username: null, avatarUrl: null } };
+    const rows = [
+        first,
+        // The same name: the second line says who wrote last.
+        { ...first, id: 'talk-two', creationLocalId: 'at-two', latestMessage: { ...first.latestMessage, id: 'two-root', authorAccountId: 'person-1', accountActor: other } },
+        // Its title can't be opened on this device.
+        { ...first, id: 'talk-locked', creationLocalId: 'at-locked', encryptionMode: 'e2ee' as const, titleContent: { t: 'encrypted' as const, c: 'AAAA' } },
+        { ...first, id: 'talk-elsewhere', creationLocalId: 'at-elsewhere', titleContent: { t: 'plain' as const, v: 'Lunch plans' } },
+    ];
+    const states: (string | null)[] = [];
+    homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
+        states.push(new URL(request.url).searchParams.get('state'));
+        return { body: { discussions: rows, nextCursor: null } };
+    } });
+    const session = (id: string, name: string) => createSessionFixture({ id, serverId, active: false,
+        metadata: { path: '/repo', host: 'computer', homeDir: '/home/alice', name } });
+    await act(async () => { storage.getState().applySessions([session('composing', 'Composing'), session('release-work', 'Release work')]); });
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const noActions = { listSlashCommands: () => [] };
+    type Mentions = NonNullable<React.ComponentProps<typeof AgentInput>['structuredInputMentions']>;
+    let draft: { text: string; mentions: Mentions } = { text: '', mentions: [] };
+    function SessionComposer() {
+        const [text, setText] = React.useState(draft.text);
+        const [mentions, setMentions] = React.useState<Mentions>(draft.mentions);
+        draft = { text, mentions };
+        return <AgentInput sessionId="composing" value={text} placeholder="Message" onChangeText={setText} onSend={() => {}}
+            structuredInputMentions={mentions} onStructuredInputMentionsChange={setMentions}
+            autocompleteKinds={SESSION_COMPOSER_SUGGESTION_KINDS}
+            autocompleteSuggestions={useSessionComposerSuggestions({ sessionId: 'composing', accountLifetime,
+                kinds: SESSION_COMPOSER_SUGGESTION_KINDS, composerReferenceHost: null, actionController: noActions, skillSource: null })} />;
+    }
+    const prefix = 'agent-input-command-menu:list:command-menu-root:option:';
+    const mount = async () => {
+        const screen = await renderScreen(<AppPaneProvider><SessionComposer /></AppPaneProvider>);
+        const offered = () => [...new Set(screen.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith(prefix))
+            .map(node => String(node.props.testID).slice(prefix.length)).filter(id => /^(session|discussion):[^:]+$/.test(id)))];
+        const type = async (text: string) => {
+            const editor = screen.root.findAll(node => typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function')[0];
+            if (!editor) throw new Error('Expected the Session composer editor');
+            await act(async () => {
+                editor.props.onFocus?.();
+                editor.props.onChangeText(text);
+                editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+            });
+            await flushHookEffects();
+        };
+        return { screen, offered, type };
+    };
+    const { screen, offered, type } = await mount();
+    const reads = () => states.length;
+    const before = reads();
+    try {
+        await type('See @');
+        await vi.waitFor(() => expect(offered()).toContain('session:session-release-work'));
+        expect(reads()).toBe(before);
+        for (const text of ['See @r', 'See @re', 'See @release']) await type(text);
+        await vi.waitFor(() => expect(offered()).toEqual(['session:session-release-work', 'discussion:committed-thread', 'discussion:talk-two']), { timeout: 5000 });
+        await type('See @release t');
+        await type('See @release');
+        await vi.waitFor(() => expect(offered()).toHaveLength(3));
+        expect(states.slice(before)).toEqual(['active']);
+        expect(screen.getTextContent()).toContain('Person 1: Ship on Friday?');
+        await type('See @nothingnamedso');
+        await vi.waitFor(() => expect(offered()).toEqual([]));
+        await type('See @release');
+        await vi.waitFor(() => expect(offered()).toContain('discussion:talk-two'));
+        await screen.pressByTestIdAsync(`${prefix}discussion:talk-two`);
+        await flushHookEffects();
+        expect(draft.mentions).toEqual([expect.objectContaining({ kind: 'happier.discussion', ref: 'discussion:talk-two', label: 'Release talk' })]);
+        expect(draft.text.startsWith('See ')).toBe(true);
+        expect(draft.text.slice(draft.mentions[0]!.start, draft.mentions[0]!.end)).toContain('Release talk');
+        expect(states.slice(before)).toEqual(['active']);
+    } finally { await screen.unmount(); }
+});
+
+it('session composer @: keeps offering Sessions while the Home does not answer for Discussions', async () => {
+    const { serverId } = await prepareDiscussionHome();
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { getSuggestions } = await import('@/components/autocomplete/suggestions');
+    const { SESSION_COMPOSER_SUGGESTION_KINDS } = await import('@/components/autocomplete/composerSuggestionKinds');
+    const { storage } = await import('@/sync/domains/state/storage');
+    homes.answer(serverId, 'GET /v1/discussions', { status: 503, body: { error: 'unavailable' } });
+    await act(async () => { storage.getState().applySessions([['composing', 'Composing'], ['release-work', 'Release work']]
+        .map(([id, name]) => createSessionFixture({ id: id!, serverId, active: false,
+            metadata: { path: '/repo', host: 'computer', homeDir: '/home/alice', name } }))); });
+    const rows = await getSuggestions('composing', '@release', { kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
+        accountLifetime: captureActiveServerAccountScopeLifetime() });
+    expect(rows.map(row => [row.kind, row.label])).toEqual([['session', 'Release work']]);
+});

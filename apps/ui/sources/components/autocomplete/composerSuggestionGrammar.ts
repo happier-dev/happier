@@ -144,6 +144,7 @@ export const COMPOSER_SUGGESTION_KIND_IDS = [
     'file',
     'vendorPlugin',
     'session',
+    'discussion',
     'composerReference',
     'skill',
     'slashCommand',
@@ -162,6 +163,7 @@ const COMPOSER_SUGGESTION_KIND_TRIGGERS = {
     file: ['@'],
     vendorPlugin: ['@'],
     session: ['@'],
+    discussion: ['@'],
     // Composer references use Protocol's reference triggers; `:` belongs to expressions alone.
     composerReference: COMPOSER_REFERENCE_TRIGGER_CHARACTERS_V1,
     skill: ['$'],

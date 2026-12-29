@@ -54,6 +54,7 @@ import {
     type ComposerSuggestionTrigger,
 } from './composerSuggestionGrammar';
 import { COMPOSER_SUGGESTION_KIND_DEADLINE_MS } from './composerSuggestionDeadlines';
+import { resolveDiscussionSuggestions } from './discussionSuggestions';
 import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -101,6 +102,7 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
     'file',
     'vendorPlugin',
     'session',
+    'discussion',
     'composerReference',
     'skill',
     'slashCommand',
@@ -110,7 +112,7 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
 /**
  * The NEW-session composer's eligibility list (R-9): exactly the kinds whose candidate source
  * exists before a session does. Files are workspace state — the user has already picked the
- * machine and the folder — referenceable sessions are the target server's, not this session's,
+ * machine and the folder — referenceable sessions and discussions are the target server's, not this session's,
  * and composer references come from the target daemon's current projection. Native skills and
  * commands use the launch-scoped preflight catalog; vendor plugins remain session metadata.
  *
@@ -121,6 +123,7 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
 export const NEW_SESSION_COMPOSER_SUGGESTION_KINDS = [
     'file',
     'session',
+    'discussion',
     'composerReference',
     'skill',
     'slashCommand',
@@ -978,7 +981,7 @@ async function applyAccountMentionSelection(
  * later one, which is INV-2 again by another route. `suggestions.sectioned.test.ts`
  * enforces the bound per trigger.
  */
-export const COMPOSER_SUGGESTION_TRIGGER_ROW_BUDGET = 40;
+export const COMPOSER_SUGGESTION_TRIGGER_ROW_BUDGET = 48;
 
 const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
     file: {
@@ -1006,10 +1009,16 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         icon: () => React.createElement(Icon, { name: 'chat-circle', size: 16 }),
         resolve: resolveSessionSuggestions,
     },
+    discussion: {
+        id: 'discussion',
+        limit: 8,
+        sectionTitleKey: 'session.collaboration.discussion.title',
+        resolve: resolveDiscussionSuggestions,
+    },
     composerReference: {
         id: 'composerReference',
-        // Built-in @ kinds consume 32 rows; keep the external reference bounded to
-        // the remaining eight so the mounted picker ceiling stays 40 (D-22).
+        // Built-in @ kinds consume 40 rows; keep the external reference bounded to
+        // the remaining eight so the mounted picker ceiling stays 48 (D-22).
         limit: 8,
         sectionTitleKey: 'agentInput.suggestionGroups.references',
         icon: () => React.createElement(Icon, { name: 'link', size: 16 }),

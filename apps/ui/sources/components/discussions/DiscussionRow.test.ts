@@ -20,7 +20,8 @@ import { Dimensions } from 'react-native';
 import { CollectionList } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { sessionCollaborationTranslations } from '@/text/translations/sessionCollaborationTranslations';
-import { buildDiscussionRowAccessibilityLabel, buildDiscussionRowSubtitle, DiscussionRow, readDiscussionRowAccountAvatar, resolveDiscussionRowGlyph, resolveDiscussionRowSummary } from '@/components/discussions/DiscussionRow';
+import { buildDiscussionRowAccessibilityLabel, DiscussionRow } from '@/components/discussions/DiscussionRow';
+import { buildDiscussionRowSubtitle, readDiscussionRowAccountAvatar, resolveDiscussionRowGlyph, resolveDiscussionRowSummary } from '@/components/discussions/discussionRowContent';
 
 const labels = {
     you: 'You',

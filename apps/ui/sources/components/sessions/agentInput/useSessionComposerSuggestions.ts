@@ -14,7 +14,7 @@ import { useSessionSelector } from '@/sync/store/hooks';
 export function useSessionComposerSuggestions(options: Readonly<{
     sessionId: string;
     sessionAddress?: SessionAddress | null;
-    /** The Session's Account: its installed packs answer `:shortcode:`. */
+    /** The Session's Account: its Discussions answer `@`, its installed packs `:shortcode:`. */
     accountLifetime: ServerAccountScopeLifetime | null;
     kinds: readonly ComposerSuggestionKindId[];
     expressionAttachments?: boolean;
@@ -33,8 +33,8 @@ export function useSessionComposerSuggestions(options: Readonly<{
     const skillHost = references.some(({ presentation }) => presentation.triggers.includes('$')) ? composerReferenceHost : null;
     const slashHost = references.some(({ presentation }) => presentation.triggers.includes('/')) ? composerReferenceHost : null;
     const at = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionAddress ?? sessionId, query, {
-        kinds, signal, onUpdate, composerReferenceHost: atHost,
-    }), [sessionAddress, sessionId, kinds, atHost]);
+        kinds, signal, onUpdate, accountLifetime, composerReferenceHost: atHost,
+    }), [sessionAddress, sessionId, kinds, accountLifetime, atHost]);
     const skill = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionId, query, {
         kinds, signal, onUpdate, composerReferenceHost: skillHost, skillSource,
     }), [sessionId, kinds, skillHost, skillSource, nativeSkillChange]);

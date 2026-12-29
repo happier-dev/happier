@@ -32,7 +32,7 @@ export function resolveSessionComposerSuggestions(
         kinds: readonly ComposerSuggestionKindId[];
         expressionAttachments?: boolean;
         signal: AbortSignal;
-        /** The Session's Account, for its installed expression packs and saved commands. */
+        /** The Session's Account, for its Discussions, installed expression packs and saved commands. */
         accountLifetime?: ServerAccountScopeLifetime | null;
         composerReferenceHost?: ComposerReferenceSearchHost | null;
         contributedActions?: readonly PluginContributedActionDescriptor[];
