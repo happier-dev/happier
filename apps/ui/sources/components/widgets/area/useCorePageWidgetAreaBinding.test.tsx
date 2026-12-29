@@ -1299,7 +1299,8 @@ it('restores a reset Usage preset through its Undo notice after selecting a diff
     }
     const screen = await renderScreen(<Composition />);
     const port = binding?.port;
-    if (!port) throw new Error('missing_usage_binding');
+    if (!port?.surface) throw new Error('missing_usage_binding');
+    const overviewArtifactId = buildWidgetSurfaceArtifactIdV1(port.surface);
     const edited = await port.execute({ actionId: 'widgets.item.rename', instanceId: 'overview:group:0:widget:0', displayName: 'Personal daily' });
     if (!edited.ok) throw new Error(`setup_edit_failed: ${edited.errorCode}: ${edited.error}`);
     expect(edited).toMatchObject({ ok: true });
@@ -1314,12 +1315,13 @@ it('restores a reset Usage preset through its Undo notice after selecting a diff
     expect(resetItems).toEqual(binding!.presets[0]!.items);
     const undo = readPresentationNotice()!.undo!;
     await act(async () => { expect(await binding!.selectLayout('costs')).toMatchObject({ ok: true }); });
-    const costs = binding!.port!;
+    const costs = binding?.port;
+    if (!costs?.surface) throw new Error('missing_costs_binding');
     expect(costs.surface.owner).toMatchObject({ layoutId: 'costs' });
     const costsBeforeUndo = await costs.execute({ actionId: 'widgets.item.list' });
     await act(async () => { undo.run(); });
     await vi.waitFor(async () => {
-        const persisted = artifacts.readPlainBody(buildWidgetSurfaceArtifactIdV1(port.surface));
+        const persisted = artifacts.readPlainBody(overviewArtifactId);
         expect(persisted && JSON.parse(persisted)).toMatchObject({ items: editedItems });
     });
     expect(await costs.execute({ actionId: 'widgets.item.list' })).toEqual(costsBeforeUndo);
