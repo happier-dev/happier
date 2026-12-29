@@ -61,7 +61,6 @@ describe('sessionDraftSyncRuntime', () => {
         const applyPlanned = (planned: Parameters<typeof applyPlannedChangeActions>[0]['planned']) => applyPlannedChangeActions({
             planned, credentials: { token: 't', secret: 's' }, isSessionMessagesLoaded: () => false,
             invalidate: {}, invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             materializeSessionDraft: (address, revision) => repository.materializeExact(SCOPE, address, revision),
         });
         const catchUp = (page: ChangeEntry[]) => runSocketReconnectCatchUpViaChanges({

@@ -714,8 +714,6 @@ describe('SavedSecret catalog captured request boundary', () => {
                 },
                 invalidateMessagesForSession: unexpectedDomainWork,
                 invalidateScmStatusForSession: unexpectedDomainWork,
-                applyTodoSocketUpdates: unexpectedDomainWork,
-                kvBulkGet: unexpectedDomainWork,
             });
             expect(applied).toMatchObject({ status: 'complete', safeAdvanceCursor: '3' });
             await vi.waitFor(() => {

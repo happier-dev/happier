@@ -85,7 +85,7 @@ describe('workspace tab sync observed Account request', () => {
 
         stored = sharedRecord('peer'); version++;
         await act(async () => { await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version }] },
-            credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } }); });
+            credentials, shouldContinue: () => true }); });
         await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(['peer']));
         expect(workspaceReads()).toHaveLength(2);
         expect(trustReads() - before).toBe(0);
@@ -103,7 +103,7 @@ describe('workspace tab sync observed Account request', () => {
         await act(async () => { await homes.profiles.setActiveServerId(homes.homeB.id, { scope: 'device' }); });
         const retiredReads = workspaceReads().length;
         await act(async () => { await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: ++version }] },
-            credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } }); });
+            credentials, shouldContinue: () => true }); });
         expect(workspaceReads()).toHaveLength(retiredReads);
         expect(owner().sharedTabs).toBeNull();
         await screen.unmount();

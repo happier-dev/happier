@@ -205,7 +205,6 @@ it('uses the open comparison on Keep and removes the badge on un-Keep and Reset'
         await vi.waitFor(() => expect(kv.read(key)?.version).toBe(version));
         await React.act(async () => dispatchKvBatchUpdate({
             kvUpdate: { changes: [kv.read(key)!] }, credentials: active.credentials, shouldContinue: () => true,
-            applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
         }));
     };
     await screen.pressByTestIdAsync('diff-hunk-keep-0');

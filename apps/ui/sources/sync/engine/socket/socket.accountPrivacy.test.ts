@@ -63,9 +63,9 @@ it('honors the next telemetry events after a contiguous Account settings push', 
             applySessions: noop, fetchSessions: noop, applyMessages: noop, onSessionVisible: noop,
             isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0,
             markSessionMaterializedMaxSeq: noop, onMessageGapDetected: noop,
-            assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
+            assumeUsers: async () => {},
             invalidateMachines: noop, invalidateSessions: noop, invalidateArtifacts: noop,
-            invalidateFriends: noop, invalidateFeed: noop, invalidateAutomations: noop, invalidateTodos: noop,
+            invalidateFriends: noop, invalidateFeed: noop, invalidateAutomations: noop,
             log: { log: noop },
         });
     }

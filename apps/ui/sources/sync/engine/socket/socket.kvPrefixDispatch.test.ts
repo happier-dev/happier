@@ -9,17 +9,21 @@ function params(updateData: ApiUpdateContainer, shouldContinue = () => true): Pa
         artifactDataKeys: new Map(), applySessions: vi.fn(), fetchSessions: vi.fn(),
         applyMessages: vi.fn(), onSessionVisible: vi.fn(), isSessionMessagesLoaded: () => false,
         getSessionMaterializedMaxSeq: () => 0, markSessionMaterializedMaxSeq: vi.fn(),
-        onMessageGapDetected: vi.fn(), assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
+        onMessageGapDetected: vi.fn(), assumeUsers: async () => {},
         invalidateMachines: vi.fn(), invalidateSessions: vi.fn(), invalidateArtifacts: vi.fn(),
         invalidateFriends: vi.fn(), invalidateFeed: vi.fn(),
-        invalidateAutomations: vi.fn(), invalidateTodos: vi.fn(), log: { log: vi.fn() },
+        invalidateAutomations: vi.fn(), log: { log: vi.fn() },
     };
 }
 
 describe('socket KV prefix dispatch', () => {
-    it('delivers workspace changes and preserves todo routing without unrelated keys', async () => {
+    it('delivers workspace and Todo key changes without dispatching Todo record bodies', async () => {
         const workspace: KvKeyChange[] = [];
         const todos: KvSocketChange[] = [];
+        const todoChanges: KvKeyChange[] = [];
+        const disposeTodo = subscribeKvPrefixChanges('todo.', changes => todoChanges.push(...changes), {
+            credentials: { token: 'Account-A' }, shouldContinue: () => true,
+        });
         const dispose = subscribeKvPrefixChanges('workspace:', changes => workspace.push(...changes), {
             credentials: { token: 'Account-A' }, shouldContinue: () => true,
         });
@@ -31,11 +35,15 @@ describe('socket KV prefix dispatch', () => {
         try {
             await handleUpdateContainer({
                 ...params({ id: 'update', seq: 1, createdAt: 1, body: { t: 'kv-batch-update', changes } }),
-                applyTodoSocketUpdates: async values => { todos.push(...values); },
+                ...{ applyTodoSocketUpdates: async (values: KvSocketChange[]) => { todos.push(...values); } },
             });
             expect(workspace).toEqual([changes[1]]);
-            expect(todos).toEqual([changes[0]]);
-        } finally { dispose(); }
+            expect(todoChanges).toEqual([changes[0]]);
+            expect(todos).toEqual([]);
+        } finally {
+            disposeTodo();
+            dispose();
+        }
     });
 
     it('does not deliver old Account events, retired subscriptions, or disposed subscriptions', async () => {

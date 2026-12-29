@@ -525,8 +525,7 @@ describe('editor workflow composer', () => {
                 } };
                 remoteVersion++;
                 await act(async () => dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: remoteVersion }] },
-                    credentials: routeBoundary.credentials!, shouldContinue: () => true, applyTodoSocketUpdates: async () => {},
-                    invalidateTodosSync: () => {}, log: { log: () => {} } }));
+                    credentials: routeBoundary.credentials!, shouldContinue: () => true, }));
                 // The import reads the peer record; this window keeps its mounted destination.
                 await vi.waitFor(() => expect(kvReadVersion).toBe(remoteVersion));
                 await act(async () => {});

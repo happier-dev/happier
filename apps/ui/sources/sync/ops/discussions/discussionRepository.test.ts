@@ -509,7 +509,7 @@ it('receives a new message through HTTP change catch-up and the mounted reposito
                 isSessionMessagesLoaded: () => false,
                 publishAccountChanges: changes => publishMountedDiscussionChanges({ ...scope, changes }),
                 invalidate: {}, invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }) }),
+ }),
             snapshotRefresh: async () => { throw new Error('Unexpected snapshot repair'); },
         });
         expect(result).toMatchObject({ status: 'ok', nextCursor: '2' });

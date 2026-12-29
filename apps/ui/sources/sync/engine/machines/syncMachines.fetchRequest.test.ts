@@ -247,7 +247,6 @@ describe('fetchAndApplyMachines request override', () => {
             isSessionMessagesLoaded: () => false,
             invalidate: { machines: async machineIds => { await refresh(machineIds); } },
             invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
         });
         expect(result.status).toBe('complete');
         expect(requests).toEqual(['/v1/machines/read-batch']);

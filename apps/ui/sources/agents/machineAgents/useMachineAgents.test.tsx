@@ -152,8 +152,8 @@ describe('machine inventory lifecycle boundary', () => {
                 artifactDataKeys: new Map(), applySessions: () => {}, fetchSessions: () => {}, applyMessages: () => {},
                 onSessionVisible: () => {}, isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0,
                 markSessionMaterializedMaxSeq: () => {}, onMessageGapDetected: () => {}, assumeUsers: async () => {},
-                applyTodoSocketUpdates: async () => {}, invalidateMachines, invalidateSessions: () => {}, invalidateArtifacts: () => {},
-                invalidateFriends: () => {}, invalidateFeed: () => {}, invalidateAutomations: () => {}, invalidateTodos: () => {}, log: { log: () => {} },
+                invalidateMachines, invalidateSessions: () => {}, invalidateArtifacts: () => {},
+                invalidateFriends: () => {}, invalidateFeed: () => {}, invalidateAutomations: () => {}, log: { log: () => {} },
             }));
         };
         try {

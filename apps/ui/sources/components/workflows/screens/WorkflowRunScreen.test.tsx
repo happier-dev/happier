@@ -5928,7 +5928,6 @@ describe('WorkflowRunScreen', () => {
                 refreshWorkflowRuns: async () => {}, isSessionMessagesLoaded: () => false, invalidate: {},
                 publishAccountChanges: (page, options) => publishHomeAccountChange('server-a', page.map(change => change.entityId), options),
                 invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             });
         });
         await vi.waitFor(() => expect(detailActions.listInvocations).toHaveBeenCalled());
@@ -6071,7 +6070,6 @@ describe('WorkflowRunScreen', () => {
                     changeKinds: page.map(change => change.kind), entityRevisions: { [`workflow-run:${run.id}`]: changed.revision },
                     ...materialization,
                 }), invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             });
             try {
                 await vi.waitFor(() => expect(requested).toBe(true));

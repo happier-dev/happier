@@ -633,7 +633,6 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
             applyPlanned: planned => applyPlannedChangeActions({
                 planned, credentials, isSessionMessagesLoaded: () => false, invalidate: {},
                 invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             }),
             snapshotRefresh: async () => { throw new Error('A refused checkpoint must end this scan'); },
         });
@@ -664,7 +663,6 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
             applyPlanned: planned => applyPlannedChangeActions({
                 planned, credentials, isSessionMessagesLoaded: () => false, invalidate: {},
                 invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             }),
             snapshotRefresh: async () => { throw new Error('A short tail needs no snapshot repair'); },
         });

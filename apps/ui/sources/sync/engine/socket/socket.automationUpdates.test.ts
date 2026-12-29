@@ -20,7 +20,6 @@ function buildBaseParams(overrides: Partial<Omit<Parameters<typeof handleUpdateC
         markSessionMaterializedMaxSeq: vi.fn(),
         onMessageGapDetected: vi.fn(),
         assumeUsers: vi.fn(async () => {}),
-        applyTodoSocketUpdates: vi.fn(async () => {}),
         invalidateMachines: vi.fn(),
         invalidateSessions: vi.fn(),
         invalidateArtifacts: vi.fn(),
@@ -28,7 +27,6 @@ function buildBaseParams(overrides: Partial<Omit<Parameters<typeof handleUpdateC
         invalidateFeed: vi.fn(),
         invalidateAutomations: vi.fn(),
         invalidateAutomationsCoalesced: vi.fn(),
-        invalidateTodos: vi.fn(),
         log: { log: vi.fn() },
         ...overrides,
     };
@@ -59,7 +57,6 @@ describe('socket automation updates', () => {
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith();
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
         expect(params.invalidateSessions).not.toHaveBeenCalled();
-        expect(params.invalidateTodos).not.toHaveBeenCalled();
     });
 
     it('uses coalesced automation invalidation for automation-run-updated events', async () => {
@@ -111,6 +108,5 @@ describe('socket automation updates', () => {
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith({ summariesOnly: true });
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
         expect(params.invalidateSessions).not.toHaveBeenCalled();
-        expect(params.invalidateTodos).not.toHaveBeenCalled();
     });
 });

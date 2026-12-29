@@ -22,7 +22,6 @@ function applyBase(planned: ReturnType<typeof planSyncActionsFromChanges>, refre
         planned, credentials: { token: 'token' }, isSessionMessagesLoaded: () => false,
         invalidate: { settings: async () => { refreshed.push('settings'); }, profile: async () => { refreshed.push('profile'); } },
         invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-        applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
     };
 }
 

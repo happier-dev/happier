@@ -38,7 +38,6 @@ describe('authoring memory durable changes', () => {
         const base = {
             planned, credentials: { token: 'token', secret: 'secret' }, isSessionMessagesLoaded: () => false,
             invalidate: {}, invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
         };
         offline = true;
         const logged = vi.spyOn(log, 'log');

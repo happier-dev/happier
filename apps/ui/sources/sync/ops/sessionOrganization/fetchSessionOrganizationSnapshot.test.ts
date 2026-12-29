@@ -360,7 +360,6 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
                             });
                         },
                         invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                        applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
                     }),
                     snapshotRefresh: async () => {
                         if (tail === 'short') throw new Error('A short tail needs no snapshot repair');

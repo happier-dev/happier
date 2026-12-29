@@ -91,9 +91,6 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
       credentials: credsA,
       cursor: 50,
       shouldContinue: () => true,
-      applyTodoSocketUpdates: async () => {},
-      invalidateTodosSync: () => {},
-      log: { log: () => {} },
     });
     expect(delivered).toHaveLength(1);
     delivered.length = 0;

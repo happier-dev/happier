@@ -148,7 +148,6 @@ describe('observeRequesterMachineNotices pagination (B3A) and cross-key stabilit
             await dispatchKvBatchUpdate({
                 kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 5 }] },
                 credentials, cursor: 10, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
             });
             // Even if a coalesced /v2/changes KV row re-lists the already-claimed notice key alongside workspace:tabs:v1:
             dispatchKvFeedChanges({ credentials, keys: [noticeKey, 'workspace:tabs:v1'], cursor: 11 });

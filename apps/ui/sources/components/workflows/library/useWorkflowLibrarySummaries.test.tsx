@@ -115,7 +115,6 @@ describe('workflow library run summaries', () => {
                         ...options, changeKinds: ['account'],
                     }),
                     invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                    applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
                 });
             }
         });

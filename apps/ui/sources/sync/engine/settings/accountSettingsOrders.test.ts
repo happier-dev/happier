@@ -105,9 +105,9 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
             credentials, encryption: null, settingsScope: scope, sourceServerId: serverId, getPendingSettings: waiting,
             artifactDataKeys: new Map(), applySessions: noop, fetchSessions: noop, applyMessages: noop, onSessionVisible: noop,
             isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0, markSessionMaterializedMaxSeq: noop,
-            onMessageGapDetected: noop, assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
+            onMessageGapDetected: noop, assumeUsers: async () => {},
             invalidateMachines: noop, invalidateSessions: noop, invalidateArtifacts: noop, invalidateFriends: noop,
-            invalidateFeed: noop, invalidateAutomations: noop, invalidateTodos: noop, log: { log: noop },
+            invalidateFeed: noop, invalidateAutomations: noop, log: { log: noop },
         });
     };
     const send = (sync: typeof syncSettings) => sync({ credentials, encryption: null, settingsScope: scope, pendingSettings: waiting(),

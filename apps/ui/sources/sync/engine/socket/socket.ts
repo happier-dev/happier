@@ -1223,7 +1223,6 @@ export async function handleSocketUpdate(params: {
     onTurnFailed?: (sessionId: string, cause: string | null) => void;
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
-    applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
     invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
     /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
@@ -1233,7 +1232,6 @@ export async function handleSocketUpdate(params: {
     invalidateFeed: () => void;
     invalidateAutomations: (options?: AutomationRefreshOptions) => void;
     invalidateAutomationsCoalesced?: (options?: AutomationRefreshOptions) => void;
-    invalidateTodos: () => void;
     onTaskLifecycleEvent?: (sessionId: string, event: import('@/sync/engine/sessions/taskLifecycle').TaskLifecycleEvent) => void;
     /** Exact-target Pending refresh: the receipt for a Run-scoped `pending-changed` body. */
     refreshPendingForRecipient?: (sessionId: string, recipient: NonNullable<PendingMessage['recipient']>) => Promise<void>;
@@ -1266,7 +1264,6 @@ export async function handleSocketUpdate(params: {
         onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
-        applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
         refreshSessionRows,
@@ -1275,7 +1272,6 @@ export async function handleSocketUpdate(params: {
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
-        invalidateTodos,
         onTaskLifecycleEvent,
         refreshPendingForRecipient,
         log,
@@ -1318,7 +1314,6 @@ export async function handleSocketUpdate(params: {
         onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
-        applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
         refreshSessionRows,
@@ -1327,7 +1322,6 @@ export async function handleSocketUpdate(params: {
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
-        invalidateTodos,
         onTaskLifecycleEvent,
         refreshPendingForRecipient,
         log,
@@ -1369,7 +1363,6 @@ export async function handleUpdateContainer(params: {
     onTurnFailed?: (sessionId: string, cause: string | null) => void;
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
-    applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
     invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
     /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
@@ -1379,7 +1372,6 @@ export async function handleUpdateContainer(params: {
     invalidateFeed: () => void;
     invalidateAutomations: (options?: AutomationRefreshOptions) => void;
     invalidateAutomationsCoalesced?: (options?: AutomationRefreshOptions) => void;
-    invalidateTodos: () => void;
     onTaskLifecycleEvent?: (sessionId: string, event: import('@/sync/engine/sessions/taskLifecycle').TaskLifecycleEvent) => void;
     refreshPendingForRecipient?: (sessionId: string, recipient: NonNullable<PendingMessage['recipient']>) => Promise<void>;
     log: { log: (message: string) => void };
@@ -1413,7 +1405,6 @@ export async function handleUpdateContainer(params: {
         onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
-        applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
         refreshSessionRows,
@@ -1422,7 +1413,6 @@ export async function handleUpdateContainer(params: {
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
-        invalidateTodos,
         onTaskLifecycleEvent,
         refreshPendingForRecipient,
         log,
@@ -2520,9 +2510,6 @@ export async function handleUpdateContainer(params: {
             credentials: params.credentials,
             cursor: updateData.seq,
             shouldContinue,
-            applyTodoSocketUpdates,
-            invalidateTodosSync: invalidateTodos,
-            log,
         });
     } else if (applyAutomationSocketUpdate({
         updateType: updateData.body.t,

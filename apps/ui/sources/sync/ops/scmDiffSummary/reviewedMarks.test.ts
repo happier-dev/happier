@@ -104,8 +104,7 @@ describe('personal marks Account adapter and live prefix projection', () => {
     const changedRow = await mountRow(0, changedCounter);
     const unchangedRow = await mountRow(1, unchangedCounter);
     const push = () => dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: author.key, value: 'opaque-hint', version: home.version() }] },
-      credentials: args.credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {},
-      invalidateTodosSync: () => {}, log: { log: () => {} } });
+      credentials: args.credentials, shouldContinue: () => true, });
     try {
       for (const reviewed of [true, false]) {
         authorCounter.reset(); otherCounter.reset();
@@ -237,7 +236,7 @@ describe('personal marks Account adapter and live prefix projection', () => {
       await Promise.all([a.read(), b.read()]);
       await a.setReviewed(['exact:0'], true);
       await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: a.key, value: 'opaque-hint', version: home.version() }] },
-        credentials: args.credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+        credentials: args.credentials, shouldContinue: () => true });
       await vi.waitFor(() => expect(b.getSnapshot().record?.reviewedChangeKeys).toEqual(record('exact:0').reviewedChangeKeys));
       home.remote(['exact:0', 'exact:1']);
       await a.setReviewed(['exact:0'], false);
@@ -255,7 +254,7 @@ describe('personal marks Account adapter and live prefix projection', () => {
     ops.retire();
     home.request.mockClear();
     await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: ops.key, value: null, version: 9 }] }, credentials: { token: 'Account-A' },
-      shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+      shouldContinue: () => true });
     expect(home.request).not.toHaveBeenCalled();
   });
   it('retains reference identity and subscriber locality on equal remote echoes', async () => {
@@ -282,8 +281,7 @@ describe('personal marks Account adapter and live prefix projection', () => {
       expect(ops.recordSource.getSnapshot()).toBeNull();
       home.request.mockImplementation(normalRequest);
       await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: ops.key, value: null, version: home.version() }] },
-        credentials: { token: 'Account-A' }, shouldContinue: () => true,
-        applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+        credentials: { token: 'Account-A' }, shouldContinue: () => true, });
       await vi.waitFor(() => expect(ops.getSnapshot()).toMatchObject({ status: 'ready', record: record('exact:0') }));
     } finally { ops.retire(); }
   });

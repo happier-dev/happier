@@ -298,7 +298,7 @@ describe('live workspace tab sync hook', () => {
         replace(split ? record('a', 'c') : record('a'));
         await act(async () => {
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                shouldContinue: () => true });
         });
         await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(split ? ['a', 'c'] : ['a']));
         expect(owner().state.tabs.b).toBeDefined();
@@ -309,7 +309,7 @@ describe('live workspace tab sync hook', () => {
         expect(owner().state.groups[split ? 'second' : 'group:1'].activeTabId).toBe(split ? 'c' : 'a');
         await act(async () => {
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                shouldContinue: () => true });
             await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS);
         });
         expect(owner().state.tabs.b).toBeUndefined();
@@ -369,7 +369,7 @@ describe('live workspace tab sync hook', () => {
         expect(writes.at(-1)?.record.order).toEqual(['c', 'a', 'b']);
         await act(async () => {
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                shouldContinue: () => true });
         });
         expect(owner().state.groups['group:1'].tabIds).toEqual(localOrder);
         await screen.unmount();
@@ -576,7 +576,7 @@ describe('live workspace tab sync hook', () => {
         if (syncEnabled) {
             await act(async () => {
                 await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                    shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                    shouldContinue: () => true });
             });
             expect(owner().tabSyncStatus).toBe('unavailable');
         }

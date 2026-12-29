@@ -575,10 +575,10 @@ describe('Session hydration publication', () => {
             applySessions: params.applySessions, fetchSessions: () => {},
             applyMessages: () => {}, onSessionVisible: () => {}, isSessionMessagesLoaded: () => false,
             getSessionMaterializedMaxSeq: () => 0, markSessionMaterializedMaxSeq: () => {},
-            onMessageGapDetected: () => {}, assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
+            onMessageGapDetected: () => {}, assumeUsers: async () => {},
             invalidateMachines: () => {}, invalidateSessions: () => {}, invalidateArtifacts: () => {},
             invalidateFriends: () => {}, invalidateFeed: () => {},
-            invalidateAutomations: () => {}, invalidateTodos: () => {}, log: params.log,
+            invalidateAutomations: () => {}, log: params.log,
         });
         await started.promise;
         try {

@@ -5,7 +5,6 @@ import { REQUESTER_MACHINE_NOTICE_PREFIX } from '@happier-dev/protocol/machines/
 import { INSTALLED_BACKUP_OUTCOMES_KV_PREFIX_V1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX } from '@happier-dev/protocol/scm/reviewedMarks';
 import { isUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
-import { handleTodoKvBatchUpdate } from '@/sync/engine/social/syncFeed';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 export type KvSocketChange = Readonly<{ key: string; value: string | null; version: number }>;
@@ -240,9 +239,6 @@ export async function dispatchKvBatchUpdate(params: Readonly<{
     /** The Account-change cursor this push carries (its update seq). */
     cursor?: number;
     shouldContinue: () => boolean;
-    applyTodoSocketUpdates: (changes: KvSocketChange[]) => Promise<void>;
-    invalidateTodosSync: () => void;
-    log: { log: (message: string) => void };
 }>): Promise<void> {
     if (!params.shouldContinue()) return;
     const rawChanges = params.kvUpdate.changes;
@@ -262,7 +258,6 @@ export async function dispatchKvBatchUpdate(params: Readonly<{
             recordPushedSelfContainedKvCursor(params.credentials, params.cursor);
         }
     }
-    // Notify other domains before the effectful todo handler can yield or fail.
     if (changes.length > 0 && subscriptions.size > 0) {
         const snapshot = getSubscriptionsSnapshot();
         for (let s = 0; s < snapshot.length; s += 1) {
@@ -280,23 +275,4 @@ export async function dispatchKvBatchUpdate(params: Readonly<{
             if (matching !== null) subscription.listener(matching);
         }
     }
-    if (!params.shouldContinue()) return;
-    let todoChanges: KvSocketChange[] | null = null;
-    for (let i = 0; i < changes.length; i += 1) {
-        const change = changes[i]!;
-        if (change.key.startsWith('todo.')) {
-            (todoChanges ??= []).push(change);
-        }
-    }
-    if (todoChanges === null) return;
-    await handleTodoKvBatchUpdate({
-        kvUpdate: { changes: todoChanges },
-        applyTodoSocketUpdates: async scopedChanges => {
-            if (params.shouldContinue()) await params.applyTodoSocketUpdates(scopedChanges);
-        },
-        invalidateTodosSync: () => {
-            if (params.shouldContinue()) params.invalidateTodosSync();
-        },
-        log: params.log,
-    });
 }

@@ -72,9 +72,6 @@ describe('W30-M UI realtime WebSocket / KV dispatch / ApiSocket / coalescer cost
                     credentials,
                     cursor: i,
                     shouldContinue: () => true,
-                    applyTodoSocketUpdates: async () => {},
-                    invalidateTodosSync: () => {},
-                    log: { log: () => {} },
                 });
             }
         } finally {

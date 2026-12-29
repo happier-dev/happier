@@ -1030,10 +1030,10 @@ describe('withDefaultActionExecuteContext', () => {
                 applySessions: () => {}, fetchSessions: () => {}, applyMessages: () => {},
                 onSessionVisible: () => {}, isSessionMessagesLoaded: () => false,
                 getSessionMaterializedMaxSeq: () => 0, markSessionMaterializedMaxSeq: () => {},
-                onMessageGapDetected: () => {}, assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
+                onMessageGapDetected: () => {}, assumeUsers: async () => {},
                 invalidateMachines: () => {}, invalidateSessions: () => {}, invalidateArtifacts: () => {},
                 invalidateFriends: () => {}, invalidateFeed: () => {},
-                invalidateAutomations: () => {}, invalidateTodos: () => {}, log: { log: () => {} },
+                invalidateAutomations: () => {}, log: { log: () => {} },
             });
             await vi.waitFor(() => expect(outcome.result).toMatchObject({ ok: false, errorCode: 'approval_rejected' }));
             await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });

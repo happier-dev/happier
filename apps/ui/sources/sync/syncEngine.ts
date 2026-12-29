@@ -463,7 +463,6 @@ import {
     replaceAutomationDefinitionAssignments,
     type AutomationRequestContext,
 } from './api/automations/apiAutomations';
-import { kvBulkGet } from './api/account/apiKv';
 import { FeedItem } from './domains/social/feedTypes';
 import { UserProfile } from './domains/social/friendTypes';
 import {
@@ -652,7 +651,7 @@ import { readPluginThemeList } from '@/theme/profiles/pluginThemeCatalog';
 import { projectPluginThemeLibraryEntries, projectPluginThemeProfileDocument } from '@/theme/profiles/themeProfilePresentation';
 import { publishArtifactDeletion } from './ops/actions/artifactDeletionPublication';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { fetchAndApplyFeed, handleNewFeedPostUpdate, handleRelationshipUpdatedSocketUpdate, handleTodoKvBatchUpdate } from './engine/social/syncFeed';
+import { fetchAndApplyFeed, handleNewFeedPostUpdate, handleRelationshipUpdatedSocketUpdate } from './engine/social/syncFeed';
 import { fetchAndApplyFriends } from './engine/social/syncFriends';
 import {
     fetchAndApplyProfile,
@@ -681,7 +680,7 @@ import {
     type PluginEventAutomationEditSeed,
     type PluginEventAutomationStoredContentAccess,
 } from './domains/automations/pluginEventAutomationEditSeed';
-import { applyTodoSocketUpdates as applyTodoSocketUpdatesEngine, fetchTodos as fetchTodosEngine } from './engine/todos/syncTodos';
+import { fetchTodos as fetchTodosEngine } from './engine/todos/syncTodos';
 import { fetchAndApplyAccountPets } from './domains/pets/syncAccountPets';
 import { placeSessionListRows, readSessionListRowPlacementFacts } from './domains/session/listing/sessionListRowPlacement';
 import type { AccountPetMetadata, AccountPetLibraryStatus } from './domains/pets/accountPetLibraryTypes';
@@ -12335,20 +12334,6 @@ class Sync {
         await fetchAndApplyAccountPets(serverId ? { ...params, serverId } : params);
     }
 
-    private applyTodoSocketUpdates = async (changes: any[]) => {
-        if (!this.todosSync.hasDemand()) return;
-        const target = this.getAppliedTransportTarget();
-        if (!this.credentials || !target) return;
-        await applyTodoSocketUpdatesEngine({
-            changes,
-            credentials: this.credentials,
-            encryption: this.encryption,
-            request: this.createAppliedTransportRequest(target),
-            shouldContinue: this.createAppliedTransportScopeGuard(target),
-            invalidateTodosSync: () => this.todosSync.invalidate(),
-        });
-    }
-
     private fetchFeed = async () => {
         const credentials = this.credentials;
         const target = this.getAppliedTransportTarget();
@@ -16143,8 +16128,7 @@ class Sync {
                             invalidateMessagesForSession: (sid) => invalidateForResume(this.getOrCreateMessagesSync(sid)),
                             repairSessionTranscriptRevision: (repair) => this.repairSessionTranscriptRevision(repair),
                             convergePendingForSession: (sid) => this.convergePendingForSession(sid),
-                            invalidateScmStatusForSession: () => {}, applyTodoSocketUpdates: async () => {},
-                            kvBulkGet: (credentials, keys) => kvBulkGet(credentials, keys, { request }),
+                            invalidateScmStatusForSession: () => {},
                             concurrencyLimit: this.syncTuning.resumeConcurrencyLimit,
                         });
                         // Exact embed feeds carry only Session/share rows. A Session wake is also
@@ -16507,7 +16491,6 @@ class Sync {
                                     sessionIds,
                                 });
                             },
-                            todos: () => invalidateForResume(this.todosSync),
                         },
                         refreshSessionOrganization: async (plan) => {
                             const serverSnapshot = transportTarget;
@@ -16564,8 +16547,6 @@ class Sync {
                         },
                         repairSessionTranscriptRevision: (repair) => this.repairSessionTranscriptRevision(repair),
                         invalidateScmStatusForSession: (sessionId) => scmStatusSync.invalidate(sessionId),
-                        applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
-                        kvBulkGet: (credentials, keys) => kvBulkGet(credentials, keys, { request }),
                         convergePendingForSession: (sessionId) => this.convergePendingForSession(sessionId),
                         materializeAuthoringMemory: async (key) => {
                             if (!shouldContinue() || !isAppliedTransportCurrent()) throw new Error('Authoring memory transport retired');
@@ -16942,7 +16923,6 @@ class Sync {
               },
               onMessageGapDetected: (sessionId, info) => { if (hasCurrentCarrier(sessionId)) this.recoverSessionMessageGap(sessionId, info); },
               assumeUsers: (userIds) => this.assumeUsers(userIds),
-              applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
               invalidateMachines: machineId => {
                   this.selectMachineRefresh(machineId ? [machineId] : undefined);
                   this.machinesSync.invalidate();
@@ -16967,7 +16947,6 @@ class Sync {
             invalidateFeed: () => this.feedSync.invalidate(),
             invalidateAutomations: options => this.requestAutomationsRefresh(options, false, parsedUpdate?.seq),
             invalidateAutomationsCoalesced: options => this.requestAutomationsRefresh(options, true, parsedUpdate?.seq),
-            invalidateTodos: () => this.todosSync.invalidate(),
             onTaskLifecycleEvent: (sessionId, event) => {
                 this.applySessionThinkingFromTaskLifecycle(sessionId, event);
                 if (!this.embedSessionScope) publishSessionSupporterAskSignal(sourceServerId, sessionId, event.type);

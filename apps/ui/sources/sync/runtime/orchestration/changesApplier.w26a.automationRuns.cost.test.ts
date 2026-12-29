@@ -41,8 +41,6 @@ describe('W26-A changesApplier automation run-summary narrowing cost contract', 
             invalidate: { automations: invalidateAutomations },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(result.status).toBe('complete');
@@ -83,8 +81,6 @@ describe('W26-A changesApplier automation run-summary narrowing cost contract', 
             invalidate: { automations: invalidateAutomations },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(invalidateAutomations).toHaveBeenCalledTimes(1);
@@ -117,8 +113,6 @@ describe('W26-A changesApplier automation run-summary narrowing cost contract', 
             invalidate: { automations: invalidateAutomations },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(invalidateAutomations).toHaveBeenCalledTimes(1);
@@ -140,8 +134,6 @@ describe('W26-A changesApplier automation run-summary narrowing cost contract', 
             invalidate: { automations: invalidateAutomations },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(invalidateAutomations).toHaveBeenCalledTimes(1);
