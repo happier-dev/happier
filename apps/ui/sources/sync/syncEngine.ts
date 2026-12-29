@@ -895,6 +895,7 @@ import {
     type ServerFeaturesSnapshot,
 } from './api/capabilities/serverFeaturesClient';
 import {
+    applyQueuedSocketSessionUpdates,
     dropSocketSessionWork,
     flushActivityUpdates as flushActivityUpdatesEngine,
     flushMachineActivityUpdates as flushMachineActivityUpdatesEngine,
@@ -5129,7 +5130,7 @@ class Sync {
                         activeRequest: this.requestViaConfiguredSocket,
                         activeReadTransport: this.createAppliedReadTransport(appliedTransportTarget),
                         getExistingSession: readHydrationSession,
-                        applySessions: this.applySessions,
+                        applySessions: this.applyReadSessions,
                         log,
                         includeTurnsProjection,
                         initialTranscript,
@@ -16970,12 +16971,23 @@ class Sync {
                   this.machinesSync.invalidate();
               },
               invalidateSessions: () => { if (!context.sessionId) this.sessionsSync.invalidate(); },
-              refreshSessionRows: (sessionIds) => {
+              refreshSessionRows: (sessionIds, isStillNeeded) => {
                   if (context.sessionId) return;
                   if (this.embedSessionScope) { this.sessionsSync.invalidate(); return; }
+                  const refresh = async () => {
+                      // A read that began before this change can't show it. Let it settle instead of joining it;
+                      // the changes that wait here then share one newer read.
+                      const olderReads = [...this.sessionByIdHydrationInFlight.values()]
+                          .filter(entry => sessionIds.includes(entry.sessionId)).map(entry => entry.promise);
+                      if (olderReads.length > 0) {
+                          await Promise.allSettled(olderReads);
+                          if (!shouldContinue() || isStillNeeded?.() === false) return;
+                      }
+                      await this.refreshListedSessionRows(sourceServerId, sessionIds);
+                  };
                   // A known row's change is read and placed by the canonical batch row owner. A Home that
                   // is not the applied target, or a failed row read, keeps the list refresh repair.
-                  fireAndForget(this.refreshListedSessionRows(sourceServerId, sessionIds).catch((error: unknown) => {
+                  fireAndForget(refresh().catch((error: unknown) => {
                       log.log(`Sync.handleUpdate.refreshSessionRows: row read failed, refreshing the Session list (${String(error)})`);
                       if (shouldContinue()) this.sessionsSync.invalidate();
                   }), { tag: 'Sync.handleUpdate.refreshSessionRows' });
@@ -17761,6 +17773,12 @@ class Sync {
         }
         return next;
     }
+
+    /** One stable callback: reads of one batch publish together only while they share it. */
+    private applyReadSessions = (sessions: Parameters<typeof this.applySessions>[0]) => {
+        applyQueuedSocketSessionUpdates(sessions.map(session => session.id));
+        this.applySessions(sessions);
+    };
 
     private applySessions = (sessions: (Omit<Session, "presence"> & {
         presence?: "online" | number;

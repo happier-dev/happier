@@ -429,6 +429,14 @@ function flushQueuedSocketSessionApplies(applySessions: ApplySessions, sessionId
     socketSessionApplyCoalescer.flushSessionIds(sessionIds);
 }
 
+/**
+ * Queued updates are whole Sessions built before a read settled. Applied after it, they would put
+ * back what the read replaced (unread, for example), so a completed read applies them first.
+ */
+export function applyQueuedSocketSessionUpdates(sessionIds: readonly string[]): void {
+    socketSessionApplyCoalescer.flushSessionIds(sessionIds);
+}
+
 function applySessionsAfterFlushingQueued(applySessions: ApplySessions, sessions: SessionApplyCoalescerSession[]): void {
     flushQueuedSocketSessionApplies(applySessions, sessions.map((session) => session.id));
     applySessions(sessions);
@@ -1366,7 +1374,8 @@ export async function handleUpdateContainer(params: {
     invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
     /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
-    refreshSessionRows?: (sessionIds: readonly string[]) => void;
+    /** A caller may say when a read that settled meanwhile already answered it. */
+    refreshSessionRows?: (sessionIds: readonly string[], isStillNeeded?: () => boolean) => void;
     invalidateArtifacts: (artifactIds: readonly string[]) => void;
     invalidateFriends: () => void;
     invalidateFeed: () => void;
@@ -1475,7 +1484,9 @@ export async function handleUpdateContainer(params: {
         if (isPlainSessionBlockedByClientRequirement(sid)) return;
         if (!messageHasFullContentConsumer && refreshSessionRows) {
             const row = getSessionProjection(sid);
-            if (row && shouldRefreshViewerAfterNewMessage(row, message)) refreshSessionRows([sid]);
+            if (row && shouldRefreshViewerAfterNewMessage(row, message)) {
+                refreshSessionRows([sid], () => shouldRefreshViewerAfterNewMessage(getSessionProjection(sid), message));
+            }
         }
         const getSessionMaterializedMaxSeqForGapDetection = (sessionId: string) =>
             Math.max(

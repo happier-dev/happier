@@ -2204,8 +2204,21 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         buildOrdinaryIndex,
                     )
                     : previousIndex;
+                // Live updates carry no read state and rebuild the row from the full Session, so an
+                // accepted row hands its viewer facts to the full Session unless that one saw more.
+                let nextSessions = state.sessions;
+                for (const { next } of changedRows) {
+                    const session = state.sessions[next.id];
+                    if (!session || !next.viewer || next.seq < session.seq
+                        || !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) continue;
+                    const viewer = retainDeep(session.viewer, next.viewer);
+                    if (viewer === session.viewer) continue;
+                    if (nextSessions === state.sessions) nextSessions = { ...state.sessions };
+                    nextSessions[next.id] = { ...session, viewer };
+                }
                 const nextStateBase = {
                     ...state,
+                    sessions: nextSessions,
                     sessionListRowsByServerId: nextRowsByServerId,
                     ordinarySessionListMembershipByServerId: publishSessionListHomeValue(
                         state.ordinarySessionListMembershipByServerId, serverId,
