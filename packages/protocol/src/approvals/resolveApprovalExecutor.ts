@@ -34,7 +34,9 @@ export function isTargetApproval(request: ApprovalRequest | TargetActionApproval
 }
 
 /** Read the requester and Machine already admitted for this installed invocation. */
-export function readSignedDesignUploadOrigin(origin: ApprovalRequestV2['executionOriginV1']) {
+export function readSignedDesignUploadOrigin(
+  origin: ApprovalRequestV2['executionOriginV1'],
+): ApprovalRequestV2['executionOriginV1']['externalActionExecutionAuthorization'] {
   const authorization = origin.externalActionExecutionAuthorization;
   const binding = authorization?.binding;
   if (!binding || origin.caller.kind !== 'plugin' || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
