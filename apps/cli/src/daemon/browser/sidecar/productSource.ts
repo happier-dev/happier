@@ -243,6 +243,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
         async function retainOpenPage(sessionId: string, commandId: string, preferredViewId: string | undefined, forgetWhenEmpty: boolean) {
+            // The page can only reopen with the prepared answers, which belong to this launch.
+            if (requestRules.sealed(sessionId)) return;
             const session = sessions.get(sessionId);
             try {
                 const page = readOpenPage(sessionId, commandId, preferredViewId);

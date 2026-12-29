@@ -66,7 +66,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
         const appPort = (app.address() as AddressInfo).port;
         const profileStore = createBrowserProfileStore({ storageRootDirectory: root,
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
-        const runtime = await createProductBrowserSidecarControlAdapterFactory({
+        const createRuntime = createProductBrowserSidecarControlAdapterFactory({
             profileStore,
             ...(process.env.HAPPIER_TEST_FINITE_RENDER_NO_SANDBOX === '1' ? {
                 createLaunchOwnerFactory: options => createBrowserSidecarLaunchOwnerControlAdapterFactory({
@@ -76,7 +76,8 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
                     }),
                 }),
             } : {}),
-        })({ machineId: 'machine' });
+        });
+        const runtime = await createRuntime({ machineId: 'machine' });
         try {
             if (!runtime.ok || !runtime.contextCapture) throw new Error('Managed Chromium is required');
             const broker = createBrowserDaemonControlBroker();
@@ -227,6 +228,19 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
                 input: { browserSessionId: workflowSession } })).toMatchObject({
                 unanswered: [{ serviceId: 'outside', method: 'GET', address: address + '/final' }],
             });
+            const openBrowser = runtime.readResourceTargets?.().find(target => target.ownerRef === browserSessionId);
+            expect(openBrowser?.root.live).toBe(true);
+            const savedDuringRun = await profileStore.readRetainedSessionPages();
+            await runtime.dispose?.();
+            const restarted = await createRuntime({ machineId: 'machine' });
+            if (!restarted.ok) throw new Error(restarted.errorCode);
+            try {
+                expect({
+                    resourceReopen: openBrowser?.wayBack,
+                    persistedPage: savedDuringRun.find(page => page.browserSessionId === browserSessionId),
+                    terminalPages: restarted.adapter.listTerminalViews?.(browserSessionId),
+                }).toEqual({ resourceReopen: undefined, persistedPage: undefined, terminalPages: [] });
+            } finally { await restarted.dispose?.(); }
             expect(leaked).toEqual([]);
         } finally {
             if (runtime.ok) await runtime.dispose?.();
