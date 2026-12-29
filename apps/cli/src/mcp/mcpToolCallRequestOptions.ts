@@ -1,4 +1,4 @@
-import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionInputResultGetActionIdV1';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import type { Client, RequestOptions, RequestMeta } from "@/mcp/sdk/client";
 import {

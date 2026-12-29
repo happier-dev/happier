@@ -15,6 +15,8 @@ import { BOT_TEMPLATE_ACTION_IDS_V1 } from '../bots/templates/botTemplateActionI
 import { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from './sessionSpawnNewActionIdV1.js';
 export { SESSION_SPAWN_NEW_ACTION_ID_V1 };
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from './sessionInputResultGetActionIdV1.js';
+export { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 };
 import { RPC_METHODS } from '../rpc/methods.js';
 import { PET_ACTION_IDS_V1 } from './actionIdsPetsV1.js';
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
@@ -384,7 +386,6 @@ export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const
 export function isHomeMcpRequesterMachineSessionActionIdV1(actionId: string): boolean {
   return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_STATUS_GET_ACTION_ID_V1;
 }
-export const SESSION_INPUT_RESULT_GET_ACTION_ID_V1 = 'session.input.result.get' as const;
 export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;
 export const SESSION_WAIT_IDLE_ACTION_ID_V1 = 'session.wait.idle' as const;

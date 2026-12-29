@@ -1,4 +1,3 @@
-import { applyManagedSshRepairAccess, MANAGED_SSH_REPAIR_USERNAME } from '@happier-dev/plugins-machine-recipes';
 import type { Readable, Writable } from 'node:stream';
 import * as machineSetup from '@happier-dev/cli-common/machineSetup';
 import {
@@ -122,6 +121,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
             if (controller.signal.aborted) return refused('cancelled', 'cancelled');
             if ((io.platform ?? process.platform) !== 'linux') return refused('unsupported', 'platform_unsupported');
+            const { applyManagedSshRepairAccess, MANAGED_SSH_REPAIR_USERNAME } = await import('@happier-dev/plugins-machine-recipes');
             const repairAccess = await applyManagedSshRepairAccess(request.repairAccess, {
                 readEffectiveSshPolicy: () => machineSetup.readNativeEffectiveSshPolicy(
                     (executable, args, env, inputBytes, discardOutput) => runNative({ executable, args, env, inputBytes, discardOutput, signal: controller.signal }),
