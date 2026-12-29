@@ -160,11 +160,11 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       try {
         const session = await read(input.sessionId, context, 'session.capabilities.get');
         if (!session) return { ok: false, code: 'not_found' };
-        const [{ readSessionOwnerLocality }, { readBuiltInBackendId, resolveBackendTargetFromSessionMetadata }] = await Promise.all([
+        const [{ readSessionOwnerLocality }, { resolveSessionCapabilityPreviewAgentId }] = await Promise.all([
           import('@/session/transport/encryption/sessionEncryptionContext'), import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata'),
         ]);
         const machineId = readSessionOwnerLocality({ metadata: session.metadata, rawSession: session.transport.rawSession })?.machineId;
-        const agentId = readBuiltInBackendId(resolveBackendTargetFromSessionMetadata(session.metadata));
+        const agentId = resolveSessionCapabilityPreviewAgentId(session.metadata);
         if (!machineId || !agentId) return { ok: false, code: 'session_unavailable' };
         const wire = await params.callMachineAction({ machineId, serverId: context.serverId ?? params.serverId,
           method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId, sessionId: input.sessionId },

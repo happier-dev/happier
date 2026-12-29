@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { Server } from 'socket.io';
 import { describe, expect, it } from 'vitest';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { resolveAdmittedConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { DetectedMcpServerV1Schema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
@@ -51,7 +53,7 @@ import { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1
 describe('Session capabilities composed Account and Machine seam', () => {
   it.each([
     { title: 'previews Off items through real HTTP/Socket.IO and writes Account metadata while the machine is offline', exerciseClaudeController: false },
-    { title: 'excludes disallowed Claude native MCP servers in pending and retained Controller previews', exerciseClaudeController: true },
+    { title: 'previews Claude Controller and configured ACP Sessions through their own Agent declarations', exerciseClaudeController: true },
   ])('$title', async ({ exerciseClaudeController }) => {
     await withTempDir('happier-impl-p2c-machine-composed-', async home => {
       const db = new DatabaseSync(':memory:');
@@ -226,7 +228,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
         resetInMemoryAccountSettingsContextForTests();
         if (exerciseClaudeController) await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
         runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
-          runtimeOptions: { pluginIds: exerciseClaudeController ? ['happier.agent.claude'] : ['happier.agent.codex'] } });
+          runtimeOptions: { pluginIds: exerciseClaudeController ? ['happier.agent.claude', 'happier.agent.custom-acp'] : ['happier.agent.codex'] } });
         registerMachineMcpServersRpcHandlers({ rpcHandlerManager: manager, deps: { readCredentials: async () => credentials,
           hostHomeServerIdentityId: homeServerIdentityId, serverHttpBaseUrl: base,
           detectProviderMcpServers: async request => {
@@ -296,15 +298,9 @@ describe('Session capabilities composed Account and Machine seam', () => {
           retainConfigured(configured);
           sessionActive = true;
           const beforeConfiguredSet = persistedMetadata();
-          const configuredGet = await executor.execute('session.capabilities.get', { sessionId }, context);
-          const configuredPreview = await rpcPreview({ machineId, sessionId, agentId: 'claude' });
           const setRequest = { sessionId, kind: 'mcp_server', id: 'mcp-linear', state: 'off' };
-          const configuredSet = await executor.execute('session.capabilities.set', setRequest, context);
-          expect({ configuredGet, configuredPreview, configuredSet }).toMatchObject({
-            configuredGet: { ok: false, errorCode: 'session_unavailable' },
-            configuredPreview: { ok: false, error: 'session_unavailable' },
-            configuredSet: { ok: false, errorCode: 'session_unavailable' },
-          });
+          expect(await executor.execute('session.capabilities.set', setRequest, context))
+            .toMatchObject({ ok: false, errorCode: 'session_unavailable' });
           expect(persistedMetadata()).toEqual(beforeConfiguredSet);
 
           retainConfigured({ ...configured, agentRuntimeCapabilitiesV1: {
@@ -314,6 +310,39 @@ describe('Session capabilities composed Account and Machine seam', () => {
           expect(await executor.execute('session.capabilities.set', setRequest, context))
             .toMatchObject({ ok: false, errorCode: 'applies_to_new_sessions_only' });
           expect(persistedMetadata()).toEqual(beforeExactSet);
+
+          // Use a definition id that is also a bundled Agent's id.
+          const definitionId = 'claude';
+          const selection = buildConfiguredAcpAgentSelectionV1(definitionId);
+          const launch = resolveAdmittedConfiguredAcpLaunchForAgent({
+            identity: selection.agentTarget.identity, agentTarget: selection.agentTarget,
+            facts: { definitionId, backendId: definitionId, name: definitionId, title: 'Configured Claude',
+              capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
+                supportsConfigOptions: 'unknown', promptImageSupport: 'no' } },
+            readMaterial: async () => { throw new Error('Preview does not open the ACP process'); },
+          });
+          if (!launch) throw new Error('Expected configured ACP launch');
+          const metadata = launch.sessionProjection.augmentSessionMetadata({
+            ...createTestMetadata({ path: home, machineId }), runtimeDescriptorV1: launch.runtimeDescriptorV1,
+          });
+          retainConfigured(writeSessionCapabilitySelectionToMetadataV1(metadata, claudeSelection, { sessionActive: false }));
+          const draft = await rpcPreview({ ...target, agentId: launch.agentTarget.identity.localId });
+          expect(draft, JSON.stringify(draft)).toMatchObject({
+            ok: true, managed: [{ name: 'linear', selected: true }], detected: [],
+            skills: { plan: { plan: 'index', nativeDisables: [] } },
+          });
+          const retained = await rpcPreview({ machineId, sessionId, agentId: 'claude' });
+          expect.soft(retained, JSON.stringify(retained)).toMatchObject({
+            ok: true, managed: draft.ok ? draft.managed : [], detected: [],
+            skills: { plan: { plan: 'index', nativeDisables: [] } },
+          });
+          expect.soft(await rpcPreview({ ...target, agentId: launch.agentId })).toMatchObject({
+            ok: true, managed: draft.ok ? draft.managed : [], detected: [],
+          });
+          const configuredGet = await executor.execute('session.capabilities.get', { sessionId }, context);
+          expect.soft(configuredGet, JSON.stringify(configuredGet)).toMatchObject({
+            ok: true, result: { ok: true, mcp: { items: [{ id: 'mcp-linear', selected: true }] } },
+          });
 
           retainConfigured({ ...configured, acpConfiguredBackendV1: { v: 1, backendId: 'claude', title: 'Configured Claude', updatedAt: 1 } });
           sessionActive = false;
