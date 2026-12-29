@@ -7,6 +7,8 @@ import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/proto
 import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 
 const projectAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -125,15 +127,57 @@ describe('UI Session authoring preparation', () => {
                 { id: 'checkout', serverId: 'home', machineId: 'selected', rootPath: '/home/ana/code/storefront', projectKey: 'web', createdAtMs: 1 },
             ], organizations: [] }, project),
         });
-        const prepared = await prepare({ executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' },
+        let defaultSubagentsList: unknown;
+        await prepare({ executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' },
             projectContext: { projectRef: { serverId: executionTarget.serverId, projectKey: 'web' } },
         }, { surface: 'ui', sessionCreationDefaults: {
             context: buildManagedSessionDefaultsContext({ personalDefaultsRow: { subagentsCrewId: projectList } }),
             authoredChoices: { executionTarget, agentTarget: authoredAgent },
-        } });
-        expect(prepared.defaultSubagentsList).toEqual(projectList
+        } }, undefined, undefined, readList => { defaultSubagentsList = readList(); });
+        expect(await defaultSubagentsList).toEqual(projectList
             ? { crewId: projectList, source: { kind: 'project_personal', name: 'storefront' } }
             : { crewId: 'account-list', source: { kind: 'account' } });
+    });
+
+    it('opens the applicable Project roster once while the independent Agent lookup is pending', async () => {
+        const agentEntered = Promise.withResolvers<void>();
+        const agentResult = Promise.withResolvers<typeof authoredAgent>();
+        const reads: string[] = [];
+        const crew = CrewArtifactV1Schema.parse({ name: 'Release crew', members: [
+            { rowId: 'check', label: 'Checker', as: 'subagent', job: 'Check the release' },
+        ] });
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => { throw new Error('Captured defaults already include their inputs'); },
+            createLoader: () => ({ readSource: async () => { throw new Error('Captured Project defaults already include their inputs'); } }),
+            readDefaultSubagentsCrewId: () => 'account-list',
+            resolveDefaultAgentTarget: () => {
+                agentEntered.resolve();
+                return agentResult.promise;
+            },
+        });
+        const start = prepareSessionStartActionInvocationV1(prepare, {
+            executionTarget, directory: { kind: 'path', path: '/repo' },
+            projectContext: { projectRef: { serverId: executionTarget.serverId, projectKey: 'web' } },
+        }, { surface: 'ui', sessionCreationDefaults: {
+            context: buildManagedSessionDefaultsContext({ personalDefaultsRow: { subagentsCrewId: 'project-list' } }),
+            authoredChoices: { executionTarget },
+        } }, { artifactAction: async ({ input }) => {
+            const artifactId = (input as { artifactId: string }).artifactId;
+            reads.push(artifactId);
+            return { artifact: { artifactId, ownerAccountId: 'account', access: 'view', publicAudience: 'none',
+                header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
+                revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
+        } });
+        await Promise.race([agentEntered.promise, start]);
+        const whileAgentWasPending = [...reads];
+        agentResult.resolve(authoredAgent);
+        const admitted = await start;
+        expect(whileAgentWasPending).toEqual(['project-list']);
+        expect(reads).toEqual(['project-list']);
+        expect(admitted.input.agentTarget).toEqual(authoredAgent);
+        expect(admitted.context.admittedSessionRolesV1?.crew).toMatchObject({
+            source: { kind: 'project_personal' }, rows: crew.members,
+        });
     });
 
     it('applies the controller approval profile to fresh Cloud and preserves retained defaults', async () => {
@@ -166,7 +210,9 @@ describe('UI Session authoring preparation', () => {
         }, { surface: 'ui' });
         const retained = await prepare({
             ...base, configuration: { ...configuration, providerSessionResume: { ...selection, providerSessionId: 'thread-8' } },
-        }, { surface: 'ui' });
+        }, { surface: 'ui' }, undefined, undefined, () => {
+            throw new Error('A retained Session must not open a roster from current defaults');
+        });
 
         expect(fresh.defaults.context.memberDefaults?.approvalProfileId).toBe('cloud-controller-approval');
         expect(fresh.input.configuration?.providerEnvironment).toEqual({ selection: { savedEnvironmentId: 'environment-5' } });

@@ -2669,11 +2669,12 @@ export type ActionExecutorDeps = Readonly<{
     openProjectStart?: (managed: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext) => Promise<Readonly<{
       input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2;
       documents: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1;
-    }> | undefined>) => Promise<Readonly<{
+    }> | undefined>,
+    openDefaultRoster?: (readList: () => Promise<import('../../sessions/crews/openCrewStartDocumentsV1.js').DefaultSubagentsListV1 | undefined>) => void,
+  ) => Promise<Readonly<{
       input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2
         & Pick<SessionSpawnNewInputV2, 'executionTarget'>;
       defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;
-      defaultSubagentsList?: import('../../sessions/crews/openCrewStartDocumentsV1.js').DefaultSubagentsListV1;
     }>>;
   /** Receiving host's Project Open plan for the exact Session placement, before Action review. */
   prepareSessionSpawnProjectFilesReview?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewTargetedAuthoringInputV2,

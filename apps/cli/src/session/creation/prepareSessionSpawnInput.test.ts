@@ -514,14 +514,16 @@ it('inherits signed Account Home defaults without a Project selection or request
   }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test' }, {
     spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
   });
+  let defaultSubagentsList: Promise<unknown> | undefined;
   const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: target.machineId },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     directory: { kind: 'path', path: '/repo' } }, { surface: 'rpc', authority: 'account_automation',
-    externalActionExecutionAuthorization: authorization, externalActionTarget: target });
+    externalActionExecutionAuthorization: authorization, externalActionTarget: target }, undefined, undefined,
+    readList => { defaultSubagentsList = readList(); });
   expect(prepared.defaults.unavailableDefaults ?? []).toEqual([]);
   expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
     .toMatchObject({ value: 'home-profile', source: 'home' });
-  expect(prepared.defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
+  expect(await defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
 });
 
 it('carries the native Session issuer’s inherited Project permission into signed spawn defaults', async () => {
@@ -577,16 +579,18 @@ it('carries the native Session issuer’s inherited Project permission into sign
     }, { serverId: 'home', serverHttpBaseUrl }, {
       spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
     });
+    let defaultSubagentsList: Promise<unknown> | undefined;
     const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: target.machineId },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       directory: { kind: 'path', path: '/repo' }, projectContext: { projectRef } },
-    { surface: 'mcp', authority: 'account_automation', externalActionExecutionAuthorization: authorization, externalActionTarget: target });
+    { surface: 'mcp', authority: 'account_automation', externalActionExecutionAuthorization: authorization, externalActionTarget: target },
+    undefined, undefined, readList => { defaultSubagentsList = readList(); });
     expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
       .toMatchObject({ value: 'personal-profile', source: 'personal-project' });
     expect(ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(prepared.defaults))
       .toMatchObject({ defaultPermissionMode: 'read-only' });
     // The list names the Project it came from, by the name the Project lists show, never by its internal key.
-    expect(prepared.defaultSubagentsList).toEqual({ crewId: 'personal-list', source: { kind: 'project_personal', name: 'storefront' } });
+    expect(await defaultSubagentsList).toEqual({ crewId: 'personal-list', source: { kind: 'project_personal', name: 'storefront' } });
     expect(readRow.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['read', 'list']);
   } finally {
     await channel.close();

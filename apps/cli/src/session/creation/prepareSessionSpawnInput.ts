@@ -68,7 +68,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
   spawnConnectedServicesList: ListSessionSpawnConnectedServices;
   readMachineAgentProjection?: ReadMachineAgentProjection;
 }>): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
-  return async (rawInput, context, requestedDocuments, openProjectStart) => {
+  return async (rawInput, context, requestedDocuments, openProjectStart, openDefaultRoster) => {
     const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
     if (context.sessionCreationDefaults) {
       // The signed originating Action can supply prepared placement with
@@ -300,13 +300,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       authoredChoices: { ...(input.executionTarget ? { executionTarget: input.executionTarget } : {}),
         ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}),
         ...(input.agentTarget ? { agentTarget: input.agentTarget } : {}) } } satisfies CliSessionCreationDefaults;
-    const defaultSubagentsList = !retained && !context.admittedSessionRolesV1?.crew
-      ? projectDefaultSubagentsListV1(decision.managed.subagentsCrewId, () => memberSnapshot?.settings.defaultSubagentsCrewId, {
+    if (!retained) openDefaultRoster?.(async () =>
+      projectDefaultSubagentsListV1(decision.managed.subagentsCrewId, () => memberSnapshot?.settings.defaultSubagentsCrewId, {
         // Your own Project defaults need no shared Source, so the Project's own name says which one it was.
         project: captured.source?.name ?? (decision.managed.subagentsCrewId.source === 'personal-project' && request.projectContext?.projectRef
           ? await defaultsLoader?.readProjectTitle?.(request.projectContext.projectRef) : undefined),
         team: captured.teamName,
-      }) : undefined;
-    return { input: projectSessionSpawnNewActionInputV2(exactInput), defaults, defaultSubagentsList };
+      }));
+    return { input: projectSessionSpawnNewActionInputV2(exactInput), defaults };
   };
 }

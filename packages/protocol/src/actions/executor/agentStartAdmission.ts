@@ -52,7 +52,7 @@ import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActi
 export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
-import { openCrewStartDocumentsV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
+import { openCrewStartDocumentsV1, type DefaultSubagentsListV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
 import type { SessionStartDocumentsV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
@@ -325,7 +325,29 @@ export async function prepareSessionStartActionInvocationV1(
     let openedDocuments = documents;
     const refuseDefault = (failure: ActionExecuteFailure) =>
         createActionExecuteFailureError({ ...failure, effectAttempted: false }, context.actionRequestId ?? undefined);
-    const { input: prepared, defaults, defaultSubagentsList } = await prepare(input, context, documents, async managed => {
+    const beginRoster = async (readList: () => Promise<DefaultSubagentsListV1 | undefined>) => {
+        const current = openedContext.admittedSessionRolesV1;
+        const role = openedDocuments?.role;
+        const roles = current?.sessionRoles ?? context.agentStartContext?.roles ?? (role ? { [role.roleId]: role } : {});
+        // Keep a preparation refusal authoritative if the concurrent roster read also fails.
+        try {
+            const defaultList = await readList();
+            if (!defaultList) return undefined;
+            const opened = await openCrewStartDocumentsV1({ kind: 'session', defaultList }, {
+                roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
+            });
+            if (!opened.ok) return { ok: false as const, error: refuseDefault(opened) };
+            const snapshot = current ? { ...current, crew: opened.crew } : snapshotSessionRolesAtSpawnV1({
+                leadSessionId: context.defaultSessionId ?? undefined, roleId: role?.roleId,
+                roles, notes: context.sessionRoleConfiguration?.notes, crew: opened.crew,
+            });
+            return { ok: true as const, snapshot };
+        } catch (error) {
+            return { ok: false as const, error };
+        }
+    };
+    let pendingRoster: ReturnType<typeof beginRoster> | undefined;
+    const { input: prepared, defaults } = await prepare(input, context, documents, async managed => {
         if (!input.projectContext || input.profileId || input.roleId || input.crewId || input.crewRowId
             || input.keepRunningAsBot || input.discussionParticipant || documents?.row) return undefined;
         const presetId = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.value;
@@ -336,21 +358,15 @@ export async function prepareSessionStartActionInvocationV1(
         openedContext = opened.context;
         openedDocuments = opened.documents;
         return { input: projectInput, documents: opened.documents };
+    }, readList => {
+        if (openedContext.admittedSessionRolesV1?.crew) return;
+        pendingRoster = beginRoster(readList);
     });
-    const creationContext = { ...openedContext, sessionCreationDefaults: defaults };
-    const current = creationContext.admittedSessionRolesV1;
-    if (current?.crew || !defaultSubagentsList) return { input: prepared, defaults, context: creationContext };
-    const role = openedDocuments?.role;
-    const roles = current?.sessionRoles ?? context.agentStartContext?.roles ?? (role ? { [role.roleId]: role } : {});
-    const opened = await openCrewStartDocumentsV1({ kind: 'session', defaultList: defaultSubagentsList }, {
-        roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
-    });
-    if (!opened.ok) throw refuseDefault(opened);
-    const admittedSessionRolesV1 = current ? { ...current, crew: opened.crew } : snapshotSessionRolesAtSpawnV1({
-        leadSessionId: context.defaultSessionId ?? undefined, roleId: role?.roleId,
-        roles, notes: context.sessionRoleConfiguration?.notes, crew: opened.crew,
-    });
-    return { input: prepared, defaults, context: { ...creationContext, admittedSessionRolesV1 } };
+    const roster = await pendingRoster;
+    if (roster && !roster.ok) throw roster.error;
+    return { input: prepared, defaults, context: { ...openedContext, sessionCreationDefaults: defaults,
+        ...(roster ? { admittedSessionRolesV1: roster.snapshot } : {}),
+    } };
 }
 
 /**
