@@ -56,13 +56,14 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
     /** What to say when no producer recorded a source (an artifact someone wrote by hand). */
     fallback: string;
     presentation: 'line' | 'chip';
+    serverId?: string | null;
     testID?: string;
 }>) {
     if (props.provenance === null) return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
-    return <SourcedProvenance provenance={props.provenance} presentation={props.presentation} testID={props.testID} />;
+    return <SourcedProvenance provenance={props.provenance} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
 });
 
-function SourcedProvenance(props: Readonly<{ provenance: Provenance; presentation: 'line' | 'chip'; testID?: string }>) {
+function SourcedProvenance(props: Readonly<{ provenance: Provenance; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
     const names = useProvenanceNames(props.provenance);
     const sessionId = names.sessionId;
     const router = useRouter();
@@ -70,7 +71,7 @@ function SourcedProvenance(props: Readonly<{ provenance: Provenance; presentatio
         presentation={props.presentation} chevron={props.presentation === 'chip' && sessionId !== null} testID={props.testID}
         {...(props.presentation === 'chip' && sessionId ? {
             accessibilityLabel: t('artifacts.browser.provenance.openSession', { session: names.session }),
-            onPress: () => router.push(buildScopedSessionRouteHref({ sessionId }) as never),
+            onPress: () => router.push(buildScopedSessionRouteHref({ sessionId, serverId: props.serverId }) as never),
         } : {})} />;
 }
 

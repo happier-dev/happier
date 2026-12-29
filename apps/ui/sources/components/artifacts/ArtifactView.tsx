@@ -368,6 +368,7 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps) {
             provenance={provenance}
             fallback={readArtifactProvenanceFallback(props.artifact) ?? ''}
             presentation="chip"
+            serverId={props.provenanceAddress.serverId}
             testID="artifact:provenance"
         />
     );

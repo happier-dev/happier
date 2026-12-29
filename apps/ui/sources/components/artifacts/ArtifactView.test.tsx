@@ -1726,6 +1726,35 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('opens the source Session on the Home named by a published bundle', async () => {
+        const { ARTIFACT_HTML_BUNDLE_MIME_V1 } = await import('@happier-dev/protocol/artifacts/artifactHtmlV1');
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'published', serverUrl: 'https://published-source.test', accountId: 'owner', currentAccount: true },
+                { key: 'active', serverUrl: 'https://active-source.test', accountId: 'active-owner', currentAccount: true },
+            ],
+            route: request => createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined,
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const row = workspaceCopy(served.homes.published!.id);
+        const artifact = {
+            ...row,
+            header: { ...row.header, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
+            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+                machineId: 'machine', path: 'report/index.html', sessionId: 'source-session', sha: 'a'.repeat(64),
+            } },
+        };
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            reviewDestinationNavigation.push.mockClear();
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            expect(getStorage().getState().profileScope?.serverId).toBe(served.homes.active!.id);
+            expect(reviewDestinationNavigation.push).toHaveBeenCalledWith(`/session/source-session?serverId=${encodeURIComponent(served.homes.published!.id)}`);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['active', 'addressed'] as const)('opens the saved file in its Project on the %s Home without a Session', async origin => {
         const { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
