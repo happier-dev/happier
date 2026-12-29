@@ -10,6 +10,8 @@ import {
 } from '@/dev/testkit';
 import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { readDecodedToolResult, resolveToolCallOutcome } from '../presentation/resolveToolCallOutcome';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -49,6 +51,7 @@ installToolShellCommonModuleMocks({
   },
 });
 
+const { getStorage } = await import('@/sync/domains/state/storage');
 const { ToolFullView } = await import('./ToolFullView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 const { ToolView } = await import('./ToolView');
@@ -484,6 +487,49 @@ describe('ToolFullView as the tool-details page', () => {
       expect(link).toBeDefined();
       await act(async () => { link!.props.onPress(); });
       expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref('approval-1', 'home-1'));
+    }
+  });
+
+  it('updates the Result link from the exact approval receipt as its terminal status becomes known', async () => {
+    const artifactId = 'approval-1';
+    const serverId = 'home-1';
+    const store = getStorage();
+    const previousArtifacts = store.getState().artifacts;
+    const screen = await renderScreen(<ToolFullView tool={archiveAskedCall} owningMessageId="tool-message-2"
+      sessionId="s1" serverId={serverId} />);
+    const resultText = () => collectHostText(screen.tree).join('\n');
+    try {
+      expect(resultText()).toContain('toolView.approvalRequested.description');
+      for (const [status, artifactHome, hasBody] of [
+        ['executed', 'another-home', true], ['executed', serverId, false], ['executed', serverId, true], ['failed', serverId, true],
+        ['rejected', serverId, true], ['canceled', serverId, true],
+      ] as const) {
+        const approval = ApprovalRequestV1Schema.parse({
+          v: 1, status, createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId: 's1' },
+          summary: 'Archive session', actionId: 'session.archive', actionArgs: null,
+          ...(status === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 2 } } : {}),
+          ...(status === 'executed' || status === 'failed' ? { decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 2, ok: status === 'executed' } } : {}),
+        });
+        await act(async () => store.setState({ artifacts: { ...previousArtifacts, [artifactId]: {
+          id: artifactId, title: approval.summary, header: buildApprovalRequestArtifactHeaderV1(approval, { legacyServerId: artifactHome }),
+          ...(hasBody ? { body: JSON.stringify(approval) } : {}),
+          sourceServerId: artifactHome, seq: 1, createdAt: 1, updatedAt: 2, headerVersion: 1, bodyVersion: 1, isDecrypted: true,
+        } } }));
+        if (artifactHome !== serverId || !hasBody) {
+          expect(resultText()).toContain('toolView.approvalRequested.description');
+          continue;
+        }
+        expect.soft(resultText(), status).toContain(formatApprovalStatusLabel(status));
+        expect.soft(resultText(), status).not.toContain('toolView.approvalRequested.description');
+        const link = screen.tree.root.findAll(node => node.props.testID === 'tool-details-approval-request'
+          && typeof node.props.onPress === 'function')[0];
+        expect(link).toBeDefined();
+        await act(async () => { link!.props.onPress(); });
+        expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref(artifactId, serverId));
+      }
+    } finally {
+      await act(async () => store.setState({ artifacts: previousArtifacts }));
     }
   });
 
