@@ -45,7 +45,7 @@ import { nowServerMs } from '@/sync/runtime/time';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { isProviderRuntimeCapacityFailureV1, readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { presentProviderError, PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -225,7 +225,8 @@ function resolveSessionStartupFailureCause(
     if (shareRefusal) return shareRefusal;
     const teamReason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(issue?.teamCredential?.reasonCode);
     if (teamReason.success) return presentSessionTeamCredentialBindingRejection(teamReason.data);
-    if (needsProviderCredit(code, failureCause) && failureCause?.failureReason !== 'plan') return t('session.runtimeFailure.providerCreditRequired');
+    const providerCreditRequired = presentSessionProviderCreditRequired(code, failureCause);
+    if (providerCreditRequired) return providerCreditRequired;
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
@@ -881,9 +882,13 @@ function presentProviderKeyRefusal(code: string | undefined) {
     return { error, message: presentProviderFailureCopy(error) };
 }
 
-/** Every Agent's provider says it this way; only Claude also has its own code. */
-function needsProviderCredit(code: unknown, cause: SessionRuntimeIssueV1['failureCause']): boolean {
-    return code !== CLOUD_MESSAGE_REFUSED && (code === 'claude_billing_error' || cause?.httpStatus === 402);
+export function presentSessionProviderCreditRequired(
+    code: unknown,
+    cause?: Readonly<{ httpStatus?: number | null; failureReason?: string }>,
+): string | null {
+    if (code === CLOUD_MESSAGE_REFUSED || cause?.failureReason === 'plan') return null;
+    return code === 'claude_billing_error' || code === 'billing_error' || cause?.httpStatus === 402
+        ? t(PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY) : null;
 }
 
 export function isSessionProviderCapacityFailure(issue: SessionRuntimeIssueV1): boolean {

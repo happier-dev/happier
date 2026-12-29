@@ -17,6 +17,8 @@ import { isMachineCustodyRefusal, resolveApprovalNotSupportedDescriptionKey } fr
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { canDispatchProviderRecoveryAction, type ProviderRecoveryAvailability } from './recovery';
 
+export const PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY = 'session.runtimeFailure.providerCreditRequired';
+
 export type ProviderErrorPresentation = Readonly<{
     titleKey: TranslationKeyNoParams;
     descriptionKey: TranslationKeyNoParams;
@@ -379,6 +381,11 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
     const refusalDescriptionKey = resolveRefusalDescriptionKey(error);
     if (refusalDescriptionKey) return {
         titleKey: 'common.unavailable', descriptionKey: refusalDescriptionKey,
+        action: null, severity: 'warning', scope: null, context,
+    };
+    if (error.failureCause?.httpStatus === 402) return {
+        titleKey: 'session.runtimeFailure.providerCreditExhausted',
+        descriptionKey: PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY,
         action: null, severity: 'warning', scope: null, context,
     };
     const vaultReadDescriptionKey = resolveVaultReadDescriptionKey(error);

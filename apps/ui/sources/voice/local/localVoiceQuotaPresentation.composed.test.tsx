@@ -9,7 +9,7 @@ import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/proto
 import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import {
-    getStorage, localVoiceHomeId, localVoiceSpeechTranscription, machineRpcWithServerScope,
+    expoSpeechSpeak, getStorage, localVoiceHomeId, localVoiceSpeechTranscription, machineRpcWithServerScope,
     registerLocalVoiceEngineHarnessHooks, sessionRpcWithServerScope, warmLocalVoiceEngineHarnessGraph,
 } from './localVoiceEngine.testHarness';
 
@@ -109,7 +109,14 @@ describe('quota presentation from the local Agent controller', () => {
         { name: 'scheduled retry', metadata: { usageLimitRecovery: recovery }, expectedKey: 'session.usageLimitRecovery.banner.retryAt' },
         { name: 'known reset without automatic recovery', metadata: { usageLimitResetAtMs: retryAtMs }, expectedKey: 'message.agentQuotaWait' },
         { name: 'absent metadata', metadata: {}, expectedKey: null },
-    ])('shows $name and offers Voice setup without retrying the turn', async ({ metadata, expectedKey }) => {
+        { name: 'spent credit', expectedKey: null, creditFailure: true, metadata: {
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'billing_error',
+                source: 'agent_session_error', occurredAt: 1,
+                failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 402, providerErrorCode: 'billing_error' } },
+        } },
+    ])('shows the cause and recovery for $name', async ({ metadata, expectedKey, creditFailure }) => {
+        const errorCode = creditFailure ? 'billing_error' : 'usage_limit';
+        let providerRefuses = true;
         const storage = await getStorage();
         const voice = storage.getState().settings.voice;
         const local = readLocalConversationVoiceSettings(voice);
@@ -118,7 +125,7 @@ describe('quota presentation from the local Agent controller', () => {
                 local_conversation: { schemaVersion: 1, config: { ...local, conversationMode: 'agent',
                     agent: { ...local.agent, prewarmOnConnect: false },
                     streaming: { ...local.streaming, enabled: true },
-                    tts: { ...local.tts, autoSpeakReplies: false } } },
+                    tts: { ...local.tts, provider: 'device', autoSpeakReplies: Boolean(creditFailure) } } },
             },
         } } });
         // Only the genuine daemon Socket boundary supplies the recorded provider refusal.
@@ -127,11 +134,10 @@ describe('quota presentation from the local Agent controller', () => {
         if (!machine || !session) throw new Error('Local Voice transport boundary unavailable');
         machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM
             ? Promise.resolve(DaemonVoiceInferenceModelsWarmResponseSchema.parse({ ok: true, models: [] })) : machine(request));
-        sessionRpcWithServerScope.mockImplementation(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ
+        sessionRpcWithServerScope.mockImplementation(request => providerRefuses && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ
             ? Promise.resolve(ExecutionRunTurnStreamReadResponseSchema.parse({
                 streamId: 'stream-1', nextCursor: 1, done: true,
-                events: [{ t: 'error', errorCode: 'usage_limit',
-                    error: 'usage_limit', ...metadata }],
+                events: [{ t: 'error', errorCode, error: errorCode, ...metadata }],
             })) : session(request));
         const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
         const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
@@ -150,7 +156,26 @@ describe('quota presentation from the local Agent controller', () => {
             localVoiceSpeechTranscription.mockResolvedValueOnce('SAY READY');
             await expect(executeVoiceConversationAction('ui.voice_global.turn_control', {
                 expectedAttempt: getVoiceSessionPresentedAttemptId(), control: 'commit_input',
-            }, { navigate() {} })).rejects.toMatchObject({ rpcErrorCode: 'usage_limit' });
+            }, { navigate() {} })).rejects.toMatchObject({ rpcErrorCode: errorCode });
+            if (creditFailure) {
+                const card = await renderScreen(<VoiceCard />);
+                const creditMessage = t('session.runtimeFailure.providerCreditRequired');
+                expect(card.getTextContent()).toContain(creditMessage);
+                await vi.waitFor(() => expect(expoSpeechSpeak).toHaveBeenCalledWith(creditMessage, expect.anything()));
+                await card.unmount();
+                providerRefuses = false;
+                const failedAttempt = getVoiceSessionPresentedAttemptId();
+                const navigate = vi.fn<(href: unknown) => void>();
+                expect(await executeVoiceConversationAction('ui.voice_global.recover', {
+                    expectedAttempt: failedAttempt,
+                }, { navigate })).toMatchObject({ status: 'completed', voice: { status: 'connected' } });
+                expect(navigate).not.toHaveBeenCalled();
+                localVoiceSpeechTranscription.mockResolvedValueOnce('TRY AGAIN');
+                await expect(executeVoiceConversationAction('ui.voice_global.turn_control', {
+                    expectedAttempt: getVoiceSessionPresentedAttemptId(), control: 'commit_input',
+                }, { navigate })).resolves.toMatchObject({ status: 'completed' });
+                return;
+            }
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'provider_error',
                 errorMessage: 'usage_limit', errorRecoveryAction: 'review_credentials' });
             expect(lifecycle.getSnapshot().canCommitInput).not.toBe(true);

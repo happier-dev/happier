@@ -7,6 +7,8 @@ import { createAttemptGuard } from '@/utils/timing/attemptGuard';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
+import { presentSessionProviderCreditRequired } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { speakDeviceText } from './speakDeviceText';
 import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
@@ -1336,6 +1338,18 @@ async function submitVoiceTurn(
       return;
     }
     await surfaceLocalVoiceTurnFailure(sessionId, error, admission, captureAttempt);
+    if (captureAttempt && resolveLocalVoiceAdapterSettings(captureAttempt.settings).config?.tts?.autoSpeakReplies !== false) {
+      const creditMessage = presentSessionProviderCreditRequired(
+        readSafeVoiceRuntimeFailureCode(error), readSafeVoiceRuntimeFailureFacts(error).failureCause,
+      );
+      if (creditMessage) {
+        const playback = new AbortController();
+        const registerPlaybackStopper = playbackController.registerStopper.captureAttempt?.() ?? playbackController.registerStopper;
+        const unregister = registerPlaybackStopper(() => playback.abort());
+        fireAndForget(speakDeviceText(creditMessage, undefined, { signal: playback.signal }).finally(unregister),
+          { tag: 'localVoiceEngine.providerCreditRequired', logError: false });
+      }
+    }
     throw error;
   }
 }

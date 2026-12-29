@@ -2197,7 +2197,7 @@ describe('ProviderConnectionDetailScreen', () => {
         });
     });
 
-    it.each([503, 403] as const)('reads the canonical %s Test result when the prior description has no observation identity', async status => {
+    it.each([503, 403, 402] as const)('reads the canonical %s Test result when the prior description has no observation identity', async status => {
         state.connection = connection({ probeCapability: 'catalog', probeObservationIdentity: 'probe-observation:v1:checked',
             authorized: true, grants: { accountEnabled: true, enabledMachineIds: [],
                 accountState: 'valid', machineState: 'absent', effectiveState: 'valid' },
@@ -2212,16 +2212,19 @@ describe('ProviderConnectionDetailScreen', () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => ({
             status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
         }));
-        const errorCode = status === 503 ? 'provider_endpoint_unavailable' : 'provider_endpoint_unauthorized';
+        const errorCode = status === 503 ? 'provider_endpoint_unavailable'
+            : status === 403 ? 'provider_endpoint_unauthorized' : 'provider_probe_response_invalid';
+        const failureCause = { phase: 'providers.probe.request', errorClass: 'HttpStatusError', errorCode, httpStatus: status } as const;
         probeProviderConnection.mockImplementationOnce(async () => {
             checked = true;
             state.connection = connection({ ...state.connection, probeObservationIdentity: 'probe-observation:v1:checked',
                 runtime: { health: 'needs_attention', modelCount: 466, checkedAt: 200, endpoints: [{
-                    endpointTemplateId: 'openai-chat', status: status === 503 ? 'temporarily_unavailable' : 'unauthorized',
-                    activity: 'idle', observedAt: 200, errorCode, retryAt: null,
+                    endpointTemplateId: 'openai-chat',
+                    status: status === 503 ? 'temporarily_unavailable' : status === 403 ? 'unauthorized' : 'invalid_response',
+                    activity: 'idle', observedAt: 200, errorCode, retryAt: null, failureCause,
                 }] },
             });
-            return { status: 'error', error: createProviderErrorV1(errorCode) };
+            return { status: 'error', error: createProviderErrorV1(errorCode, { failureCause }) };
         });
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
         await waitForHomeGovernance(() => {
@@ -2242,6 +2245,7 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.needsAttention');
             expect(findTestRow(screen)?.props.subtitle).toContain('connectedServicesCollection.checkedAt');
             if (status === 403) expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.errors.unauthorizedDescription');
+            if (status === 402) expect(findTestRow(screen)?.props.subtitle).toContain('session.runtimeFailure.providerCreditRequired');
         });
     });
 

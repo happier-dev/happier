@@ -37,6 +37,67 @@ const sse = (value: object | '[DONE]') => `data: ${typeof value === 'string' ? v
 const chat = (delta: object, finish_reason: string | null = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
 const claudeDelta = (index: number, delta: object) => ({ type: 'content_block_delta', index, delta });
 const claudeStart = (index: number, content_block: object) => ({ type: 'content_block_start', index, content_block });
+it.each([
+    [402, 'billing_error'],
+    [401, 'provider_endpoint_unauthorized'],
+    [429, 'provider_endpoint_rate_limited'],
+    [503, 'provider_endpoint_unavailable'],
+    [200, 'provider_probe_response_invalid'],
+] as const)('reports an upstream %i in the Local Voice stream and accepts another turn on the same call', async (status, errorCode) => {
+    let credited = false;
+    await withUpstream((_request, response) => {
+        if (credited) {
+            response.writeHead(200, { 'content-type': 'text/event-stream' });
+            response.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
+        } else {
+            response.writeHead(status, { 'content-type': status === 200 ? 'text/event-stream' : 'application/json' });
+            response.end(status === 200 ? 'data: {malformed}\r\n\r\n' : '{}');
+        }
+    }, async endpointUrl => {
+        const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+            route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+            modelId: 'selected-model',
+            request: bindBackgroundTaskBrokerRequest({
+                endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+            }),
+            tools,
+        }));
+        const manager = new VoiceAgentManager({
+            createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                throw new Error('Expected the direct Voice stream');
+            }, direct),
+        });
+        try {
+            const { voiceAgentId } = await manager.start({
+                backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+            });
+            async function turn(userText: string) {
+                const { streamId } = await manager.startTurnStream({ voiceAgentId, userText });
+                const events = [];
+                let cursor = 0;
+                for (;;) {
+                    const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                    events.push(...page.events);
+                    if (page.done) return events;
+                    cursor = page.nextCursor;
+                }
+            }
+            const failure = (await turn('First turn')).find(event => event.t === 'error');
+            expect(failure).toMatchObject({ errorCode, ...(status === 402 && {
+                runtimeIssueV1: { failureCause: { httpStatus: 402, providerErrorCode: 'billing_error' } },
+            }) });
+            credited = true;
+            expect(await turn('Try again')).toContainEqual(expect.objectContaining({
+                t: 'voice_output', output: expect.objectContaining({ kind: 'turn_final', text: 'Ready again.' }),
+            }));
+        } finally {
+            await manager.dispose();
+        }
+    });
+});
+
 const call = { type: 'function_call', id: 'item_1', call_id: 'call_1', name: 'action_execute', arguments: '' };
 const tool = { name: 'action_execute', description: 'Execute a voice tool', inputSchema: { type: 'object' } };
 const picture = { kind: 'image', mimeType: 'image/png', base64: 'AQID' } as const;

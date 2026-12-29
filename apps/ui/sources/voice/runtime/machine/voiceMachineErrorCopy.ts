@@ -3,6 +3,7 @@ import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversati
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
@@ -79,6 +80,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     execution_machine_missing: 'voice.readiness.execution_machine_missing',
     execution_machine_unknown: 'voice.readiness.execution_machine_unknown',
     usage_limit: 'session.usageLimitRecovery.banner.title',
+    billing_error: PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY,
     scoped_session_encryption_unavailable: 'session.sharing.failedToDecrypt',
     session_encryption_not_found: 'session.sharing.failedToDecrypt',
     machine_offline: 'settingsProviders.errors.machineOfflineTitle',
@@ -151,7 +153,7 @@ export function resolveVoiceMachineErrorTranslationKey(
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
         || (kind === 'provider_error' && (copyReason === 'empty_transcript'
-            || copyReason === 'usage_limit' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
+            || copyReason === 'usage_limit' || copyReason === 'billing_error' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
             || copyReason?.startsWith('stt_')
             || copyReason === 'voice_response_incomplete'
