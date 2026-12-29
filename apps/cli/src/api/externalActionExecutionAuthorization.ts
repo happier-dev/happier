@@ -244,7 +244,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { buildDiscussionModelSessionCreationProofPayloadV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { modelParticipantLaunchesEqual, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { isSessionStopChildRootV1, isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { isDeploymentActionIdV1, isDeploymentBackupEvidenceActionIdV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
@@ -592,10 +592,10 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
     { machineId: input.machineId, installationId: binding.installationId }, input.reviewedChild)) return refuse('child_invalid');
   const wrapper = TargetedActionRpcRequestV1Schema.safeParse(input.params);
   const params = wrapper.success ? wrapper.data.input : input.params;
-  const admitted = (root: unknown, child: unknown) => {
+  const admitted = (root: unknown, child: unknown, discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1) => {
     const parentInput = projectNativeJsonValueForTransport(root);
     if (!parentInput || typeof parentInput !== 'object' || Array.isArray(parentInput)) return null;
-    return { parent: { actionId: binding.actionId, input: parentInput }, child: projectNativeJsonValueForTransport(child) };
+    return { parent: { actionId: binding.actionId, input: parentInput }, child: projectNativeJsonValueForTransport(child), discussionParticipantLaunch };
   };
   if (binding.actionId !== 'discussion.second_opinion.start') {
     const root = DeploymentPrepareInputV1Schema.safeParse(await readReviewedExternalActionInput(input));
@@ -647,7 +647,7 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
     if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return null;
     return derived.matchesLaunch({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
       serverId: derived.executionTarget.serverId } })
-      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params) : null;
+      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch) : null;
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
 export async function isReviewedSessionActionCreationChild(input: Parameters<typeof readReviewedSessionActionCreation>[0]): Promise<boolean> {
@@ -755,12 +755,13 @@ export function createReviewedSecondOpinionSessionCreationAuthorization(input: R
     || !sameStrictJsonValue(sourceExecution.externalActionExecution.authorization.binding, authorization.binding)
     || !sameStrictJsonValue(sourceExecution.originalActionEnvelope, input.context.originalActionEnvelope)) return null;
   return { token: authorization.token, prepareRequestProof: async body => {
-    if (!await input.context.verifyMachineAdmissionCurrent!()
-      || !await isReviewedSessionActionCreationChild({ authorization, envelope: input.context.originalActionEnvelope,
+    const admitted = await input.context.verifyMachineAdmissionCurrent!()
+      ? await readReviewedSessionActionCreation({ authorization, envelope: input.context.originalActionEnvelope,
         machineId: machineAdmission.machineId, actionId: 'session.spawn_new', params: input.publicInput,
-        ...(input.context.signal ? { signal: input.context.signal } : {}) })
+        ...(input.context.signal ? { signal: input.context.signal } : {}) }) : null;
+    if (!admitted?.discussionParticipantLaunch
       || body.originKind !== 'discussion' || !sameStrictJsonValue(body.discussionParticipant, ref)
-      || !sameStrictJsonValue(body.discussionParticipantLaunch, projectDiscussionModelParticipantLaunchV1(input.publicInput))
+      || !body.discussionParticipantLaunch || !modelParticipantLaunchesEqual(admitted.discussionParticipantLaunch, body.discussionParticipantLaunch)
       || body.tag !== deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', ref.discussionId]),
         creationKey: ref.participantSlotId })) throw new Error('discussion_model_creation_authorization_unavailable');
     return { v: 1, sourceExecution, machineAdmission,

@@ -282,7 +282,9 @@ export async function createSignedDiscussionModelBirthFixture(
     expect(await inviteDiscussionParticipant({ actorAccountId: f.account.id, authentication, discussionId: ref.discussionId,
         request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch: reviewerLaunch }, answerPolicy: 'when_addressed' } }))
         .toMatchObject({ ok: true });
-    const publicInput = { ...reviewerLaunch, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
+    // The asker's computer settles the accounts and the place before it sends the start. The slot keeps the launch as asked.
+    const publicInput = { ...reviewerLaunch, connectedServices: { v: 2, bindingsByServiceId: {} },
+        sessionPlacement: { kind: 'machine', target: launch.executionTarget }, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
     const method = `${target.id}:${RPC_METHODS.SESSION_SPAWN_NEW}`;
     const rpcRequestId = randomUUID();
     const encryptedInput = machineKey ? sealSessionStoredContent({ mode: 'e2ee',

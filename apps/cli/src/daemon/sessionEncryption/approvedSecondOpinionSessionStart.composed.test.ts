@@ -6,6 +6,7 @@ import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } fr
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
+import { modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -29,7 +30,7 @@ afterEach(async () => {
 });
 
 it.each([
-  { choice: 'Code', failure: null }, { choice: 'Claude Preset', failure: null },
+  { choice: 'Code', failure: null }, { choice: 'Claude Preset', failure: null }, { choice: 'named model', failure: null },
   { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
 ] as const)('replays an Agent approval into the installed $choice reviewer (failure: $failure)', async ({ choice, failure }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
@@ -102,7 +103,9 @@ it.each([
   const launch = { executionTarget: { serverId, machineId: targetMachine }, directory: { kind: 'path', path: happyHomeDir },
     agentTarget: reviewerTarget,
     ...(choice === 'Claude Preset' ? { profileId: 'review-preset' } : {}) } as const;
-  const selection = { kind: 'agent', choice: { kind: 'preset',
+  const selection = choice === 'named model' ? { kind: 'model', launch: { ...launch, modelSelection: { v: 2, updatedAt: 1,
+    ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-codex' } } } } as const
+    : { kind: 'agent', choice: { kind: 'preset',
     presetId: choice === 'Code' ? 'builtin:code' : 'review-preset', presetName: choice },
       placement: { executionTarget: launch.executionTarget, directory: launch.directory } } as const;
   const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: sourceSession }, messageId: 'answer' } } as const;
@@ -257,6 +260,10 @@ it.each([
         bornSession = { ...createSessionNotificationContextFixture(reviewerSession), metadataLayoutVersion: 1,
           metadata: shared.ciphertext, ownerMetadata, encryptionMode: 'plain', dataEncryptionKey: null };
         expect(Reflect.get(body, 'discussionParticipant')).toMatchObject({ discussionId: 'created-opinion', participantSlotId: slot });
+        // The Home admits only the launch its slot stored.
+        if (!modelParticipantLaunchesEqual(reserved?.launch, Reflect.get(body, 'discussionParticipantLaunch'))) {
+          return { status: 401, data: { error: 'invalid_token' } };
+        }
         expect(reserved).not.toBeNull();
         if (reserved) reserved.sessionId = reviewerSession;
         return answer({ created: true, session: bornSession });

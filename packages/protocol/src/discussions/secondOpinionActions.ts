@@ -69,7 +69,7 @@ function matchesAuthoredReviewerV1(selection: AuthoredAgentParticipantSelectionV
   if (!parsed.success) return false;
   const launch = parsed.data;
   const { executionTarget, directory, terminal } = launch;
-  return launch.permissionMode === 'read-only' && launch.checkoutCreationDraft == null
+  return launch.permissionMode === 'read-only' && launch.checkoutCreationDraft == null && !launch.configuration?.providerSessionResume
     && sameStrictJsonValue(selection.placement, { executionTarget, directory, ...(terminal ? { terminal } : {}) })
     && (selection.choice.kind === 'preset' ? launch.profileId === selection.choice.presetId
       : launch.profileId === undefined && launch.roleId === selection.choice.roleId);
@@ -86,7 +86,9 @@ function matchesAuthoredLaunchV1(authored: DiscussionModelParticipantLaunchV1, v
 /** A Preset fills in what the root left open. It adds accounts beside the ones the root chose, and never replaces a choice the root made. */
 function keepsAuthoredStartV1(authored: Partial<DiscussionModelParticipantLaunchV1>, start: Partial<DiscussionModelParticipantLaunchV1>): boolean {
   const { connectedServices, teamCredentialBindings } = authored;
-  return (['agentTarget', 'permissionMode', 'roleId', 'modelSelection', 'approvalProfileId'] as const)
+  // No reviewer continues a conversation the root didn't name.
+  return sameStrictJsonValue(start.configuration?.providerSessionResume, authored.configuration?.providerSessionResume)
+    && (['agentTarget', 'permissionMode', 'roleId', 'modelSelection', 'approvalProfileId'] as const)
       .every(key => authored[key] === undefined || sameStrictJsonValue(authored[key], start[key]))
     && (connectedServices === undefined || (connectedServices === null ? start.connectedServices === null : sameStrictJsonValue(start.connectedServices,
       { ...start.connectedServices, ...connectedServices, bindingsByServiceId: { ...start.connectedServices?.bindingsByServiceId, ...connectedServices.bindingsByServiceId } })))
@@ -128,17 +130,17 @@ export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, mach
   const child = SessionSpawnNewInputV2Schema.safeParse(childInput);
   if (method !== RPC_METHODS.SESSION_SPAWN_NEW || !child.success
     || child.data.executionTarget.machineId !== machineId || !child.data.discussionParticipant) continue;
-  // A Preset or a saved choice fills the start it owns before the child exists. What the root authored itself stays exact.
+  // What the root authored itself stays exact.
   const authored: Partial<DiscussionModelParticipantLaunchV1> = selection.kind === 'model' ? readDiscussionSecondOpinionReviewerLaunchV1(selection.launch) : { ...selection.placement,
     ...(child.data.title === undefined ? {} : { title: child.data.title }),
     permissionMode: 'read-only', ...(selection.choice.kind === 'preset' ? { profileId: selection.choice.presetId } : { roleId: selection.choice.roleId }) };
-  const resolved = selection.kind === 'agent' || selection.launch.profileId !== undefined;
-  if (resolved) {
-    const { sessionPlacement } = child.data;
-    if (!keepsAuthoredStartV1(authored, child.data)
-      || sessionPlacement && !(sessionPlacement.kind === 'machine' && sameStrictJsonValue(sessionPlacement.target, child.data.executionTarget))) continue;
-  }
-  const launch = resolved ? applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(child.data)) : authored;
+  const { connectedServices, sessionPlacement } = child.data;
+  if (!keepsAuthoredStartV1(authored, child.data)
+    || sessionPlacement && !(sessionPlacement.kind === 'machine' && sameStrictJsonValue(sessionPlacement.target, child.data.executionTarget))) continue;
+  // A Preset or a saved choice fills the start it owns. For a named model the asker's computer settles only the accounts and the place.
+  const launch = selection.kind === 'agent' || selection.launch.profileId !== undefined
+    ? applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(child.data))
+    : { ...(connectedServices === undefined ? {} : { connectedServices }), ...(sessionPlacement ? { sessionPlacement } : {}), ...authored };
   const expected = SessionSpawnNewInputV2Schema.safeParse({ ...launch,
     // Connection labels are local routing, not Home identity. The receiver
     // proves both labels against its captured Home before spending the child.

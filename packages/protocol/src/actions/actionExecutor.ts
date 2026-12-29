@@ -4518,7 +4518,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       parsed = { success: true as const, data: prepared.input };
     }
     const discussionParticipantLaunch = existingAdmission?.discussionParticipantLaunch
-      ?? (directSessionStart && hostInternal ? ctx.reservedDiscussionParticipantLaunch : undefined)
+      ?? (directSessionStart && (hostInternal || readHostAdmittedReviewedChildRoleV1(ctx, actionId, parsed.data) !== null)
+        ? ctx.reservedDiscussionParticipantLaunch : undefined)
       ?? (actionId === 'session.spawn_new' && readRecord(parsed.data).discussionParticipant !== undefined
         ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>)) : undefined);
     admittedInput = redactMemoryActionInput(actionId, parsed.data);
