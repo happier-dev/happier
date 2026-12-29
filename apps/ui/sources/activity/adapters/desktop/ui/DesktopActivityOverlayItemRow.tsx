@@ -16,7 +16,7 @@ import {
   DESKTOP_ACTIVITY_OVERLAY_ROW_LEADING_SIZE,
   DesktopActivityOverlaySessionRow,
 } from './DesktopActivityOverlaySessionRow';
-import { NotchActivityQueue, NotchActivityQueueTail, NotchActivityRail, NotchActivitySeal } from './forms/NotchActivityForms';
+import { NotchActivityBranch, NotchActivityQueue, NotchActivityQueueTail, NotchActivityRail, NotchActivitySeal } from './forms/NotchActivityForms';
 import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from './shared/desktopActivityOverlaySelectors';
 import type { DesktopActivityOverlayActionHandler } from './shared/desktopActivityOverlayUiModel';
 
@@ -95,8 +95,9 @@ export function DesktopActivityOverlayItemRow(
     // Its words say the depth ("25+ in your queue"); the bars stand alone so it is said once.
     <NotchActivityQueue testID={`${testID}-queue`} form={form} showsCount={!form.words} />
   ) : null;
-  // The form takes its own line under the words when it is a rail, or when it stands beside the one action.
-  const formLine = form?.kind === 'rail' ? <NotchActivityRail testID={`${testID}-rail`} form={form} />
+  // Branches and rails sit under the words, beside the action when there is one.
+  const formLine = form?.kind === 'branch' ? <NotchActivityBranch testID={`${testID}-branch`} form={form} />
+    : form?.kind === 'rail' ? <NotchActivityRail testID={`${testID}-rail`} form={form} />
     : waiting ? glyphForm : null;
   const tail = form?.kind === 'queue' ? form.tail : [];
 

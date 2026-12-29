@@ -245,6 +245,26 @@ describe('DesktopActivityOverlay item rows', () => {
     expect(query('desktop-activity-overlay-item-triage-row')?.textContent).not.toContain('Updates');
   });
 
+  it('draws the Workflow’s mixed execution children and keeps the step rail for a Run without children', async () => {
+    const held = ITEMS[0]!;
+    await renderList(vi.fn(), [
+      { ...held, executionRun: { children: [
+        { state: 'done' }, { state: 'waiting' }, { state: 'running' }, { state: 'stalled' },
+      ] } },
+      ITEMS[1]!,
+    ]);
+    const branch = harness.container.querySelector('[data-testid="desktop-activity-overlay-item-hold-branch"]');
+    expect(branch).not.toBeNull();
+    expect([...branch!.querySelectorAll('[data-testid*="-node-"]')].map(testId)).toEqual([
+      'desktop-activity-overlay-item-hold-branch-node-0-done',
+      'desktop-activity-overlay-item-hold-branch-node-1-held',
+      'desktop-activity-overlay-item-hold-branch-node-2-current',
+      'desktop-activity-overlay-item-hold-branch-node-3-ahead',
+    ]);
+    expect(harness.container.querySelector('[data-testid="desktop-activity-overlay-item-hold-rail"]')).toBeNull();
+    expect(harness.container.querySelector('[data-testid="desktop-activity-overlay-item-docs-rail-node-2-current"]')).not.toBeNull();
+  });
+
   it('keeps one decision row, on a hold only', async () => {
     await renderList();
     const query = (id: string) =>
