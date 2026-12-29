@@ -1,4 +1,4 @@
-import { END_INDICATOR_ROOM_PX } from './resolveChipRailCutEdges';
+import { END_INDICATOR_ROOM_PX, resolveChipRailCutEdges } from './resolveChipRailCutEdges';
 
 type Edge = Readonly<{ left: number; right: number }>;
 
@@ -66,14 +66,29 @@ export function attachChipRailReveal(params: AttachChipRailRevealParams): () => 
             const rect = element.getBoundingClientRect();
             return { left: rect.left - rail.left, right: rect.right - rail.left };
         };
-        const delta = resolveChipRailRevealDelta({
-            viewportWidth: node.clientWidth || rail.width,
-            control: edge(control)!,
+        const viewportWidth = node.clientWidth || rail.width;
+        const focusedEdge = edge(control)!;
+        let delta = resolveChipRailRevealDelta({
+            viewportWidth,
+            control: focusedEdge,
             previous: withNeighbours ? edge(controls[index - 1]) : null,
             next: withNeighbours ? edge(controls[index + 1]) : null,
             endIndicatorRoom: END_INDICATOR_ROOM_PX,
         });
-        if (delta !== 0) node.scrollLeft += delta;
+        if (withNeighbours && node.scrollLeft + delta > 0) {
+            const cut = resolveChipRailCutEdges({
+                viewportWidth,
+                scrollLeft: node.scrollLeft + delta,
+                items: controls.map(element => {
+                    const { left, right } = edge(element)!;
+                    return { left: left - delta, right: right - delta };
+                }),
+            });
+            if (cut.start) {
+                delta -= Math.max(0, cut.start.solidFromPx - (focusedEdge.left - delta));
+            }
+        }
+        if (delta !== 0) node.scrollLeft += Math.max(-node.scrollLeft, delta);
     };
 
     let press: Readonly<{ scrollLeft: number; focused: HTMLElement | null }> | null = null;
