@@ -614,6 +614,62 @@ it.each([
 }));
 
 
+it.each([
+  { surface: 'Session', cuts: 2 },
+  { surface: 'kept Run', cuts: 3 },
+  { surface: 'one-time Run', cuts: 2 },
+] as const)('retracts $cuts interrupted OpenCode V1 attempts in a $surface', ({ surface, cuts }) => withOpenCodeEngine(async engine => {
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'P7-G4-V1')
+    : await startRun(engine, 'P7-G4-V1', {
+      ...(surface === 'one-time Run' ? { bounded: true as const } : {}),
+      attached: createRunParentSession(engine),
+      exposeDrafts: true,
+    });
+  const rows = () => JSON.stringify(conversation.readAppTranscriptSources().rows);
+  const marker = (attempt: number) => `P7-PARTIAL-V1-${attempt}`;
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    // OpenCode 1.19.0 resets its stream on retry without changing the assistant ID.
+    // The stand-in's cut can leave a text snapshot in history without a step-finish.
+    const part = (id: string, type: string, extra?: Record<string, unknown>) => ({
+      type: 'message.part.updated', properties: { part: {
+        id, type, sessionID: '$conversation', messageID: '$assistant', ...extra,
+      } },
+    });
+    for (let attempt = 1; attempt <= cuts; attempt += 1) {
+      const partID = `prt_retry_${attempt}`;
+      const start = Date.now();
+      await engine.vendor.replay!([
+        part(`step_${attempt}`, 'step-start'),
+        part(partID, 'text', { text: '', time: { start } }),
+        { type: 'message.part.delta', properties: {
+          sessionID: '$conversation', messageID: '$assistant', partID, field: 'text', delta: marker(attempt),
+        } },
+        ...(attempt === 1 ? [] : [part(partID, 'text', { text: marker(attempt), time: { start, end: start + 1 } })]),
+        { type: 'session.status', properties: { sessionID: '$conversation', status: {
+          type: 'retry', attempt, message: 'Connection lost while reading the response', next: start + 2,
+        } } },
+        { type: 'session.status', properties: { sessionID: '$conversation', status: { type: 'busy' } } },
+      ]);
+    }
+    const start = Date.now();
+    await engine.vendor.replay!([
+      part('step_whole', 'step-start'),
+      part('prt_whole', 'text', { text: 'P7-WHOLE-V1', time: { start, end: start + 1 } }),
+      part('step_finish', 'step-finish', { reason: 'stop' }),
+    ]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    if ('readRunResponse' in conversation) {
+      if (surface === 'one-time Run') await conversation.waitForRunTerminal();
+      expect(await conversation.readRunResponse()).toMatchObject({ latestToolResult: 'P7-WHOLE-V1' });
+    }
+    expect(rows()).toContain('P7-WHOLE-V1');
+    expect(rows()).not.toContain('P7-PARTIAL-V1');
+  } finally { await conversation.dispose(); }
+}));
+
 it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the OpenCode V2 messages named by the retry frames in a %s', surface => withOpenCodeV2Engine(async engine => {
   const conversation = surface === 'Session'
     ? await openSession(engine, 'First prompt')
