@@ -8,6 +8,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/utils/web/reactDomCjs', async () => (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -157,6 +158,49 @@ describe('appendMountedComposerDraft', () => {
             expect(home.requests.some(request => request.path.includes('/sessions') && request.input != null)).toBe(false);
         } finally {
             dismissSessionSideQuestion(target, run.runId);
+        }
+    });
+
+    it('saves an open web annotation against its original passage after another selection is activated', async () => {
+        const { ref, owner } = mountComposer('Keep the original draft');
+        const { TranscriptCodeAskControls } = await import('@/components/sessions/transcript/messageSelection/TranscriptCodeAskControls');
+        const { AskSelectionControls } = await import('@/components/ui/code/selection/AskSelectionControls');
+        const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+        const { JSDOM } = await import('jsdom');
+        const { window } = new JSDOM('', { url: 'http://localhost/' });
+        vi.stubGlobal('document', window.document);
+        try {
+            await withPopoverWebGlobals(async () => {
+                const screen = await renderScreen(React.createElement(TranscriptCodeAskControls, {
+                    active: true, scopeId: ref.sessionId, sessionId: ref.sessionId, serverId: scope.serverId,
+                }));
+                const activate = async (messageId: string, text: string) => {
+                    const selection = {
+                        text, startLine: 1, endLine: 1, rect: { x: 40, y: 40, width: 120, height: 18 },
+                        source: { kind: 'session' as const, session: { serverId: scope.serverId, sessionId: ref.sessionId }, messageId },
+                    };
+                    const action = screen.findByType(AskSelectionControls).props.actionsForSelection(selection)
+                        ?.find((candidate: { id: string }) => candidate.id === 'annotate');
+                    expect(action).toBeDefined();
+                    await act(async () => action!.onPress());
+                };
+                try {
+                    await activate('committed-a', 'Passage A');
+                    const note = screen.findAllHostsByTestId('transcript-annotation-editor-note')[0]!;
+                    await act(async () => note.props.onChangeText('My note for A'));
+                    await activate('committed-b', 'Passage B');
+                    await screen.pressByTestIdAsync('transcript-annotation-editor-save');
+                    expect(owner.read().document).toMatchObject({
+                        text: 'Keep the original draft',
+                        composerAttachments: [{ value: { quote: 'Passage A', note: 'My note for A', source: { messageId: 'committed-a' } } }],
+                    });
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            vi.unstubAllGlobals();
+            window.close();
         }
     });
 

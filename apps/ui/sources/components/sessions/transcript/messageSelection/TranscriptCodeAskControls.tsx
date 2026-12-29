@@ -153,7 +153,7 @@ function TranscriptCodeAskControlsContent(
     { id: 'quote', label: t('transcriptPassage.quote'), icon: 'quotes' as const, primary: true, onPress: () => quote(selection) },
     { id: 'annotate', label: t('transcriptPassage.annotate'), icon: 'chat' as const, onPress: () => {
       const passage = captured(selection);
-      if (passage) setAnnotation({ passage, rect: selection.rect });
+      if (passage) setAnnotation(current => current ?? { passage, rect: selection.rect });
       else Modal.alert(t('common.error'), t('transcriptPassage.quoteError'));
     } },
   ] : null, [captured, quote]);
