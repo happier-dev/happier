@@ -3,6 +3,15 @@ import * as React from 'react';
 import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+
+export type TellLeadDraft = Readonly<{
+    leadSessionId?: string;
+    opened?: true;
+    text?: string;
+    status: 'idle' | 'sending' | 'sent' | 'failed' | 'unconfirmed' | 'closed';
+    failureReason?: string;
+}>;
 
 export type QuestionFormState = Readonly<{
     selections: ReadonlyMap<number, ReadonlySet<number>>;
@@ -10,6 +19,7 @@ export type QuestionFormState = Readonly<{
     notes: ReadonlyMap<number, string>;
     busy: boolean;
     outcome: 'answered' | 'dismissed' | null;
+    tellLead?: TellLeadDraft;
 }>;
 
 const emptyForm: QuestionFormState = {
@@ -21,39 +31,42 @@ export type QuestionPresentation = 'transcript' | 'tray' | 'surface';
 // A focused request surface can take over from the composer. Inline transcript
 // copies remain fallbacks, including a pending row that mounts after the tray.
 const presentationPriority: Record<QuestionPresentation, number> = { transcript: 0, tray: 1, surface: 2 };
-type PresentedCopy = Readonly<{ identity: object; presentation: QuestionPresentation }>;
+type QuestionFormPurpose = 'answer' | 'tellLead';
+type PresentedCopy = Readonly<{ identity: object; presentation: QuestionPresentation; purpose: QuestionFormPurpose }>;
 
 function createQuestionForm() {
     let state = emptyForm;
-    let editor: PresentedCopy | undefined;
+    const editors: Partial<Record<QuestionFormPurpose, PresentedCopy>> = {};
     const copies = new Set<PresentedCopy>();
     const listeners = new Set<() => void>();
     const notify = () => { for (const listener of listeners) listener(); };
-    const selectEditor = () => {
-        editor = undefined;
+    const selectEditor = (purpose: QuestionFormPurpose) => {
+        let editor: PresentedCopy | undefined;
         for (const copy of copies) {
+            if (copy.purpose !== purpose) continue;
             if (!editor || presentationPriority[copy.presentation] >= presentationPriority[editor.presentation]) editor = copy;
         }
+        const previous = editors[purpose];
+        editors[purpose] = editor;
+        if (editor !== previous) notify();
     };
     return {
+        hasReaders: () => copies.size > 0,
         getState: () => state,
-        getEditor: () => editor,
+        getEditor: (purpose: QuestionFormPurpose) => editors[purpose],
         isHeld: () => state.busy || (!state.outcome && (state.selections.size + state.freeformAnswers.size + state.notes.size > 0)),
+        holdsTellLeadDraft: () => state.tellLead?.text !== undefined
+            || (state.tellLead?.opened === true && state.tellLead.status !== 'sent'),
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
         present(copy: PresentedCopy, onEmpty: () => void) {
             copies.add(copy);
-            const previousEditor = editor;
-            selectEditor();
-            if (editor !== previousEditor) notify();
+            selectEditor(copy.purpose);
             return () => {
                 copies.delete(copy);
-                if (editor === copy) {
-                    selectEditor();
-                    notify();
-                }
+                if (editors[copy.purpose] === copy) selectEditor(copy.purpose);
                 if (copies.size === 0) onEmpty();
             };
         },
@@ -65,7 +78,8 @@ function createQuestionForm() {
         },
         clear() {
             state = emptyForm;
-            editor = undefined;
+            delete editors.answer;
+            delete editors.tellLead;
             copies.clear();
             notify();
         },
@@ -93,6 +107,10 @@ subscribeHomeCredentialMutations(event => {
 
 export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
 
+function tellLeadDispositionKey(family: string, key: string): string {
+    return `question-form/tell-lead/${encodeURIComponent(JSON.stringify([family, key]))}`;
+}
+
 export const PresentedQuestionRequest = React.createContext<Readonly<{
     request: QuestionFormRequest;
     presentation: QuestionPresentation;
@@ -109,6 +127,7 @@ export function useQuestionForm(
     request: QuestionFormRequest | undefined,
     eligible: boolean,
     presentation: QuestionPresentation,
+    purpose: QuestionFormPurpose = 'answer',
 ) {
     const family = scope && sessionId && request ? serverAccountScopedResourceKey(scope, sessionId, request.id) : null;
     const key = request ? JSON.stringify([request.turnId, request.createdAt]) : null;
@@ -123,33 +142,44 @@ export function useQuestionForm(
         questionScopes.set(family, questionScope);
         const form = questionScope.forms.get(key) ?? createQuestionForm();
         let previous: Form | undefined;
-        for (const older of questionScope.forms.values()) {
-            if (older === form) break;
-            if (older.isHeld()) previous = older;
+        if (purpose === 'tellLead') {
+            if (!form.getState().tellLead && getPersistenceStorage().getBoolean(tellLeadDispositionKey(family, key))) {
+                form.update(state => ({ ...state, tellLead: { status: 'closed' } }));
+            }
+        } else {
+            for (const older of questionScope.forms.values()) {
+                if (older === form) break;
+                if (older.isHeld()) previous = older;
+            }
         }
         questionScope.forms.set(key, form);
         setSharedForm({ family, key, form, previous });
-        return form.present({ identity: copy, presentation }, () => {
-            if (!form.isHeld()) questionScope.forms.delete(key);
+        return form.present({ identity: copy, presentation, purpose }, () => {
+            if (!form.hasReaders() && !form.isHeld() && !form.holdsTellLeadDraft()) questionScope.forms.delete(key);
             if (questionScope.forms.size === 0 && questionScopes.get(family) === questionScope) questionScopes.delete(family);
         });
-    }, [copy, eligible, family, key, presentation, presented, serverId]);
+    }, [copy, eligible, family, key, presentation, presented, purpose, serverId]);
 
     const currentShared = sharedForm?.family === family && sharedForm?.key === key ? sharedForm : undefined;
     const form = currentShared?.form ?? localForm;
     const previous = currentShared?.previous;
     const state = React.useSyncExternalStore(form.subscribe, form.getState, form.getState);
-    const editor = React.useSyncExternalStore(form.subscribe, form.getEditor, form.getEditor);
+    const getEditor = React.useCallback(() => form.getEditor(purpose), [form, purpose]);
+    const editor = React.useSyncExternalStore(form.subscribe, getEditor, getEditor);
     const previousDraft = React.useSyncExternalStore(previous?.subscribe ?? subscribeEmpty, previous?.getState ?? getEmptyForm, getEmptyForm);
     return {
         state,
         previousDraft,
         update: form.update,
+        tellLeadReady: purpose === 'tellLead' && presented && eligible && editor?.identity === copy,
+        rememberTellLeadDisposition: () => {
+            if (family && key) getPersistenceStorage().set(tellLeadDispositionKey(family, key), true);
+        },
         canEdit: presented && (!family || editor?.identity === copy),
         otherPresentation: editor?.identity === copy ? undefined : editor?.presentation,
         isEditor: (allowDetached = false) => {
             const current = form.getState();
-            const activeEditor = form.getEditor();
+            const activeEditor = getEditor();
             return presented && !current.busy && !current.outcome
                 && (!family || activeEditor?.identity === copy || (allowDetached && currentShared !== undefined && activeEditor === undefined));
         },

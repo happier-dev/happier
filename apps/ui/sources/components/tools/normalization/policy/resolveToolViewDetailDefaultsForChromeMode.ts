@@ -12,6 +12,7 @@ export type ToolViewExpandedDetailLevelSetting = ToolViewExpandedDetailLevel | '
  * Applies only while the person's global setting is `default`; per-tool overrides are read by the caller first.
  */
 const TOOL_DETAIL_DEFAULTS: Readonly<Record<string, Readonly<{ collapsed: ToolViewDetailLevel; expanded: ToolViewExpandedDetailLevel }>>> = {
+    AskUserQuestion: { collapsed: 'summary', expanded: 'summary' },
     Script: { collapsed: 'compact', expanded: 'summary' },
     SendUserFile: { collapsed: 'summary', expanded: 'summary' },
 };

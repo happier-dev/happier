@@ -319,7 +319,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.getTextContent()).toContain('B');
         expect(screen.getTextContent()).not.toContain('Q1 : -');
         expect(projectAskUserQuestionDisplayText(tool)).toEqual([
-            { id: 'tool-question-0-answer-label', text: 'Q1:', format: 'plain', kind: 'toolBody' },
+            { id: 'tool-question-0-answer-label', text: 'Pick one', format: 'plain', kind: 'toolBody' },
             { id: 'tool-question-0-answer', text: 'B', format: 'plain', kind: 'toolBody' },
         ]);
     });

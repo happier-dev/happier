@@ -207,7 +207,7 @@ export function describeRecordedAnswers(
 ): Record<string, string> | null {
     if (!isRecord(answer?.answers)) return null;
     const answers = answer.answers;
-    const details = StructuredQuestionAnswerDetailsV1Schema.safeParse(answer.answerDetails).data;
+    const details = readRecordedAnswerDetails(answer);
     return Object.fromEntries(questions.map((question) => {
         const raw = answers[question.answerKey];
         const values = typeof raw === 'string' ? [raw]
@@ -216,6 +216,23 @@ export function describeRecordedAnswers(
             question.options.find((option) => option.answerValue === value)?.label ?? value);
         return [question.answerKey, formatStructuredQuestionAnswer(chosen, details?.[question.answerKey])];
     }));
+}
+
+/** What the chosen choices mean, in the asker's own words; several each keep their name. */
+export function describeChosenMeaning(question: Question, chosenValues: readonly string[]): string | null {
+    const chosen = question.options.filter((option) => chosenValues.includes(option.answerValue) && option.description.trim());
+    if (chosenValues.length === 1) return chosen[0]?.description.trim() ?? null;
+    return chosen.map((option) => `${option.label}: ${option.description.trim()}`).join('\n') || null;
+}
+
+/** The values a kept answer chose for one question. */
+export function readRecordedChoiceValues(question: Question, answer: Readonly<{ answers?: unknown }> | null): readonly string[] {
+    const raw = isRecord(answer?.answers) ? answer.answers[question.answerKey] : undefined;
+    return typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw.filter((value): value is string => typeof value === 'string') : [];
+}
+
+export function readRecordedAnswerDetails(answer: Readonly<{ answerDetails?: unknown }> | null) {
+    return StructuredQuestionAnswerDetailsV1Schema.safeParse(answer?.answerDetails).data;
 }
 
 export function resolveRecordedAskUserQuestionSubtitle(tool: ToolViewProps['tool']): string | null {

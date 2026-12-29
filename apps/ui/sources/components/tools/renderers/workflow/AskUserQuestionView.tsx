@@ -63,13 +63,17 @@ import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionS
 import { readAnsweringClientCategory } from '@/sync/ops/sessions';
 import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, resolveAskUserQuestionRecommendation, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
 import { AskUserQuestionChoices } from './AskUserQuestionChoices';
+import { TellLeadNote } from './TellLeadNote';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
+    describeChosenMeaning,
     describeRecordedAnswers,
     isDismissedQuestion,
     isRecord,
     normalizeAskUserQuestionInput,
     readAskUserQuestionResult,
+    readRecordedAnswerDetails,
+    readRecordedChoiceValues,
     type AskUserQuestionInput,
     type Question,
     type QuestionOption,
@@ -302,10 +306,12 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
     if (isDismissedQuestion(tool)) return input.questions.flatMap((question, index) =>
         toolTextBlock(`tool-question-${index}-prompt`, question.question));
     if (tool.state === 'completed') {
-        const answers = describeRecordedAnswers(input.questions, tool.permission?.questionAnswer ?? readAskUserQuestionResult(tool.result));
+        const keptAnswer = tool.permission?.questionAnswer ?? readAskUserQuestionResult(tool.result);
+        const answers = describeRecordedAnswers(input.questions, keptAnswer);
         return input.questions.flatMap((question, index) => [
-            ...toolTextBlock(`tool-question-${index}-answer-label`, `${question.header ?? question.question}:`),
+            ...toolTextBlock(`tool-question-${index}-answer-label`, question.question),
             ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey] ?? '-'),
+            ...toolTextBlock(`tool-question-${index}-meaning`, describeChosenMeaning(question, readRecordedChoiceValues(question, keptAnswer))),
         ]);
     }
     const declaration = resolveDeclaredAskUserQuestionDialog(behavior, normalized?.happierDialog);
@@ -513,7 +519,7 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     answerGrid: {
-        gap: theme.space.s6,
+        gap: theme.space.s12,
     },
     submitButton: {
         backgroundColor: theme.colors.button.primary.background,
@@ -549,20 +555,21 @@ const styles = StyleSheet.create((theme) => ({
     submittedContainer: {
         gap: theme.space.s8,
     },
+    // What was asked, then the answer that leads, then what that answer means.
     submittedItem: {
-        flexDirection: 'row',
-        gap: theme.space.s16,
+        gap: theme.space.s2,
     },
-    submittedHeader: {
+    submittedQuestion: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
-        flexBasis: '32%',
-        flexShrink: 0,
     },
     submittedValue: {
-        ...Typography.variant('body'),
+        ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
-        flex: 1,
+    },
+    submittedMeaning: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
     },
 }));
 
@@ -681,6 +688,20 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const currentFacts = React.useRef({ request, ownerMetadata });
     currentFacts.current = { request, ownerMetadata };
     const inTray = presentation === 'tray';
+    const approvedPermission = tool.permission?.status === 'approved' ? tool.permission : undefined;
+    // A request row without a native call has the request's creation time. A native
+    // tool's creation time can instead be the call time, so use its completed request.
+    const requestRow = toolCallId && approvedPermission && tool.startedAt == null && tool.id === toolCallId
+        ? { id: toolCallId, turnId: transcriptTurnId, createdAt: tool.createdAt } : undefined;
+    const knownOccurrence = request ?? requestRow;
+    const matchedCompletion = toolCallId && completedRequest?.status === 'approved'
+        && (transcriptTurnId === undefined || transcriptTurnId === completedRequest.turnId)
+        && (!knownOccurrence || (knownOccurrence.createdAt === (completedRequest.createdAt ?? null)
+            && (knownOccurrence.turnId === undefined || knownOccurrence.turnId === completedRequest.turnId)))
+        ? completedRequest : null;
+    const tellLeadRequest = request ?? (matchedCompletion && toolCallId
+        ? { id: toolCallId, turnId: matchedCompletion.turnId, createdAt: matchedCompletion.createdAt ?? null }
+        : requestRow);
     // An answer whose result was lost may already be applied: the form is withheld until a re-read says otherwise.
     const answerRequestKey = permissionAnswerRequestKey({
         originId: executionRun === undefined ? `session:${sessionId ?? ''}` : `executionRun:${executionRun.executionRunId}`,
@@ -702,7 +723,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const eligible = isRunning && canApprovePermissions && hasActiveAskUserQuestionRequest;
     const { state: form, previousDraft, update: updateForm, canEdit, isEditor, otherPresentation } = useQuestionForm(
         accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null,
-        sessionId, request, eligible, presentation,
+        sessionId, request ?? tellLeadRequest, eligible, presentation,
     );
     const { selections, freeformAnswers, notes, busy: isSubmitting, outcome: submissionOutcome } = form;
     const sendFooter = useQuestionSendGroup();
@@ -1087,8 +1108,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
     // Show submitted state
     if (submissionOutcome === 'answered' || waitingAnswer || tool.state === 'completed') {
-        const recordedAnswer = waitingAnswer ?? tool.permission?.questionAnswer ?? null;
-        const answersFromResult = describeRecordedAnswers(questions, recordedAnswer ?? readAskUserQuestionResult(tool.result));
+        const recordedAnswer = waitingAnswer ?? tool.permission?.questionAnswer ?? readAskUserQuestionResult(tool.result);
+        const answersFromResult = describeRecordedAnswers(questions, recordedAnswer);
+        const recordedDetails = readRecordedAnswerDetails(recordedAnswer);
         const answerRows = questions.map((q, qIndex) => {
             // A recorded answer comes from the Home, where another device may have answered.
             const selected = recordedAnswer ? undefined : selections.get(qIndex);
@@ -1098,7 +1120,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 options.length === 0
                     ? (freeform.value.length > 0 || freeform.present
                         ? freeform.value
-                        : (answersFromResult?.[q.answerKey] ?? '-'))
+                        : answersFromResult?.[q.answerKey])
                     : (q.selection === 'multiple' && (selected?.size || freeform.value.length > 0)
                         ? [
                             ...Array.from(selected ?? [])
@@ -1113,10 +1135,15 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                 .map(optIndex => options[optIndex]?.label)
                                 .filter(Boolean)
                                 .join(', ')
-                            : (answersFromResult?.[q.answerKey] ?? '-')));
-            const firstSelectedDescription = selected && selected.size > 0
-                ? options[Array.from(selected)[0]!]?.description : undefined;
-            return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, value: selectedLabels, reason: firstSelectedDescription };
+                            : answersFromResult?.[q.answerKey]));
+            const chosenValues = selected && selected.size > 0
+                ? Array.from(selected).map(optIndex => options[optIndex]?.answerValue).filter((value): value is string => Boolean(value))
+                : readRecordedChoiceValues(q, recordedAnswer);
+            const hasAnswer = chosenValues.some(value => value.trim())
+                || Boolean((recordedAnswer ? recordedDetails?.[q.answerKey]?.freeText : freeform.value)?.trim());
+            return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, question: q.question,
+                value: selectedLabels ?? '-', answer: hasAnswer ? selectedLabels : undefined,
+                meaning: describeChosenMeaning(q, chosenValues), choiceValue: chosenValues.length === 1 ? chosenValues[0] : undefined };
         });
         const thisClient = readAnsweringClientCategory();
         const answeredElsewhere = submissionOutcome !== 'answered' && completedRequest?.answeringClientCategory !== undefined
@@ -1125,7 +1152,16 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const rememberSeed: SaveMemoryDecisionSeed | null = canRemember && messageId && sessionId && source.serverId ? {
             sourceMessageRef: { kind: 'session', session: { serverId: source.serverId, sessionId }, messageId },
             text: answerRows.map((row) => answerRows.length > 1 ? `${row.label}: ${row.value}` : row.value).join('; '),
-            reason: answerRows.find((row) => row.reason)?.reason ?? '',
+            reason: answerRows.find((row) => row.meaning)?.meaning ?? '',
+        } : null;
+        const tellableRows = !waitingAnswer && !questions.some((q) => q.isSecret)
+            ? answerRows.flatMap(row => row.answer?.trim()
+                ? [{ question: row.question, answer: row.answer, choiceValue: row.choiceValue }] : [])
+            : [];
+        const tellableAnswer = tellableRows.length > 0 ? {
+            question: tellableRows.map(row => row.question).join(' · '),
+            answer: tellableRows.map(row => row.answer).join('; '),
+            decisions: tellableRows,
         } : null;
         return (
             <ToolSectionView>
@@ -1141,8 +1177,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     <View style={styles.answerGrid}>
                         {answerRows.map((row) => (
                             <View key={row.key} style={styles.submittedItem}>
-                                <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer-label`} text={row.label} style={styles.submittedHeader} />
+                                <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer-label`} text={row.question} style={styles.submittedQuestion} />
                                 <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer`} text={row.value} style={styles.submittedValue} />
+                                {row.meaning ? <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-meaning`}
+                                    testID={`ask-user-question.meaning:${row.qIndex}`} text={row.meaning} style={styles.submittedMeaning} /> : null}
                             </View>
                         ))}
                     </View>
@@ -1161,6 +1199,19 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                 />
                             </View>
                         </View>
+                    ) : null}
+                    {!inTray && executionRun === undefined && sessionId && tellLeadRequest && tellableAnswer ? (
+                        <TellLeadNote
+                            home={accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null}
+                            workerSessionId={sessionId}
+                            request={tellLeadRequest}
+                            context={matchedCompletion?.questionV1 ?? (request ? activeMatchingRequest?.questionV1 : undefined)}
+                            answer={tellableAnswer}
+                            answerCommittedAt={matchedCompletion?.completedAt}
+                            answeredBy={approvedPermission?.answeredBy ?? matchedCompletion?.answeredBy}
+                            answeredHere={submissionOutcome === 'answered'}
+                            presentation={presentation}
+                        />
                     ) : null}
                     {rememberOpen && rememberSeed ? (
                         <SaveMemoryDecisionSheet

@@ -251,3 +251,18 @@ describe('Ask record rows', () => {
         expect(isToolCallMessageGroupableInTranscript(sendCall('exec', null))).toBe(true);
     });
 });
+
+describe('questions to the person', () => {
+    const question = (status: 'pending' | 'approved' | 'denied' | 'canceled') => {
+        const base = createToolCallMessageFixture();
+        return createToolCallMessageFixture({ tool: { ...base.tool, name: 'AskUserQuestion',
+            state: status === 'pending' ? 'running' : 'completed', permission: { id: 'question-1', status },
+            input: { questions: [{ question: 'Do existing customers get the discount too?', options: [] }] } } } as Parameters<typeof createToolCallMessageFixture>[0]);
+    };
+
+    it('keeps a question where it was asked once it is settled, so its answer stays readable', () => {
+        for (const status of ['pending', 'approved', 'denied', 'canceled'] as const) {
+            expect(isToolCallMessageGroupableInTranscript(question(status))).toBe(false);
+        }
+    });
+});
