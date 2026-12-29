@@ -109,6 +109,48 @@ function createTransport(overrides: Partial<SidecarCdpControlTransport> = {}): S
 }
 
 describe('browser sidecar CDP control adapter', () => {
+    it.each(['ready', 'closed'] as const)('settles captured navigation from the new document or its close (%s)', async outcome => {
+        let emit!: BrowserSidecarCdpEventSubscriber;
+        const oldUrl = 'https://browser.example.test/start';
+        const newUrl = 'https://browser.example.test/next';
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: 'browser_session_1', sidecarId: 'sidecar', transport: {
+                ...createTransport({ dispatchPageCommand: async request => {
+                    if (request.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'old', url: oldUrl } } };
+                    if (request.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
+                    if (request.method === 'Page.navigate') return { frameId: 'main', loaderId: 'new' };
+                    return {};
+                } }),
+                subscribeCdpEvents(listener) { emit = listener; return () => undefined; },
+            },
+        });
+        const open = externalOpenViewCommand({ retireOnAbort: true });
+        const navigate = navigateCommand();
+        const lifetime = new AbortController();
+        const send = (method: string, params: Record<string, unknown>) => emit({ method, sessionId: 'cdp_session_secret', params });
+        try {
+            expect(await adapter.dispatchCommand(open, { signal: lifetime.signal })).toMatchObject({ status: 'dispatched' });
+            let settled = false;
+            const navigating = adapter.dispatchCommand(navigate, { signal: lifetime.signal }).then(result => {
+                settled = true;
+                return result;
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(settled).toBe(false);
+            if (outcome === 'closed') {
+                await adapter.dispatchCommand({ ...navigate, kind: 'closeView' });
+                expect(await navigating).toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
+            } else {
+                send('Page.frameNavigated', { frame: { id: 'main', loaderId: 'new', url: newUrl } });
+                send('Page.frameStoppedLoading', { frameId: 'main' });
+                expect(await navigating).toMatchObject({ status: 'dispatched', events: [
+                    expect.objectContaining({ kind: 'navigationStateChanged', currentUrl: newUrl,
+                        navigationGeneration: 1, loadingState: 'ready' }),
+                ] });
+            }
+        } finally { adapter.dispose(); }
+    });
+
     it.each(['ready', 'closed', 'cancelled', 'failed', 'interactive'] as const)(
         'settles a loading page when %s',
         async outcome => {

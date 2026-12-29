@@ -612,7 +612,7 @@ export function createBrowserSidecarCdpControlAdapter(
             scope.signal?.throwIfAborted();
             if (navigation) scope.signal?.addEventListener('abort', interruptNavigation, { once: true });
             issued = true;
-            await input.transport.dispatchPageCommand({
+            const reply = await input.transport.dispatchPageCommand({
                 // Once issued, abort must not discard the CDP acknowledgement before drain.
                 ...(scope.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
                 targetId: boundView.targetId,
@@ -621,6 +621,13 @@ export function createBrowserSidecarCdpControlAdapter(
                 ...(params ? { params } : {}),
             });
             if (stopLoading && !(await stopLoading)) return cdpFailure(command, 'unknown');
+            if (method === 'Page.navigate' && boundView.captureScoped && scope.signal) {
+                const response = recordValue(reply);
+                if (typeof response?.errorText === 'string' || response?.isDownload === true) {
+                    return failed(command, 'adapter_unavailable', 'Chromium could not load the requested website.', false, 'known');
+                }
+                return await waitForCapturePage(command, boundView, scope.signal, { previousGeneration: navigationGeneration });
+            }
             // Page.stopLoading acknowledges that navigations and resource fetches stopped.
             // Publish that engine fact before the response can trail its terminal CDP event.
             if (command.kind === 'stop' && readBoundView(command) === boundView
@@ -719,11 +726,11 @@ export function createBrowserSidecarCdpControlAdapter(
         }
     }
 
-    function waitForCaptureOpen(
+    function waitForCapturePage(
         command: Readonly<{ commandId: string }>,
         view: BoundView,
-        opened: BrowserEventV1,
         lifetime: AbortSignal,
+        capture: Readonly<{ opened: BrowserEventV1 } | { previousGeneration: number }>,
     ): Promise<BrowserCommandDispatchResultV1> {
         const key = browserViewKey(view);
         return new Promise(resolve => {
@@ -733,7 +740,8 @@ export function createBrowserSidecarCdpControlAdapter(
                 lifetime.removeEventListener('abort', onAbort);
                 resolve(result);
             };
-            const onAbort = () => finish(failed(command, 'adapter_unavailable', 'Browser capture was cancelled.', false, 'known'));
+            const onAbort = () => finish(failed(command, 'adapter_unavailable', 'Browser capture was cancelled.',
+                false, 'opened' in capture ? 'known' : 'unknown'));
             const onClosed = () => finish(failed(command, 'view_not_found',
                 'The Browser page closed or was replaced before it loaded.', false, 'known'));
             const onBinding = (event: BrowserSidecarViewLifecycleEvent) => {
@@ -744,10 +752,11 @@ export function createBrowserSidecarCdpControlAdapter(
                 if (event.kind === 'adapterUnavailable' && boundViews.get(key) !== view) {
                     finish(failed(command, 'adapter_unavailable', `Browser disconnected before the page loaded (${event.reasonCode}).`, true, 'known'));
                 } else if (event.kind === 'navigationStateChanged') {
+                    if ('previousGeneration' in capture && event.navigationGeneration <= capture.previousGeneration) return;
                     if (event.loadingState === 'failed') {
                         finish(failed(command, 'adapter_unavailable', 'Chromium could not load the requested website.', true, 'known'));
                     } else if (event.loadingState === 'ready') {
-                        finish({ ...dispatched(command), events: [opened, event] });
+                        finish({ ...dispatched(command), events: 'opened' in capture ? [capture.opened, event] : [event] });
                     }
                 }
             };
@@ -843,7 +852,7 @@ export function createBrowserSidecarCdpControlAdapter(
             const opened = openedViewEvent(openedView);
             publishEvent(opened);
             publishEvent(stateEvent(openedView));
-            const captureResult = lifetime && waitForCaptureOpen(command, openedView, opened, lifetime);
+            const captureResult = lifetime && waitForCapturePage(command, openedView, lifetime, { opened });
             if (targetToClose) {
                 const replacedTarget = targetToClose;
                 targetToClose = undefined;
