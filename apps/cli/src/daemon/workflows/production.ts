@@ -60,7 +60,7 @@ import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automation
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
-import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -2791,7 +2791,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
           const shouldConfirmHead = !recorded?.invocation && !needsReview && params.readGithubPullRequestForAdmission !== undefined;
           const shouldReadChangedFiles = savedTestSelection?.kind === 'changed_files';
-          let githubRepository: ReturnType<typeof normalizeScmHostingRepositoryIdentity> = null;
+          let githubRepository: ScmHostingRepositoryIdentityV1<'github'> | null = null;
           if (!restricted && (shouldConfirmHead || shouldReadChangedFiles) && openedPluginTrigger?.kind === 'available'
             && cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
             try {
@@ -3205,9 +3205,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           // A Run that only ends with its setup's failure starts nothing on this computer.
           ...(claim.creationSetupFailure === undefined ? {} : { resolveTargetAvailability: async () => true }),
         } : repositoryWorkflow ? { ...host.effects,
-          readWorkflowDefinition: (ref, signal, requireAccountAuthorship) => ref.kind === 'repo'
+          readWorkflowDefinition: (ref, signal) => ref.kind === 'repo'
             ? readRepository(formatWorkflowDefinitionRefV1(ref))
-            : host.effects?.readWorkflowDefinition?.(ref, signal, requireAccountAuthorship) ?? Promise.resolve(null),
+            : host.effects?.readWorkflowDefinition?.(ref, signal) ?? Promise.resolve(null),
         } : host.effects;
         const testSelection = testSelectionRequest ? await resolveWorkflowRunTestSelectionV1({
           definition, request: testSelectionRequest, saved: true,

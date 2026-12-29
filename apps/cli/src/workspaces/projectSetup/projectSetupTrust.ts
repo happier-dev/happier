@@ -263,9 +263,9 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             if (!parsed.success) return fail('project_trust_storage_unavailable');
             return Promise.all(projectTrustRowsForRevocationV1(parsed.data.rows).map(async row => {
                 if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return fail('project_trust_identity_mismatch');
-                const { project: qualifiedProject, revision, content } = row;
+                const { project: qualifiedProject, revision } = row;
                 if ('purpose' in row) return { project: qualifiedProject, revision, purpose: row.purpose };
-                return { project: qualifiedProject, revision, value: await open(qualifiedProject, content, context) };
+                return { project: qualifiedProject, revision, value: await open(qualifiedProject, row.content, context) };
             }));
         },
         async approveReviewedEffect(decision: ProjectTrustReviewedEffect): Promise<ProjectTrustMutationResponseV1> {

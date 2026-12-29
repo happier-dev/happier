@@ -9,6 +9,7 @@ import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActio
 import type { ActionExecuteResult } from '../actions/executor/types.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
+import type { ProjectTrustRevocationListRowV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { createWorkspaceExecutionConfigClientV1, type WorkspaceExecutionSettingsReadResultV1 } from '../workspaces/workspaceExecutionConfigClientV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
@@ -94,14 +95,15 @@ export async function addWorkflowFileConsentV1({ actionId, input, workspaceRefId
 
 /** Adds which setup steps the person agreed to, as their own device saved it. Without it that computer asks them. */
 export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectRequestRowsV1,
-  readConsents: () => Promise<readonly Readonly<{ project: Readonly<{ projectId: string }>; value?: Readonly<{ reviewedEffectDigest: string }> }>[]>): Promise<ProjectRequestRowsV1> {
+  readConsents: () => Promise<readonly ProjectTrustRevocationListRowV1[]>): Promise<ProjectRequestRowsV1> {
   // Terminals and databases are only listed: that starts nothing.
   if (rows.workspaceRefs.length === 0 || actionId === 'machines.terminal.list' || actionId === ACTION_INVOKE_ACTION_ID_V1) return rows;
   const consents = await readConsents().catch(() => []);
   let setups = rows.setups ?? [];
   for (const project of rows.workspaceRefs.map(projectWorkspaceRefV1)) {
     // Both are of one Home, whatever name each has for it.
-    const trustedSetup = consents.find(consent => consent.project.projectId === project.projectKey)?.value?.reviewedEffectDigest;
+    const consent = consents.find(item => item.project.projectId === project.projectKey);
+    const trustedSetup = consent && 'value' in consent ? consent.value.reviewedEffectDigest : undefined;
     if (trustedSetup) setups = withSetupValue(setups, project, { trustedSetup });
   }
   return { ...rows, ...(setups.length ? { setups } : {}) };

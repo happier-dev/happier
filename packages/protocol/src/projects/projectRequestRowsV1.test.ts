@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import type { ProjectAccountWorkspaceRefV1 } from './projectAccountRowsV1.js';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, type ProjectTrustRevocationListRowV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, createSentWorkspaceExecutionConfigClientV1, openProjectRequestSetupsV1, prepareStartProjectV1, readReviewedWorkflowFilesV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '../workspaces/projectWorkerPreferencesV1.js';
@@ -93,10 +94,14 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
       organizations: [{ key: key('a'), value: { environmentBindings } }] }, 'machine');
     let reads = 0;
     // The device may know this Home by another name than the rows do.
-    const readConsents = async () => { reads += 1; return [...['a', 'b', 'elsewhere'].map(projectId => ({
-      project: { serverId: 'home-by-another-name', projectId }, value: { reviewedEffectDigest: `steps-of-${projectId}` } })),
-      // In this Project only a Workflow file was approved, no setup steps.
-      { project: { serverId: 'home-by-another-name', projectId: 'c' } }]; };
+    const readConsents = async (): Promise<ProjectTrustRevocationListRowV1[]> => {
+      reads += 1;
+      const serverId = 'home-by-another-name';
+      return [...['a', 'b', 'elsewhere'].map(projectId => {
+        const project = { serverId, projectId };
+        return { project, revision: 1, value: { project, reviewedEffectDigest: `steps-of-${projectId}`, approvedAtMs: 1 } };
+      }), { project: { serverId, projectId: 'c' }, revision: 1, purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 }];
+    };
     const added = await addProjectSetupConsentsV1('localServices.launcher.start', rows, readConsents);
     expect(ProjectRequestRowsV1Schema.parse(added).setups).toEqual([
       { key: key('a'), value: { environmentBindings, trustedSetup: 'steps-of-a' } },

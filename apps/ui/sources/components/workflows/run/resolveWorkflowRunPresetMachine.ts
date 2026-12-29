@@ -193,7 +193,7 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     }
     // The Home kept nothing of the Run, so a computer that is still off is woken from this page.
     if (name && handed && !made.machine.homeCreation && isManagedMachineAsleep(made.machine)) run.onRequest({ requestId, keepOpenFor: name });
-    const admittedStart = made.machine.workflowRunId === start.workflowRun.runId ? { ...start, ownComputer: true } : start;
+    const admittedStart: ManagedAcquireRunStartV1 = made.machine.workflowRunId === start.workflowRun.runId ? { ...start, ownComputer: true } : start;
     return {
         ...bindManagedRunStartV1(admittedStart, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId }),
         acquiredWorkflowComputer: true,

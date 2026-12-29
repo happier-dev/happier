@@ -102,7 +102,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
   /** Admission against the original caller's canonical Session corpus, not Account access. */
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
-  readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string;
+  readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1, signal?: AbortSignal) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string;
     savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
   readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;

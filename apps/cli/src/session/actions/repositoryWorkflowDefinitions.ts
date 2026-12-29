@@ -109,6 +109,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     if (head.exitCode === 1) return null;
     const branchRef = 'refs/heads/';
     if (head.success && head.stdout.startsWith(branchRef)) return head.stdout.slice(branchRef.length).replace(/\r?\n$/u, '');
+    return undefined;
   };
   const read = async (workflow: string, commit?: string) => {
     const identity = repositoryIdentity(workflow);

@@ -115,9 +115,9 @@ export async function fetchProjectTrustInventory(params: Readonly<{
     try {
         const rows = await Promise.all(projectTrustRowsForRevocationV1(parsed.data.rows).map(async row => {
             if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return failure('project_trust_identity_mismatch');
-            const { project: qualifiedProject, revision, content } = row;
+            const { project: qualifiedProject, revision } = row;
             if ('purpose' in row) return { project: qualifiedProject, revision, purpose: row.purpose };
-            return { project: qualifiedProject, revision, value: await openContent(qualifiedProject, content, params.mode, params.material, history.open) };
+            return { project: qualifiedProject, revision, value: await openContent(qualifiedProject, row.content, params.mode, params.material, history.open) };
         }));
         params.assertCurrent?.();
         return rows;

@@ -65,7 +65,7 @@ const en = {
   runEndDeleteMeans: 'Files that weren’t pushed are deleted with it, also when the Run fails.',
   runEndStop: 'Stop it',
   runEndKeep: 'Keep it on',
-  runEndKeepMeans: ({ costs }: { costs: boolean }) => costs
+  runEndKeepMeans: ({ costs }: { costs: boolean }): string => costs
     ? 'It stays on after the Run and keeps costing until someone ends it or it has been unused for its usual time.'
     : 'It stays on after the Run until someone ends it or it has been unused for its usual time.',
   eachRunMakes: 'Each Run makes its own computer',

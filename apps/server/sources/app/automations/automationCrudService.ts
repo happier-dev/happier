@@ -4343,7 +4343,7 @@ async function validateRetainedSessionLifecycleTriggerTargetTx(
 
 function assertAutomationTriggerKindsForDefinition(
     definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId" | "workflowDefinitionId">,
-    triggers: readonly (AutomationTriggerDefinitionInput | AutomationTriggerItem | undefined)[],
+    triggers: readonly (AutomationTriggerDefinitionInput | AutomationTriggerDefinition | AutomationTriggerItem | undefined)[],
 ): void {
     for (const trigger of triggers) {
         const eventRef = trigger?.kind === "pluginEvent"

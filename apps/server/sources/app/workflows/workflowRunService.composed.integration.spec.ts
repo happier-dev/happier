@@ -70,6 +70,7 @@ import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageServi
 import { materializeNextPendingMessage } from "@/app/session/pending/materializeNextPendingMessage";
 import { recordMachineDisconnect } from "@/app/presence/timeout";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
+import { readManagedAdmissionState } from "@/app/machines/managed/managedRows";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
@@ -464,6 +465,36 @@ describe("workflowRunService (integration)", () => {
         const session = await db.session.create({ data: { id: randomUUID(), tag: randomUUID(), accountId: account.id, metadata: "{}", encryptionMode: "plain" }, select: { id: true } });
         return { accountId: account.id, machineId: machine.id, sessionId: session.id };
     }
+
+    it.each(["unclaimed", "claimed"] as const)("settles failed Run custody and retains the right computer schedule (%s)", async claim => {
+        const { accountId, machineId } = await seed();
+        const runId = randomUUID();
+        const finishedAt = new Date();
+        const homeId = await getOrCreateServerIdentityId();
+        const scope = { effect: "delete", source: { kind: "run", source: { kind: "workflow_run", runId } } };
+        const managed = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: accountId, admittedActionRequestId: runId,
+            admittedInput: { enrollmentAccountId: accountId, workflowRunId: runId, creationScopeRetention: scope },
+            launch: {}, retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false,
+        } });
+        await admitWorkflowRun({
+            accountId, machineId, runId, origin: { kind: "direct" },
+            acceptedEnvelope: await acceptedEnvelope({ accountId, machineId, runId }),
+        });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: "failed", workflowCustodyState: "pending", finishedAt,
+            managedCreationId: managed.id, claimedByMachineId: claim === "claimed" ? machineId : null,
+        } });
+
+        await inTx(tx => workflowRunService.settleEndedWorkflowRunsWithoutMachineTx(tx, [runId]));
+
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+            state: "failed", workflowCustodyState: "settled",
+        });
+        const current = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+        expect(readManagedAdmissionState(current.admittedInput).creationScopeRetention)
+            .toEqual(claim === "claimed" ? { ...scope, endedAt: finishedAt.getTime() } : scope);
+    });
 
     it('resolves only the admitted guest Workflow origin for its live assigned installation', async () => {
         const custodian = await seed();

@@ -152,11 +152,15 @@ export const ProjectTrustRevocationListRowV1Schema = lazyDefinition(() => z.unio
 ]));
 export type ProjectTrustRevocationListRowV1 = z.infer<typeof ProjectTrustRevocationListRowV1Schema>;
 
+type PresentProjectTrustInventoryRowV1 =
+  | (ProjectTrustRowV1 & { content: ProjectTrustContentV1 })
+  | (z.infer<typeof ProjectWorkflowTrustRowV1Schema> & { content: ProjectWorkflowTrustContentV1 });
+
 /** Offer each approved Project once. A live setup row supplies the reviewed effect when both rows exist. */
 export function projectTrustRowsForRevocationV1(rows: readonly ProjectTrustInventoryRowV1[]) {
   const key = ({ project }: ProjectTrustInventoryRowV1) => JSON.stringify([project.serverId, project.projectId]);
   const setupProjects = new Set(rows.filter(row => row.content !== null && !('purpose' in row)).map(key));
-  return rows.filter((row): row is ProjectTrustInventoryRowV1 & { content: ProjectTrustRowContentV1 } =>
+  return rows.filter((row): row is PresentProjectTrustInventoryRowV1 =>
     row.content !== null && (!('purpose' in row) || !setupProjects.has(key(row))));
 }
 
