@@ -151,6 +151,7 @@ export const zhHansCrews = {
     leadNotShared: '负责人的设置未与你共享，此小队无法启动',
     memberNotShared: '未与你共享，此成员不会启动',
     leadPresetGone: ({ name }: { name: string }) => `领队的预设“${name}”不可用，此小队无法启动`,
+    memberFolderRequired: '此成员需要在其电脑上指定一个文件夹。请在该成员的“设置”中选择一个文件夹。',
     memberPresetGone: ({ name }: { name: string }) => `预设“${name}”不可用，此成员不会启动`,
     chooseSetup: '选择其他设置',
     memberCrewGone: ({ name }: { name: string }) => `小队“${name}”不可用，此成员不会启动`,

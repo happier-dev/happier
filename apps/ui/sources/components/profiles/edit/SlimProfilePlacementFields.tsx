@@ -119,6 +119,32 @@ export function useSetupPlacementMenu(props: Readonly<{
     };
 }
 
+export function SetupPlacementDirectoryField(props: Readonly<{
+    placement: PlacementPreference;
+    onChange: (placement: PlacementPreference) => void;
+    inputTestID: string;
+    subtitle?: string;
+}>) {
+    if (fixedOf(props.placement) === null) return null;
+    const directory = resolveLaunchProfilePlacementDirectoryIntentV1(props.placement);
+    const label = t('profiles.launchPlacement.directory');
+    return <Item
+        title={label}
+        subtitle={props.subtitle}
+        accessoryLayout="adaptive"
+        showChevron={false}
+        rightElement={<FieldTextInput
+            testID={props.inputTestID}
+            value={directory?.kind === 'path' ? directory.path : ''}
+            monospace
+            accessibilityLabel={label}
+            placeholder={directory?.kind === 'managed' ? t('newSession.folder.noFolder') : t('profiles.launchPlacement.directoryPlaceholder')}
+            autoCapitalize="none"
+            onChangeText={next => props.onChange(withPlacementDirectory(props.placement, next))}
+        />}
+    />;
+}
+
 export function SlimProfilePlacementFields(props: Readonly<{
     serverId: string | null;
     placement: PlacementPreference;
@@ -134,7 +160,6 @@ export function SlimProfilePlacementFields(props: Readonly<{
         offersAsk: true, onChange: props.onPlacementChange, testID: 'profile-slim-placement',
     });
     const pinned = fixedOf(props.placement);
-    const directory = resolveLaunchProfilePlacementDirectoryIntentV1(props.placement);
     const folderNote = props.folderChanged ? t('profilesPage.folderChangedInNewSession') : undefined;
 
     return <ItemGroup title={t('profilesPage.placeSection')}>
@@ -153,21 +178,8 @@ export function SlimProfilePlacementFields(props: Readonly<{
                 itemProps: { testID: 'profile-slim-placement' },
             }}
         />
-        {pinned ? <Item
-            title={t('profiles.launchPlacement.directory')}
-            subtitle={folderNote}
-            accessoryLayout="adaptive"
-            showChevron={false}
-            rightElement={<FieldTextInput
-                testID="profile-slim-placement-directory"
-                value={directory?.kind === 'path' ? directory.path : ''}
-                monospace
-                accessibilityLabel={t('profiles.launchPlacement.directory')}
-                placeholder={directory?.kind === 'managed' ? t('newSession.folder.noFolder') : t('profiles.launchPlacement.directoryPlaceholder')}
-                autoCapitalize="none"
-                onChangeText={next => props.onPlacementChange(withPlacementDirectory(props.placement, next))}
-            />}
-        /> : null}
+        <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
+            subtitle={folderNote} inputTestID="profile-slim-placement-directory" />
         <DropdownMenu
             open={checkoutOpen}
             onOpenChange={setCheckoutOpen}

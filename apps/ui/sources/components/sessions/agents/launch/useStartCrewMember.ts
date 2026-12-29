@@ -65,7 +65,7 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
         if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) attempts.current.delete(crewRowId);
         if (dismissed) return;
         if (!result.ok) {
-            const message = resolveSessionSpawnNewActionFailureMessage(result, 'details');
+            const message = resolveSessionSpawnNewActionFailureMessage(result, 'details', { crewRow: true });
             const recoveryPurpose = readSessionStartOwnAccountRecoveryV1(result.details);
             if (!recoveryPurpose) return alertActionFailure({ title: t('session.startFailure.title'), reason: message, code: result.errorCode,
                 requestId: result.requestId, failureCause: result.failureCause, context: readSafeFailureDetails(result.details) });

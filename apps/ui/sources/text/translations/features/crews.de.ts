@@ -151,6 +151,7 @@ export const deCrews = {
     leadNotShared: 'Das Setup der Leitung ist nicht mit dir geteilt, daher kann diese Crew nicht starten',
     memberNotShared: 'Nicht mit dir geteilt, daher startet dieses Mitglied nicht',
     leadPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ der Leitung ist nicht verfügbar, daher kann diese Crew nicht starten`,
+    memberFolderRequired: 'Dieses Mitglied braucht einen Ordner auf seinem Computer. Wähle einen Ordner in seiner Einrichtung aus.',
     memberPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ ist nicht verfügbar, daher startet dieses Mitglied nicht`,
     chooseSetup: 'Andere Einrichtung wählen',
     memberCrewGone: ({ name }: { name: string }) => `Die Crew „${name}“ ist nicht verfügbar, daher startet dieses Mitglied nicht`,

@@ -5,7 +5,7 @@ import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
+import { SetupPlacementDirectoryField, useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
 import { SessionAuthoringCapabilitiesField } from '@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField';
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
 import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
@@ -59,6 +59,7 @@ export function CustomAgentEditor(props: Readonly<{
         latestSetup.current = change(latestSetup.current);
         setSetup(latestSetup.current);
     });
+    const changePlacement = (placement: Placement) => changeSetup(current => ({ ...current, placement }));
 
     const serverId = scope?.serverId ?? null;
     const fixed = typeof setup.placement === 'object' && setup.placement !== null && 'fixed' in setup.placement ? setup.placement.fixed : null;
@@ -98,7 +99,7 @@ export function CustomAgentEditor(props: Readonly<{
             if (latestSetup.current !== openedWith) props.onUse({ kind: 'custom', setup: latestSetup.current });
             props.onClose();
         }}>
-        {saving => <View ref={anchorRef} collapsable={false} style={styles.chips}>
+        {saving => <><View ref={anchorRef} collapsable={false} style={styles.chips}>
             <SessionAuthoringControls presentation="chips" fields={ENGINE_FIELDS} values={values} facts={facts}
                 canonicalReasoningEffort engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
                 disabled={saving} testIDPrefix={testID} />
@@ -126,8 +127,10 @@ export function CustomAgentEditor(props: Readonly<{
                 chipRenderContext={chipRenderContext} testID={`${testID}.tools`} /> : null}
             {props.inheritedPlacementLabel === undefined ? null : <PlacementChip
                 placement={setup.placement} inheritedLabel={props.inheritedPlacementLabel} serverId={serverId} disabled={saving}
-                onChange={placement => changeSetup(current => ({ ...current, placement }))} testID={`${testID}.placement`} />}
-        </View>}
+                onChange={changePlacement} testID={`${testID}.placement`} />}
+        </View>
+        {props.inheritedPlacementLabel === undefined ? null : <SetupPlacementDirectoryField placement={setup.placement}
+            onChange={changePlacement} inputTestID={`${testID}.placement.directory`} />}</>}
     </CustomAgentFrame>;
 }
 

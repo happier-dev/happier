@@ -159,11 +159,11 @@ function formatSessionSpawnFailureCode(message: string, code: string, placement:
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
     codePlacement: SessionSpawnFailureCodePlacement = 'inline',
-    machine?: MachineUnsupportedOperationContext,
+    context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true }>,
 ): string {
-    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(result.errorCode, result.failureCause, machine?.displayName);
+    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(result.errorCode, result.failureCause, context?.displayName);
     if (requesterMaterialCopy) return requesterMaterialCopy;
-    const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(result.errorCode, result.failureCause, machine);
+    const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(result.errorCode, result.failureCause, context);
     if (machineUnsupported) return machineUnsupported;
     if (readExternalActionEnvelopeRefusalStepV1(result.failureCause)) {
         const envelopeRefusal = resolveExternalActionEnvelopeRefusalCopy(result.failureCause);
@@ -181,6 +181,9 @@ export function resolveSessionSpawnNewActionFailureMessage(
             reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
     }
 
+    if (context?.crewRow && result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory') {
+        return t('crews.memberFolderRequired');
+    }
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
     const cancelled = presentCancelledStart(result.errorCode);

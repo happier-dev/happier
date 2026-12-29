@@ -151,6 +151,7 @@ export const itCrews = {
     leadNotShared: 'La configurazione del responsabile non è condivisa con te: questa squadra non può avviarsi',
     memberNotShared: 'Non condiviso con te: questo membro non si avvierà',
     leadPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» del responsabile non è disponibile: questa squadra non può avviarsi`,
+    memberFolderRequired: 'Questo membro ha bisogno di una cartella sul suo computer. Scegline una nella sua Configurazione.',
     memberPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» non è disponibile: questo membro non si avvierà`,
     chooseSetup: 'Scegli un’altra configurazione',
     memberCrewGone: ({ name }: { name: string }) => `La squadra «${name}» non è disponibile: questo membro non si avvierà`,
