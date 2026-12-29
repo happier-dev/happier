@@ -32,6 +32,13 @@ describe('execution Run conversation details resources', () => {
         expect(createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, undefined, 'evidence-session').resource)
             .toMatchObject({ sessionId: 'evidence-session', comparisonReview });
     });
+    it('keeps uncaptured Project review tabs separate for two evidence Sessions in the same folder', () => {
+        const comparisonReview = { cwd: '/work', comparison: { kind: 'session' as const },
+            scopeLabel: 'Session changes', defaultWalkthrough: true };
+        const open = (sessionId: string) => createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, undefined, sessionId);
+        expect(open('session-a').key).not.toBe(open('session-b').key);
+        expect(open('session-a').key).toBe(open('session-a').key);
+    });
     it('preserves detached Machine authority when a launcher becomes a known Run with recovery', () => {
         expect(createExecutionRunDetailsTab('run_1', { retryInputLocalId: 'input_1' }, 'Question', {
             machineId: 'machine-a', cwd: '/work',
