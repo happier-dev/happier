@@ -37,6 +37,7 @@ import {
     DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+    DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1,
     DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
     type DeploymentActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -3838,6 +3839,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1,
                 DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
                 DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+                // Enrolled CLI and App resize the serving release in deployments.storedBind.slow.e2e.test.ts.
+                DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1,
                 DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
             ]);
             expect.soft([...DEPLOYMENT_ACTION_IDS_V1, MACHINE_SERVICE_ADOPT_ACTION_ID]
