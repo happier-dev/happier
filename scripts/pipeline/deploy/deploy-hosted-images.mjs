@@ -51,6 +51,11 @@ try {
   // Dokploy v0.30.10 docker.getConfig returns `docker inspect` for service,
   // task and container IDs. docker.read is required on the existing API key.
   const inspect = (id, serverId) => request(`docker.getConfig?${new URLSearchParams({ containerId: id, ...(serverId ? { serverId } : {}) })}`);
+  // Swarm lists the variables as NAME=value, in the service and in every task.
+  const hasOptions = (container, options) => {
+    const running = new Set(container?.Env);
+    return Object.entries(options).every(([name, value]) => running.has(`${name}=${value}`));
+  };
   const matchesImage = (actual, expected) => actual === expected || (!expected.includes('@') && actual?.startsWith(`${expected}@sha256:`));
   async function waitForRollout(target) {
     for (;;) {
@@ -66,7 +71,8 @@ try {
       if (changed && (state === 'paused' || state?.startsWith('rollback'))) {
         throw new Error(`Dokploy rollout failed: ${target.service} ${state}`);
       }
-      if (matchesImage(service.Spec.TaskTemplate?.ContainerSpec?.Image, target.dockerImage)
+      const container = service.Spec.TaskTemplate?.ContainerSpec;
+      if (matchesImage(container?.Image, target.dockerImage) && hasOptions(container, target.options)
         && (!state || state === 'completed')) {
         const tasks = await request(`docker.getServiceContainersByAppName?${new URLSearchParams({ appName: target.appName, ...(target.serverId ? { serverId: target.serverId } : {}) })}`);
         if (!Array.isArray(tasks)) throw new Error(`Invalid Dokploy rollout task response: ${target.service}`);
@@ -75,23 +81,28 @@ try {
           let ready = true;
           for (const task of running) {
             const current = await inspect(task.containerId, target.serverId);
-            if (!matchesImage(current?.Spec?.ContainerSpec?.Image, target.dockerImage)) {
-              throw new Error(`Dokploy rollout replica image mismatch: ${target.service}`);
+            const spec = current?.Spec?.ContainerSpec;
+            const mismatch = !matchesImage(spec?.Image, target.dockerImage) ? 'image' : !hasOptions(spec, target.options) && 'settings';
+            if (mismatch) {
+              if (state === 'completed') throw new Error(`Dokploy rollout replica ${mismatch} mismatch: ${target.service}`);
+              // Swarm has accepted the update and not replaced this replica yet.
+              ready = false;
+              break;
             }
             if (current.Status?.State !== 'running') { ready = false; break; }
             const containerId = current.Status.ContainerStatus?.ContainerID;
             if (!containerId) throw new Error(`Dokploy rollout container read path is unavailable: ${target.service}`);
-            const container = await inspect(containerId, target.serverId);
-            const health = container?.State?.Health;
+            const replica = await inspect(containerId, target.serverId);
+            const health = replica?.State?.Health;
             if (!health) {
               // A declared check must be observable. Without one (the precheck accepted the
               // update monitor), the completed Swarm update on the exact image is the signal.
-              if (service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck) throw new Error(`Dokploy rollout requires a readable container health check: ${target.service}`);
-              if (!container?.State?.Running) ready = false;
+              if (container?.Healthcheck) throw new Error(`Dokploy rollout requires a readable container health check: ${target.service}`);
+              if (!replica?.State?.Running) ready = false;
               continue;
             }
             if (health.Status === 'unhealthy') throw new Error(`Dokploy rollout replica is unhealthy: ${target.service}`);
-            if (!container.State.Running || health.Status !== 'healthy') ready = false;
+            if (!replica.State.Running || health.Status !== 'healthy') ready = false;
           }
           if (ready) {
             console.log(`Dokploy rollout confirmed: ${target.service} ${target.dockerImage}`);
@@ -138,6 +149,12 @@ try {
         ? app.healthCheckSwarm?.Interval || app.updateConfigSwarm?.Monitor
         : service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck?.Interval || service.Spec.UpdateConfig?.Monitor;
       if (!(interval > 0)) throw new Error(`Dokploy rollout requires a configured health interval or update monitor: ${target.service}`);
+      // The worker owns the timers. Dokploy applies its own mode and update order, start-first by default.
+      const workers = app.modeSwarm ? app.modeSwarm.Replicated?.Replicas : app.replicas;
+      if (target.service === 'worker' && (workers !== 1
+        || app.updateConfigSwarm?.Order !== 'stop-first' || app.rollbackConfigSwarm?.Order !== 'stop-first')) {
+        throw new Error('Hosted deployment requires exactly one worker: set one replica and stop-first for its updates and rollbacks');
+      }
       target.observationIntervalMs = interval / 1_000_000;
       target.previousVersion = service?.Version?.Index;
     }
@@ -148,6 +165,7 @@ try {
       : { HAPPIER_SERVER_FLAVOR: 'full', HAPPIER_DB_PROVIDER: 'postgres', HAPPIER_SERVER_UI_REQUIRED: '0', HAPPIER_SERVER_UI_DIR: '', SERVER_ROLE: target.service, HAPPIER_SOCKET_ADAPTER: 'redis-streams',
         ...(environment === 'alpha' ? ALPHA_SERVER_OPTIONS : {}) };
     if (target.service === 'ui' && namesHome && !options.HAPPIER_WEBAPP_SERVER_URL) throw new Error('DOKPLOY_UI_SERVER_URL is required');
+    target.options = options;
     const marker = '\n# Happier image runtime configuration\n';
     // Replace only our block, preserving operator additions before or after it.
     const endMarker = '# End Happier image runtime configuration\n';
