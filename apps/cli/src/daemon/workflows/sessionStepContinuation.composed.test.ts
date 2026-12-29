@@ -92,6 +92,7 @@ import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/t
 import { createAuthenticatedFakeSocket, createFakeSocket, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { registerSessionSecretGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionSecretGrantRoutes';
+import { mutateQualifiedConnectedServiceCredential } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { machineSecretGrantStorageKey } from '../../../../server/sources/app/deployments/environmentSecretGrantRepository';
 import { registerSessionListingRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
@@ -1001,6 +1002,7 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'running'], ['plain', 'restarted'], ['e2ee', 'running'], ['e2ee', 'restarted'],
     ['plain', 'stop during second wait'], ['e2ee', 'stop during second wait'], ['plain', 'native reader'], ['plain', 'quota probe'],
     ['plain', 'refused before acceptance'], ['e2ee', 'refused before acceptance'],
+    ['plain', 'renewed sign-in'], ['e2ee', 'renewed sign-in'],
     ['plain', 'reply before report'], ['e2ee', 'reply before report'],
   ] as const)('follows single-account %s resets using the held Session start (%s)', async (mode, phase) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'workflow-signed-daemon-'));
@@ -1083,11 +1085,28 @@ describe('a guest Workflow step on a restricted computer', () => {
       const sessionKey = randomBytes(32);
       const seal = (value: unknown) => encodeBase64(encrypt(sessionKey, 'dataKey', value));
       const body = (value: unknown) => mode === 'e2ee' ? { t: 'encrypted' as const, c: seal(value) } : { t: 'plain' as const, v: value };
+      const renewsSignIn = phase === 'renewed sign-in';
       const replyBeforeReport = phase === 'reply before report';
-      const usesQuotaProbe = phase === 'quota probe' || replyBeforeReport;
+      const usesQuotaProbe = phase === 'quota probe' || renewsSignIn || replyBeforeReport;
       const quotaAccount = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: classification.profileId };
-      const quotaToken = 'fixture-only-guest-token';
-      const singleAccount = { ...classification, groupId: null, quotaScope: 'account', expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } as const;
+      const originalToken = 'fixture-original-token';
+      const renewedToken = 'fixture-renewed-token';
+      const writeCredential = async (token: string, previous: { credentialRevision: string; configurationRevision: string | null } | null) => {
+        const values = { token };
+        const written = await mutateQualifiedConnectedServiceCredential({
+          accountId: guest.id, ref: quotaAccount, authenticationModeId: 'token',
+          expectedCredentialRevision: previous?.credentialRevision ?? null,
+          ...(previous ? { expectedConfigurationRevision: previous.configurationRevision } : {}),
+          content: mode === 'e2ee' ? { t: 'encrypted', c: seal(values) } : { t: 'plain', v: values },
+          metadata: { scopes: [], providerIdentity: { accountId: 'same-vendor-account' } },
+        });
+        if (written.status !== 'written') throw new Error(`The guest sign-in write returned ${written.status}`);
+        return written;
+      };
+      const originalCredential = renewsSignIn ? await writeCredential(originalToken, null) : null;
+      const singleAccount = { ...classification, groupId: null, quotaScope: 'account',
+        expectedCredentialRevision: originalCredential?.credentialRevision ?? 'csr_abcdefghijklmnopqrstuv',
+      } as const;
       let metadata = createTestMetadata({ machineId, path: '/repo', flavor: 'codex',
         connectedServices: { v: 2, bindingsByServiceId: {
           [singleAccount.serviceId]: { source: 'connected', selection: 'profile', profileId: singleAccount.profileId },
@@ -1241,7 +1260,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       });
       const quotaRuntime = usesQuotaProbe ? await (async () => {
         // Begin with the grant the requester published at Session start.
-        const grant = await sealQuotaGrant(singleAccount.expectedCredentialRevision, quotaToken);
+        const grant = await sealQuotaGrant(singleAccount.expectedCredentialRevision, originalToken);
         await db.machineSecretGrant.create({ data: {
           subjectKey: machineSecretGrantStorageKey(grant), kind: 'session', sessionId, machineId, installationId,
           providerPluginId: quotaAccount.service.pluginId, providerLocalId: quotaAccount.service.localId,
@@ -1438,11 +1457,30 @@ describe('a guest Workflow step on a restricted computer', () => {
           };
           await wakeNextCheck();
           expect(resetOutcomes).toEqual([{ status: 'not_ready' }]);
-          expect(quotaReads).toEqual([{ account: quotaAccount, token: quotaToken }]);
+          expect(quotaReads).toEqual([{ account: quotaAccount, token: originalToken }]);
           expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([originalId]);
+          let expectedRevision = singleAccount.expectedCredentialRevision;
+          if (originalCredential) {
+            const renewed = await writeCredential(renewedToken, originalCredential);
+            expectedRevision = renewed.credentialRevision;
+            expect(expectedRevision).not.toBe(singleAccount.expectedCredentialRevision);
+            const grant = await sealQuotaGrant(expectedRevision, renewedToken);
+            const guestToken = await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const renewal = await app.inject({
+              method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
+              headers: { authorization: `Bearer ${guestToken}` },
+              payload: { operation: 'set', sessionId, machineId, installationId, grants: [grant] },
+            });
+            expect(renewal.statusCode, renewal.body).toBe(200);
+          }
           await wakeNextCheck();
-          expect(resetOutcomes).toMatchObject([{ status: 'not_ready' }, { status: 'continuation_enqueued' }]);
-          expect(quotaReads).toEqual(Array.from({ length: 2 }, () => ({ account: quotaAccount, token: quotaToken })));
+          expect(resetOutcomes).toEqual([{ status: 'not_ready' }, {
+            status: 'continuation_enqueued',
+            credentialRevision: expectedRevision,
+          }]);
+          expect(quotaReads).toEqual([
+            { account: quotaAccount, token: originalToken }, { account: quotaAccount, token: renewsSignIn ? renewedToken : originalToken },
+          ]);
           expect(requests).toContainEqual({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`, status: 200, signed: true });
           expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([
             originalId, deriveRestrictedSessionContinuationLocalId(sessionId, originalId, failedTurnId),

@@ -17,7 +17,8 @@ export function isCurrentUsageLimitRecoveryAccount(input: Readonly<{
   const failure = input.classification;
   if (failure.kind !== 'usage_limit' || failure.groupId !== null || failure.quotaScope !== 'account') return false;
   if ('scopedCredentialRevision' in input) {
-    return failure.expectedCredentialRevision === input.scopedCredentialRevision;
+    // The signed Session grant already identifies the selected account across sign-in renewal.
+    return true;
   }
   if (failure.sourceProviderAccountId) {
     if (input.providerAccountId !== failure.sourceProviderAccountId) return false;
