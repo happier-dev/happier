@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { sealPublicShareDataKeyV1 } from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -22,6 +23,7 @@ vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/m
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
+const botFeatures = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => { await home?.dispose(); home = undefined; });
 
@@ -126,7 +128,7 @@ describe('authenticated template link opening', () => {
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1(`Grow herbs ${version}`), runsAs: { kind: 'session' as const },
           workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                     needs: { software: [], connectedAccounts: [], mcpServers: [] } } }) });
-        home = await createPlainArtifactHomeFixture('https://signed-template-reread.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://signed-template-reread.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async (path, init) => {
                 if (path !== '/v1/artifact-signed-in-links/reread/join') return null;
                 if (refusal) return Response.json({ error: refusal }, { status: refusal === 'artifact_not_found' ? 404 : 403 });
@@ -272,7 +274,7 @@ describe('authenticated template link opening', () => {
         const screen = await renderScreen(<ArtifactSignedInLinkScreen lookupId="invite" serverId={destination.id} />,
             replay ? { wrapper: React.StrictMode } : undefined);
         expect(screen.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(true);
-        home = await createPlainArtifactHomeFixture('https://signed-template-recipient.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://signed-template-recipient.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async (path, init) => {
                 if (path !== '/v1/artifact-signed-in-links/invite/join') return null;
                 joinBodies.push(init?.body);
