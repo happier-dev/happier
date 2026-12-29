@@ -185,6 +185,18 @@ certificate may have expired and how to get a new one, and end with
 Keep the status `400` and those exact sentences. The 0.3 development app reads them
 to tell people that a certificate is missing or was refused.
 
+## Certificate sign-in at an Account Service (0.3 development)
+
+An Account Service can offer certificate sign-in. A certificate already linked to an
+active Account signs in to the service and lets you list your Homes. You can do this
+before unlocking an encrypted Account. Opening an encrypted Home still requires its
+normal unlock step.
+
+If the service is also its own Home and allows certificate sign-up, it can create an
+Account after you confirm. It offers the protection modes the Home allows for new
+Accounts. Certificate approval applies to the HTTPS origin. Accounts and sign-in
+remain tied to the full service address, including any path.
+
 ## Stable identity mapping (multi-device behavior)
 
 Enterprises typically want a user to be the “same account” across devices.

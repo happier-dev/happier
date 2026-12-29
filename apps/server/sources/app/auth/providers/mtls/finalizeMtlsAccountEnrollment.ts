@@ -5,6 +5,8 @@ import { createMtlsAccountEnrollmentContinuationV1, type KeyChallengeProofSuite 
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { randomUUID } from 'node:crypto';
 
+import type { SameServiceHomeEntryPreparation } from '@/app/accountDirectory/accountDirectoryService';
+import { isAuthSignupProviderEnabled } from '@/app/auth/authPolicy';
 import { auth } from '@/app/auth/auth';
 import { qualifyTeamAuthenticationInTx } from '@/app/auth/entry/qualifyTeamAuthentication';
 import { readAccountContinuationProof } from '@/app/auth/keyChallengeV2';
@@ -37,6 +39,7 @@ type EnrollmentContext = Readonly<{
     homeGovernancePolicy: HomeGovernancePolicyRecord;
     requestIp: unknown;
     identity: MtlsIdentity;
+    directory?: Readonly<{ preparation: SameServiceHomeEntryPreparation }>;
     team?: Readonly<{ teamId: string; invitation?: MtlsTeamInvitationReference }>;
 }>;
 
@@ -74,12 +77,17 @@ export async function resolveMtlsAccountEnrollmentInTx(
             restoreExisting: admission.restoreExisting,
             confirmNew: mode === 'confirm_new',
             claim,
+            directory: context.directory !== undefined,
         });
         if ('restoreRequired' in prepared) return { kind: 'restore_required', teamInvitationContinuation: prepared.teamInvitationContinuation };
         if (mode === 'confirm_new') throw new MtlsEnrollmentIdentityUnavailable();
         return { kind: 'existing_plain', prepared };
     }
 
+    if (context.directory) {
+        if (!isAuthSignupProviderEnabled(env, 'mtls')) throw new MtlsFinalizationAbort('signup-provider-disabled');
+        if (context.directory.preparation.status !== 'ready') throw new MtlsFinalizationAbort('not-eligible');
+    }
     if (!admission.provision.e2ee || (!invitation && shouldDenyPublicSignupProvisioningAction({
         env, requestIp, methodId: 'mtls', mode: 'keyed',
     }))) throw new MtlsFinalizationAbort('not-eligible');
@@ -129,7 +137,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
     }
     if (!contentKeyBinding) throw new MtlsFinalizationAbort('invalid-code');
 
-    const kind = input.credentialKind ?? 'account';
+    const kind = context.directory ? 'account_directory' : input.credentialKind ?? 'account';
     const proof = await readAccountContinuationProof({
         challengeId: input.challengeId,
         operation: createMtlsAccountEnrollmentContinuationV1(input.code),
@@ -160,6 +168,10 @@ export async function finalizeMtlsAccountEnrollmentInTx(
             publicKey: privacyKit.encodeHex(locator),
             encryptionMode: 'e2ee',
             contentKeyBinding,
+            ...(context.directory ? {
+                directoryPreparation: context.directory.preparation,
+                requireSameServiceHomeEntry: true,
+            } : {}),
             ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
             ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
             identityConnection: {
@@ -173,7 +185,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
             },
         });
     } catch (error) {
-        if (error instanceof ProviderAlreadyLinkedError) throw new MtlsFinalizationAbort('restore-required');
+        if (error instanceof ProviderAlreadyLinkedError) throw new MtlsFinalizationAbort(context.directory ? 'not-eligible' : 'restore-required');
         if (isPrismaErrorCode(error, 'P2002')) throw new MtlsEnrollmentIdentityUnavailable();
         throw error;
     }

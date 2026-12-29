@@ -1,3 +1,6 @@
+import { prepareSameServiceHomeEntry } from "@/app/accountDirectory/accountDirectoryService";
+import { isAuthSignupProviderEnabled } from "@/app/auth/authPolicy";
+import { resolveDirectoryMtlsScope } from "@/app/auth/providers/mtls/mtlsClaimCode";
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1Schema, type AuthEntryProjectionV1, type AuthEntryProviderPresentationV1, type AuthEntryProviderUnavailableReasonV1, type AuthEntryRequestV1, type TeamEntryUnavailableReasonV1 } from '@happier-dev/protocol/auth/entry';
@@ -84,6 +87,7 @@ type HomeActionRequestContext = Readonly<{
     principal: AuthEntryPrincipal | null;
     requestIp?: unknown;
     purpose?: 'home' | 'account_service';
+    directoryCertificate?: Readonly<{ canProvision: boolean }>;
     /** Whether a password-reset link can be mailed now; said on the password sign-in action. */
     emailDeliveryReady?: boolean;
 }>;
@@ -265,6 +269,8 @@ function projectHomeAuthenticationActions(
     return homeMethods.decisions.flatMap((decision) => {
         const methodId = normalizeAuthMethodId(decision.id);
         if (!methodId || (allowedIds && !allowedIds.has(methodId))) return [];
+        const directory = methodId === 'mtls' && request.purpose === 'account_service';
+        if (directory && !request.directoryCertificate) return [];
         const ui = decision.ui;
         // Native methods have no provider kind, colour or badge.
         const presentation = projectAuthEntryProviderPresentation({
@@ -274,6 +280,9 @@ function projectHomeAuthenticationActions(
         });
         const actions = decision.actions.flatMap((action) => {
             if (!action.enabled) return [];
+            if (directory && (action.id === 'connect' || (action.id === 'provision' && !request.directoryCertificate?.canProvision))) {
+                return [];
+            }
             // `connect` attaches a method to the caller's existing Account; a
             // request without a principal has nothing to attach it to, and its
             // only completion lives in the signed-in Account Security flow.
@@ -316,7 +325,14 @@ function projectHomeAuthenticationActions(
         });
         if (methodId === 'mtls' && request.principal === null
             && resolveMtlsHomeAdmissionForDecisions([decision]).restoreExisting
-            && !actions.some(action => action.action === 'login' || action.action === 'provision' && action.mode === 'keyed')) {
+            && (directory || !actions.some(action => action.action === 'login' || action.action === 'provision' && action.mode === 'keyed'))) {
+            if (directory) {
+                const login = actions.find(action => action.action === 'login');
+                if (login) {
+                    login.mode = 'either';
+                    return actions;
+                }
+            }
             // The keyed sign-in action identifies a returning Account and sends it
             // to Restore. Ordinary login and fresh enrollment already do so.
             actions.push({ kind: 'authenticate', methodId, action: 'login', mode: 'keyed', origin: 'home', presentation });
@@ -899,8 +915,19 @@ export async function resolveAuthEntry(
         return projectUnavailableHomeAuthEntry('authentication_policy_unavailable');
     }
     const email = input.scope.kind === 'home' && 'email' in input ? input.email : undefined;
+    const directoryCertificate = input.purpose === 'account_service'
+        && homeMethods.decisions.some(decision => decision.id === 'mtls' && decision.actions.some(action => action.enabled))
+        && await resolveDirectoryMtlsScope(context.env);
     const request: HomeActionRequestContext = {
         env: context.env,
+        ...(directoryCertificate ? {
+            directoryCertificate: {
+                canProvision: isAuthSignupProviderEnabled(context.env, 'mtls')
+                    && homeMethods.decisions.some(decision => decision.id === 'mtls'
+                        && decision.actions.some(action => action.id === 'provision' && action.enabled))
+                    && (await prepareSameServiceHomeEntry({ env: context.env })).status === 'ready',
+            },
+        } : {}),
         ...(input.purpose ? { purpose: input.purpose } : {}),
         principal: context.principal ?? null,
         ...(context.requestIp === undefined ? {} : { requestIp: context.requestIp }),
