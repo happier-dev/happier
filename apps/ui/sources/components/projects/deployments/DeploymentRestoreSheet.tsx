@@ -480,6 +480,7 @@ function DeploymentRestoreSheet(
   if (step.kind === 'choose') {
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
     const loadRecovery = openableRecovery(loadFailure);
+    const loadFailurePresentation = loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment') : null;
     const { onOpenRecovery } = props;
     const elsewhereRecovery = readDeploymentRefusalRecovery('backup_destination_changed');
     const availableChoices = choices.status === 'ready' ? choices.choices
@@ -493,8 +494,9 @@ function DeploymentRestoreSheet(
             {choices.status === 'failed' ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.failed" size="line" kind="error"
                 title={t('projects.deployments.restoreChooseFailed')}
-                reason={loadRecovery?.remedy ?? (loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment').reason ?? undefined : undefined)}
+                reason={loadRecovery?.remedy ?? loadFailurePresentation?.reason ?? undefined}
                 diagnosticCode={loadFailure?.errorCode}
+                diagnosticDetail={loadFailurePresentation?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n')}
                 action={loadRecovery?.action ?? { label: t('common.retry'), onPress: () => setChoicesGeneration((value) => value + 1) }} />
             ) : choices.status === 'ready' && availableChoices.length === 0 ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.empty" size="line" kind="empty"

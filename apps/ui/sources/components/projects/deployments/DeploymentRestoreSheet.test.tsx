@@ -467,6 +467,24 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.getTextContent()).toContain(t('projects.deployments.databaseRestoreNone'));
   });
 
+  it('shows the HTTP status in the saved-backup inventory failure details', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { HappyError } = await import('@/utils/errors/errors');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    await act(async () => showDeploymentRestoreSheet({
+      serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Server',
+      loadChoices: async () => {
+        throw new HappyError('server_unreachable', false, { code: 'server_unreachable',
+          failureCause: { phase: 'external_action.http.response', errorClass: 'SyntaxError', errorCode: null, httpStatus: 504 } });
+      },
+      onApproval() {},
+      restore: async () => { throw new Error('Not pressed'); },
+    }));
+    await screen.pressByTestIdAsync('project-deployments.restore.choices.failed-details-toggle');
+    expect(screen.getTextContent()).toContain(`${t('approvals.failureTechnicalLabels.httpStatus')}: 504`);
+  });
+
   it('offers the backup the page already knows while the full list is still being read', async () => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);

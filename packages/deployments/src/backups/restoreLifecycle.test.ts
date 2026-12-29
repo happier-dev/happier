@@ -357,6 +357,40 @@ it('restarts SQLite writers when the incumbent snapshot fails before activation'
     expect(native.writersRunning).toBe(true);
 });
 
+it('restores a saved SQLite snapshot into its missing file and skips the safety copy', async () => {
+    const source = { ...manifest, snapshot: { ...manifest.snapshot, paths: ['/db.sqlite'] } };
+    const destination = { environmentId: 'target', revision: 2, service: 'db', adapter: 'sqlite-v1',
+        path: '/data/app.sqlite', stagingVolume: 'sqlite-stage', hasMeaningfulData: false, writerServices: [] } as const;
+    const native = boundary({ source });
+    let stagedSnapshot: string | undefined;
+    let liveFile: string | undefined;
+    const capture = { source, destination, sourceFormat: 'sqlite' as const, access, signal: new AbortController().signal,
+        async execute(request: DeploymentRestoreNativeRequestV1) {
+            if (request.kind === 'sqliteStage') {
+                expect(request.source).toEqual(source);
+                stagedSnapshot = source.snapshot.snapshotId;
+                return complete();
+            }
+            if (request.kind === 'sqlite') {
+                if (request.operation === 'admitStage') expect(stagedSnapshot).toBe(source.snapshot.snapshotId);
+                else if (request.operation === 'requireAbsent') expect(liveFile).toBeUndefined();
+                else if (request.operation === 'activate') liveFile = stagedSnapshot;
+                else throw new Error(`Unexpected native SQLite operation: ${request.operation}`);
+                return complete();
+            }
+            return native.execute(request);
+        },
+    };
+    const prepare = await owners.prepareDeploymentRestoreV1({ ...capture, operationId: 'saved-sqlite-restore' });
+    expect(prepare.steps).toEqual([{ id: 'safety', status: 'skipped' }]);
+    expect(liveFile).toBeUndefined();
+    const result = await owners.confirmDeploymentRestoreV1({ ...capture, prepare, runProtectedStage: effect => effect() });
+    expect(result).toMatchObject({ kind: 'restored', verified: true, steps: expect.arrayContaining([
+        { id: 'safety', status: 'skipped' }, { id: 'restore', status: 'completed' },
+    ]) });
+    expect(liveFile).toBe(source.snapshot.snapshotId);
+});
+
 it('replaces no SQLite database the app created after the restore found none', async () => {
     const source = { kind: 'upload', transferId: 'sqlite-upload', sizeBytes: 123, sha256: checksum } as const;
     const none = { environmentId: 'target', revision: 2, service: 'db', adapter: 'sqlite-v1', path: '/data/app.sqlite',
