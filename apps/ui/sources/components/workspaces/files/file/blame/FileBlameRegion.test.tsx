@@ -8,6 +8,7 @@ import {
   pressTestInstance,
   renderHook,
 } from '@/dev/testkit';
+import { motionTokens } from '@/components/ui/motion';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import type { TextEditorHandle, CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import {
@@ -162,6 +163,44 @@ describe('useFileBlameRegion', () => {
     });
     await hook.rerender();
     expect(hook.getCurrent().card).not.toBeNull();
+  });
+
+  it('previews the hovered run and keeps it open when pressed', async () => {
+    const hook = await renderHook(() => useFileBlameRegion(input));
+    const lane = hook.getCurrent().renderLeadingLane!;
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(<>{lane(line(1))}{lane(line(3))}</>);
+    });
+    const button = (startLine: number) =>
+      findAllHostTestInstances(tree.root, (node) => node.props.testID === `blame-run:${startLine}`)[0]!;
+    vi.useFakeTimers();
+    try {
+      await act(async () => { button(1).props.onHoverIn({ pointerType: 'mouse' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.overlay.popover.hoverOpenDelayMs); });
+      expect(hook.getCurrent().emphasizedLines).toMatchObject({ kind: 'commit', startLine: 1 });
+      expect(hook.getCurrent().card).not.toBeNull();
+
+      await act(async () => {
+        button(1).props.onHoverOut();
+        button(3).props.onHoverIn({ pointerType: 'mouse' });
+      });
+      expect(hook.getCurrent().emphasizedLines).toMatchObject({ kind: 'uncommitted', startLine: 3 });
+
+      await act(async () => {
+        pressTestInstance(button(3));
+        button(3).props.onHoverOut();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.durationMs.fast); });
+      expect(hook.getCurrent().emphasizedLines).toMatchObject({ kind: 'uncommitted', startLine: 3 });
+
+      await act(async () => { pressTestInstance(button(3)); });
+      expect(hook.getCurrent().card).toBeNull();
+      expect(blame).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      await act(async () => { tree.unmount(); });
+    }
   });
 
   it('says once that an untracked file has no history', async () => {
