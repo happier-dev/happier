@@ -105,6 +105,7 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
       mcpSelectionV1: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } }),
     overrides: {
       getServerIdentityId: () => home,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } },
       }) }),

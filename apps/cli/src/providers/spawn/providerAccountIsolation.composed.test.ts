@@ -49,12 +49,14 @@ const accountKey = 'connected-account-fixture-key';
 let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
   const sources = [
-    { agentId: 'fx', manifest: FX_PLUGIN.manifest, activate: FX_PLUGIN.activate, factory: 'createFxAgentRuntime' },
-    { agentId: 'grok', manifest: grokManifest, activate: activateGrok, factory: 'createGrokAgentRuntime' },
+    { agentId: 'fx', manifest: FX_PLUGIN.manifest, activate: FX_PLUGIN.activate,
+      factory: 'createFxAgentRuntime', externalSessions: 'fxExternalSessionsContribution' },
+    { agentId: 'grok', manifest: grokManifest, activate: activateGrok,
+      factory: 'createGrokAgentRuntime', externalSessions: 'grokExternalSessionsContribution' },
   ];
   runtime = await createAuthoredAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
-    plugins: await Promise.all(sources.map(async ({ agentId, manifest, activate, factory }) => {
+    plugins: await Promise.all(sources.map(async ({ agentId, manifest, activate, factory, externalSessions }) => {
       const assets = Object.fromEntries(await Promise.all((manifest.contributes.resources ?? []).flatMap(resource =>
         resource.kind === 'asset' && typeof resource.path === 'string'
           ? [readFile(join(import.meta.dirname, '../../../../../packages/plugins', agentId, resource.path))
@@ -62,7 +64,8 @@ beforeAll(async () => {
           : [])));
       return { manifest, replaceExisting: true,
         files: { ...assets, '.happier-plugin-build/daemon.js': 'export function activate() {}',
-          '.happier-plugin-build/agent/runtime/factory.js': `export function ${factory}() {}` },
+          '.happier-plugin-build/agent/runtime/factory.js': `export function ${factory}() {}
+export const ${externalSessions} = {};` },
         instantiateCommittedModule: () => ({ activate }),
       };
     })),
@@ -205,4 +208,5 @@ it('launches Grok with the chosen Provider and without the selected xAI account 
     model: { [modelId]: { base_url: 'https://gateway.test/v1', api_backend: 'responses', env_key: 'HAPPIER_GROK_PROVIDER_API_KEY' } } });
   expect(env.HAPPIER_GROK_PROVIDER_API_KEY).toBe(providerKey);
   expect(env[GROK_CONNECTED_ACCOUNT_MODE_ENV]).toBeUndefined();
+  await expect(readFile(join(env.GROK_HOME!, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });

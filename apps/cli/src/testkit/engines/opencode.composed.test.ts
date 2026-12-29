@@ -502,7 +502,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     };
     const conversation = await start({ ...engine, services: { ...engine.services, storage: { daemonSession: { ...daemonSession, set } } } }, 'First message');
     try {
-      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Authentication failed') });
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/provider rejected the credential/i) });
       expect(conversation.shown()).toContain('"httpStatus":401');
       expect(conversation.shown()).not.toContain('opencode_input_custody_unknown');
     } finally {
@@ -514,7 +514,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     engine.vendor.refuseKey();
     const conversation = await start(engine, '/review the last change');
     try {
-      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Authentication failed') });
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/provider rejected the credential/i) });
       expect(conversation.shown()).not.toContain('opencode_input_custody_unknown');
     } finally {
       await conversation.dispose();

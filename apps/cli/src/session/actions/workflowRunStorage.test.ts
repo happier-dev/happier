@@ -328,7 +328,7 @@ describe('approved Account proposal HTTP custody', () => {
     } });
     const context: ActionExecutorContext = { ...await admittedContext(async () => true, root),
       presentUserApproval: { artifactId: 'approval', actionId: 'workflow.run.start',
-        requestId: root.binding.requestId, inputDigest: 'approved-input', decidingAccountId: 'requester' },
+        requestId: root.binding.requestId, inputDigest: 'approved-input', decidingAccountId: 'approver' },
       approvedActionReplay: { artifactId: 'approval', origin: { authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, accountId: 'requester' } },
     };
     const request = { context, effectActionId: 'workflow.run.start', method: 'GET', path: '/v1/account/encryption/currentness',
@@ -337,9 +337,13 @@ describe('approved Account proposal HTTP custody', () => {
     expect(context.externalActionExecutionAuthorization?.binding.actionId).toBe('approval.request.create');
     for (const changed of [
       { ...context, presentUserApproval: undefined },
-      { ...context, presentUserApproval: { ...context.presentUserApproval!, decidingAccountId: 'another-person' } },
+      { ...context, presentUserApproval: { ...context.presentUserApproval!, artifactId: 'another-approval' } },
       { ...context, externalActionExecutionAuthorization: root },
-    ]) expect(resolveExternalActionServerRequestHeaders({ ...request, context: changed })).toMatchObject({ ok: false });
-    expect(resolveExternalActionServerRequestHeaders({ ...request, effectActionId: 'projects.sources.create' })).toMatchObject({ ok: false });
+    ]) expect(resolveExternalActionServerRequestHeaders({ ...request, context: changed })).toEqual({
+      ok: false, reason: 'approval_replay_mismatch', requestId: root.binding.requestId,
+    });
+    expect(resolveExternalActionServerRequestHeaders({ ...request, effectActionId: 'projects.sources.create' })).toEqual({
+      ok: false, reason: 'approval_replay_mismatch', requestId: root.binding.requestId,
+    });
   });
 });
