@@ -1,6 +1,6 @@
 /// <reference path="./css-tree.d.ts" />
 
-import { load } from 'cheerio';
+import { load, type CheerioAPI } from 'cheerio';
 import type { CssNode } from 'css-tree';
 import generate from 'css-tree/generator';
 import parse from 'css-tree/parser';
@@ -18,6 +18,11 @@ const forwardedSubject = /^\s*(?:fwd?|tr|wg)\s*:/i;
 const replyLine = /^\s*(?:On\b.+\bwrote\s*:|Le\b.+\ba \u00E9crit\s*:|Am\b.+\bschrieb\b.*:|[- ]*(?:Original Message|Message d'origine|Urspr\u00FCngliche Nachricht)[- ]*)\s*$/i;
 const outlookHeaderLine = /^\s*(?:\*\*|__)?(?:(From|De|Von)|(Sent|Envoy\u00E9|Gesendet|Date|Datum)|(To|Cc|\u00C0|An|Subject|Objet|Betreff))\s*:/i;
 const mobileSignatureLine = /^(?:Sent from my (?:iPhone|iPad)|Envoy\u00E9 (?:de|depuis) mon (?:iPhone|iPad)|Von meinem (?:iPhone|iPad) gesendet|Envoy\u00E9 \u00E0 partir de Outlook pour iOS(?:<https?:\/\/[^>]+>)?)\s*$/i;
+
+function outlookHistoryTail(boundary: ReturnType<CheerioAPI>) {
+  const siblings = boundary.parent().contents();
+  return siblings.slice(siblings.index(boundary) + 1);
+}
 
 function normalizeText(text: string) {
   return text.replace(/\r\n?/g, '\n').replace(/[\t ]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -201,7 +206,7 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
     const candidate = $('body').clone();
     candidate.find('blockquote').remove();
     candidate.find(outlookHistoryBoundary).each((_index, boundary) => {
-      $(boundary).nextAll().remove();
+      outlookHistoryTail($(boundary)).remove();
       $(boundary).remove();
     });
     forwarded = forwardMarker.test(candidate.text());
@@ -241,7 +246,7 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
     $(historySelector).each((_index, element) => {
       const history = $(element);
       if (history.closest('[data-email-forwarded]').length || history.find('[data-email-forwarded]').length) return;
-      if (history.is(outlookHistoryBoundary)) history.nextAll().not('[data-email-forwarded]').remove();
+      if (history.is(outlookHistoryBoundary)) outlookHistoryTail(history).filter((_index, sibling) => !$(sibling).is('[data-email-forwarded]')).remove();
       history.remove();
     });
   }
