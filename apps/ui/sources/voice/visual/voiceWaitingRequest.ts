@@ -49,6 +49,8 @@ type VoiceRequest = Readonly<{
     subject?: AbortSignal;
     /** Draws the request on the Voice card, where it replaces an earlier one with the same key. A step that is drawn with its work has none. */
     cardKey?: string;
+    /** A compound operation consumes the approved result itself and presents its next step. */
+    onEnd?(end: VoiceRequestEnd): void;
     /** The same Action with the same input and target reuses its pending request. */
     once?: boolean;
     run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean; onSending(): void }>): Promise<ActionExecuteResult>;
@@ -111,7 +113,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             for (const { withdraw } of [...waiting.values()]) void withdraw();
             return null;
         },
-        follow({ actionId, input, target, signal, stopSignal, subject, cardKey, once, run }) {
+        follow({ actionId, input, target, signal, stopSignal, subject, cardKey, onEnd, once, run }) {
             const open = once && [...waiting].find(([, request]) => request.once && request.actionId === actionId
                 && ((!target && !request.target) || areSessionAddressesEqual(target, request.target))
                 && sameStrictJsonValue(request.input, input));
@@ -203,8 +205,9 @@ export function createVoiceWaitingRequests(host: Readonly<{
                 const settle = async (result: ActionExecuteResult) => {
                     if (!answered) return resolve(result);
                     if (host.signal.aborted || (!result.ok && TAKEN_BACK.has(result.errorCode))) return;
-                    if (await decided) return;
-                    host.tell({ actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore });
+                    const end = { actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore };
+                    if (onEnd) onEnd(end);
+                    else if (!await decided) host.tell(end);
                 };
                 run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted,
                     onSending: () => { draw(cards.map(card => card.cardKey === cardKey ? { ...card, sending: true } : card)); } }).finally(() => {

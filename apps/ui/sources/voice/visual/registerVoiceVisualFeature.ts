@@ -67,9 +67,9 @@ import { isVoiceShareUseApprovalId, VOICE_SHARE_USE_APPROVAL_PREFIX, type VoiceS
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
-import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
+import { createVoiceWaitingRequests, settleAskedAction, type AskVoiceApproval, type VoiceWaitingRequests } from './voiceWaitingRequest';
 import { continueVoiceVisualTurnWithShareUse } from './voiceVisualTurn';
-import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
+import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork, type VoiceBrowserWorkCall } from './voiceBrowserWork';
 import { resolveOpenRequestOutcome } from '@/voice/context/spokenActionOutcome';
 
 export type {
@@ -576,9 +576,49 @@ export async function registerVoiceVisualFeature(
                 return bindBrowserActions(selection, executeAndSettle, observation)(actionId, operands, actionRequestId, signal);
             }
             const { timeoutMs } = operands;
-            const call = (id: string, payload: Readonly<Record<string, unknown>>, stayOnObservedPage?: boolean) => runAutomation(id, randomUUID(),
-                { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, readBrowserVoiceActionBindingV1(id)?.kind === 'click' ? send : execute,
-                undefined, stayOnObservedPage);
+            const settle = (result: ActionExecuteResult, id: ActionId, requestId: string, input: VoiceBrowserOperands,
+                ask: AskVoiceApproval, onAsked: (artifactId: string) => void, onAnswered: () => void) => {
+                const settings = getStorage().getState().settings;
+                return settleAskedAction({
+                    result, actionId: id, requestId, scope: selection.accountScope, onAnswered,
+                    ask(artifactId, scope, question) {
+                        const observation = ask(artifactId, scope, question);
+                        onAsked(artifactId);
+                        return observation;
+                    },
+                    ...(selectVoiceCanApproveRequests(settings) ? {
+                        readSpokenQuestion: async (artifactId, account) => {
+                            const { readSpokenApprovalQuestion } = await import('@/voice/context/spokenApprovalQuestion');
+                            return readSpokenApprovalQuestion({
+                                artifactId, account, input, prefs: readVoicePrivacySettings(settings),
+                            });
+                        },
+                    } : {}),
+                });
+            };
+            const call: VoiceBrowserWorkCall = (id, payload, stayOnObservedPage, formRead) => {
+                const requestId = randomUUID();
+                const dispatch = (dispatchAction: VoiceVisualBrowserActionDispatch<ActionExecuteResult>, running?: AbortSignal) =>
+                    runAutomation(id, requestId, { ...payload, ...(timeoutMs ? { timeoutMs } : {}) },
+                        selection, dispatchAction, running, stayOnObservedPage);
+                const step = readBrowserVoiceActionBindingV1(id);
+                if (!formRead || !step) return dispatch(step?.kind === 'click' ? send : execute);
+                return waitingRequests.follow({
+                    actionId: step.id, input: { payload }, signal: formRead.signal, stopSignal, subject: selection.signal, once: true,
+                    onEnd(end) {
+                        if (!end.result.ok || end.continues()) formRead.onEnd(end.result);
+                    },
+                    async run({ signal: running, ask }) {
+                        try {
+                            const result = await dispatch(execute, running);
+                            return settleBrowserResult(await settle(result, step.id, requestId, { payload }, ask,
+                                formRead.onAsked, formRead.onAnswered));
+                        } finally {
+                            formRead.onAnswered();
+                        }
+                    },
+                });
+            };
             // Enter Browser work only after the share owner has admitted the Action.
             return bindBrowserActions(selection, (id, request, context) => {
                 if (binding.kind === 'click') {
@@ -592,22 +632,7 @@ export async function registerVoiceVisualFeature(
                         try {
                             if (lifetime.signal.aborted) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
                             const result = await execute(id, request, { ...context, signal: lifetime.signal });
-                            const settings = getStorage().getState().settings;
-                            return settleBrowserResult(await settleAskedAction({
-                                result, actionId: id, requestId: actionRequestId, scope: selection.accountScope, onAnswered,
-                                ask(artifactId, scope, question) {
-                                    ask(artifactId, scope, question);
-                                    onAsked(artifactId);
-                                },
-                                ...(selectVoiceCanApproveRequests(settings) ? {
-                                    readSpokenQuestion: async (artifactId, account) => {
-                                        const { readSpokenApprovalQuestion } = await import('@/voice/context/spokenApprovalQuestion');
-                                        return readSpokenApprovalQuestion({
-                                            artifactId, account, input: operands, prefs: readVoicePrivacySettings(settings),
-                                        });
-                                    },
-                                } : {}),
-                            }));
+                            return settleBrowserResult(await settle(result, id, actionRequestId, operands, ask, onAsked, onAnswered));
                         } finally {
                             lifetime.dispose();
                         }

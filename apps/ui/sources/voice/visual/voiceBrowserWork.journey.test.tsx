@@ -2027,6 +2027,97 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('continues a reviewed click after approving the page read and still asks separately to send', async () => {
+        await draft.fill('#to', 'nora@example.test');
+        await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
+        await home.setActionPolicy(draft.serverId, 'browser.automation.click', 'voice', 'ask');
+        draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            const read = await draft.askToSend();
+            expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: {
+                kind: 'approval_request_created', actionId: 'browser.automation.queryElements',
+            } });
+            expect(draft.sent).toEqual([]);
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            await vi.waitFor(() => expect(draft.work.read()).toMatchObject({
+                phase: 'review', review: { form: { fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: '' }] } },
+            }));
+            expect(draft.sent).toEqual([]);
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-send')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-send');
+            await vi.waitFor(() => expect(draft.work.read()?.phase).toBe('accepted'));
+            expect(draft.sent).toEqual(['nora@example.test']);
+            expect(home.artifacts(draft.serverId).list()).toHaveLength(1);
+        } finally {
+            await card.unmount();
+        }
+    });
+
+    it.each(['repeating the click', 'filling another field'] as const)('reviews one approved read after %s', async (step) => {
+        await draft.fill('#to', 'nora@example.test');
+        await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            const first = await draft.askToSend();
+            expect(first).toMatchObject({ ok: true, result: {
+                kind: 'approval_request_created', actionId: 'browser.automation.queryElements',
+            } });
+            const subject = step === 'filling another field' ? 'Kickoff notes' : '';
+            if (step === 'repeating the click') {
+                expect(await draft.askToSend()).toMatchObject({ ok: true, result: { artifactId: first.result.artifactId } });
+            } else {
+                expect(await draft.fill('#subject', subject)).toMatchObject({ ok: true });
+            }
+            expect(home.artifacts(draft.serverId).list()).toHaveLength(1);
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            await vi.waitFor(() => expect(draft.work.read()).toMatchObject({ phase: 'review', review: { form: {
+                fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: subject }],
+            } } }));
+            expect(draft.sent).toEqual([]);
+        } finally {
+            await card.unmount();
+        }
+    });
+
+    it.each(['stop', 'approve'] as const)('offers a new read on the card after Send finds a changed form (%s)', async (answer) => {
+        await draft.fill('#to', 'nora@example.test');
+        await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => { void draft.feature.controlSharedWork('stop'); }} />);
+        const press = async (control: string) => {
+            const id = `voice-browser-work-${control}`;
+            await vi.waitFor(() => expect(card.findByTestId(id)).not.toBeNull());
+            await card.pressByTestIdAsync(id);
+        };
+        try {
+            await draft.askToSend();
+            await press('approval-approve');
+            await vi.waitFor(() => expect(draft.work.read()?.phase).toBe('review'));
+            document.querySelector<HTMLInputElement>('#subject')!.value = 'Revised subject';
+            await press('send');
+            await vi.waitFor(() => expect(home.artifacts(draft.serverId).list()).toHaveLength(2));
+            await vi.waitFor(() => expect(draft.work.read()).toMatchObject({ phase: 'working', review: null }));
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            if (answer === 'stop') {
+                await press('cancel');
+                await vi.waitFor(() => {
+                    expect(draft.work.read()).toMatchObject({ phase: 'cancelled', review: null });
+                    expect(card.findByTestId('voice-browser-work-approval-approve')).toBeNull();
+                });
+            } else {
+                await press('approval-approve');
+                await vi.waitFor(() => expect(draft.work.read()).toMatchObject({ phase: 'review', review: { changed: true, form: {
+                    fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: 'Revised subject' }],
+                } } }));
+            }
+            expect(draft.sent).toEqual([]);
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('reads the whole Use question again after an early yes and accepts a later yes', async () => {
         allowSpokenApproval(true);
         expect(draft.shareAgain('see')).toBe(true);
