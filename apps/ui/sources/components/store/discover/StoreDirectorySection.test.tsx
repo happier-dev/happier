@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
@@ -30,11 +31,11 @@ it('marks the authored Software row while its Discover listing is open and clear
     function CloseListing(_: { onClose(): void }) { return null; }
     function Host() {
         const [params, setParams] = React.useState<Record<string, string>>({});
-        const navigation = React.useMemo(() => ({ push: () => {}, replace: () => {}, back: () => {},
-            setParams: (values: Record<string, string | undefined>) => setParams(previous => {
+        const navigation = React.useMemo<DestinationNavigation>(() => ({ push: () => {}, replace: () => {}, back: () => {},
+            setParams: values => setParams(previous => {
                 const next = { ...previous };
                 for (const [key, value] of Object.entries(values)) {
-                    if (value === undefined) delete next[key]; else next[key] = value;
+                    if (value === undefined) delete next[key]; else next[key] = String(value);
                 }
                 return next;
             }) }), []);

@@ -292,7 +292,7 @@ it('keeps preset Retry visible when the Software search has no matched preset', 
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const failure = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'store.software.presets.state');
     expect(failure?.props.action?.label).toBe(t('common.retry'));
-    await act(async () => failure?.props.action?.onPress());
+    await act(async () => { await failure?.props.action?.onPress(); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.presets')).toBeNull());
     expect(home.requestsFor(path).length).toBeGreaterThan(1);
 });
