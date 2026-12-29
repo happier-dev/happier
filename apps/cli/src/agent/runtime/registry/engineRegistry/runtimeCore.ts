@@ -1,4 +1,4 @@
-import type { AgentConversationOpener, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener, AgentLaunchEnvironment, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import {
@@ -1053,6 +1053,13 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         return Object.freeze({
                                             context,
                                             publications,
+                                            ...(nativeHome ? {
+                                                resolveNativeHome: (environment: AgentLaunchEnvironment) =>
+                                                    resolveNativeAgentSessionNativeHomeService({
+                                                        agent: params.agent,
+                                                        sourceEnvironment: environment.values,
+                                                    }),
+                                            } : {}),
                                             get agentEnvironment() { return runToolBinding?.agentEnvironment; },
                                             get sessionMcpContext() { return runToolBinding?.sessionMcpContext; },
                                             ...(host.session.publishUsageObservation ? {

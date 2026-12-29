@@ -566,8 +566,7 @@ async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answ
   expect(turnResult(run)).toEqual({ kind: 'text', value: latestToolResult });
 }
 
-async function refuseClaudeBeforeIdentity(engine: SimulatedEngine) {
-  const resetsAt = Math.ceil(Date.now() / 1_000) + 3;
+async function refuseClaudeBeforeIdentity(engine: SimulatedEngine, resetsAt = Math.ceil(Date.now() / 1_000) + 3) {
   const [window, refusal] = recording.cases['the five-hour limit is used up'].frames;
   const rateLimitInfo = { ...window?.rate_limit_info, resetsAt };
   await engine.vendor.replay!([{ ...refusal,
@@ -613,6 +612,90 @@ it.each([
       expect(engine.vendor.prompts).toHaveLength(2);
     }, undefined, sessionId, false, undefined, 'plain', undefined, { singleAccount });
   }), 60_000);
+
+it.each([
+  { scope: 'Session', sessionId: RUNNER_SESSION, kind: 'single account' },
+  { scope: 'Session', sessionId: RUNNER_SESSION, kind: 'pool' },
+  { scope: 'detached', sessionId: null, kind: 'single account' },
+  { scope: 'detached', sessionId: null, kind: 'pool' },
+])('waits again if Claude refuses the first $scope Review input while reopening on a $kind', ({ sessionId, kind }) =>
+  withClaudeEngine(engine => {
+    const singleAccount = kind === 'single account';
+    let backupAvailableAtMs = Infinity;
+    return withComputer(engine, async computer => {
+      const ask = computer.as(OWNER);
+      engine.vendor.withholdNextPromptIdentity();
+      const runId = await computer.startReview(singleAccount ? claudeSingleAccountBindings : claudeModelPoolBindings);
+      await prompted(ask, engine, runId, 1);
+      const waitForReset = (resetAtMs: number, requests: number) => vi.waitFor(async () => {
+        const { run } = await readRun(ask, runId);
+        expect({ status: run.status, error: run.error, recoveryRequests: computer.daemon.recoveryRequestsAtMs.length })
+          .toEqual({ status: 'running', error: undefined, recoveryRequests: requests });
+        expect(run.usageLimitRecovery?.status).toBe('waiting');
+        // A pool may check other members before the login's reset.
+        if (singleAccount) expect(run.usageLimitRecovery?.nextCheckAtMs).toBeGreaterThanOrEqual(resetAtMs);
+      }, { timeout: 1_500 });
+
+      await engine.vendor.acknowledgeLatestPrompt();
+      const firstReset = Math.ceil(Date.now() / 1_000) + 3;
+      backupAvailableAtMs = firstReset * 1_000;
+      await refuseClaudeBeforeIdentity(engine, firstReset);
+      await waitForReset(firstReset * 1_000, 1);
+
+      engine.vendor.withholdNextPromptIdentity();
+      await prompted(ask, engine, runId, 2);
+      const secondReset = Math.max(firstReset, Math.ceil(Date.now() / 1_000)) + 3;
+      backupAvailableAtMs = secondReset * 1_000;
+      // Claude starts the command and receives the refusal in the same stdout burst.
+      await Promise.all([
+        engine.vendor.acknowledgeLatestPrompt(),
+        refuseClaudeBeforeIdentity(engine, secondReset),
+      ]);
+      await waitForReset(secondReset * 1_000, 2);
+      expect(engine.vendor.prompts).toHaveLength(2);
+
+      await prompted(ask, engine, runId, 3);
+      if (singleAccount) expect(Date.now()).toBeGreaterThanOrEqual(secondReset * 1_000);
+      await engine.vendor.acknowledgeLatestPrompt();
+      expect(engine.vendor.prompts.map(({ text, resumed }) => ({ text, resumed }))).toEqual(
+        Array.from({ length: 3 }, () => ({ text: engine.vendor.prompts[0]!.text, resumed: null })));
+      expect(computer.logins.map(login => login && basename(login))).toEqual(
+        ['primary', singleAccount ? 'primary' : 'backup', singleAccount ? 'primary' : 'backup']);
+      const summary = 'The Review answered after two waits';
+      await engine.vendor.say(JSON.stringify({ summary, findings: [] }));
+      await engine.vendor.finishTurn();
+      expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+      expect((await readRun(ask, runId)).structuredMeta).toMatchObject({
+        kind: 'review_findings.v2', payload: { summary, findings: [] },
+      });
+      expect(engine.vendor.prompts).toHaveLength(3);
+    }, undefined, sessionId, false, undefined, 'plain',
+    singleAccount ? undefined : { backupAvailableAtMs: () => backupAvailableAtMs }, { singleAccount });
+  }, false, {}, false), 60_000);
+
+it.each([
+  { scope: 'Session', sessionId: RUNNER_SESSION },
+  { scope: 'detached', sessionId: null },
+])('stops a $scope Claude Review while its first input is reopening', ({ sessionId }) =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    engine.vendor.withholdNextPromptIdentity();
+    const runId = await computer.startReview(claudeSingleAccountBindings);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.acknowledgeLatestPrompt();
+    const resetAtMs = await refuseClaudeBeforeIdentity(engine);
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run.usageLimitRecovery)
+      .toMatchObject({ status: 'waiting', nextCheckAtMs: expect.any(Number) }), { timeout: 1_500 });
+
+    await prompted(ask, engine, runId, 2);
+    expect(Date.now()).toBeGreaterThanOrEqual(resetAtMs);
+    expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+    await engine.vendor.acknowledgeLatestPrompt();
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'cancelled' });
+    expect(engine.vendor.prompts).toHaveLength(2);
+    expect(engine.vendor.prompts[1]).toMatchObject({ text: engine.vendor.prompts[0]!.text, resumed: null });
+    expect(computer.daemon.recoveryRequestsAtMs).toHaveLength(1);
+  }, undefined, sessionId, false, undefined, 'plain', undefined, { singleAccount: true }), false, {}, false), 60_000);
 
 it.each(['output', 'tool use'] as const)('ends a detached Claude Review refused without identity after %s', work =>
   withClaudeEngine(engine => withComputer(engine, async computer => {

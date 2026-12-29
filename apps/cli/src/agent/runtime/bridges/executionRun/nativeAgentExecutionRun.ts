@@ -152,6 +152,7 @@ import { releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
 
 type NativeAgentSessionContextLease = Readonly<{
     context: AgentSessionRuntimeContext;
+    resolveNativeHome?: (environment: AgentLaunchEnvironment) => ReturnType<typeof resolveNativeAgentSessionNativeHomeService>;
     /** Current Session transport output, held only by the host lease. */
     sessionMcpContext?: SessionMcpLocalContext;
     agentEnvironment?: Readonly<Record<string, string>>;
@@ -222,6 +223,7 @@ type NativeAgentExecutionRunContextLease = Readonly<{
 export type NativeAgentExecutionRunContextLeaseFactory = ((params: Readonly<{
     services: PluginServices;
     signal: AbortSignal;
+    launchEnvironment?: AgentLaunchEnvironment;
     onInteractionUnavailable?(toolName?: string): void;
     readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -458,7 +460,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             : services;
         return Object.freeze({ services: boundServices, currentSession });
     };
-    const factory: NativeAgentExecutionRunContextLeaseFactory = async ({ services, signal, onInteractionUnavailable, readActiveTurnAdmissionWitness, actionRequestAttributionV1 }) => {
+    const factory: NativeAgentExecutionRunContextLeaseFactory = async ({ services, signal, launchEnvironment, onInteractionUnavailable, readActiveTurnAdmissionWitness, actionRequestAttributionV1 }) => {
         const bound = await bindInvocationServices({
             services,
             signal,
@@ -468,7 +470,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         });
         const nativeHome = params.agent ? await resolveNativeAgentSessionNativeHomeService({
             agent: params.agent,
-            sourceEnvironment: params.sourceEnvironment ?? {},
+            sourceEnvironment: launchEnvironment?.values ?? params.sourceEnvironment ?? {},
         }) : null;
         signal.throwIfAborted();
         let resolvedRunMcpServers: readonly ResolvedSessionMcpServer[] = [];
@@ -1963,7 +1965,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         return result !== null;
     }
 
-    async function prepareNativeContext(): Promise<AgentExecutionRunRuntimeContextV1> {
+    async function prepareNativeContext(environment = launchEnvironment): Promise<AgentExecutionRunRuntimeContextV1> {
         assertUsable();
         nativeContextPromise ??= (async () => {
             const fallbackServices = await servicesPromise;
@@ -1994,6 +1996,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 ? (executionRunContextLease = await params.createExecutionRunContext({
                     services: fallbackServices,
                     signal,
+                    launchEnvironment: environment,
                     ...(!usesSharedConversation || bounded ? { onInteractionUnavailable: (toolName?: string) =>
                         failRuntime(createExecutionRunInteractionUnavailableError(toolName)) } : {}),
                     ...(usesSharedConversation ? { readActiveTurnAdmissionWitness } : {}),
@@ -2043,7 +2046,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
         nativeRuntimePromise = (async () => {
-            const context = savedReviewDocument === undefined ? await prepareNativeContext() : null;
+            const context = savedReviewDocument === undefined ? await prepareNativeContext(request.launchEnvironment) : null;
             const initialActionAttribution = admittedInputMeta
                 ? admittedInputMeta.actionRequestAttributionV1
                 : params.options.actionRequestAttributionV1;
@@ -2743,7 +2746,13 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         request,
                         openSession: async request => {
                             request = withSessionRunAgentEnvironment(request, sessionContext.agentEnvironment);
-                            const resumed = await sessions.open(request, context);
+                            const nativeHome = request.launchEnvironment && sessionContext.resolveNativeHome
+                                ? await sessionContext.resolveNativeHome(request.launchEnvironment)
+                                : undefined;
+                            assertUsable();
+                            const resumed = await sessions.open(request, nativeHome
+                                ? withRunScopedSessionContext(sessionContext.context, runId, nativeHome)
+                                : context);
                             sourceSession = resumed;
                             try {
                                 if (request.functionTools?.length && resumed.functionToolsDelivered !== true) {

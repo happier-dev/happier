@@ -38,6 +38,7 @@ export type ClaudeVendor = SimulatedVendor & {
   readonly processes: ReturnType<typeof createSdkExecFixture>['processes'];
   readSdkLaunchArgs(): readonly string[];
   withholdNextPromptIdentity(): void;
+  acknowledgeLatestPrompt(): Promise<void>;
   reachToolBoundary(): Promise<void>;
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>, decisionReason?: EditDecisionReason): Promise<void>;
 };
@@ -278,6 +279,10 @@ export const withClaudeEngine = (
     readPermissionMode: () => flag(args, '--permission-mode'),
     readSdkLaunchArgs: () => args,
     withholdNextPromptIdentity() { withholdPromptIdentity = true; },
+    async acknowledgeLatestPrompt() {
+      if (!promptUuid) throw new Error('Claude has not received a prompt');
+      await sdk.emit({ type: 'command_lifecycle', command_uuid: promptUuid, state: 'started', session_id: sessionId });
+    },
     readEffectivePermissionMode, reachToolBoundary,
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
