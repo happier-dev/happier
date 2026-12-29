@@ -139,6 +139,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
         const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
         maybeAutoUpdateNotice({
+          currentVersion: packageJson.version,
           argv: normalizedArgv,
           isTTY: true,
           homeDir: happyHomeDir,
@@ -155,6 +156,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
         const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
         maybeAutoUpdateNotice({
+          currentVersion: packageJson.version,
           argv: normalizedArgv,
           isTTY: true,
           homeDir: happyHomeDir,
@@ -178,6 +180,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
         if (process.stderr.isTTY && !json) {
           const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
           maybeAutoUpdateNotice({
+            currentVersion: packageJson.version,
             argv: normalizedArgv,
             isTTY: true,
             homeDir: happyHomeDir,
@@ -211,6 +214,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
         const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
         maybeAutoUpdateNotice({
+          currentVersion: packageJson.version,
           argv: normalizedArgv,
           isTTY: true,
           homeDir: happyHomeDir,
@@ -260,6 +264,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       needsTerminalRuntimeFlagParsing ? import('@/cli/parseArgs') : Promise.resolve(null),
     ]);
     maybeAutoUpdateNotice({
+      currentVersion: packageJson.version,
       argv: normalizedArgv,
       isTTY: Boolean(process.stderr.isTTY),
       homeDir: happyHomeDir,
