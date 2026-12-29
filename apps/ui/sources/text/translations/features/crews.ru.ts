@@ -74,6 +74,7 @@ export const ruCrews = {
     saveAsPresetHint: 'чтобы использовать и в других местах',
     presetName: 'Название набора настроек',
     saveAndUse: 'Сохранить и использовать',
+    useHere: 'Использовать здесь',
     leadsCrew: ({ name }) => `Ведёт команду «${name}»`,
     job: "Задача",
     useFor: "Назначение",

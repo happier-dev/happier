@@ -203,17 +203,37 @@ describe('inline executable participant selection', () => {
     await screen.pressByTestIdAsync('contextual-start-add-agent');
     const { SessionServerStartDraftComposerBody } = await import('@/components/sessions/new/SessionServerStartDraftComposerBody');
     await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftComposerBody)).toHaveLength(1));
-    expect(screen.findByTestId('participant-recipe-save-as-preset')).not.toBeNull();
+    expect(screen.findByTestId('participant-recipe.keep')).not.toBeNull();
     expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
     expect(vi.mocked(Modal.show).mock.calls).toHaveLength(before);
     expect(resolved).not.toHaveBeenCalled();
     expect(boundary.http.requests.some(request => request.path.includes('/spawn') || request.path.includes('/participants/invite'))).toBe(false);
-    await screen.pressByTestIdAsync('participant-recipe-cancel');
+    await screen.pressByTestIdAsync('participant-recipe.cancel');
     expect(screen.findAllByType(SessionServerStartDraftComposerBody)).toHaveLength(0);
     expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
     expect(resolved).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('executable-participant-picker-back');
     await expect(result).resolves.toBeNull();
+    await screen.unmount();
+  });
+
+  it('takes an agent saved as a preset as that preset, on the place it was set up for', async () => {
+    const accountLifetime = await captureHome();
+    const serverId = accountLifetime.scope.serverId;
+    storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'run-host', active: false, activeAt: 0 })] } });
+    const screen = await renderScreen(<InlinePickerHost />);
+    let result!: ReturnType<typeof openParticipantPicker>;
+    await act(async () => { result = openParticipantPicker({ accountLifetime, multiple: false, signal: new AbortController().signal }); });
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    await screen.pressByTestIdAsync('contextual-start-add-agent');
+    const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
+    await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
+    const place = { executionTarget: { serverId, machineId: 'run-host' }, directory: { kind: 'path' as const, path: '/work' } };
+    const draft = SessionServerStartSpawnDraftV1Schema.parse({ ...place, profileId: 'saved-preset',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const preset = { presetId: 'saved-preset', presetName: 'Release checks' };
+    await act(async () => screen.findByType(SessionServerStartDraftRecipeEditor).props.onResolve(draft, preset));
+    await expect(result).resolves.toEqual({ kind: 'agent', choice: { kind: 'preset', ...preset }, placement: place });
     await screen.unmount();
   });
 

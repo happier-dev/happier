@@ -94,6 +94,7 @@ export const enCrews = {
     saveAsPresetHint: 'to use it elsewhere too',
     presetName: 'Preset name',
     saveAndUse: 'Save and use',
+    useHere: 'Use here',
     leadsCrew: ({ name }: { name: string }) => `Leads crew ${name}`,
     job: 'Job',
     useFor: 'Use for',

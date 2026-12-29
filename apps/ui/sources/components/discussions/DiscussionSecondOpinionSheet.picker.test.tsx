@@ -824,7 +824,7 @@ it('adds an agent in place on this Session\'s Machine and folder, keeps its row 
   }) }, participantSlotId: expect.any(String) }]);
   await screen.pressByTestIdAsync('second-opinion.change-model');
   expect(screen.findByType(SessionServerStartDraftRecipeEditor).props.seed.existingDraft).toMatchObject({ title: 'Migration reviewer' });
-  await screen.pressByTestIdAsync('participant-recipe-cancel');
+  await screen.pressByTestIdAsync('participant-recipe.cancel');
   expect(boundary.http.requestsFor(previewPath)).toHaveLength(1);
   expect(screen.getTextContent()).toContain('Migration reviewer');
   expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);

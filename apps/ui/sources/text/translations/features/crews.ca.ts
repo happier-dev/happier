@@ -74,6 +74,7 @@ export const caCrews = {
     saveAsPresetHint: 'per usar-lo també en altres llocs',
     presetName: 'Nom del preajust',
     saveAndUse: 'Desa i fes servir',
+    useHere: 'Fes servir aquí',
     leadsCrew: ({ name }) => `Dirigeix l’equip ${name}`,
     job: "Tasca",
     useFor: "Fes servir per a",

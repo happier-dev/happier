@@ -74,6 +74,7 @@ export const jaCrews = {
     saveAsPresetHint: 'ほかの場所でも使えるように',
     presetName: 'プリセット名',
     saveAndUse: '保存して使用',
+    useHere: 'ここで使う',
     leadsCrew: ({ name }) => `クルー ${name} を率いる`,
     job: "作業",
     useFor: "用途",

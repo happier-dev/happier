@@ -197,7 +197,7 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
     f.state.refusePresets = true;
     await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.banner('crew.row.build.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
-    expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: { kind: 'managed' } } });
+    expect(f.row('build')).not.toHaveProperty('setup');
 
     f.state.refusePresets = false;
     await f.press('crew.row.build.setup.custom.use');
@@ -269,6 +269,8 @@ it('sets a Crew row placement without saving the reader’s personal Role engine
     await f.press('crew.row.build.setup.custom.open');
     await f.press('crew.row.build.setup.custom.placement');
     await f.press('crew.row.build.setup.custom.placement.menu:managed');
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('newSession.folder.noFolder')));
+    await f.press('crew.row.build.setup.custom.use');
 
     await vi.waitFor(() => {
         const setup = f.row('build')?.setup;
@@ -324,12 +326,19 @@ it('saves the Custom agent on the Crew Home while another Account is focused', a
     expect(f.setupLabel('build')).toBe('Setup: Crew Home only');
 });
 
-it('applies a Custom agent to the row as each choice is made, and writes nothing before one', async () => {
+it('gives the row a Custom agent on Use here, and leaves it alone on Cancel or without a choice', async () => {
     const f = await openCrew();
     await f.openRow('build');
     await f.press('crew.row.build.setup.trigger');
     await f.press('crew.row.build.setup.custom.open');
-    await f.press('crew.row.build.setup.custom.done');
+    await f.press('crew.row.build.setup.custom.use');
+    expect(f.find('crew.row.build.setup.custom')).toBeFalsy();
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.placement');
+    await f.press('crew.row.build.setup.custom.placement.menu:automatic');
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('profiles.launchPlacement.automatic')));
+    await f.press('crew.row.build.setup.custom.cancel');
     expect(f.crewWrites()).toBe(0);
 
     await f.press('crew.row.build.setup.trigger');
@@ -338,8 +347,8 @@ it('applies a Custom agent to the row as each choice is made, and writes nothing
     await f.press('crew.row.build.setup.custom.placement.menu:automatic');
     // A menu applies its choice one frame after it closes; the chip says when it has.
     await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('profiles.launchPlacement.automatic')));
+    await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: 'automatic' } }), { timeout: 10_000 });
-    await f.press('crew.row.build.setup.custom.done');
     expect(f.crewWrites()).toBe(1);
     expect(f.presets).toEqual([]);
     await f.reopen();

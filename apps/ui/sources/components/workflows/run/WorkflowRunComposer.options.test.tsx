@@ -359,7 +359,7 @@ describe('Workflow inputs through real Action option resolution', () => {
             await screen.pressByTestIdAsync(`workflow-participant-${fieldName}-picker`);
             const reopened = await reopenRecipe();
             expect(reopened.props.seed.existingDraft.modelSelection.ref.modelId).toBe('gpt-5.5');
-            await screen.pressByTestIdAsync('participant-recipe-cancel');
+            await screen.pressByTestIdAsync('participant-recipe.cancel');
             await screen.pressByTestIdAsync('executable-participant-picker-back');
         } else if (kind === 'session') {
             await screen.pressByTestIdAsync('second-opinion.reviewer:workflow-reviewer');
@@ -387,7 +387,7 @@ describe('Workflow inputs through real Action option resolution', () => {
             // Press the rendered engine row so its real detail demand participates in the selection.
             await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${picker!.props.options[0].id}`);
             expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
-            await screen.pressByTestIdAsync('participant-recipe-save');
+            await screen.pressByTestIdAsync('participant-recipe.use');
             await screen.pressByTestIdAsync('executable-participant-picker-done');
             await vi.waitFor(() => expect(change).toHaveBeenCalledWith(fieldName, [expect.objectContaining({ kind: 'model' })]));
         }

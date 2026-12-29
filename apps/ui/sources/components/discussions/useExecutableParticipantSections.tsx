@@ -156,7 +156,9 @@ type ExecutableParticipantSectionsInput = Readonly<{
     seedProfileId?: string | null;
     /** How the viewer's sessions take part here; said once beside the section title, not on every row. */
     sessionsContext: string;
-    onChoose: (selection: ExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => void;
+    onChoose: (selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => void;
+    /** The host also takes saved Presets: an agent saved as one here is chosen as that Preset. */
+    takesPresets?: boolean;
     /**
      * New Discussion: people of this Home lead the list (chosen with `onChoosePerson`), and only existing
      * Sessions follow — a model is started only once a Discussion exists to start it in.
@@ -231,10 +233,10 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   const [recipe, setRecipe] = React.useState<Readonly<{
     seed: SessionServerStartDraftSeed;
     target: SessionServerStartDraftTarget;
-    onChoose: (selection: ExecutableParticipantSelectionV1) => void;
+    onChoose: (selection: AuthoredExecutableParticipantSelectionV1) => void;
   }> | null>(null);
   const editModel = React.useCallback((selection: Extract<ExecutableParticipantSelectionV1, { kind: 'model' }>,
-    onReplace: (selection: ExecutableParticipantSelectionV1) => void) => {
+    onReplace: (selection: AuthoredExecutableParticipantSelectionV1) => void) => {
     const existingDraft = SessionServerStartSpawnDraftV1Schema.parse(selection.launch);
     setRecipe({ seed: { existingDraft }, target: existingDraft.executionTarget, onChoose: onReplace });
   }, []);
@@ -473,9 +475,15 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
     seed={recipe.seed} target={recipe.target} accountLifetime={input.accountLifetime}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}
-    onResolve={draft => {
+    onResolve={(draft, preset) => {
       setRecipe(null);
       if (!draft || !input.accountLifetime.isCurrent()) return;
+      if (preset && input.takesPresets) {
+        const { executionTarget, directory, terminal } = draft;
+        recipe.onChoose({ kind: 'agent', choice: { kind: 'preset', ...preset },
+          placement: { executionTarget, directory, ...(terminal ? { terminal } : {}) } });
+        return;
+      }
       const selection = normalizeExecutableParticipantSelectionV1({ kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(draft) });
       if (selection) recipe.onChoose(selection);
     }} /> : null;

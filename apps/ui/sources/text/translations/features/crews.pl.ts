@@ -74,6 +74,7 @@ export const plCrews = {
     saveAsPresetHint: 'aby używać go też gdzie indziej',
     presetName: 'Nazwa ustawienia wstępnego',
     saveAndUse: 'Zapisz i użyj',
+    useHere: 'Użyj tutaj',
     leadsCrew: ({ name }) => `Prowadzi załogę ${name}`,
     job: "Zadanie",
     useFor: "Używaj do",

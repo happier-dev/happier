@@ -263,7 +263,7 @@ describe('mounted Session server-start recipe composer', () => {
         />);
         await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.machineReady).toBe(true));
 
-        const add = screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save');
+        const add = screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe.use');
         expect(add?.props.disabled).toBe(true);
         expect(screen.findAllByProps({ children: 'errors.daemonUnavailableBody' })).toHaveLength(0);
         await waitForHomeGovernance(() => {
@@ -305,7 +305,7 @@ describe('mounted Session server-start recipe composer', () => {
             await waitForHomeGovernance(() => expect(read).toHaveBeenCalledTimes(2));
             await act(async () => retryRead.resolve(Response.json({ status: 'deleted', revision: 1 })));
             await waitForHomeGovernance(() => expect(status()?.props.kind).toBe('empty'));
-            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save')?.props.disabled).toBe(true);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe.use')?.props.disabled).toBe(true);
         } finally {
             await act(async () => {
                 firstRead.resolve(Response.json({ status: 'deleted', revision: 1 }));
@@ -368,7 +368,7 @@ describe('mounted Session server-start recipe composer', () => {
             await waitForHomeGovernance(() => expect(sectionRequested).toHaveBeenCalled());
             expect(screen.findAllByType(ItemLoadStateRows).some(row => row.props.state.kind === 'loading')).toBe(true);
             expect(screen.findAllByType(SurfaceStateCard).filter(card => card.props.testID === 'server-start-draft-agents-status')).toHaveLength(0);
-            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save')?.props.disabled).toBe(true);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe.use')?.props.disabled).toBe(true);
         } finally {
             await act(async () => sections.resolve());
         }
@@ -516,27 +516,29 @@ describe('mounted Session server-start recipe composer', () => {
         });
     });
 
-    it('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset', async () => {
+    it.each([false, true])('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset (with a tool list no Preset keeps: %s)', async toolList => {
         refuseFirstPresetWrite = true;
-        const draft = recipe();
+        const { allowedTools, unlistedTools, ...presetable } = recipe();
+        const draft = toolList ? { ...presetable, allowedTools, unlistedTools } : presetable;
         const accountLifetime = fixtureAccountLifetime();
         const onResolve = vi.fn();
         const accountScope = { accountLifetime };
         const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{ existingDraft: draft }}
             target={draft.executionTarget} {...accountScope} onResolve={onResolve} />);
-        const save = 'participant-recipe-save-as-preset';
+        const save = 'participant-recipe.use';
         const saveButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === save);
         const refusalCode = () => screen.findAllByType(AttentionBanner)
             .find(card => card.props.testID === 'participant-recipe-preset-refusal')?.props.details?.[0];
         await waitForHomeGovernance(() => expect(saveButton()?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync(save);
-        await act(async () => screen.changeTextByTestId('participant-recipe-preset-name', 'Release checks'));
-        expect(screen.findByTestId('participant-recipe-preset-name')?.props.value).toBe('Release checks');
+        expect(saveButton()?.props.title).toBe('crews.useHere');
+        await screen.pressByTestIdAsync('participant-recipe.keep');
+        await act(async () => screen.changeTextByTestId('participant-recipe.name', 'Release checks'));
+        expect(screen.findByTestId('participant-recipe.name')?.props.value).toBe('Release checks');
         expect(saveButton()?.props.disabled).toBe(false);
         const beforeSave = network.httpRequests.length;
         vi.mocked(Modal.alert).mockClear();
         vi.mocked(Modal.confirm).mockClear();
-        await act(async () => { saveButton()!.props.onPress(); });
+        await screen.pressByTestIdAsync(save);
         const saveOutcome = () => ({
             writes: profileRequests.length,
             refusal: refusalCode(),
@@ -550,10 +552,10 @@ describe('mounted Session server-start recipe composer', () => {
             writes: 1, refusal: 'profile_revision_conflict', draftInvalid: false, alerts: [], routes: expect.any(Array),
             confirmationRequests: expect.any(Number),
         }));
-        expect(screen.findByTestId('participant-recipe-preset-name')?.props.value).toBe('Release checks');
+        expect(screen.findByTestId('participant-recipe.name')?.props.value).toBe('Release checks');
         expect(onResolve).not.toHaveBeenCalled();
         await waitForHomeGovernance(() => expect(saveButton()?.props.disabled).toBe(false));
-        await act(async () => { saveButton()!.props.onPress(); });
+        await screen.pressByTestIdAsync(save);
         await waitForHomeGovernance(() => expect(onResolve).toHaveBeenCalledTimes(1));
         expect(profileRequests).toHaveLength(2);
         const written = profileRequests[1]!;
@@ -565,7 +567,7 @@ describe('mounted Session server-start recipe composer', () => {
         expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
             profileId: written.id, directory: draft.directory, permissionMode: draft.permissionMode,
             capabilitySelection: draft.capabilitySelection,
-        }));
+        }), toolList ? undefined : { presetId: written.id, presetName: 'Release checks' });
         await screen.unmount();
     });
 
@@ -1003,9 +1005,9 @@ describe('mounted Session server-start recipe composer', () => {
                 accountLifetime={fixtureAccountLifetime()} onResolve={onResolve} />);
             return { screen, submit: async () => {
                 await waitForHomeGovernance(() => expect(
-                    screen.findByTestId('participant-recipe-save')?.props.disabled,
+                    screen.findByTestId('participant-recipe.use')?.props.disabled,
                 ).toBe(false));
-                await screen.pressByTestIdAsync('participant-recipe-save');
+                await screen.pressByTestIdAsync('participant-recipe.use');
                 expect(onResolve).toHaveBeenCalledOnce();
                 return SessionServerStartSpawnDraftV1Schema.parse(onResolve.mock.calls[0]![0]);
             } };

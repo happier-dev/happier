@@ -47,7 +47,7 @@ export type ContextualStartComposerInput = Omit<WhoInput, 'onChoose'> & Readonly
     selected: readonly AuthoredExecutableParticipantSelectionV1[];
     /** Saved Roles and Presets the host takes, each its own kind. A host that owns one place for them supplies it. */
     startAs?: Pick<ParticipantStartAsInput, 'kinds' | 'answersOnly'> & Partial<ParticipantStartAsInput>;
-    onReplace: (previous: ExecutableParticipantSelectionV1, next: ExecutableParticipantSelectionV1) => void;
+    onReplace: (previous: ExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => void;
     question: string;
     onQuestionChange: (question: string) => void;
     showWhere: boolean;
@@ -84,7 +84,8 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     const named = typeof input.startAs?.placement === 'object' ? input.startAs.placement : null;
     const place = named && { machineId: named.executionTarget.machineId,
         ...(named.directory.kind === 'path' ? { directory: named.directory.path } : {}) };
-    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, query: input.query ?? query }, discovery);
+    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, query: input.query ?? query,
+        takesPresets: input.startAs?.kinds.includes('preset') }, discovery);
     const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget);
     const { onProject } = input;
     React.useEffect(() => {

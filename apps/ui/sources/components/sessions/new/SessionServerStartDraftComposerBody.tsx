@@ -36,6 +36,8 @@ const TOOL_FIELDS: readonly SessionAuthoringFieldId[] = [
 ];
 
 const CHIP_FIELDS = SESSION_COMPOSER_CHIP_FIELDS;
+/** The Custom agent editor also sets the agent's tools, as a Crew row's does. */
+const CUSTOM_AGENT_CHIP_FIELDS: readonly SessionAuthoringFieldId[] = [...CHIP_FIELDS, 'capabilitySelection'];
 
 /**
  * The same Session-owned fields inside an inline editor or its returning sheet. `chips` shows them as
@@ -48,11 +50,13 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
     model: SessionServerStartDraftRecipe;
     presentation?: 'fields' | 'chips';
     showPlacement?: boolean;
+    /** The chips stand in the Custom agent editor's frame: its inset is theirs, and they set the agent's tools too. */
+    customAgent?: boolean;
     onMoveMachine?: (machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => void;
 }>) {
     const machineCatalogReason = resolveRecipeCatalogMachineReason(props.model.facts.agentCatalog.failureReason);
     const showPlacementWarning = !props.model.machineReady && !machineCatalogReason;
-    if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine}
+    if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine} customAgent={props.customAgent}
         showPlacement={props.showPlacement !== false} machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
     return <ComposerFields seed={props.seed} model={props.model}
         machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
@@ -129,6 +133,7 @@ function resolveRecipeProjectionFailureTitle(reason: RecipeCatalogFailure): stri
 function ComposerChips(props: Readonly<{
     model: SessionServerStartDraftRecipe;
     showPlacement: boolean;
+    customAgent?: boolean;
     machineCatalogReason: string | null;
     showPlacementWarning: boolean;
     onMoveMachine?: (machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => void;
@@ -144,13 +149,13 @@ function ComposerChips(props: Readonly<{
     }, [directoryIntent, onMoveMachine, selectedTarget.machineId]);
     const { changeDirectory, clearDirectory, placementCandidates } = useRecipeFolderChoice(props.model);
     return (
-        <View testID="server-start-draft-chips" style={styles.chips}>
+        <View testID="server-start-draft-chips" style={[styles.chips, props.customAgent ? styles.chipsFlush : null]}>
             {agentsReady ? (
                 // The authoring chips wrap inside this row's width instead of running past its edge (dpRev at 390).
                 <View style={styles.authoringChips}>
                     <SessionAuthoringControls
                         presentation="chips"
-                        fields={CHIP_FIELDS}
+                        fields={props.customAgent ? CUSTOM_AGENT_CHIP_FIELDS : CHIP_FIELDS}
                         approvalProfileMode="draft"
                         values={selection}
                         facts={facts}
@@ -328,6 +333,7 @@ const styles = StyleSheet.create((theme) => ({
     content: { paddingBottom: theme.space.s16 },
     form: { gap: theme.space.s12 },
     chips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
+    chipsFlush: { paddingHorizontal: 0, paddingVertical: 0 },
     authoringChips: { maxWidth: '100%' },
     agentState: { width: '100%' },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },

@@ -74,6 +74,7 @@ export const esCrews = {
     saveAsPresetHint: 'para usarlo también en otros sitios',
     presetName: 'Nombre del preajuste',
     saveAndUse: 'Guardar y usar',
+    useHere: 'Usar aquí',
     leadsCrew: ({ name }) => `Dirige el equipo ${name}`,
     job: "Tarea",
     useFor: "Usar para",

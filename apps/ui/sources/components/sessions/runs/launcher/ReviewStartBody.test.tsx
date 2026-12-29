@@ -78,7 +78,7 @@ it('authors the selected Preset with the Review project placement', async () => 
         await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
         expect(screen.findByType(SessionServerStartDraftRecipeEditor).props).toMatchObject({
             target: { machineId: target.machineId }, seed: { directory: target.directory } });
-        await screen.pressByTestIdAsync('participant-recipe-cancel');
+        await screen.pressByTestIdAsync('participant-recipe.cancel');
         const saved = ReviewStartInputSchema.parse(current);
         await screen.unmount();
         // The Preset is deleted before the draft reopens: the choice stays in sight and can be taken back.

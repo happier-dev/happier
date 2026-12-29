@@ -74,6 +74,7 @@ export const zhHantCrews = {
     saveAsPresetHint: '以便在其他地方使用',
     presetName: '預設名稱',
     saveAndUse: '儲存並使用',
+    useHere: '在此使用',
     leadsCrew: ({ name }) => `帶領小隊 ${name}`,
     job: "任務",
     useFor: "用途",

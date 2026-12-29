@@ -56,7 +56,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
             : applySetupAuthoringSelection(EMPTY_SESSION_SETUP, roleEngineToSessionSelectionV1(role?.originalRole.engine), Date.now())}
         subtitle={t('crews.usedByRowOnly')} inheritedEngine={{ label: ownLabel, icon: ownEngine.icon }}
         inheritedPlacementLabel={row.as === 'subagent' ? undefined : lead ? t('profiles.launchPlacement.none') : t('crews.sameAsLead')}
-        onChange={onSelect} onSavePreset={onSavePreset} onDone={() => onEditingChange(false)} />;
+        onUse={onSelect} onSavePreset={onSavePreset} onClose={() => onEditingChange(false)} />;
 
     const presetsTitle = t('newSession.startAs.presetsTitle');
     const crewsTitle = t('crews.title');

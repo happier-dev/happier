@@ -74,6 +74,7 @@ export const deCrews = {
     saveAsPresetHint: 'um sie auch anderswo zu nutzen',
     presetName: 'Name der Voreinstellung',
     saveAndUse: 'Speichern und verwenden',
+    useHere: 'Hier verwenden',
     leadsCrew: ({ name }) => `Leitet die Crew ${name}`,
     job: "Aufgabe",
     useFor: "Verwenden für",
