@@ -2210,7 +2210,7 @@ async function prepareOriginalAccountAction(
       const { source } = choices.request;
       const fullReplay = readWorkflowFullReplayRequestV1(source);
       let namedSessionIds = fullGuestWorkflow ? readWorkflowRunNamedSessionIdsV1(choices) : [];
-      let choiceRequest = choices.request;
+      let choiceRequest: Parameters<typeof readCliWorkflowChoices>[0]['request'] = choices.request;
       let originalLaunchChoices: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>> | undefined;
       const replayRunId = readWorkflowStartSourceRunIdV1(source);
       const accountMaterial = mode.mode === 'e2ee' && replayRunId ? createCliAccountScopedCryptoMaterialSnapshot(input.credentials, true) : null;
@@ -2837,7 +2837,7 @@ async function prepareOriginalAccountAction(
     const confirmation = input.invocation?.presentUserConfirmation;
     const confirmedByRequester = confirmation?.actionId === actionId && confirmation.requestId === requestId
       && confirmation.accountId === accountId && confirmation.serverId === serverIdentityId
-      && externalActionTargetsEqualV1(confirmation.target, input.target)
+      && confirmation.target !== undefined && externalActionTargetsEqualV1(confirmation.target, input.target)
       && confirmation.inputDigest === confirmedWorkflowInput?.inputDigest;
     const workflowRequesterConfirmation = confirmedWorkflowInput && custodianAccountId
       && (restrictedWorkflow ? restrictedWorkflowStepActionIds !== undefined : fullGuestWorkflow && confirmedByRequester) ? {
