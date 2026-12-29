@@ -287,6 +287,7 @@ function createReachableCollectorFrame(origin: string) {
     });
     const input = Object.assign(new EventTarget(), {
         tagName: 'INPUT', type: 'file', files: [] as File[], focus,
+        getClientRects: () => [{ width: 120, height: 24 }],
         getAttribute: (name: string) => name === 'id' ? 'source' : name === 'type' ? 'file' : null,
     });
     const destination = Object.assign(new EventTarget(), {
@@ -331,6 +332,7 @@ function createReachableCollectorFrame(origin: string) {
     });
     const frame = Object.assign(new EventTarget(), {
         document: documentBoundary, location: { href: `${origin}/`, origin },
+        getComputedStyle: () => ({ visibility: 'visible' }),
         localStorage: { length: 0 }, sessionStorage: { length: 0 },
         parent: { postMessage: (data: string) => queueMicrotask(() => deliver(host, data, frame)) },
         postMessage: (data: string) => queueMicrotask(() => deliver(frame, data, host)),
