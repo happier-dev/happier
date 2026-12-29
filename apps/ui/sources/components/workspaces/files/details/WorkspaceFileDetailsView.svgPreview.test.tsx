@@ -757,6 +757,21 @@ describe('SVG File page preview dispatch', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['assets/logo-dark.svg', 'docs/page.html'])('offers Find for the source, not for a preview that has no text to search (%s)', async path => {
+        const screen = await fixture.render(<ModalProvider>
+            <WorkspaceFileDetailsView scopeId="project:preview-find" scope={fixture.scope} filePath={path} sessionIdForAugmentation={null} />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('file-details-view-mode:file')).not.toBeNull());
+            await screen.pressByTestIdAsync('file-details-view-mode:file');
+            await vi.waitFor(() => expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg)));
+            expect(screen.findByTestId('file-header-find')).not.toBeNull();
+            await screen.pressByTestIdAsync('file-details-view-mode:markdown');
+            await vi.waitFor(() => expect(withoutSpaces(screen.getTextContent())).not.toContain(withoutSpaces(svg)));
+            expect(screen.findByTestId('file-header-find')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('opens held XML in the image Preview, switches to Source and back, then opens those held bytes in the stage', async () => {
         const screen = await fixture.render(<ModalProvider>
             <WorkspaceFileDetailsView scopeId="project:svg-preview" scope={fixture.scope} filePath={filePath} sessionIdForAugmentation={null} />

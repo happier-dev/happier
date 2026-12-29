@@ -1671,7 +1671,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         // Phones show the page in the bottom toolbar, so only one thing floats.
         showPagePill: !phonePage,
     }), [filePath, patchFileView, pdfPosition, pdfZoom, phonePage, reportFindOpen]);
-    const pageFindAvailable = (displayMode === 'diff' ? typeof changesReview.unifiedDiff === 'string' : pdfBody || (typeof fileContent?.content === 'string' && !isBinaryContent))
+    // An SVG or HTML preview draws a picture of the text, with nothing to search in it; its Source has Find.
+    const showsTextPreview = displayMode === 'markdown' && (fileViewer.kind === 'svg' || fileViewer.kind === 'html') && heldText !== null;
+    const pageFindAvailable = !showsTextPreview && (displayMode === 'diff' ? typeof changesReview.unifiedDiff === 'string' : pdfBody || (typeof fileContent?.content === 'string' && !isBinaryContent))
         && headerModel.findAvailable !== false;
     const pageFind = React.useMemo(
         () => pageFindAvailable ? { onOpen: () => findRuntime.open(findSurfaceId) } : null,
@@ -1743,7 +1745,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const onMediaInfo = React.useCallback((info: FilePageMediaInfo) => setMediaInfo({ path: filePath, info }), [filePath]);
     // The non-code body (image, SVG preview, PDF, media, binary identity) and its "View full screen" control.
     const showsViewerBody = (displayMode === 'file' && isBinaryFile)
-        || (displayMode === 'markdown' && (fileViewer.kind === 'svg' || fileViewer.kind === 'html') && heldText !== null);
+        || showsTextPreview;
     const viewerStageRef = React.useRef<FileViewerStageHandle | null>(null);
     const stageViewable = showsViewerBody && (fileViewer.kind === 'image' || fileViewer.kind === 'svg' || fileViewer.kind === 'pdf' || fileViewer.kind === 'video');
     const pageExpand = React.useMemo(() => stageViewable ? { onOpen: () => viewerStageRef.current?.open() } : null, [stageViewable]);
