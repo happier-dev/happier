@@ -257,6 +257,10 @@ export const STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT = {
     commentMode: true,
     commentVisibility: true,
 } as const satisfies Prisma.PublicSessionShareSelect;
+export const MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT = {
+    ...STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
+    tokenHash: true,
+} as const satisfies Prisma.PublicSessionShareSelect;
 export type StoredContentPublicShareProjectionRow = Prisma.PublicSessionShareGetPayload<{
     select: typeof STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT;
 }>;
@@ -269,6 +273,14 @@ export function projectStoredContentPublicShare(row: StoredContentPublicSharePro
         expiresAt: row.expiresAt?.getTime() ?? null, maxUses: row.maxUses, useCount: row.useCount,
         isConsentRequired: row.isConsentRequired, networkOff: row.networkOff, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime(),
         keyDerivation: row.keyDerivation, ...(row.artifactId !== null ? readArtifactPublicReviewSettings(row) : {}) };
+}
+/** The owner can compare addresses without receiving the lookup material. */
+export function projectManagedStoredContentPublicShare(row: Prisma.PublicSessionShareGetPayload<{
+    select: typeof MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT;
+}>) {
+    return { ...projectStoredContentPublicShare(row), ...(row.artifactId !== null ? {
+        addressRevision: createHash('sha256').update('happier-public-link-address-v1\0').update(row.tokenHash).digest('base64url'),
+    } : {}) };
 }
 async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     subject: StoredContentPublicShareSubject;
@@ -520,8 +532,22 @@ async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPubli
     // A Cloud create already published the Artifact invalidation in this transaction.
     if (cloudDesignSourceHasContentKey === undefined) {
         await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: input.artifactId });
+        await markLinkedPublicShareSourceChanged(tx, input.userId, existing, publicShare);
     }
     return { ...result, publicShare, discussionDataEncryptionKey: review?.dataEncryptionKey ?? null };
+}
+
+type LinkedShareSource = Pick<ShareRow, 'workflowSourceArtifactId' | 'expiresAt'>;
+
+/** Invalidates the source's existing deletion consequence when its linked publication opens or ends. */
+export async function markLinkedPublicShareSourceChanged(tx: Tx, accountId: string,
+    previous: LinkedShareSource | null, current: LinkedShareSource | null): Promise<void> {
+    const now = new Date();
+    const before = isPublicSessionShareActive(previous, now) ? previous?.workflowSourceArtifactId : null;
+    const after = isPublicSessionShareActive(current, now) ? current?.workflowSourceArtifactId : null;
+    if (before === after) return;
+    if (before) await markAccountChanged(tx, { accountId, kind: 'artifact', entityId: before });
+    if (after) await markAccountChanged(tx, { accountId, kind: 'artifact', entityId: after });
 }
 
 type ArtifactPublicShareUpdate = PublicShareCommentSettingsV1 & Readonly<{
@@ -571,9 +597,11 @@ export async function updateAdmittedArtifactPublicShareInTx(tx: Tx, share: Share
         || !equalDates(expiresAt, share.expiresAt) || maxUses !== share.maxUses
         || isConsentRequired !== share.isConsentRequired || networkOff !== share.networkOff;
     if (settingsChanged) {
+        const previousShare = share;
         share = await tx.publicSessionShare.update({ where: { id: share.id }, data: {
             commentMode, commentVisibility, expiresAt, maxUses, isConsentRequired, networkOff,
         } });
+        await markLinkedPublicShareSourceChanged(tx, input.userId, previousShare, share);
     }
     if (!input.artifactChanged && (settingsChanged || discussionDataEncryptionKey)) {
         await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: input.artifactId });

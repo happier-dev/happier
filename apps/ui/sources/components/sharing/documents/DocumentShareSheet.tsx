@@ -172,7 +172,8 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId, kind: props.kind,
         editable: controller.model.editable, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder,
         ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
-    const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, Date.now());
+    const now = Date.now();
+    const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, now);
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading')
             : t(publicLinkActive ? 'common.on' : publicLink.publication ? 'approvals.status.expired' : 'common.off');
@@ -204,8 +205,11 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         people: (controller.model.owner ? 1 : 0) + openGrants.length - teamGrants, teams: teamGrants });
     const settled = !controller.loading && !controller.issue;
     // The public link adds everyone who holds it, which no count of people covers. Until it is read, nothing is claimed.
-    const publicLinkOn = canManagePublicLink && publicLinkActive;
-    const publicLinkUnknown = canManagePublicLink && (!publicLink.loaded || Boolean(publicLink.error));
+    const destinations = cloud ? [homeLink, cloudLink] : [homeLink];
+    const publicLinkOn = canManagePublicLink && destinations.some(link => !link.error && (
+        isStoredContentPublicShareActiveV1(link.publication, now)
+        || link.activeDesignLinks?.some(publication => isStoredContentPublicShareActiveV1(publication, now))));
+    const publicLinkUnknown = canManagePublicLink && destinations.some(link => !link.loaded || link.error);
     // A shared folder may give access even when the caller cannot see the folder.
     const canDescribeDirectAudience = confirmedOutsideSharedFolder && !controller.hasInheritedAudience;
     const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')

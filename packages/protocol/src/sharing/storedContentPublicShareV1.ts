@@ -331,6 +331,7 @@ export const StoredContentPublicShareV1Schema = lazyZodSchema(() => z.strictObje
   expiresAt: z.nullable(z.number().check(z.int(), z.nonnegative())), maxUses: z.nullable(z.number().check(z.int(), z.positive())),
   useCount: z.number().check(z.int(), z.nonnegative()), isConsentRequired: z.boolean(), networkOff: z._default(z.boolean(), false),
   createdAt: z.number().check(z.int(), z.nonnegative()), updatedAt: z.number().check(z.int(), z.nonnegative()),
+  addressRevision: z.optional(z.string().check(z.minLength(1))),
   keyDerivation: StoredContentPublicShareKeyDerivationV1Schema,
 }));
 export type StoredContentPublicShareV1 = z.infer<typeof StoredContentPublicShareV1Schema>;

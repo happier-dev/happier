@@ -126,7 +126,9 @@ describe("stored-content public share owner (real SQLite)", () => {
             const url = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`;
             const ordinary = await app.inject({ method: 'GET', url, headers });
             expect(ordinary.statusCode, ordinary.body).toBe(200);
-            expect(CloudDesignPreviewPublicationV1Schema.parse(ordinary.json())).toMatchObject({ header, headerVersion: 1, bodyVersion: 1 });
+            expect(CloudDesignPreviewPublicationV1Schema.parse(ordinary.json())).toMatchObject({ header, headerVersion: 1, bodyVersion: 1,
+                publicShare: { addressRevision: expect.any(String) } });
+            expect(ordinary.json().publicShare.addressRevision).toBe(created.value.publicShare.addressRevision);
             expect(ordinary.json()).not.toHaveProperty('body');
             expect(ordinary.json()).not.toHaveProperty('blob');
             const stale = await app.inject({ method: 'PATCH', url: `${url}/${created.value.publicShare.id}`, headers,
@@ -343,6 +345,15 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(viewerOrigin).toBe(resolveStoredContentPublicShareOrigin(copy));
             const served = await visitor(lookupId);
             expect(served.statusCode).toBe(200);
+            expect(served.json()).not.toHaveProperty('addressRevision');
+            const addressRevision = created.json().publicShare.addressRevision;
+            const listShare = async () => {
+                const response = await app.inject({ method: 'GET', url: `/v1/public-shares?subjectKind=artifact&subjectId=${copy}`, headers: ownerHeaders });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().publicShares[0];
+            };
+            expect(await listShare()).toMatchObject({ addressRevision: expect.any(String) });
+            expect((await listShare()).addressRevision).toBe(addressRevision);
             const guestBody = served.json().content.body;
             if (mode === 'e2ee') {
                 const key = openPublicShareDataKeyV1({ encryptedDataKey: served.json().encryptedDataKey, secret: fragmentSecret });
@@ -390,6 +401,13 @@ describe("stored-content public share owner (real SQLite)", () => {
             const replacement = await replaceLink(workflowCopyMutation);
             expect(replacement.statusCode, replacement.body).toBe(200);
             expect(replacement.json()).toMatchObject({ workflowCopyRevision: { headerVersion: 2, bodyVersion: 3 } });
+            const replacementRevision = replacement.json().publicShare.addressRevision;
+            expect(replacementRevision).not.toBe(addressRevision);
+            const settings = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${publicShare.id}`, headers: ownerHeaders,
+                payload: { artifactId: copy, commentVisibility: 'everyone' } });
+            expect(settings.statusCode, settings.body).toBe(200);
+            expect(settings.json().publicShare.addressRevision).toBe(replacementRevision);
+            expect((await listShare()).addressRevision).toBe(replacementRevision);
             expect((await visitor(lookupId)).statusCode).toBe(404);
             const shown = await visitor(replacementLookup, replacement.json().viewerOrigin);
             expect(shown.statusCode, shown.body).toBe(200);
@@ -425,6 +443,12 @@ describe("stored-content public share owner (real SQLite)", () => {
         expect(await writeArtifact(source)).toMatchObject({ ok: true });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
             const headers = { 'x-test-user-id': owner.ownerId };
+            const readSource = async () => {
+                const response = await app.inject({ url: `/v1/artifacts/${artifactId}`, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            expect(await readSource()).not.toHaveProperty('hasOpenLinkedPublication');
             const rows = new Map<string, Omit<typeof source, 'header'> & { header: Record<string, unknown> }>([[artifactId, source]]);
             const read = async (id: string) => await db.artifact.findUnique({ where: { id }, select: { id: true } }) ? rows.get(id) ?? null : null;
             const issued: ArtifactPublicLinkIssuedV1[] = [];
@@ -449,6 +473,10 @@ describe("stored-content public share owner (real SQLite)", () => {
             const link = issued[0]!;
             const visitor = () => app.inject({ url: `/v1/public-shares/${link.lookupId}/content`, headers: { host: new URL(link.url).host } });
             expect((await visitor()).statusCode).toBe(200);
+            expect(await readSource()).toHaveProperty('hasOpenLinkedPublication', true);
+            await db.publicSessionShare.update({ where: { id: created.publicShare.id }, data: { expiresAt: new Date(0) } });
+            expect(await readSource()).not.toHaveProperty('hasOpenLinkedPublication');
+            await db.publicSessionShare.update({ where: { id: created.publicShare.id }, data: { expiresAt: null } });
             const unused = () => { throw new Error('Unrelated Workflow port called during delete'); };
             const remove = async (id: string, options?: { expectedRevision?: typeof revision }) => {
                 const expected = options?.expectedRevision;
@@ -557,7 +585,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 payload: { subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 1 } });
             expect(created.statusCode, created.body).toBe(200);
             const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
-            expect(publicShare).toMatchObject({ commentMode: 'open', commentVisibility: 'own_and_replies' });
+            expect(publicShare).toMatchObject({ commentMode: 'open', commentVisibility: 'own_and_replies', addressRevision: expect.any(String) });
             const content = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`,
                 headers: { host: new URL(viewerOrigin).host } });
             expect(content.statusCode, content.body).toBe(200);
@@ -569,7 +597,8 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await update(owner.id, crypto.randomUUID())).statusCode).toBe(403);
             const changed = await update(owner.id);
             expect(changed.statusCode, changed.body).toBe(200);
-            expect(changed.json()).toMatchObject({ publicShare: { id: publicShare.id, useCount: 1, maxUses: 1,
+            expect(content.json()).not.toHaveProperty('addressRevision');
+            expect(changed.json()).toMatchObject({ publicShare: { id: publicShare.id, useCount: 1, maxUses: 1, addressRevision: publicShare.addressRevision,
                 commentMode: 'view_only', commentVisibility: 'everyone' } });
             const retained = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
             expect(Buffer.from(retained.tokenHash)).toEqual(createHash('sha256').update(lookupId).digest());

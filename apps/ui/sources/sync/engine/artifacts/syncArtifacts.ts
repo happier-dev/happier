@@ -537,6 +537,7 @@ function createLockedArtifactView(params: Readonly<{
         ...(artifact.access === undefined ? {} : { access: artifact.access }),
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
         hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         ...(artifact.publicAudience === undefined ? {} : {
             publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(artifact.publicAudience),
         }),
@@ -2436,6 +2437,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
         sharedTeamIds: grantProjection.sharedTeamIds,
         publicAudience: grantProjection.publicAudience,
         hasOpenDesignPreviewLink: grantProjection.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: grantProjection.hasOpenLinkedPublication,
         ...deriveArtifactKindV1(rawHeader),
         header: normalizedHeader,
         rawHeader,

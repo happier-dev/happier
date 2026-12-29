@@ -45,6 +45,13 @@ intents and reviews that omit these fields. Earlier strict development readers
 reject payloads that include them. Use matching 0.3 App, Home and daemon
 builds for Environments that carry the override. No database migration is needed.
 
+## Public link address and linked copies (unreleased 0.3)
+
+An owner's public link read can carry an optional `addressRevision`, which changes when the link's address is replaced. An
+owner's Artifact read can carry an optional `hasOpenLinkedPublication`. Current readers accept answers without either
+field. Earlier strict 0.3 development readers reject answers that carry them. Use matching App and Home builds. No database
+migration is needed.
+
 ## Deploy receipts for saved content (unreleased 0.3)
 
 A failed Deploy receipt can carry an optional `savedContentKind` in its failure

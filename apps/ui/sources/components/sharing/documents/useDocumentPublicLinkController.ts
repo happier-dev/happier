@@ -86,7 +86,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     readable.current = enabled;
     const revision = React.useRef(0);
     const issued = React.useRef<(ArtifactPublicLinkIssuedV1 & {
-        observed?: Pick<StoredContentPublicShareV1, 'createdAt' | 'updatedAt'>;
+        observed?: Pick<StoredContentPublicShareV1, 'createdAt' | 'updatedAt' | 'addressRevision'>;
     }) | null>(null);
     const publication = React.useRef<StoredContentPublicShareV1 | null>(null);
     const [storedState, setState] = React.useState<State>(EMPTY_STATE);
@@ -132,8 +132,12 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const issuedLink = issued.current;
         if (issuedLink) {
             const row = value?.id === issuedLink.shareId ? value : facts?.activeDesignLinks?.find(row => row.id === issuedLink.shareId);
-            if (row && (!issuedLink.observed || (issuedLink.observed.createdAt === row.createdAt && issuedLink.observed.updatedAt === row.updatedAt))) {
-                issuedLink.observed = { createdAt: row.createdAt, updatedAt: row.updatedAt };
+            const observed = issuedLink.observed;
+            const sameAddress = row && (!observed || (observed.addressRevision !== undefined || row.addressRevision !== undefined
+                ? observed.addressRevision === row.addressRevision
+                : observed.createdAt === row.createdAt && observed.updatedAt === row.updatedAt));
+            if (row && sameAddress) {
+                issuedLink.observed = { createdAt: row.createdAt, updatedAt: row.updatedAt, addressRevision: row.addressRevision };
             } else if (row || !value || facts?.activeDesignLinks !== undefined || value.subject.id === publication.current?.subject.id && value.id !== publication.current?.id) {
                 issued.current = null;
             }
@@ -292,7 +296,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         if (value === null || !isCurrent()) return null;
         const { publicShare, publishedVersion, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(value);
         if (issued.current?.shareId === publicShare.id) {
-            issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt };
+            issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt, addressRevision: publicShare.addressRevision };
         }
         if (!current()) return publicShare;
         // Creation rotates the one-current share; the exact issued callback owns its new bearer.
@@ -358,7 +362,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 ...settings, ...(cloudDestination ? { cloudDestination } : {}) });
             if (value === null || !isCurrent()) return;
             const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
-            if (issued.current?.shareId === publicShare.id) {
+            if (issued.current?.shareId === publicShare.id && issued.current.observed?.addressRevision === undefined
+                && publicShare.addressRevision === undefined) {
                 issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt };
             }
             if (!current()) return;

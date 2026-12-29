@@ -177,6 +177,7 @@ function readArtifactResponse(value: unknown, credentials: AuthCredentials): Art
         ...(Object.hasOwn(value, 'sharedWithTeamScope') ? { sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')) } : {}),
         ...(Object.hasOwn(value, 'bodyWrittenBy') ? { bodyWrittenBy: ArtifactHttpReadV1Schema.shape.bodyWrittenBy.parse(Reflect.get(value, 'bodyWrittenBy')) } : {}),
         ...(Object.hasOwn(value, 'hasOpenDesignPreviewLink') ? { hasOpenDesignPreviewLink: ArtifactHttpReadV1Schema.shape.hasOpenDesignPreviewLink.parse(Reflect.get(value, 'hasOpenDesignPreviewLink')) } : {}),
+        ...(Object.hasOwn(value, 'hasOpenLinkedPublication') ? { hasOpenLinkedPublication: ArtifactHttpReadV1Schema.shape.hasOpenLinkedPublication.parse(Reflect.get(value, 'hasOpenLinkedPublication')) } : {}),
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')) };
 }
 

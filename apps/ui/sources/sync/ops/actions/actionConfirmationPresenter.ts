@@ -18,7 +18,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAuthenticationMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -118,9 +118,13 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'
         ? { kind: 'machine' as const, id: context.externalActionTarget.machineId } : undefined);
     const destination = readGatewayApprovalMachine(presentationInput);
-    const [reading, machine] = await Promise.all([
+    const workflowRemoval = actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1
+      ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
+    const [reading, machine, removedWorkflow] = await Promise.all([
       readApprovalReferenceForConfirmation(reference, accountContext, context.signal),
       destination ? readApprovalReferenceForConfirmation(destination, accountContext, context.signal) : null,
+      workflowRemoval?.success
+        ? accountContext.readArtifactHeader(workflowRemoval.data.definitionId, { signal: context.signal, fresh: true }).catch(() => null) : null,
     ]);
     const withheld = reading.withholdsApproval ? reading.text : readTeamSeatApprovalWithheld(presentationInput);
     if (withheld) {
@@ -158,7 +162,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       gatewayDestination: machine?.text || null,
       preview: reviewPreview, kind: 'confirmation', accountScope: accountContext, removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
-    const removalNotices: (string | null)[] = [];
+    const removalNotices: (string | null)[] = [removedWorkflow?.hasOpenLinkedPublication ? t('approvals.deletePublicLinkConsequence') : null];
     if (removedMember?.success) {
       const [{ readTeamSeatRemovalNotice }, { readTeamMemberRejoinNotice }] = await Promise.all([
         import('@/components/settings/teams/plan/teamSeatRemovalNotice'), import('@/components/settings/teams/members/teamMemberRejoin')]);

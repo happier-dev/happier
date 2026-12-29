@@ -270,7 +270,13 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             }, context);
             expect(rejected).toMatchObject({ ok: false });
             expect(await readWireArtifact(deleted.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const sourceCursor = async (artifactId: string) => (await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId, kind: 'artifact', entityId: artifactId } },
+                select: { cursor: true },
+            })).cursor;
+            const beforePublish = await sourceCursor(deleted.artifactId);
             const deletedLink = await openPublicLink(deleted);
+            expect.soft(await sourceCursor(deleted.artifactId)).toBeGreaterThan(beforePublish);
             expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
             expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
             const inventory = await app.inject({ url: '/v1/artifacts', headers: { authorization: `Bearer ${token}` } });
@@ -279,6 +285,13 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
                 expect.objectContaining({ id: deleted.artifactId, hasOpenDesignPreviewLink: true }),
             ]));
             const retainedLink = await openPublicLink(retained);
+            const beforeWithdrawal = await sourceCursor(retained.artifactId);
+            const withdrawn = await app.inject({ method: 'DELETE', url: `/v1/public-shares/${retainedLink.shareId}`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect.soft(await sourceCursor(retained.artifactId)).toBeGreaterThan(beforeWithdrawal);
+            expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const republishedLink = await openPublicLink(retained);
             const unknown = await deletedLink.guest(randomUUID());
             expect(unknown.statusCode).toBe(404);
             // The preview's own Share sheet doesn't know the Design. Its new link still belongs to it.
@@ -296,9 +309,9 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             const removed = await deletedLink.guest();
             expect({ status: removed.statusCode, body: removed.json() }).toEqual({ status: 404, body: unknown.json() });
             expect((await replacementLink.guest()).statusCode).toBe(404);
-            const unaffected = await retainedLink.guest();
+            const unaffected = await republishedLink.guest();
             expect(unaffected.statusCode, unaffected.body).toBe(200);
-            expect(unaffected.json().content).toEqual(retainedLink.open.json().content);
+            expect(unaffected.json().content).toEqual(republishedLink.open.json().content);
         } finally { await kit.dispose(); }
     });
 

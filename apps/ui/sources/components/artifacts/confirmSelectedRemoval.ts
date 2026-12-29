@@ -11,8 +11,8 @@ export function describeSelectedArtifactRemoval(label: string, artifact: Decrypt
         ? `${label}: ${t('projects.dashboard.deleteConfirmBody')}` : label;
 }
 
-export function artifactRemovalWithdrawsPublicLink(artifact: Pick<DecryptedArtifact, 'publicAudience' | 'hasOpenDesignPreviewLink'>): boolean {
-    return artifact.publicAudience === 'retained' || artifact.hasOpenDesignPreviewLink === true;
+export function artifactRemovalWithdrawsPublicLink(artifact: Pick<DecryptedArtifact, 'publicAudience' | 'hasOpenDesignPreviewLink' | 'hasOpenLinkedPublication'>): boolean {
+    return artifact.publicAudience === 'retained' || artifact.hasOpenDesignPreviewLink === true || artifact.hasOpenLinkedPublication === true;
 }
 
 export function describePublicLinkRemoval(message: string, hasOpenPublicLink: boolean): string {

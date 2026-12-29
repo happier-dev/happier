@@ -113,6 +113,7 @@ const artifactListItemSchema = z.object({
     ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
     publicAudience: z.enum(['retained', 'none']),
     hasOpenDesignPreviewLink: ArtifactHttpReadV1Schema.shape.hasOpenDesignPreviewLink,
+    hasOpenLinkedPublication: ArtifactHttpReadV1Schema.shape.hasOpenLinkedPublication,
     sharedTeamIds: z.optional(z.array(z.string())),
     sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope,
     encryptionMode: ArtifactAccessRecipientCensusResponseV1Schema.shape.encryptionMode,
@@ -153,7 +154,7 @@ function formatArtifactTeamAuthority(artifact: Pick<ArtifactInventoryItemForCall
 
 function formatArtifactMetaEntry(artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }): string {
     const sharedTeams = artifact.sharedTeamIds === undefined ? '' : artifact.sharedTeamIds.join(',');
-    let out = `${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}${artifact.hasOpenDesignPreviewLink ? '|preview-link' : ''}|${sharedTeams}|${artifact.sharedWithTeamScope ?? ''}|${artifact.encryptionMode ?? ''}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${artifact.storedSizeBytes ?? ''}|${'availability' in artifact ? artifact.availability : ''}`;
+    let out = `${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}${artifact.hasOpenDesignPreviewLink ? '|preview-link' : ''}${artifact.hasOpenLinkedPublication ? '|linked-publication' : ''}|${sharedTeams}|${artifact.sharedWithTeamScope ?? ''}|${artifact.encryptionMode ?? ''}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${artifact.storedSizeBytes ?? ''}|${'availability' in artifact ? artifact.availability : ''}`;
     if (!('availability' in artifact)) {
         out += `|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}`;
         if (artifact.hasBinaryBody) out += '|binary';
@@ -188,7 +189,7 @@ export const computeArtifactListPageEtagForTest = computeArtifactListPageEtag;
 
 function computeArtifactReadEtag(artifact: Parameters<typeof projectArtifactHttpRead>[0]): string {
     const sharedTeams = artifact.sharedTeamIds === undefined ? '' : artifact.sharedTeamIds.join(',');
-    const acc = `ar1|${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}${artifact.hasOpenDesignPreviewLink ? '|preview-link' : ''}|${sharedTeams}|${artifact.encryptionMode}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}|${artifact.bodyWrittenBy ?? ''}`;
+    const acc = `ar1|${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}${artifact.hasOpenDesignPreviewLink ? '|preview-link' : ''}${artifact.hasOpenLinkedPublication ? '|linked-publication' : ''}|${sharedTeams}|${artifact.encryptionMode}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}|${artifact.bodyWrittenBy ?? ''}`;
     return `"${createHash('sha256').update(acc).digest('hex')}"`;
 }
 
@@ -213,6 +214,7 @@ function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact),
         publicAudience: artifact.publicAudience, hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
         ...(artifact.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: artifact.sharedWithTeamScope }),
         encryptionMode: artifact.encryptionMode, header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
@@ -230,6 +232,7 @@ function projectArtifactListItem(artifact: ArtifactInventoryItemForCaller & { st
     if (!('availability' in artifact)) return { ...projectArtifactReadableListItem(artifact), ...size };
     return { id: artifact.id, kind: artifact.kind, kindHint: artifact.kindHint,
         ...projectArtifactHttpAuthority(artifact), ownerDisplayName: artifact.ownerDisplayName, publicAudience: artifact.publicAudience, hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
         sharedWithTeamScope: artifact.sharedWithTeamScope, encryptionMode: artifact.encryptionMode,
         availability: artifact.availability, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,

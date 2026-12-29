@@ -12,7 +12,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createHash } from "node:crypto";
-import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublicShare, deleteSessionPublicShare, projectStoredContentPublicShare, STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT, checkStoredContentPublicShareRateLimit } from "@/app/share/storedContentPublicShare";
+import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublicShare, deleteSessionPublicShare, projectStoredContentPublicShare, projectManagedStoredContentPublicShare, MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT, checkStoredContentPublicShareRateLimit, markLinkedPublicShareSourceChanged } from "@/app/share/storedContentPublicShare";
 import { resolveStoredContentPublicShareSubjectOrigin } from "@/app/share/storedContentPublicShareOrigin";
 import { assertSessionCapabilityInTx } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -326,7 +326,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             error: result.error,
             ...("missingPrerequisites" in result ? { missingPrerequisites: result.missingPrerequisites } : {}),
         });
-        return reply.send({ publicShare: projectStoredContentPublicShare(result.publicShare),
+        return reply.send({ publicShare: projectManagedStoredContentPublicShare(result.publicShare),
             viewerOrigin: resolveStoredContentPublicShareSubjectOrigin(result.publicShare, configEnv)!,
             ...('workflowCopyRevision' in result ? { workflowCopyRevision: result.workflowCopyRevision } : {}) });
     });
@@ -342,23 +342,23 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         if (updated.type === 'forbidden') return reply.code(403).send({ error: "artifact_access_forbidden" });
         if (updated.type === 'review-key-required') return reply.code(409).send({ error: 'public_share_review_key_required' });
         if (updated.type === 'invalid-review-key') return reply.code(400).send({ error: 'public_share_invalid_review_key' });
-        return reply.send(ArtifactPublicShareUpdateResponseV1Schema.parse({ publicShare: projectStoredContentPublicShare(updated.share) }));
+        return reply.send(ArtifactPublicShareUpdateResponseV1Schema.parse({ publicShare: projectManagedStoredContentPublicShare(updated.share) }));
     });
     app.get("/v1/public-shares", { preHandler: app.authenticate, schema: { querystring: subjectQuery } }, async (request, reply) => {
         const { subjectKind, subjectId } = request.query;
         const result = await inReadSnapshot(async tx => {
             if (Array.isArray(subjectId)) return tx.publicSessionShare.findMany({
                 where: { artifactId: { in: subjectId }, artifact: ownedVisibleArtifact(request.userId) },
-                select: STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
+                select: MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
             });
             const subject = { kind: subjectKind, id: subjectId };
             if (!await canManageSubject(tx, subject, request.userId, readSessionAccessAuthenticationFromRequest(request))) return null;
             return tx.publicSessionShare.findMany({
                 where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id },
-                select: STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
+                select: MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
             });
         });
-        return result === null ? reply.code(403).send({ error: "public_share_forbidden" }) : reply.send({ publicShares: result.map(projectStoredContentPublicShare) });
+        return result === null ? reply.code(403).send({ error: "public_share_forbidden" }) : reply.send({ publicShares: result.map(projectManagedStoredContentPublicShare) });
     });
     app.get("/v1/public-shares/:shareId/access-log", { preHandler: app.authenticate, schema: { params: shareParams } }, async (request, reply) => {
         const result = await inReadSnapshot(async tx => {
@@ -399,11 +399,13 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             if (!share.artifactId) return false;
             await acquireArtifactPublicationLocksInTx(tx, share.artifactId, [request.userId]);
             if (!await canManageSubject(tx, { kind: "artifact", id: share.artifactId }, request.userId, authentication)) return false;
-            const result = await tx.publicSessionShare.deleteMany({
-                where: { id: share.id, artifactId: share.artifactId, cloudDesignSourceHasContentKey: null },
-            });
-            if (result.count) await markAccountChanged(tx, { accountId: request.userId, kind: "artifact", entityId: share.artifactId });
-            return result.count === 1;
+            const where = { id: share.id, artifactId: share.artifactId, cloudDesignSourceHasContentKey: null };
+            const previous = await tx.publicSessionShare.findUnique({ where, select: { workflowSourceArtifactId: true, expiresAt: true } });
+            const result = await tx.publicSessionShare.deleteMany({ where });
+            if (result.count !== 1) return false;
+            await markAccountChanged(tx, { accountId: request.userId, kind: "artifact", entityId: share.artifactId });
+            await markLinkedPublicShareSourceChanged(tx, request.userId, previous, null);
+            return true;
         }, { isolationLevel: "ReadCommitted" });
         return removed ? reply.send({ success: true }) : reply.code(403).send({ error: "public_share_forbidden" });
     });

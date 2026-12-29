@@ -17,7 +17,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
-import { projectStoredContentPublicShare, updateAdmittedArtifactPublicShareInTx, writeNewCloudDesignPublicShareInTx } from './storedContentPublicShare';
+import { projectManagedStoredContentPublicShare, updateAdmittedArtifactPublicShareInTx, writeNewCloudDesignPublicShareInTx } from './storedContentPublicShare';
 import { resolveStoredContentPublicShareSubjectOrigin } from './storedContentPublicShareOrigin';
 
 const storedDesignPreviewKind = deriveArtifactStoredKindV1({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 });
@@ -59,7 +59,7 @@ export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationA
 }
 
 type PublicationArtifact = Readonly<{ headerVersion: number; bodyVersion: number; dataEncryptionKey: Uint8Array }>;
-type PublicationShare = Parameters<typeof projectStoredContentPublicShare>[0] & Readonly<{ sealedDiscussionKey: Uint8Array | null }>;
+type PublicationShare = Parameters<typeof projectManagedStoredContentPublicShare>[0] & Readonly<{ sealedDiscussionKey: Uint8Array | null }>;
 type ShareRefusal = Extract<Awaited<ReturnType<typeof writeNewCloudDesignPublicShareInTx>>, { type: 'error' }>;
 type PublicationShareFailure = Readonly<{
     ok: false;
@@ -75,7 +75,7 @@ function projectPublication(artifact: PublicationArtifact, share: PublicationSha
     const viewerOrigin = resolveStoredContentPublicShareSubjectOrigin(share, configEnv);
     if (!viewerOrigin) return fail('public_share_isolation_unavailable');
     const value: CloudDesignPreviewPublicationV1 = {
-        publicShare: { ...projectStoredContentPublicShare(share), keyDerivation: 'fragment_v1' },
+        publicShare: { ...projectManagedStoredContentPublicShare(share), keyDerivation: 'fragment_v1' },
         viewerOrigin,
         headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion,

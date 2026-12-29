@@ -228,6 +228,7 @@ export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
   header: z.string(), headerVersion: z.number(), body: z.string(), bodyVersion: z.number(),
   publicAudience: z.enum(['retained', 'none']),
   hasOpenDesignPreviewLink: z.optional(z.literal(true)),
+  hasOpenLinkedPublication: z.optional(z.literal(true)),
   sharedTeamIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
