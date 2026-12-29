@@ -87,7 +87,7 @@ export function registerManagedActivityRpcHandlers(params: ManagedActivityRpcOwn
         // admitted custodian still needs to clear only that target's cause.
         if (action === 'resume') {
             release(target);
-            return await params.activity.readDecision();
+            return params.activity.getCurrentDecision();
         }
         return await decide(target, context, 'close');
     });

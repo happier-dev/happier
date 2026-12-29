@@ -3,7 +3,7 @@ import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createManagedActivityInventory, type LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import { registerManagedActivityRpcHandlers } from './rpcHandlers.managedActivity';
-import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, ManagedActivityBridgeResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import nacl from 'tweetnacl';
 import type { ManagedActivityRpcOwner } from './rpcHandlers.managedActivity';
@@ -59,7 +59,17 @@ function setup(commitIdleEvidence?: ManagedActivityRpcOwner['commitIdleEvidence'
 describe('managed guest activity bridge', () => {
     it('releases controller-free read probes, busy confirmations and only the exact retained drain through authenticated RPC', async () => {
         const operations = createActionOperationStore();
-        const activity = createManagedActivityInventory({ producers: [{ read: operations.readLiveWork, subscribe: operations.subscribe }] });
+        const inventoryStarted = Promise.withResolvers<'inventory requested'>();
+        const releaseInventory = Promise.withResolvers<void>();
+        let inventoryStalled = false;
+        const activity = createManagedActivityInventory({ producers: [{
+            read: () => {
+                if (!inventoryStalled) return operations.readLiveWork();
+                inventoryStarted.resolve('inventory requested');
+                return releaseInventory.promise.then(() => operations.readLiveWork());
+            },
+            subscribe: operations.subscribe,
+        }] });
         const drain = createDaemonAdmissionDrain();
         const guestTarget = { homeId: target.homeId, managedId: target.managedId, expectedRevision: target.expectedRevision };
         const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'guest',
@@ -85,8 +95,21 @@ describe('managed guest activity bridge', () => {
             expect(drain.isQuiescing()).toBe(true);
             await call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'resume' });
             expect(drain.isQuiescing()).toBe(true);
-            await call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...guestTarget, action: 'resume' });
-            expect(drain.isQuiescing()).toBe(false);
+            const releaseOtherDrain = drain.beginTemporaryDrain();
+            inventoryStalled = true;
+            const reopen = call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...guestTarget, action: 'resume' });
+            try {
+                const first = await Promise.race([reopen, inventoryStarted.promise]);
+                expect(first).not.toBe('inventory requested');
+                expect(ManagedActivityBridgeResultV1Schema.parse(first)).toMatchObject({ kind: 'idle' });
+                expect(drain.readSessionSpawnAdmission()).toBe('wait');
+                releaseOtherDrain();
+                expect(drain.readSessionSpawnAdmission()).toBeUndefined();
+            } finally {
+                releaseOtherDrain();
+                releaseInventory.resolve();
+                await reopen;
+            }
         } finally { activity.dispose(); }
     });
     it('signs the guest-clock evidence of a question with admission open, and of a close only with it closed', async () => {
