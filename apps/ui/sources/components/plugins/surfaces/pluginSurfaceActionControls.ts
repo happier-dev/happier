@@ -151,13 +151,15 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     const inline = new Map<string, number>();
     let snapshot: readonly MountedPluginActionControl[] = Object.freeze([]);
     let slotSnapshot: readonly MountedPluginActionControl[] = snapshot;
-    const canPresent = (action: Binding['action']) => input.canManageActions?.() !== false
-        || action.environmentDatabaseCandidate || input.isActionAdmittedWithoutManage?.(action.reference) === true;
+    const canPresentWithoutManage = (action: Binding['action']) => action.environmentDatabaseCandidate
+        || input.isActionAdmittedWithoutManage?.(action.reference) === true;
+    const canPresent = (action: Binding['action']) => input.canManageActions?.() !== false || canPresentWithoutManage(action);
     /** Keeps the same list while the same controls are visible. */
     const createVisibleReader = () => {
         let visible = snapshot;
         return (all: typeof snapshot) => {
-            const next = all.filter(view => canPresent(controls.get(view.id)!.action));
+            if (all.length === 0 || input.canManageActions?.() !== false) return all;
+            const next = all.filter(view => canPresentWithoutManage(controls.get(view.id)!.action));
             if (next.length === all.length) return all;
             if (next.length !== visible.length || next.some((view, index) => view !== visible[index])) visible = Object.freeze(next);
             return visible;
