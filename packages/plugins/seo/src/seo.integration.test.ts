@@ -777,6 +777,44 @@ function movableHistoryFixture() {
     return { machine, cloud, rows, reads, placementService };
 }
 
+it('preserves the opposite placement and daily schedule when an older Move response arrives last', async () => {
+    const { machine, cloud, placementService } = movableHistoryFixture();
+    const cloudCommitted = Promise.withResolvers<void>();
+    const deliverCloudResponse = Promise.withResolvers<void>();
+    const homeMove = placementService.move;
+    placementService.move = async (...input) => {
+        const result = await homeMove(...input);
+        // Home has committed the first move and can accept the opposite move before replying.
+        if (result.ok && result.placement.kind === 'cloud') {
+            cloudCommitted.resolve();
+            await deliverCloudResponse.promise;
+        }
+        return result;
+    };
+    const { site, mountedAction, triggers } = await hostFixture('https://late-move.example', {
+        growthPlacementService: placementService, mountedActions: true,
+        siteOptions: { syncGscDaily: true, cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+    });
+    const move = (destination: typeof cloud | typeof machine) => mountedAction(SEO_ACTION_IDS.siteMove,
+        { siteId: site.id, destination });
+    const first = move(cloud);
+    const firstOutcome = first.then(value => value, (error: unknown) => error);
+    let machineSchedules: string[];
+    try {
+        await Promise.race([cloudCommitted.promise, first]);
+        await expect(move(machine)).resolves.toMatchObject({ placement: machine, revision: 5 });
+        machineSchedules = [...triggers.keys()];
+        expect(machineSchedules).toHaveLength(1);
+    } finally {
+        deliverCloudResponse.resolve();
+    }
+    expect.soft(await firstOutcome).toMatchObject({ code: 'placement_conflict' });
+    await expect.soft(mountedAction(SEO_ACTION_IDS.sitePlacement, { siteId: site.id })).resolves.toMatchObject({
+        placement: { placement: machine, revision: 5 }, rebindPending: false,
+    });
+    expect([...triggers.keys()]).toEqual(machineSchedules);
+});
+
 it.each([{ crawls: 2, pages: 71, imports: 2 }, { crawls: 6, pages: 500, imports: 4 }])(
     'moves $crawls crawls of $pages pages without one Home import per database page', async ({ crawls, pages, imports }) => {
         const { cloud, rows, placementService } = movableHistoryFixture();

@@ -47,8 +47,14 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     if (destination?.kind === 'machine' && destination.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_move_machine_unsupported' });
     }
-    const reconcileTriggers = (placementKind: 'cloud' | 'machine') => mutateHistory(site.id, context, async () => {
+    const reconcileTriggers = (placementRevision: number) => mutateHistory(site.id, context, async () => {
         const record = await readSite(site.id, context);
+        // A later move may have superseded the Home response before this reconciliation could run.
+        const active = await placement.read(site.id, { signal: context.signal });
+        if (active?.revision !== placementRevision || active.placement.kind === 'moving') {
+            throw new PluginError({ code: 'placement_conflict' });
+        }
+        const placementKind = active.placement.kind;
         if (!siteTriggersNeedRebinding(record.value, placementKind)) return;
         const retired = await retireSavedSiteTriggers(record, context,
             (kind, ref) => !matchesSiteTriggerPlacement(record.value, kind, ref, placementKind));
@@ -61,7 +67,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     // A recovery call can reconcile a committed placement and has no path to transfer history.
     if (destination === null) {
         if (!current || current.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-        await reconcileTriggers(current.placement.kind);
+        await reconcileTriggers(current.revision);
         return current;
     }
     if (destination.kind === 'cloud' && current?.placement.kind !== 'cloud' && wantsTrigger(site, 'daily')) {
@@ -77,7 +83,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
             { signal: context.signal }));
     }
     if (current.placement.kind !== 'moving' && current.placement.kind === destination.kind) {
-        await reconcileTriggers(destination.kind);
+        await reconcileTriggers(current.revision);
         return current;
     }
     const originalRevision = current.placement.kind === 'moving' ? current.revision - 1 : current.revision;
@@ -132,7 +138,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     const moved = admitted(await placement.move(site.id, originalRevision, destination,
         destination.kind === 'machine' ? { kind: 'machine', revision: current.revision } : undefined,
         { signal: context.signal }));
-    await reconcileTriggers(destination.kind);
+    await reconcileTriggers(moved.revision);
     return moved;
 }
 
