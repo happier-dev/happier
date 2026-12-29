@@ -636,3 +636,40 @@ it('moves the local title with its binding and keeps the new static heading and 
     const paragraph = Object.entries(result.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'p')!;
     expect([texts(heading[0]), texts(paragraph[0])]).toEqual(['New heading', 'Local New badge']);
 });
+
+it('reports an unresolved Photo override when an imported update duplicates its binding after a static image', () => {
+    const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="Original"><p>Footer</p></section>', 'original-picture');
+    const parameter = { kind: 'image' as const, key: 'photo', label: 'Photo' };
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree, parameters: [parameter] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`);
+    const work: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} } },
+        viewports: [], themeModes: [], assets: ['original-picture', 'local-picture'], parameters: placed.parameters,
+    };
+    const photoId = Object.keys(placed.layerTree.nodes).find(id => {
+        const node = placed.layerTree.nodes[id];
+        return node?.kind === 'element' && node.tag === 'img';
+    })!;
+    const local = editDesignWorkLayers(work, 'frame', [
+        { op: 'set_asset', nodeId: photoId, assetId: 'local-picture' },
+        { op: 'set_attributes', nodeId: photoId, attributes: { alt: 'My own picture' } },
+        { op: 'set_styles', nodeId: photoId, styles: { 'object-position': '0% 50%' } },
+    ], 2).work;
+    const localTree = local.frames.frame!.layerTree;
+    const latest = importDesignHtml('<section><img alt="Static" style="object-position:100% 50%"><img data-design-param="photo" alt="New first"><img data-design-param="photo" alt="New second"></section>');
+    const refreshed = refreshDesignBlockInstance(localTree, placed.layerTree.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editDesignWorkLayers(local, 'frame', refreshed.operations, 3);
+    const tree = applied.work.frames.frame!.layerTree;
+    const root = tree.nodes[tree.roots[0]!]!;
+    if (root.kind !== 'element') throw new Error('Expected the refreshed section');
+    const pictures = root.children.map(id => tree.nodes[id]!).flatMap(node => node.kind === 'element' && node.tag === 'img'
+        ? [[node.attributes.alt, node.assetId, node.styles['object-position']]] : []);
+    expect.soft(pictures).toEqual([
+        ['Static', undefined, '100% 50%'], ['New first', undefined, undefined], ['New second', undefined, undefined],
+    ]);
+    expect.soft(refreshed.localChangesKept).toBe(0);
+    expect(refreshed.droppedSlots).toEqual(['Photo']);
+    expect(editDesignWorkLayers(applied.work, 'frame', applied.inverse, 4).work.frames.frame!.layerTree).toEqual(localTree);
+});

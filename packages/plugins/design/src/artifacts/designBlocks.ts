@@ -295,7 +295,7 @@ function nodePaths(tree: DesignLayerTreeV1) {
 }
 
 function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1, editedVisibility: EditedVisibility,
-    sharedPictureKeys: ReadonlySet<string>) {
+    keepPictureFields: boolean) {
     if (base.kind === 'text' && local.kind === 'text' && next.kind === 'text') {
         if (base.text === local.text) return 0;
         next.text = local.text;
@@ -304,13 +304,10 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
     if (base.kind !== 'element' || local.kind !== 'element' || next.kind !== 'element') return 0;
     let changes = 0;
     const binding = designBlockParameterKey(base);
-    // Only a unique picture binding can carry an edit to a different layer.
-    const pictureBindingMoved = base.tag === 'img' && binding !== undefined
-        && binding !== designBlockParameterKey(next) && sharedPictureKeys.has(binding);
     for (const field of ['attributes', 'styles'] as const) {
         for (const key of new Set([...Object.keys(base[field]), ...Object.keys(local[field])])) {
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute)) continue;
-            if (pictureBindingMoved && (field === 'attributes' ? key === 'alt' : key === 'object-position')) continue;
+            if (!keepPictureFields && (field === 'attributes' ? key === 'alt' : key === 'object-position')) continue;
             if (field === 'styles' && key === 'display' && binding !== undefined && editedVisibility.has(binding)
                 && (base.styles.display === 'none') !== (local.styles.display === 'none')) continue;
             if (base[field][key] === local[field][key]) continue;
@@ -319,7 +316,7 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
             if (key !== DESIGN_GRADIENT_VECTOR_ATTRIBUTE) changes++;
         }
     }
-    if (!pictureBindingMoved && next.tag === 'img' && local.assetId !== base.assetId) {
+    if (keepPictureFields && next.tag === 'img' && local.assetId !== base.assetId) {
         if (local.assetId === undefined) delete next.assetId;
         else next.assetId = local.assetId;
         changes++;
@@ -549,8 +546,8 @@ export function refreshDesignBlockInstance(
                 ? replacement.roots[Number(path)]
                 : nextParent?.kind === 'element' ? nextParent.children[Number(path.slice(lastSlash + 1))] : undefined;
             // A positional replacement must be unclaimed and descend from the matched parent.
-            const nextId = nextBySource.get(base.sourceIds[baseId] ?? '')
-                ?? (claimedNextIds.has(positionalNextId) ? undefined : positionalNextId);
+            const stableNextId = nextBySource.get(base.sourceIds[baseId] ?? '');
+            const nextId = stableNextId ?? (claimedNextIds.has(positionalNextId) ? undefined : positionalNextId);
             if (nextId !== undefined) matchedNextIds.set(baseId, nextId);
             const directLocal = oldTree.nodes[baseId];
             let local = directLocal;
@@ -567,17 +564,21 @@ export function refreshDesignBlockInstance(
             const own = base.tree.nodes[baseId]!;
             const next = nextId === undefined ? undefined : replacement.nodes[nextId];
             const key = designBlockParameterKey(own);
+            const sameBinding = next !== undefined && designBlockParameterKey(next) === key;
+            // Position alone only identifies a named picture when the binding is unique.
+            const keepPictureFields = own.kind !== 'element' || own.tag !== 'img' || key === undefined || visibility.has(key)
+                || (stableNextId !== undefined ? sameBinding || !nextPictureCounts.has(key) : sameBinding && sharedPictureKeys.has(key));
             if (own.kind === 'element' && own.tag === 'img' && local?.kind === 'element' && local.tag === 'img'
                 && key !== undefined && !visibility.has(key) && !sharedPictureKeys.has(key)
                 && !sameSlotValue(readPictureSlot(own), readPictureSlot(local))) {
-                if (next?.kind === 'element' && next.tag === 'img') keptLocalSlots.add(key);
+                if (keepPictureFields && next?.kind === 'element' && next.tag === 'img') keptLocalSlots.add(key);
                 else droppedLocalSlots.add(key);
             }
             if (nextId === undefined || !local || !next
                 || boundTextIds.has(baseId) || localBoundTextIds.has(baseId) || nextBoundTextIds.has(nextId)
                 || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
-            localChangesKept += keepLocalProperties(own, local, next, editedVisibility, sharedPictureKeys);
+            localChangesKept += keepLocalProperties(own, local, next, editedVisibility, keepPictureFields);
         }
         const textChanges = new Map<string, string>();
         function keepText(key: string, elementId: string, id: string | undefined, text: string) {
