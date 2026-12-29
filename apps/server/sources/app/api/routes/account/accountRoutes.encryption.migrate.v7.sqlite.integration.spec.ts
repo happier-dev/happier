@@ -73,6 +73,7 @@ import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/conn
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { inTx } from "@/storage/inTx";
 import {
+    createSessionMessage,
     updateSessionMetadataEnvelopeTupleInTx,
 } from "@/app/session/sessionWriteService";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -97,6 +98,9 @@ import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionM
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getDiscussion, readDiscussionMessages } from '@/app/discussions/queries';
+import { setSessionMessageReaction } from '@/app/session/messages/setSessionMessageReaction';
+import { publishSessionRecipientReadinessWake } from '@/app/session/encryption/sessionDataKeyEnvelopeService';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -109,6 +113,7 @@ import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } 
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -653,6 +658,41 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 } else {
                     harness.resetEnv({ ...migrationEnv, HAPPIER_CANONICAL_SERVER_URL: 'https://migration.example.test' });
                 }
+                if (resource === 'Saved Secret') {
+                    const [saved] = before[1];
+                    if (!saved) throw new Error('Expected the Saved Secret fixture');
+                    const addedId = randomUUID();
+                    const storeSecret = (resourceId: string, value: string) => encodeSensitiveContentForAtRestStorage({
+                        contentMode: 'e2ee', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                        content: sealSavedSecretResourceStoredContentV1({
+                            resourceId, mode: 'e2ee', resourceDataKey: new Uint8Array(32).fill(1),
+                            content: { v: 1, name: 'Migration secret', kind: 'token', value },
+                            randomBytes: tweetnacl.randomBytes,
+                        }),
+                        contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    });
+                    const changes = () => db.accountChange.findMany({ where: { accountId }, orderBy: { cursor: 'asc' } });
+                    for (const drift of ['changed', 'added', 'removed'] as const) {
+                        if (drift === 'changed') await db.savedSecretResource.update({ where: { id: saved.id }, data: {
+                            revision: { increment: 1 }, storedContent: storeSecret(saved.id, 'changed-value'),
+                        } });
+                        if (drift === 'added') await db.savedSecretResource.create({ data: {
+                            ...saved, id: addedId, storedContent: storeSecret(addedId, 'added-value'),
+                        } });
+                        if (drift === 'removed') await db.savedSecretResource.delete({ where: { id: saved.id } });
+                        const afterDrift = await readState();
+                        const beforeChanges = await changes();
+                        const refused = await migrate(allowedRequest);
+                        expect(refused.statusCode, refused.body).toBe(400);
+                        expect(refused.json(), drift).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+                        expect(await readState()).toEqual(afterDrift);
+                        expect(await changes()).toEqual(beforeChanges);
+                        if (drift === 'changed') await db.savedSecretResource.update({ where: { id: saved.id },
+                            data: { revision: saved.revision, storedContent: saved.storedContent, updatedAt: saved.updatedAt } });
+                        if (drift === 'added') await db.savedSecretResource.delete({ where: { id: addedId } });
+                        if (drift === 'removed') await db.savedSecretResource.create({ data: saved });
+                    }
+                }
                 const allowed = await migrate(allowedRequest);
                 expect(allowed.statusCode, allowed.body).toBe(200);
                 expect((await readState())[0].encryptionMode).toBe('plain');
@@ -662,7 +702,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         },
     );
 
-    it('converts retained Discussions atomically in both directions and rejoins exact replay without changing grants or history', async () => {
+    it.each(['apply', 'replay'] as const)('converts retained Discussions in both directions with concurrent activity during %s', async (activityPhase) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' });
         const [owner, recipient, pending, outsider] = await Promise.all([
@@ -696,6 +736,45 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const encryptedReaction = { ...reactionIdentity, equalityToken: deriveMessageReactionEqualityTokenV1(reactionIdentity, reaction, contentKey),
             encryptedPayload: { t: 'encrypted' as const, c: 'sealed-reaction' } };
         const reactionRow = await db.messageReaction.create({ data: plainReaction });
+        // A legacy Session outside this Account conversion inventory.
+        const activitySession = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: 0, metadata: JSON.stringify({}) },
+        });
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        await db.sessionGrant.create({ data: {
+            principalKind: 'account', sessionId: activitySession.id, createdByAccountId: owner.id,
+            accountId: recipient.id, accessLevel: 'view',
+        } });
+        const readCursor = async () => (await db.account.findUniqueOrThrow({
+            where: { id: owner.id }, select: { seq: true },
+        })).seq;
+        const publishActivity = async () => {
+            const beforeMessage = await readCursor();
+            const localId = randomUUID();
+            expect(await createSessionMessage({ actorUserId: owner.id, sessionId: activitySession.id,
+                localId, inputAdmission: 'transcriptOnly',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Result' } } },
+            })).toMatchObject({ ok: true, didWrite: true });
+            const message = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: activitySession.id, localId } });
+            const afterMessage = await readCursor();
+            expect(afterMessage).toBeGreaterThan(beforeMessage);
+            const identity = { targetKind: 'session_message' as const, targetId: message.id, actorId: recipient.id };
+            expect(await setSessionMessageReaction({
+                sessionId: activitySession.id, messageId: message.id, actorAccountId: recipient.id,
+                authentication: createPresentUserSessionAccessAuthentication(),
+                request: { operation: 'add', equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+                    encryptedPayload: { t: 'plain', v: reaction } },
+            })).toMatchObject({ ok: true, changed: true });
+            const afterReaction = await readCursor();
+            expect(afterReaction).toBeGreaterThan(afterMessage);
+            await publishSessionRecipientReadinessWake(recipient.id);
+            const wake = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: owner.id, kind: 'account', entityId: 'teams',
+            } } });
+            expect(wake.cursor).toBeGreaterThan(afterReaction);
+            return identity;
+        };
         const { prepareDiscussionAttachmentWrite, completeDiscussionAttachmentCandidateCustodyInTx } = await import('@/app/discussions/attachmentService');
         const preparedAttachment = await prepareDiscussionAttachmentWrite({ accountId: owner.id, blobId: attachmentId,
             content: { t: 'plain', v: privacyKit.encodeBase64(attachmentBytes) } });
@@ -793,6 +872,30 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).encryptionMode).toBe('plain');
                     } finally { await db.account.update({ where: { id: recipient.id }, data: recipient.identity }); }
                 }
+                let activityReaction: Awaited<ReturnType<typeof publishActivity>> | undefined;
+                if (toMode === 'e2ee' && activityPhase === 'apply') {
+                    activityReaction = await publishActivity();
+                    expect(await readCursor()).toBeGreaterThan(request.expectedAccountVersion);
+                }
+                if (toMode === 'plain') {
+                    const enrolled = await createRotatedE2eeAccount({ existingAccountId: pending.id });
+                    const authentication = createPresentUserSessionAccessAuthentication();
+                    const actor = { actorAccountId: owner.id, discussionId: row.id, authentication };
+                    const refreshed = await readDiscussionRecipientCensus(actor);
+                    if (!refreshed.ok || !refreshed.value.dataEncryptionKey) throw new Error('Expected the refreshed Discussion census');
+                    const envelopes = await sealResourceRecipientKeyEnvelopesV1({
+                        purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
+                        recipients: refreshed.value.recipients.filter(reader => reader.recipientAccountId === pending.id),
+                        randomBytes: owner.randomBytes, actor: { accountId: owner.id }, admits: () => true,
+                    });
+                    expect(await commitDiscussionRecipientKeyEnvelopes({ ...actor, request: {
+                        expectedDataEncryptionKey: refreshed.value.dataEncryptionKey, recipientKeyEnvelopes: envelopes,
+                    } })).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [pending.id] } });
+                    const reopened = await getDiscussion({ ...actor, actorAccountId: pending.id });
+                    if (!reopened.ok || !reopened.value.discussion.dataEncryptionKey) throw new Error('Expected the newly enrolled reader wrap');
+                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(reopened.value.discussion.dataEncryptionKey),
+                        recipient: enrolled.currentRecipient, purpose: 'discussion', kem: await loadXWingDraft11() })).toEqual(contentKey);
+                }
                 discussionRecipientReadinessQueries = 0;
                 const response = await app.inject(options);
                 expect(response.statusCode, response.body).toBe(200);
@@ -830,7 +933,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const changes = await db.accountChange.count();
                 const replay = await app.inject(options);
                 expect(replay.statusCode, replay.body).toBe(200);
-                expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual(acknowledged);
+                expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual({
+                    ...acknowledged, accountVersion: await readCursor(),
+                });
                 expect(await db.accountChange.count()).toBe(changes);
                 if (toMode === 'e2ee') {
                     await db.messageReaction.updateMany({ where: reactionIdentity, data: { encryptedPayload: { t: 'encrypted', c: 'different-reaction' } } });
@@ -843,26 +948,33 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     expect(inconsistentInventory.statusCode, inconsistentInventory.body).toBe(500);
                     expect(inconsistentInventory.body).not.toContain(reaction.emoji);
                     await db.messageReaction.updateMany({ where: reactionIdentity, data: { encryptedPayload: encryptedReaction.encryptedPayload } });
-                    const enrolled = await createRotatedE2eeAccount({ existingAccountId: pending.id });
-                    const authentication = createPresentUserSessionAccessAuthentication();
-                    const actor = { actorAccountId: owner.id, discussionId: row.id, authentication };
-                    const refreshed = await readDiscussionRecipientCensus(actor);
-                    if (!refreshed.ok || !refreshed.value.dataEncryptionKey) throw new Error('Expected the refreshed Discussion census');
-                    const envelopes = await sealResourceRecipientKeyEnvelopesV1({
-                        purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
-                        recipients: refreshed.value.recipients.filter(reader => reader.recipientAccountId === pending.id),
-                        randomBytes: owner.randomBytes, actor: { accountId: owner.id }, admits: () => true,
-                    });
-                    expect(await commitDiscussionRecipientKeyEnvelopes({ ...actor, request: {
-                        expectedDataEncryptionKey: refreshed.value.dataEncryptionKey, recipientKeyEnvelopes: envelopes,
-                    } })).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [pending.id] } });
-                    const reopened = await getDiscussion({ ...actor, actorAccountId: pending.id });
-                    if (!reopened.ok || !reopened.value.discussion.dataEncryptionKey) throw new Error('Expected the newly enrolled reader wrap');
-                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(reopened.value.discussion.dataEncryptionKey),
-                        recipient: enrolled.currentRecipient, purpose: 'discussion', kem: await loadXWingDraft11() })).toEqual(contentKey);
+                    if (activityPhase === 'replay') {
+                        activityReaction = await publishActivity();
+                        const accountVersion = await readCursor();
+                        expect(accountVersion).toBeGreaterThan(acknowledged.accountVersion);
+                        const changesAfterActivity = await db.accountChange.count();
+                        const replayAfterActivity = await app.inject(options);
+                        expect(replayAfterActivity.statusCode, replayAfterActivity.body).toBe(200);
+                        expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replayAfterActivity.json())).toEqual({
+                            ...acknowledged, accountVersion,
+                        });
+                        expect(await db.accountChange.count()).toBe(changesAfterActivity);
+                    }
+                    if (!activityReaction) throw new Error('Expected the activity reaction');
+                    expect(await db.messageReaction.findFirstOrThrow({ where: activityReaction }))
+                        .toMatchObject({ encryptedPayload: { t: 'plain', v: reaction } });
+                } else {
+                    expect(await getDiscussion({ discussionId: row.id, actorAccountId: pending.id,
+                        authentication: createPresentUserSessionAccessAuthentication() }))
+                        .toMatchObject({ ok: true, value: { discussion: { encryptionMode: 'plain', keyReadiness: true } } });
+                    expect(await readDiscussionMessages({ discussionId: row.id, actorAccountId: pending.id,
+                        authentication: createPresentUserSessionAccessAuthentication() }))
+                        .toMatchObject({ ok: true, value: { messages: [expect.objectContaining({ content })] } });
                 }
             }
         } finally {
+            const activityMessages = await db.sessionMessage.findMany({ where: { sessionId: activitySession.id }, select: { id: true } });
+            await db.messageReaction.deleteMany({ where: { targetKind: 'session_message', targetId: { in: activityMessages.map(message => message.id) } } });
             await db.messageReaction.deleteMany({ where: reactionIdentity });
             await app.close();
         }
@@ -1273,6 +1385,15 @@ describe("account encryption migration .7 SQLite matrix", () => {
             }
         }
         const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id } });
+        const comparisonRunId = randomUUID();
+        const createComparisonRun = (id: string) => db.automationRun.create({ data: {
+            id, accountId, originKind: "direct", causeKind: null, state: "succeeded", workflowCustodyState: "settled",
+            scheduledAt: now, dueAt: now, finishedAt: now,
+            workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+            })),
+        } });
+        if (!retainFinished) await createComparisonRun(comparisonRunId);
 
         const readStoredRows = () => db.workflowRunDestination.findMany({ where: { rootRecordId: rootId }, orderBy: { ordinal: "asc" } });
         const encryptionFor = (witness: AutomationAccountCurrentnessWitnessV1): AvailableAutomationAccountEncryptionV1 => {
@@ -1342,7 +1463,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     url: retainFinished ? `${inventoryUrl}?toMode=${toMode}` : inventoryUrl });
                 expect(inventory.statusCode, inventory.body).toBe(200);
                 const { runs, finishedRuns } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory.json());
-                expect(runs.map(run => run.runId)).toEqual([runId]);
+                expect(runs.map(run => run.runId).sort()).toEqual((retainFinished ? [runId] : [runId, comparisonRunId]).sort());
                 const firstSwitch = toMode === "e2ee";
                 if (retainFinished) {
                     expect(finishedRuns?.total).toBe(firstSwitch ? 2 : 1);
@@ -1382,6 +1503,32 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const request = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers, payload };
                 const beforeOldest = retainFinished ? await readRun(oldestId) : null;
                 const beforeNewest = retainFinished ? await readRun(newestId) : null;
+                if (!retainFinished && toMode === "e2ee") {
+                    expect(targets.map(target => target.runId)).toEqual(expect.arrayContaining([runId, comparisonRunId]));
+                    const readState = () => Promise.all([
+                        readSessionMigrationState(accountId), readStoredRows(),
+                        db.automationRun.findMany({ where: { accountId }, orderBy: { id: "asc" } }),
+                    ]);
+                    const expectRefusal = async (result: { error: string; reason?: string }) => {
+                        const before = await readState();
+                        const refused = await app.inject(request);
+                        expect(refused.statusCode, refused.body).toBe(400);
+                        expect(refused.json()).toEqual(result);
+                        expect(await readState()).toEqual(before);
+                    };
+                    const { revision } = await readRun(runId);
+                    await db.automationRun.update({ where: { id: runId }, data: { revision: revision + 1 } });
+                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    await db.automationRun.update({ where: { id: runId }, data: { revision } });
+
+                    const added = await createComparisonRun(randomUUID());
+                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    await db.automationRun.delete({ where: { id: added.id } });
+
+                    await db.automationRun.delete({ where: { id: comparisonRunId } });
+                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    await createComparisonRun(comparisonRunId);
+                }
                 if (retainFinished && toMode === "plain") {
                     const { retainedFinishedRuns: _optIn, ...legacyAutomations } = unsigned.automations;
                     const directives: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: "migrate" }>[] = [
@@ -1389,10 +1536,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         { ...unsigned.automations, runs: [] },
                         { ...unsigned.automations, retainedFinishedRuns: { afterRunId: null, count: 0 } },
                     ];
-                    for (const automations of directives) {
+                    for (const [index, automations] of directives.entries()) {
                         const refused = await app.inject({ ...request, payload: { ...payload, automations } });
                         expect(refused.statusCode, refused.body).toBe(400);
-                        expect(refused.json()).toEqual({ error: "automations_not_empty" });
+                        expect(refused.json()).toEqual(index < 2
+                            ? { error: "invalid-params", reason: "migration_inventory_changed" }
+                            : { error: "automations_not_empty" });
                     }
                     expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode).toBe("e2ee");
                 }
@@ -1500,16 +1649,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }
     });
 
-    it.each(["body", "added_revision", "document_quota", "account_quota"] as const)("rejects retained Artifact %s without replacing the head or Account mode", async (drift) => {
+    it.each(["head", "added_artifact", "removed_artifact", "body", "added_revision", "removed_revision", "document_quota", "account_quota"] as const)("rejects retained Artifact %s without replacing the head or Account mode", async (drift) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" });
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const artifactId = randomUUID();
         const sourceBody = Buffer.from([2, 1, 2]);
         const sourceKey = Buffer.from([3, 4, 5]);
-        await db.artifact.create({ data: { id: artifactId, accountId: account.id,
+        const createArtifact = (id: string) => db.artifact.create({ data: { id, accountId: account.id,
             header: Buffer.from([2, 3, 4]), body: Buffer.from([2, 5, 6]), headerVersion: 1, bodyVersion: 3,
             dataEncryptionKey: sourceKey, revisions: { create: [{ bodyVersion: 1, body: sourceBody }] } } });
+        await createArtifact(artifactId);
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
         const payload = { toMode: "plain" as const, expectedAccountVersion: account.seq,
             expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
@@ -1521,16 +1671,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 recipientKeyEnvelopes: [], blobs: [], header: encodePlainArtifactStoredContent({ title: "Target" }),
                 body: encodePlainArtifactStoredContent({ body: "Current" }), revisions: [{ bodyVersion: 1,
                     expectedBody: privacyKit.encodeBase64(sourceBody), body: encodePlainArtifactStoredContent({ body: "Retained" }) }] }] } };
-        if (drift === "body") await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } }, data: { body: Buffer.from([2, 7, 8]) } });
+        if (drift === "head") await db.artifact.update({ where: { id: artifactId }, data: { header: Buffer.from([2, 6, 8]), headerVersion: 2 } });
+        else if (drift === "added_artifact") await createArtifact(randomUUID());
+        else if (drift === "removed_artifact") await db.artifact.delete({ where: { id: artifactId } });
+        else if (drift === "body") await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } }, data: { body: Buffer.from([2, 7, 8]) } });
         else if (drift === "added_revision") await db.artifactRevision.create({ data: { artifactId, bodyVersion: 2, body: Buffer.from([2, 9, 10]) } });
+        else if (drift === "removed_revision") await db.artifactRevision.delete({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } } });
         const item = payload.artifacts.items[0]!;
         const headBytes = Buffer.from(item.header, "base64").byteLength + Buffer.from(item.body, "base64").byteLength;
         const convertedDocumentBytes = headBytes + Buffer.from(item.revisions[0]!.body, "base64").byteLength;
         if (drift === "account_quota") {
             const otherArtifactId = randomUUID();
-            await db.artifact.create({ data: { id: otherArtifactId, accountId: account.id,
-                header: Buffer.from([2, 3, 4]), body: Buffer.from([2, 5, 6]), headerVersion: 1, bodyVersion: 3,
-                dataEncryptionKey: sourceKey, revisions: { create: [{ bodyVersion: 1, body: sourceBody }] } } });
+            await createArtifact(otherArtifactId);
             payload.artifacts.items.push({ ...item, artifactId: otherArtifactId });
         }
         // Both byte budgets include the retained physical content.
@@ -3912,6 +4064,59 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await app.close();
         }
     }, 30_000);
+
+    it.each(['owner display', 'added Session', 'removed Session'] as const)("rejects an inventory taken before a %s change", async (drift) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
+        const fixture = await createE2eeSessionInventoryFixture();
+        const accountId = fixture.account.id;
+        const active = fixture.sessions.find(session => session.tag === "active-layout-1")!;
+        const readDisplay = () => db.session.findUnique({
+            where: { id: active.id }, select: { displayProjectionV1: true },
+        });
+        if (drift === 'added Session') {
+            await db.session.create({ data: {
+                accountId, tag: "new-layout-1", metadata: active.metadata, metadataLayoutVersion: 1,
+                ownerMetadata: active.ownerMetadata, agentState: active.agentState,
+            } });
+        } else if (drift === 'removed Session') {
+            await db.session.delete({ where: { id: active.id } });
+        } else {
+            const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({
+                accountMode: 'e2ee', display: { v: 1, branch: 'current' },
+                material: SESSION_OWNER_MATERIAL, randomBytes: tweetnacl.randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            });
+            if (!ownerDisplay.ok) throw new Error(ownerDisplay.reason);
+            const displayProjectionV1 = { v: 1 as const, metadataLayoutVersion: 1 as const,
+                shared: { t: 'encrypted' as const, c: 'shared-display' }, owner: ownerDisplay.envelope,
+                sourceMetadataVersion: active.metadataVersion + 1 };
+            const result = await inTx(tx => updateSessionMetadataEnvelopeTupleInTx(tx, {
+                mode: "owner", actorUserId: accountId, sessionId: active.id, metadataLayoutVersion: 1,
+                expectedOwnerMetadata: fixture.sourceOwnerMetadata, ownerMetadata: fixture.sourceOwnerMetadata,
+                sharedMetadata: { ciphertext: active.metadata, expectedVersion: active.metadataVersion },
+                agentState: { ciphertext: active.agentState!, expectedVersion: active.agentStateVersion },
+                displayProjectionV1,
+            }));
+            expect(result).toMatchObject({ ok: true });
+            const written = await db.session.findUniqueOrThrow({ where: { id: active.id } });
+            expect(JSON.parse(written.displayProjectionV1!)).toEqual(displayProjectionV1);
+            expect(written).toMatchObject({ metadataVersion: active.metadataVersion + 1, metadata: active.metadata,
+                ownerMetadata: active.ownerMetadata, agentState: active.agentState, agentStateVersion: active.agentStateVersion });
+        }
+        const before = await readSessionMigrationState(accountId);
+        const displayBefore = await readDisplay();
+        const app = createTestApp();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+                headers: { "x-test-user-id": accountId, ...currentCompatibilityHeaders() }, payload: fixture.request });
+            expect(response.statusCode, response.body).toBe(400);
+            expect(response.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
+            expect(await readSessionMigrationState(accountId)).toEqual(before);
+            expect(await readDisplay()).toEqual(displayBefore);
+        } finally { await app.close(); }
+    });
 
     it.each([
         {

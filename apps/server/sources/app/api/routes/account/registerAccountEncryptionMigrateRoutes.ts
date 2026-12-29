@@ -872,8 +872,6 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             .safeParse(finalAccountChange?.hint);
                     if (
                         !finalAccountChange
-                        || finalAccountChange.cursor
-                            !== account.version
                         || !replayHint.success
                         || replayHint.data.sourceAccountVersion
                             !== replayRequest.expectedAccountVersion
@@ -1117,9 +1115,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 }
 
                 if (
-                    migrationRequest.expectedAccountVersion
-                        !== account.version
-                    || migrationRequest.expectedSigningKeyFingerprint
+                    migrationRequest.expectedSigningKeyFingerprint
                         !== account.signingKeyFingerprint
                     || migrationRequest.expectedContentKeyFingerprint
                         !== account.contentKeyFingerprint

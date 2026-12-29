@@ -3416,10 +3416,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             compareTargetContent: false,
         },
     );
-    if (runInventoryMatch === "incomplete") {
-        return { status: "migration_incomplete" };
-    }
-    if (runInventoryMatch === "stale") {
+    if (runInventoryMatch !== "match") {
         throw new AutomationAccountEncryptionMigrationConflictError();
     }
 

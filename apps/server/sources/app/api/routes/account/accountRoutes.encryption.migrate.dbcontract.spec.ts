@@ -54,6 +54,7 @@ import {
 import { initEncrypt } from "@/modules/encrypt";
 import { auth } from "@/app/auth/auth";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { inTx } from "@/storage/inTx";
 import { buildPluginAccountStoragePhysicalKey } from "@/app/kv/accountScopedKv";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -1231,6 +1232,7 @@ async function cleanupCreatedAccounts(): Promise<void> {
     await db.artifact.deleteMany({ where });
     await db.userKVStore.deleteMany({ where });
     await db.machine.deleteMany({ where });
+    await db.sessionMessage.deleteMany({ where: { session: where } });
     await db.session.deleteMany({ where });
     await db.accountChange.deleteMany({ where });
     await db.accountSettingsSnapshot.deleteMany({ where });
@@ -1388,12 +1390,56 @@ describe(
             expect(stale.statusCode, stale.body).toBe(400);
             expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(expected);
             const request = { ...base, discussions: { items: [item] } };
+            const session = await db.session.create({ data: {
+                accountId, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 0, metadata: '{}',
+            } });
+            const readCursor = () => db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
+            const publishMessage = async () => {
+                const { seq } = await readCursor();
+                expect(await createSessionMessage({
+                    actorUserId: accountId, sessionId: session.id, localId: randomUUID(), inputAdmission: 'transcriptOnly',
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Result' } } },
+                })).toMatchObject({ ok: true, didWrite: true });
+                const change = await db.accountChange.findUniqueOrThrow({
+                    where: { accountId_kind_entityId: { accountId, kind: 'session', entityId: session.id } },
+                });
+                expect(change.cursor).toBeGreaterThan(seq);
+                expect(await readCursor()).toEqual({ seq: change.cursor });
+            };
+            const expectInventoryRefusal = (result: Awaited<ReturnType<typeof injectMigration>>) => {
+                expect(result.statusCode, result.body).toBe(400);
+                expect(result.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+            };
+            await publishMessage();
+            const cursorBeforeApply = await readCursor();
+            expect(cursorBeforeApply.seq).toBeGreaterThan(request.expectedAccountVersion);
+            await db.messageReaction.updateMany({
+                where: identity, data: { encryptedPayload: { t: 'encrypted', c: 'different-reaction' } },
+            });
+            expectInventoryRefusal(await injectMigration(app, accountId, request));
+            expect(await readCursor()).toEqual(cursorBeforeApply);
+            expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject({
+                encryptedPayload: { t: 'encrypted', c: 'different-reaction' },
+            });
+            await db.messageReaction.updateMany({ where: identity, data: { encryptedPayload: expected.encryptedPayload } });
             const response = await injectMigration(app, accountId, request);
             expect(response.statusCode, response.body).toBe(200);
             expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(replacement);
             const replay = await injectMigration(app, accountId, request);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(response.json());
+            await db.messageReaction.deleteMany({ where: identity });
+            expectInventoryRefusal(await injectMigration(app, accountId, request));
+            expect(await db.messageReaction.findFirst({ where: identity })).toBeNull();
+            expect(await readCursor()).toEqual({ seq: response.json().accountVersion });
+            await db.messageReaction.create({ data: replacement });
+            await publishMessage();
+            const { seq: accountVersion } = await readCursor();
+            const replayAfterActivity = await injectMigration(app, accountId, request);
+            expect(replayAfterActivity.statusCode, replayAfterActivity.body).toBe(200);
+            expect(replayAfterActivity.json()).toEqual({ ...response.json(), accountVersion });
+            expect(await readCursor()).toEqual({ seq: accountVersion });
+            expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(replacement);
         });
 
         it("switches a Saved Secret with a recipient whose only share is that Secret on and off", async () => {

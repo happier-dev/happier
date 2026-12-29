@@ -100,6 +100,7 @@ import { claimAutomationRun } from '../../../../../server/sources/app/automation
 import { runAutomationScheduleWorkerPass } from '../../../../../server/sources/app/automations/automationScheduleWorker';
 import { issueHostedPresetControllerJobCapabilityInTx } from '../../../../../server/sources/app/machines/managed/hostedPresetController';
 import { runAutomationNow } from '../../../../../server/sources/app/automations/automationCrudService';
+import { createSessionMessage } from '../../../../../server/sources/app/session/sessionWriteService';
 import { encodeStoredText } from '../../../../../server/sources/storage/storedContent';
 import { artifactBlobConversionUploadPrefix } from '../../../../../server/sources/storage/privateFiles/accountPrivateFileCustody';
 import { encryptLegacy } from '../../../../../cli/src/api/encryption';
@@ -710,6 +711,47 @@ it.each(['same Home', 'another Home'] as const)('handles an encryption-on challe
             }
         });
     }, 'rotated');
+});
+
+it('turns encryption off from Settings while a Session receives an Agent message', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope, credentials, request } = fixture;
+        const session = await db.session.create({
+            data: { accountId: scope.accountId, tag: randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: 0, metadata: '{}' },
+        });
+        const readCursor = async () => (await db.account.findUniqueOrThrow({
+            where: { id: scope.accountId }, select: { seq: true },
+        })).seq;
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const localId = 'agent-result-during-switch';
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v1/account/encryption/migrate' || init?.method !== 'POST') {
+                    return homeFetch(input, init);
+                }
+                const { expectedAccountVersion } = JSON.parse(String(init.body));
+                const beforeMessage = await readCursor();
+                expect(beforeMessage).toBeGreaterThanOrEqual(expectedAccountVersion);
+                expect(await createSessionMessage({
+                    actorUserId: scope.accountId, sessionId: session.id, localId, inputAdmission: 'transcriptOnly',
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Still working' } } },
+                })).toMatchObject({ ok: true, didWrite: true });
+                expect(await readCursor()).toBeGreaterThan(beforeMessage);
+                return homeFetch(input, init);
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            expect(downgraded.token).toBe(credentials.token);
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+            await expect(db.sessionMessage.findFirst({ where: { sessionId: session.id, localId } })).resolves.not.toBeNull();
+        });
+    });
 });
 
 it('turns encryption off from Settings for an enrolled Account with purposes', async () => {
