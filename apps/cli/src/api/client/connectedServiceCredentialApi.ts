@@ -17,7 +17,7 @@ import { logServerEndpointFailure } from './serverEndpointFailureLog';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import type { AccountModeRequestCredential } from './accountModeAdmission';
-import { createHttpStatusError } from './httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, NOT_AUTHENTICATED_MESSAGE } from './httpStatusError';
 import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
 export { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness, fetchAccountEncryptionCurrentnessFromServer } from './accountEncryptionCurrentness';
 
@@ -123,6 +123,12 @@ function createHeaders(token: string): Readonly<Record<string, string>> {
     ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
     Authorization: `Bearer ${token}`,
   };
+}
+
+function accountEncryptionModeHttpError(status: number) {
+  return status === 401
+    ? createAuthenticationHttpStatusError(status, NOT_AUTHENTICATED_MESSAGE)
+    : createHttpStatusError(status, 'Account encryption mode is unavailable');
 }
 
 export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCredentialApi {
@@ -385,14 +391,14 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
       // opting into throwOnTransportError must retain a responding Home failure
       // instead of treating it as missing Account encryption material.
       if (result.kind === 'http_error') {
-        throw createHttpStatusError(result.status, 'Account encryption mode is unavailable');
+        throw accountEncryptionModeHttpError(result.status);
       }
       return result.kind === 'resolved' ? result.mode : 'unknown';
     } catch (cause: unknown) {
       if (signal?.aborted) throw cause;
       let error = cause;
       if (axios.isAxiosError(cause) && cause.response) {
-        const statusError = createHttpStatusError(cause.response.status, 'Account encryption mode is unavailable');
+        const statusError = accountEncryptionModeHttpError(cause.response.status);
         const { retryAfterMs } = classifyServerEndpointError(cause);
         error = retryAfterMs === undefined ? statusError : Object.assign(statusError, { retryAfterMs });
       }

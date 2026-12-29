@@ -129,7 +129,7 @@ import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions
 import { MemoryDecisionSourceErrorCodeV1Schema, type MemoryDecisionSourceErrorCodeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createHttpStatusError, HttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHttpStatus } from '@/api/client/httpStatusError';
 import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -141,10 +141,12 @@ import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEdi
 
 /** Retain only the HTTP owner's typed diagnostic, never response content or credentials. */
 function artifactReadHttpError(status: number, payload?: unknown, authorizationHeaders?: Readonly<Record<string, string>>) {
-  const error = createHttpStatusError(status, 'artifact_read_unavailable', 'artifact_read_unavailable');
+  const error = !authorizationHeaders && status === 401
+    ? createAuthenticationHttpStatusError(status, NOT_AUTHENTICATED_MESSAGE)
+    : createHttpStatusError(status, 'artifact_read_unavailable', 'artifact_read_unavailable');
   const refusal: ActionExecuteFailure = authorizationHeaders && (status === 401 || status === 403)
     ? projectUnsignedHomeAuthorizationHttpFailure(status)
-    : { ok: false, errorCode: 'artifact_read_unavailable', error: 'artifact_read_unavailable' };
+    : { ok: false, errorCode: error.code ?? 'artifact_read_unavailable', error: error.message };
   const failure = { ...refusal,
     failureCause: refusal.failureCause ?? projectActionFailureCauseV1(error, 'artifacts.read') };
   const cause = status === 503 ? projectConfirmedActionHttpRefusal(failure, status, payload) : failure;

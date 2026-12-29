@@ -39,6 +39,7 @@ import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/c
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { formatHomeSignInAgain } from '@/auth/formatHomeSignInAgain';
 
 export type CliActionFailure = Readonly<{
   errorCode: string;
@@ -117,6 +118,10 @@ export function resolveActionFailureMessage(
   }
   if (failureCause?.phase === 'home.authorization.mint' && failureCause.errorCode === 'client-upgrade-required') {
     return 'This CLI does not understand this Home’s answer. Update the Happier CLI, then try again. If it is already up to date, the Home needs an update.';
+  }
+  if (failureCause?.httpStatus === 401
+    && (errorCode === 'not_authenticated' || (errorCode === 'invalid_token' && failureCause.phase === 'dispatch'))) {
+    return formatHomeSignInAgain(readCliToolName());
   }
   const sessionLookup = describeSessionIdLookupFailure(errorCode);
   if (sessionLookup) return sessionLookup;

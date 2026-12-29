@@ -1347,7 +1347,8 @@ describe('createAccountArtifactStore', () => {
       { read: () => store.readHeader('candidate', { prepareRecipients: false }), signed: false },
     ]) {
       const error: unknown = await read().catch((error: unknown) => error);
-      const code = signed && status !== 503 ? 'action_forbidden' : 'artifact_read_unavailable';
+      const code = signed && status !== 503 ? 'action_forbidden'
+        : status === 401 ? 'not_authenticated' : 'artifact_read_unavailable';
       expect(error).toMatchObject({ code });
       const failure = normalizeActionExecuteResult(projectDeploymentFailure(code, error));
       if (failure.ok) throw new Error('Failed Artifact read cannot become success');
@@ -1906,7 +1907,9 @@ describe('createAccountArtifactStore', () => {
   it.each([401, 403, 503])('keeps HTTP %i distinct from definitive Artifact absence', async (status) => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     mockGet.mockResolvedValue({ status, data: { error: 'unavailable' } });
-    await expect(store.read('required-doc')).rejects.toMatchObject({ code: 'artifact_read_unavailable', status });
+    await expect(store.read('required-doc')).rejects.toMatchObject({
+      code: status === 401 ? 'not_authenticated' : 'artifact_read_unavailable', status,
+    });
     mockGet.mockResolvedValue({ status: 404, data: { error: 'not_found' } });
     expect(await store.read('required-doc')).toBeNull();
   });
