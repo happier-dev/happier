@@ -1814,6 +1814,7 @@
 | `./connected-accounts` | `CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES` | value | any |
 | `./connected-accounts` | `ClaudeOauthCredentialMetadata` | type | any |
 | `./connected-accounts` | `ConnectedAccountAccessTokenFingerprint` | type | any |
+| `./connected-accounts` | `ConnectedAccountActionFormOwnOrTeamSelectionV1Schema` | value | any |
 | `./connected-accounts` | `ConnectedAccountActionFormSelectionV1` | type | any |
 | `./connected-accounts` | `ConnectedAccountActionFormSelectionV1Schema` | value | any |
 | `./connected-accounts` | `ConnectedAccountAuthCompletionResult` | type | any |
