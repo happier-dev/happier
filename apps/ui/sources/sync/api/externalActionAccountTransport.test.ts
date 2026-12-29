@@ -3593,6 +3593,92 @@ describe('captured Account Action response decoding', () => {
         expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
 
+    async function readGuestRoundRolesOnComputer(input: {
+        authorization: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+        installationPrivateKey: Uint8Array;
+        currentness: ReturnType<typeof createAccountEncryptionCurrentnessFixtureForCredentials>;
+        plainReviewer?: typeof changedReviewer;
+    }) {
+        const { default: axios } = await import('axios');
+        const sockets = await import('../../../../cli/src/api/session/sockets');
+        const { prepareRequesterAccountActionContext } = await import('../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection');
+        const { readRequesterAccountActionContext, readRequesterReviewRoles } = await import('../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
+        const { createExecutionRunAccountSettingsSnapshotResolver } = await import('../../../../cli/src/api/machine/resolveExecutionRunAccountSettingsSnapshot');
+        const { prepareActiveAccountRoleOverrides } = await import('../../../../cli/src/settings/prompts/hydratePromptLibraryCatalog');
+        const { readRequesterRoleOverridesV1 } = await import('@happier-dev/protocol/prompts/roles/requesterRolesV1');
+        const { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+        const { authorization } = input;
+        const { accountId, custodianAccountId, machineId, installationId, serverIdentityId, accountEncryptionMode } = authorization.binding;
+        if (!custodianAccountId || accountId === custodianAccountId || !installationId || !accountEncryptionMode) throw new Error('Expected a foreign round');
+        const signal = new AbortController().signal;
+        const serverHttpBaseUrl = 'https://guest-review-round.test';
+        // The Home fixture serves HTTP. The daemon uses its fresh HTTP observation without a socket transport.
+        const socket = vi.spyOn(sockets, 'createUserScopedSocketConnection').mockImplementation(() => {
+            throw new Error('No socket transport in this HTTP fixture');
+        });
+        const reads = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+            if (path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption/seal-currentness') {
+                return { status: 200, data: input.currentness };
+            }
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountEncryptionMode, updatedAt: 1 } };
+            if (input.plainReviewer && path === '/v2/account/settings') {
+                return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+            }
+            if (input.plainReviewer && path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
+                    content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: { reviewer: input.plainReviewer } } } },
+                }] } };
+            }
+            throw new Error('Unexpected daemon Home read at ' + path);
+        });
+        const posts = vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path !== bindExternalActionExecutionAuthorizationVerifyHttpPathV1(authorization.binding.actionId)) {
+                throw new Error('Unexpected daemon Home write at ' + path);
+            }
+            return { status: 200, data: { ok: true } };
+        });
+        const readCredentials = vi.fn(async () => { throw new Error('The guest round opened the owner’s settings'); });
+        const snapshots = createExecutionRunAccountSettingsSnapshotResolver({
+            machineId, serverHttpBaseUrl, readCredentials, isOwnerCurrent: () => true, onSettings: () => {},
+        });
+        try {
+            const prepared = await prepareRequesterAccountActionContext({
+                authorization, purpose: { kind: 'external_action' }, machineId, installationId,
+                installationPrivateKey: input.installationPrivateKey, serverId, serverIdentityId, serverHttpBaseUrl,
+                isCurrent: async () => true, isRetainedCustodyCurrent: async () => true, signal,
+                createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'Unused test executor' }) }),
+            });
+            if (!prepared) throw new Error('The computer refused the App request at admission');
+            try {
+                const invocation = snapshots.forInvocation({ signal, callerInputAuthorization: prepared.authorization,
+                    machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId, installationId,
+                        role: 'manage', encryptionMode: accountEncryptionMode } });
+                if (!invocation.captureForDetachedRun) throw new Error('Expected the requester’s detached Run capture');
+                const retained = await invocation.captureForDetachedRun(signal);
+                if (!retained.authorization) throw new Error('Expected retained requester authorization');
+                try {
+                    await prepared.dispose();
+                    const requester = readRequesterAccountActionContext(retained.authorization);
+                    if (!requester) throw new Error('Expected the retained requester’s ports');
+                    expect(requester.authorization.binding.accountId).toBe(accountId);
+                    const carriedRoles = readRequesterReviewRoles(retained.authorization);
+                    return carriedRoles ? readRequesterRoleOverridesV1(carriedRoles)
+                        : requester.accountSettingsContext ? await prepareActiveAccountRoleOverrides({ operationContext: requester.savedSecretOperationContext, signal })
+                        : { status: 'unavailable', reason: 'source-unavailable' };
+                } finally { await retained.release(); }
+            } finally { await prepared.dispose(); }
+        } finally {
+            await snapshots.dispose();
+            reads.mockRestore();
+            posts.mockRestore();
+            socket.mockRestore();
+            expect(readCredentials).not.toHaveBeenCalled();
+        }
+    }
+
     it('lends only the guest-chosen reviewer sign-in and asks when there is no usable receipt', async () => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -3724,6 +3810,7 @@ describe('captured Account Action response decoding', () => {
             } } },
         };
         const carried = vi.fn();
+        let roundAuthorization: Parameters<typeof readGuestRoundRolesOnComputer>[0]['authorization'] | undefined;
         homes.answer(serverId, actionPath, { select: async body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the Home-admitted encrypted new round');
@@ -3741,6 +3828,7 @@ describe('captured Account Action response decoding', () => {
             });
             if (!opened) throw new Error('Expected the Daemon to open its continuation packet');
             const { readRequesterRoleOverridesV1 } = await import('@happier-dev/protocol/prompts/roles/requesterRolesV1');
+            roundAuthorization = executionAuthorization;
             carried({
                 input: request.input,
                 discussionId: opened.reviewRunKey?.discussionId,
@@ -3775,6 +3863,68 @@ describe('captured Account Action response decoding', () => {
         expect(openRunStartChoicesReceiptV1(currentRoot, { ...root, installationId, runId: hostHeader.runId }, receipt)).toBeNull();
         expect(openRunStartChoicesReceiptV1(currentRoot, { ...root, installationId,
             runId: deriveExecutionRunIdFromActionRequestId(root.requestId) }, receipt)).toEqual([{ reviewer: chosenReviewer }]);
+        if (!roundAuthorization) throw new Error('Expected the App’s admitted encrypted round');
+        await expect(readGuestRoundRolesOnComputer({ authorization: roundAuthorization, installationPrivateKey,
+            currentness: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials) }))
+            .resolves.toMatchObject({ status: 'ready', overrides: { reviewer } });
+    });
+
+    it('uses the plain guest’s current Reviewer Role after the computer captures a detached round', async () => {
+        if (!account) throw new Error('Expected the plain Account');
+        const { readOrCreateInstallationIdentity } = await import('../../../../cli/src/daemon/identity/store');
+        const { readInstallationXWingPublicKey } = await import('../../../../cli/src/daemon/identity/readInstallationXWingPublicKey');
+        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
+        const { takeNamedReviewV1 } = await import('@happier-dev/protocol/reviews/reviewRoundBindingV1');
+        const { mkdtemp, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { reloadConfiguration } = await import('../../../../cli/src/configuration');
+        const home = await mkdtemp(join(tmpdir(), 'happier-plain-review-test-'));
+        const previousHome = process.env.HAPPIER_HOME_DIR;
+        process.env.HAPPIER_HOME_DIR = home;
+        reloadConfiguration();
+        onTestFinished(async () => {
+            if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+            else process.env.HAPPIER_HOME_DIR = previousHome;
+            reloadConfiguration();
+            await rm(home, { recursive: true, force: true });
+        });
+        const installed = await readOrCreateInstallationIdentity();
+        const { installationId } = installed;
+        const installationPrivateKey = decodeBase64(installed.privateKey, 'base64url');
+        const installationXWingPublicKey = await readInstallationXWingPublicKey(installed);
+        const machineId = 'machine-1';
+        const custodian = { accountId: 'custodian' };
+        const actionId = 'review.new_round';
+        const root = { ...binding, actionId, requestId: 'guest-plain-review' };
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-plain-review-proof', binding: { ...root, machineId, installationId,
+                custodianAccountId: custodian.accountId, admittedMachineRole: 'manage', accountEncryptionMode: 'plain',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+            installationRecipient: { installationId, installationPublicKey: installed.publicKey, installationXWingPublicKey,
+                installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey }, installationPrivateKey),
+                accessClass: 'full' },
+            } };
+        } });
+        let roundAuthorization: Parameters<typeof readGuestRoundRolesOnComputer>[0]['authorization'] | undefined;
+        const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(account.credentials);
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: async body => {
+            const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization) throw new Error('Expected the App’s admitted plain round');
+            roundAuthorization = executionAuthorization;
+            return { body: {} };
+        } });
+        await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+            ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId: 'prior-plain-round', continuedReviewId: 'plain-discussion' }),
+            authority: 'present_user', machineCustody: { accountMode: 'plain', installationId,
+                installationPublicKey: decodeBase64(installed.publicKey, 'base64url'), custodian } });
+        if (!roundAuthorization) throw new Error('Expected the App’s admitted plain round');
+        await expect(readGuestRoundRolesOnComputer({ authorization: roundAuthorization, installationPrivateKey,
+            currentness, plainReviewer: changedReviewer })).resolves.toMatchObject({
+            status: 'ready', overrides: { reviewer: changedReviewer },
+        });
     });
 
     it('starts a Run with an older Account key and a secret Preset', async () => {

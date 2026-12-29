@@ -2098,11 +2098,13 @@ async function prepareRequesterAccountActionContextWithCustody(
           return { authorization: prepared.authorization, dispose: custody.release };
         } catch (error) { await custody.release(); throw error; }
       };
-      const retainForOperation: RequesterAccountActionContext['retainForOperation'] = admitted.retainCustody
-        ? signal => retainOperation(admitted, signal) : undefined;
-      const prepared = await prepareAuthorization(Object.freeze({ ...admitted,
+      const operationSource = encoded?.reviewRoles
+        ? Object.freeze({ ...admitted, reviewRoles: encoded.reviewRoles })
+        : admitted;
+      const retainForOperation: RequesterAccountActionContext['retainForOperation'] = operationSource.retainCustody
+        ? signal => retainOperation(operationSource, signal) : undefined;
+      const prepared = await prepareAuthorization(Object.freeze({ ...operationSource,
         ...(encoded?.reviewRunKey ? { reviewRunKey: encoded.reviewRunKey } : {}),
-        ...(encoded?.reviewRoles ? { reviewRoles: encoded.reviewRoles } : {}),
         ...(encoded?.secretAnswer ? { secretAnswer: encoded.secretAnswer } : {}),
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
       if (!prepared) { await admitted.dispose(); return refused(phase); }
