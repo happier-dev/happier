@@ -199,8 +199,8 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const scope = useActiveServerAccountScope(serverId);
     // Every tab is a page the column Action selects; a folded tab is never in the bar and opens under its parent,
     // which the bar shows selected.
-    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: tab.entry.parent ?? machinePageTabEntryKey(tab.entry),
-        phone, presented: Boolean(machine) && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
+    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: machinePageTabEntryKey(tab.entry),
+        parentId: tab.entry.parent, phone, presented: Boolean(machine) && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
     const executeNavigation = useMountedScopeActionCommand(scope);
     const onSelectPage = React.useCallback((id: string) => selectMachineNavigationItem(executeNavigation, navigation.model, id),
         [executeNavigation, navigation.model]);

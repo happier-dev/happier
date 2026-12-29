@@ -278,6 +278,20 @@ async function expectQuietUnmount(screen: Awaited<ReturnType<typeof mountMachine
     });
 }
 
+it('opens Tools from its folded Setup page and keeps Tools selected on reselection', async () => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab: 'setup' });
+    const { screen } = await mountMachinePage();
+    expect(screen.findByTestId('machine-setup')).not.toBeNull();
+    expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({ activeTab: 'setup' });
+    const tools = () => invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'tools' });
+    await act(async () => { await tools(); });
+    expect(screen.findByTestId('machine-tools')).not.toBeNull();
+    await act(async () => { await tools(); });
+    expect(screen.findByTestId('machine-tools')).not.toBeNull();
+    await expectQuietUnmount(screen);
+});
+
 it('detail-navigation.Machine: lists core pages without mounting siblings and opens Customize without machine reads', async () => {
     const { screen } = await mountMachinePage();
     const listed = await invokeScopeAction('shell.column.get', { column: 'main' });

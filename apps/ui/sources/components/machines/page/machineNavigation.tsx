@@ -23,7 +23,7 @@ export type MachineNavigationModel = Readonly<{
 /** The typed table keeps body/route adapters; M1 alone resolves its navigation descriptors. */
 export function useMachinePageNavigation(input: Readonly<{
     serverId: string; machineId: string; scope: ServerAccountScope | null;
-    tabs: readonly MachinePageTabEntry[]; activeId: string; phone: boolean; presented: boolean;
+    tabs: readonly MachinePageTabEntry[]; activeId: string; parentId?: string; phone: boolean; presented: boolean;
     selectTab: (id: string) => void;
 }>) {
     const locale = usePreferredLanguage();
@@ -31,11 +31,14 @@ export function useMachinePageNavigation(input: Readonly<{
         id: machinePageTabEntryKey(entry), title: entry.label ?? t(entry.titleKey), icon: entry.icon ?? 'puzzle-piece',
         disabledReason: entry.disabledReason ?? null, ...(entry.parent !== undefined ? { folded: true } : {}),
     })) }), [input.tabs, locale]);
+    const highlightedId = input.parentId ?? input.activeId;
     const navigation = usePresentedDetailNavigation({ pageKind: 'machine', identity: `${input.serverId}/${input.machineId}`,
-        scope: input.scope, items, activeId: input.activeId, phone: input.phone, presented: input.presented,
+        scope: input.scope, items, activeId: highlightedId, phone: input.phone, presented: input.presented,
+        columnState: column => column === 'main' ? { activeTab: input.activeId } : {},
+        chromeRevision: input.activeId,
         title: t('settings.machines'), selectPage: input.selectTab,
         phoneChrome: execute => {
-            const props = { machineId: input.machineId, items, activeId: input.activeId,
+            const props = { machineId: input.machineId, items, activeId: highlightedId,
                 onSelect: (id: string) => selectPresentedDetailNavigationItem(execute, model, id) };
             return { node: <MachineCockpitTabBar {...props} />, systemModel: { kind: 'machineCockpit', props } };
         } });
