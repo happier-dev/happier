@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -225,7 +226,7 @@ afterEach(async () => {
 
 function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials']>;
     onCancel: () => void; onConnected?: () => void; controllerKey?: number; controllerMounted?: boolean; service?: typeof service; modeId?: string; sheet?: boolean; registry?: ConnectedServiceRegistrySnapshot;
-    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; linkExistingAccount?: boolean; children?: React.ReactNode }>) {
+    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; connectFrame?: 'card' | 'sheet'; linkExistingAccount?: boolean; children?: React.ReactNode }>) {
     const [machineRequired, setMachineRequired] = React.useState(false);
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
         { enabled: machineRequired, ...(props.initialTarget !== undefined ? { initialTarget: props.initialTarget } : {}) });
@@ -236,18 +237,24 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
     const setChrome = React.useCallback((next: CustomModalChromeConfig | null) =>
         setChromeState(current => mergeChromeConfig(current, next)), []);
     const onSheetResult = React.useCallback(() => {}, []);
-    const sheetRequest = React.useMemo<ConnectSheetAccountRequest>(() => ({ service: selectedService,
+    const sheetRequest = React.useMemo<ConnectSheetAccountRequest>(() => ({ ...(props.connectFrame ? {} : { service: selectedService }),
         intent: props.reconnectAccountId ? 'reconnect' : props.linkExistingAccount ? 'link' : 'add',
         ...(props.reconnectAccountId ? { account: { service: selectedService, accountId: props.reconnectAccountId } } : {}),
         ...(props.initialTarget !== undefined ? { initialMachineTarget: props.initialTarget } : {}),
-    }), [selectedService, props.reconnectAccountId, props.linkExistingAccount, props.initialTarget]);
+    }), [selectedService, props.connectFrame, props.reconnectAccountId, props.linkExistingAccount, props.initialTarget]);
     // As in CustomModal: publishing chrome redraws the frame without re-entering the content that published it.
     const { onCancel } = props;
     const sheetContent = React.useMemo(() => <ConnectSheetContent request={sheetRequest} onClose={onCancel} onResult={onSheetResult}
         setChrome={setChrome} />, [sheetRequest, onCancel, onSheetResult, setChrome]);
     return <InjectedAuthProvider credentials={props.credentials}>
         <AppShellPluginUiProjectionProvider>
-        {props.controllerMounted === false ? null : props.connectSheet ? <>
+        {props.controllerMounted === false ? null : props.connectSheet ? props.connectFrame ? (
+            <ModalCardFrame presentation={props.connectFrame} header="question"
+                title={chrome?.kind === 'card' ? chrome.title : undefined}
+                onClose={onCancel} {...(chrome?.kind === 'card' ? { back: chrome.back, footer: chrome.footer } : {})}>
+                {sheetContent}
+            </ModalCardFrame>
+        ) : <>
             <View testID="portable-connect-sheet-header">{chrome?.kind === 'card' ? chrome.footer : null}</View>
             {sheetContent}
         </> : props.sheet ? <ConnectedServiceSetupPanel chrome="sheet" target={props.reconnectAccountId
@@ -1124,6 +1131,26 @@ it('names the sign-in Machine as a body field and keeps Cancel in the footer whi
         expect(inFooter('connect-sheet:cancel') || inFooter('connected-account-setup:cancel')).toBe(true);
         expect(screen.findHostByTestId('connected-service-setup-target.chip')?.props.accessibilityLabel)
             .toContain(t('connectedServicesSetup.signInOn'));
+    } finally { await screen.unmount(); }
+}));
+
+it.each(['card', 'sheet'] as const)('uses the Connect frame Back to return to the service catalog (%s)', connectFrame => withPortableSheetBrowser(async () => {
+    const fixture = await restoreClaudeBrowserMachineFixture('online', 'add');
+    const onCancel = vi.fn();
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} connectSheet connectFrame={connectFrame}
+        initialTarget={null} onCancel={onCancel} />);
+    try {
+        const claudeRow = `connected-service-setup:service:${claude.pluginId}/${claude.localId}`;
+        const continueId = 'connected-service-setup:catalog-continue';
+        await vi.waitFor(() => expect(screen.findHostByTestId(claudeRow)).not.toBeNull());
+        await screen.pressByTestIdAsync(claudeRow);
+        await screen.pressByTestIdAsync(continueId);
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:oauth')).not.toBeNull());
+        const backId = connectFrame === 'sheet' ? 'connect-sheet:back-head' : 'connect-sheet:back';
+        await screen.pressByTestIdAsync(backId);
+        await vi.waitFor(() => expect(screen.findHostByTestId(claudeRow)).not.toBeNull());
+        expect(screen.findHostByTestId(backId)).toBeNull();
+        expect(onCancel).not.toHaveBeenCalled();
     } finally { await screen.unmount(); }
 }));
 

@@ -70,6 +70,7 @@ export type ConnectedServiceSetupPanelProps = Readonly<{
     target: ConnectedServiceSetupTarget;
     catalog: readonly ConnectedServiceSetupCatalogEntry[];
     onTargetChange: (target: ConnectedServiceSetupTarget) => void;
+    onBackChange?: (back: (() => void) | null) => void;
     onClose: () => void;
     /** The new or re-signed account: the panel's host settles it into its row. */
     onConnected?: (account: QualifiedConnectedAccountRef, serviceKey: string, facts?: ConnectedAccountSetupFacts) => void;
@@ -301,6 +302,12 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         if (showBack) onTargetChange({ kind: 'catalog' });
         else onClose();
     }, [onClose, onTargetChange, showBack]);
+    const { onBackChange } = props;
+    React.useLayoutEffect(() => {
+        if (!onBackChange || !showBack || props.targetLocked) return;
+        onBackChange(back);
+        return () => onBackChange(null);
+    }, [back, onBackChange, props.targetLocked, showBack]);
 
     const { title, purpose } = presentConnectedServiceSetupHeading({ selected, targetKind: target.kind,
         repair: target.kind === 'reconnect' ? target.repair : undefined, chrome: props.chrome, machineRequired,

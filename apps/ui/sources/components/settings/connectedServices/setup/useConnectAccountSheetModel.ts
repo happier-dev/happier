@@ -53,7 +53,9 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const { indexModel, targetSelection } = useConnectedServicesIndex({
         agents: chosenNeedsMachine || chosenUnpublished || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry, accountInventory: request.accountInventory,
         targetSelection: request.targetSelection, initialMachineTarget: request.initialMachineTarget, machineChoices: true,
-        serviceKey: chosenTarget.kind === 'catalog' ? undefined : chosenTarget.serviceKey });
+        // A flow opened from the full catalog can go back to it after choosing a service.
+        serviceKey: chosenTarget.kind !== 'catalog' && (request.service || request.account || request.purposeRequest)
+            ? chosenTarget.serviceKey : undefined });
     const catalog = React.useMemo(() => purposeSetup.filterCatalog(buildConnectedServiceSetupCatalog(indexModel)),
         [indexModel, request.purposeRequest, purposeSetup.declaration]);
     // One way to connect opens its form directly; the catalog is for a real choice.
