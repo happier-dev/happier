@@ -11232,6 +11232,7 @@ const enSession = {
         'Happier couldn’t reach the machine that hosts this Session.',
       retryAction: 'Try again',
       jumpAction: 'Go to the last message included',
+      jumpBoundaryAction: 'The new Agent starts here',
     },
     checking: 'Checking availability…',
     unavailable: {

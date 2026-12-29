@@ -10207,6 +10207,7 @@ export const zhHans: TranslationStructure = {
           unreachable: "Happier 无法连接到托管本会话的机器。",
           retryAction: "重试",
           jumpAction: "跳到包含的最后一条消息",
+          jumpBoundaryAction: "新的代理从这里开始",
       },
       checking: "正在检查可用性…",
       unavailable: {

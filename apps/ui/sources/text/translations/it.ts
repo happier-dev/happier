@@ -10749,6 +10749,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           unreachable: "Happier non è riuscito a raggiungere la macchina che ospita questa sessione.",
           retryAction: "Riprova",
           jumpAction: "Vai all’ultimo messaggio incluso",
+          jumpBoundaryAction: "Il nuovo Agent inizia qui",
       },
       checking: "Verifica della disponibilità…",
       unavailable: {

@@ -10575,6 +10575,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 unreachable: 'Happier hat den Rechner nicht erreicht, auf dem diese Session läuft.',
                 retryAction: 'Noch einmal versuchen',
                 jumpAction: 'Zur letzten enthaltenen Nachricht springen',
+                jumpBoundaryAction: 'Der neue Agent beginnt hier',
             },
             checking: 'Verfügbarkeit wird geprüft…',
             unavailable: {

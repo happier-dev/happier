@@ -11065,6 +11065,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           unreachable: "Happier не смог связаться с машиной, где размещена эта сессия.",
           retryAction: "Повторить",
           jumpAction: "Перейти к последнему включённому сообщению",
+          jumpBoundaryAction: "Новый агент начинает здесь",
       },
       checking: "Проверка доступности…",
       unavailable: {

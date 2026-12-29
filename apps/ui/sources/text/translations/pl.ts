@@ -10354,6 +10354,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           unreachable: "Happier nie mógł połączyć się z maszyną hostującą tę sesję.",
           retryAction: "Spróbuj ponownie",
           jumpAction: "Przejdź do ostatniej uwzględnionej wiadomości",
+          jumpBoundaryAction: "Nowy Agent zaczyna tutaj",
       },
       checking: "Sprawdzanie dostępności…",
       unavailable: {

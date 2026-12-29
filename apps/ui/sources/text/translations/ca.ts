@@ -9918,6 +9918,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 unreachable: "Happier no ha pogut contactar amb la màquina que allotja aquesta sessió.",
                 retryAction: "Torna-ho a provar",
                 jumpAction: "Ves al darrer missatge inclòs",
+                jumpBoundaryAction: "El nou Agent comença aquí",
             },
             checking: 'S’està comprovant la disponibilitat…',
             unavailable: {

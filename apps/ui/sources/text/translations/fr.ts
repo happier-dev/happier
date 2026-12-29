@@ -10360,6 +10360,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           unreachable: "Happier n’a pas pu joindre la machine qui héberge cette session.",
           retryAction: "Réessayer",
           jumpAction: "Aller au dernier message inclus",
+          jumpBoundaryAction: "Le nouvel Agent commence ici",
       },
       checking: "Vérification de la disponibilité…",
       unavailable: {

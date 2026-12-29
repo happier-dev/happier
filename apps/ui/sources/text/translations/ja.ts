@@ -10827,6 +10827,7 @@ localTailscale: {
           unreachable: "Happier はこのセッションをホストしているマシンに接続できませんでした。",
           retryAction: "再試行",
           jumpAction: "含まれている最後のメッセージへ移動",
+          jumpBoundaryAction: "新しいエージェントはここから始まります",
       },
       checking: "利用可否を確認しています…",
       unavailable: {

@@ -10615,6 +10615,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           unreachable: "O Happier não conseguiu contactar a máquina que aloja esta sessão.",
           retryAction: "Tentar novamente",
           jumpAction: "Ir para a última mensagem incluída",
+          jumpBoundaryAction: "O novo Agente começa aqui",
       },
       checking: "Verificando disponibilidade…",
       unavailable: {

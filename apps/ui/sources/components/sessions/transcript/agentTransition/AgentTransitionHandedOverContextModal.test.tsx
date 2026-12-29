@@ -284,8 +284,35 @@ ${lastLine}`,
         );
         await flushHookEffects();
 
+        expect(renderedText(screen.findByTestId('agent-transition-handed-over-jump')))
+            .toContain(t('session.agentContinuation.handedOver.jumpAction'));
         screen.pressByTestId('agent-transition-handed-over-jump');
         expect(jump).toHaveBeenCalledTimes(1);
         expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('labels the cutoff as the new Agent boundary when there is no replay', async () => {
+        previewMock.preview.mockResolvedValueOnce({
+            status: 'answered',
+            preview: { type: 'empty', protocolVersion: 1 },
+        });
+        const jump = vi.fn();
+        const close = vi.fn();
+        const screen = await renderScreen(
+            <AgentTransitionHandedOverContextModal
+                {...BASE}
+                onClose={close}
+                onJumpToCutoff={jump}
+                returningAgentLastSeenSeqInclusive={5}
+                sourceCutoffSeqInclusive={7}
+            />,
+        );
+        await flushHookEffects();
+
+        expect(renderedText(screen.findByTestId('agent-transition-handed-over-jump')))
+            .toContain('The new Agent starts here');
+        screen.pressByTestId('agent-transition-handed-over-jump');
+        expect(jump).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledOnce();
     });
 });

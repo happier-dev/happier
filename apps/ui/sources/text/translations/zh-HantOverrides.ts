@@ -9009,6 +9009,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     unreachable: "Happier 無法連線到代管本工作階段的機器。",
                     retryAction: "重試",
                     jumpAction: "前往包含的最後一則訊息",
+                    jumpBoundaryAction: "新的代理從這裡開始",
                 },
                 checking: '正在檢查可用性…',
                 unavailable: {
