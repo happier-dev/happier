@@ -25,6 +25,7 @@ import { VoiceStatusLine } from './VoiceStatusLine';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceTargetIdentity } from './VoiceTargetIdentity';
 import { useVoiceReadAloud, VoiceReadAloudGlyph, VoiceReadAloudStatus, VoiceReadAloudStop, type VoiceReadAloud } from './VoiceReadAloud';
+import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { registerVoiceGlancePresentation, revealVoiceCompanionSection } from './voiceCompanionSectionReveal';
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
@@ -79,7 +80,7 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
         );
     }
     if (voice.availability === 'unavailable') return null;
-    if (holding || (!voice.live && !voice.ended)) {
+    if (holding || !presentsVoiceCallStatus(voice)) {
         const holdHint = holdEnabled && voice.canHoldToTalk && voice.surfaceState !== 'connecting' ? t('voicePresence.holdToTalkHint') : null;
         return (
             <View style={[stylesheet.rest, holding ? stylesheet.restHeld : null]}>

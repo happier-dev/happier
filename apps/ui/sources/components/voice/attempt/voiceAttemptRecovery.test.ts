@@ -11,7 +11,7 @@ import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceCo
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { createSessionFixture, waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, waitForTestEvent } from '@/dev/testkit';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -48,6 +48,7 @@ await loadSyncSingletonForTests();
 let lifecycle: ReturnType<typeof createVoiceSessionLifecycleController>;
 let assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
+const releaseHostedCall = vi.fn(() => Response.json({ ok: true }));
 const initialStorage = storage.getState();
 const initialBindings = voiceSessionBindingStore.getState();
 const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find((candidate) => candidate.pluginId === 'happier.voice.elevenlabs');
@@ -90,8 +91,8 @@ async function dispatch(
   overrides: Parameters<typeof context>[0] = {},
   setupIncomplete = false,
 ) {
-  const { createVoiceAttemptRecoveryDispatch } = await import('./voiceAttemptRecovery');
-  return createVoiceAttemptRecoveryDispatch({
+  const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
+  return () => executeVoiceAttemptRecovery({
     recoveryAction,
     setupIncomplete,
     context: context(overrides),
@@ -119,6 +120,7 @@ describe('the one Voice recovery dispatch every placement fires', () => {
         const path = new URL(String(url)).pathname;
         const preparation = answerVoiceRealtimePreparationHttpRequest(url, storage.getState().settings);
         if (preparation) return preparation;
+        if (path === '/v1/voice/session/release') return releaseHostedCall();
         if (path === '/health') return Response.json({});
         const response = sessionHttp.handle(url, init);
         if (response) return response;
@@ -322,6 +324,29 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     state.platform = 'ios';
     (await dispatch('open_settings'))();
     expect(state.openSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release a Hosted Voice call if the recovery scope retires while reading credentials', async () => {
+    const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
+    const credentials = createDeferred<Awaited<ReturnType<typeof TokenStorage.getCredentials>>>();
+    const readCredentials = vi.spyOn(TokenStorage, 'getCredentials').mockReturnValueOnce(credentials.promise);
+    let current = true;
+    const recovery = executeVoiceAttemptRecovery({
+      expectedAttempt: null,
+      isCurrent: () => current,
+      recoveryAction: 'retry',
+      errorReason: 'too_many_sessions',
+      setupIncomplete: false,
+      context: context(),
+      navigate: vi.fn(),
+    });
+    expect(readCredentials).toHaveBeenCalledOnce();
+    current = false;
+    credentials.resolve(account.credentials);
+
+    expect(await recovery).toBe(false);
+    expect(releaseHostedCall).not.toHaveBeenCalled();
+    expect(lifecycle.getSnapshot().status).toBe('disconnected');
   });
 
   it('retries through the canonical voice session manager', async () => {

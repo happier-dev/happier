@@ -123,6 +123,12 @@ export const voicePackExpirySchema = z.object({
     at: z.iso.datetime(),
     amount: z.int().check(z.positive()),
 });
+/** Account-only wake. The balance read returns the current state. */
+export const hostedVoiceConversationChangedType = "hosted-voice-conversation-changed";
+export const hostedVoiceConversationChangedSchema = z.strictObject({
+    type: z.literal(hostedVoiceConversationChangedType),
+});
+
 export const hostedVoiceBalanceSchema = z.object({
     remainingSeconds: seconds,
     monthlyIncludedSeconds: seconds,
@@ -130,6 +136,8 @@ export const hostedVoiceBalanceSchema = z.object({
     sessionLimitSeconds: z.optional(seconds.check(z.positive())),
     /** The Home's concurrent conversation limit after applying allowances. */
     maxConcurrentSessions: z.optional(z.int().check(z.minimum(0))),
+    /** Whether the Account has a running Hosted Voice conversation. Omitted by older Homes. */
+    hasRunningConversation: z.optional(z.boolean()),
     packRemainingSeconds: seconds,
     packNextExpiry: z.optional(voicePackExpirySchema),
     resetsAt: z.iso.datetime(),

@@ -374,7 +374,7 @@ export type UpdateEvent = {
 
 // === EPHEMERAL EVENT TYPES (Transient) ===
 
-export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionFollowReceiverWakeV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
+export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' | 'hosted-voice-conversation-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionFollowReceiverWakeV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
     type: 'activity';
     id: string;
     active: boolean;

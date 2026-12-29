@@ -1,6 +1,7 @@
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { hostedVoiceConversationChangedSchema } from '../voice/hostedVoice.js';
 import { PushTokensRemoteAlertProjectionV2Schema } from '../push/pushTokenRegistration.js';
 import { SettledSessionFinishedOccurrenceV1Schema } from '../push/sessionChangedWake.js';
 import { SessionSystemRecordInvalidationV1Schema } from '../sessions/board/changeHint.js';
@@ -478,6 +479,7 @@ export type SessionPersonalEventEphemeralV1 = z.infer<typeof SessionPersonalEven
 export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('type', [
   PluginWebhookHeartbeatReceiptEphemeralV1Schema,
   ApiTokenEmbedConfigChangedV1Schema,
+  hostedVoiceConversationChangedSchema,
   ScmDiffSummaryResultUpdateEphemeralSchema,
   SessionMessageReplyPendingHintV1Schema,
   PendingActivationRequestedEphemeralV1Schema,

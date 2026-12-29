@@ -45,6 +45,10 @@ export function resolveVoiceSnapshotRecoveryAction(
     ?? (snapshot.presentationState === 'reconnecting' && snapshot.reconnectRetryAvailable === true ? 'retry' : null);
 }
 
+export const moveVoiceCallHereRecovery = {
+  kind: 'move_here', labelKey: 'voicePresence.recovery.moveHere', icon: 'arrow-clockwise',
+} as const satisfies VoiceSurfaceRecovery;
+
 export function resolveVoiceSurfaceRecovery(
   action: VoiceMachineRecoveryAction | null | undefined,
   /** The failure's own reason, where trying again means something more particular. */
@@ -69,7 +73,7 @@ export function resolveVoiceSurfaceRecovery(
     case 'retry':
       // Another device holds the person's Happier Voice call: trying again takes it over.
       if (reason === 'too_many_sessions') {
-        return { kind: 'move_here', labelKey: 'voicePresence.recovery.moveHere', icon: 'arrow-clockwise' };
+        return moveVoiceCallHereRecovery;
       }
       return { kind: 'retry', labelKey: 'common.retry', icon: 'arrow-clockwise' };
     case 'reconnect':

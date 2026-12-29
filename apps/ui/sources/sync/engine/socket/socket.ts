@@ -59,6 +59,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { publishMachineWorkSummaryChanged } from '@/sync/store/domains/machines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import {
     normalizeSessionAddress,
     sessionAddressKey,
@@ -2794,6 +2796,15 @@ export function handleEphemeralSocketUpdate(params: {
     const updateData = parseEphemeralUpdate(update);
     if (!updateData) return Promise.resolve();
     if (!shouldContinue()) return Promise.resolve();
+
+    if (updateData.type === 'hosted-voice-conversation-changed') {
+        const account = captureActiveServerAccountScopeLifetime();
+        if (account && sourceServerId && account.scope.accountId === sourceAccountId
+            && areServerProfileIdentifiersEquivalent(account.scope.serverId, sourceServerId)) {
+            invalidateHostedVoiceBalance(account);
+        }
+        return Promise.resolve();
+    }
 
     if (updateData.type === 'local-service-public-preview-changed') {
         if (sourceServerId && sourceAccountId) {

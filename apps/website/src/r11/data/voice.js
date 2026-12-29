@@ -526,7 +526,7 @@ export default {
         ],
         [
           'How does desktop-to-phone handoff work?',
-          'Start a Voice conversation on your laptop and continue it on your phone. Continuation uses best-effort sync to retire the previous microphone (a disconnected device catches up as soon as it reconnects).',
+          'With Happier Voice on a Home that allows one call at a time, your phone shows In use elsewhere while your laptop is on a call on the same Account and Home. Choose Move here to end the call there and start it on your phone. You can also open a synced Voice conversation on another device and continue it there.',
         ],
         [
           'Does Voice show controls outside the app on my phone?',

@@ -324,6 +324,7 @@ import {
 import { machineProcessesStore } from './domains/machines/processes/machineProcessesStore';
 import { machineResourceStore } from './domains/machines/resources/machineResourceStore';
 import { formatAccountDisplayName } from './domains/account/formatAccountDisplayName';
+import { invalidateHostedVoiceBalance } from './domains/voice/hostedVoiceBalanceResource';
 import {
     captureActiveServerAccountScopeCurrentness,
     captureActiveServerAccountScopeLifetime,
@@ -15427,6 +15428,10 @@ class Sync {
                   if (serverId) {
                       // A reconnect (deploys restart the server) ends the per-connection features answer.
                       expireServerFeaturesSnapshotForReconnect({ serverId });
+                      const account = captureActiveServerAccountScopeLifetime();
+                      if (account && areServerProfileIdentifiersEquivalent(account.scope.serverId, serverId)) {
+                          invalidateHostedVoiceBalance(account);
+                      }
                       // resumeSync below runs this Home's changes catch-up for what changed while away.
                       publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
                   }

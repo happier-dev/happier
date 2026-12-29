@@ -39,6 +39,7 @@ import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRun
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
+import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { resolveVoiceOrbInteractionPadding } from './voicePresenceAnatomy';
 import {
@@ -88,7 +89,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
     // Keyboard-open moves the same presence above measured keyboard chrome; transport stays reachable.
     // A reading stays presented with its Stop whatever the call can do next.
     const visible = !yieldsToSection && (resolveVoicePresenceReadAloud(voice, readAloud) !== null
-        || (voice.availability !== 'unavailable' && (orb || voice.live || Boolean(voice.ended))));
+        || (voice.availability !== 'unavailable' && (orb || presentsVoiceCallStatus(voice))));
     React.useLayoutEffect(() => visible ? registerVoiceGlancePresentation((expanded) => {
         if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
     }) : undefined, [visible]);
@@ -178,7 +179,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
     // The open glance takes the container's place (lab: the glance replaces the capsule), so the call's
     // state and any request show once. The container stays mounted: the glance anchors to it and
     // returns focus there when it closes.
-    const glanceShown = open && (voice.live || Boolean(voice.ended));
+    const glanceShown = open && presentsVoiceCallStatus(voice);
     return (
         <View
             pointerEvents="box-none"
@@ -193,7 +194,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                 edgeInset={orb ? ORB_EDGE : ISLAND_EDGE}
                 columnRightInset={columnRightInset}
                 minimumTop={FLOAT_MIN_TOP + insets.top}
-                interactionPaddingHorizontal={orb ? resolveVoiceOrbInteractionPadding(Platform.OS, voice.live || Boolean(voice.ended) || readAloud.phase !== 'idle') : 0}
+                interactionPaddingHorizontal={orb ? resolveVoiceOrbInteractionPadding(Platform.OS, presentsVoiceCallStatus(voice) || readAloud.phase !== 'idle') : 0}
                 restCentred={!orb && phone}
                 anchors={orb ? 'orb' : 'island'}
                 // Docked under the composer, what the float adds above the bar lifts the composer; resting

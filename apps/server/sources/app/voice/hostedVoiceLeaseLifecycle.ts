@@ -1,7 +1,35 @@
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderModalityUsageSchema, hostedVoiceProviderUsageReportSchema,
     hostedVoiceProviderUsageSchema, voiceHeartbeatIntervalMs, voiceHeartbeatGraceMs,
-    type HostedVoiceProviderUsage } from "@happier-dev/protocol/voice/hostedVoice";
-import type { Tx } from "@/storage/inTx";
+    hostedVoiceConversationChangedType, type HostedVoiceProviderUsage } from "@happier-dev/protocol/voice/hostedVoice";
+import { eventRouter } from "@/app/events/connectionEventRouter";
+import { afterTx, type Tx } from "@/storage/inTx";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
+
+/** The Account's live conversations, excluding reservations, dictation and ended claims awaiting settlement. */
+export async function hasRunningHostedVoiceConversation(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+    return await tx.voiceSessionLease.findFirst({
+        where: {
+            accountId, providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+            claimedAt: { not: null }, providerConversationId: { not: null }, conversation: null,
+            endedAt: null, expiresAt: { gt: now }, ...hostedVoiceLeaseHeartbeatWhere(now, "live"),
+        },
+        select: { id: true },
+    }) !== null;
+}
+
+export function wakeHostedVoiceConversationAfterCommit(
+    tx: Tx, leases: readonly Readonly<{ accountId: string; purpose: string }>[],
+): void {
+    const accounts = new Set(leases.filter(lease => lease.purpose === "conversation").map(lease => lease.accountId));
+    if (accounts.size === 0) return;
+    afterTx(tx, async () => {
+        for (const userId of accounts) await eventRouter.emitEphemeral({
+            userId,
+            payload: { type: hostedVoiceConversationChangedType },
+            recipientFilter: { type: "user-scoped-only" },
+        });
+    });
+}
 
 /** Ends an Account's leases that no call has claimed. A claimed lease belongs to settlement. */
 export async function endUnclaimedHostedVoiceLeases(

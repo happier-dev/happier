@@ -31,11 +31,13 @@ export { resolveVoiceAttemptRecoveryRuntimeTarget, type VoiceAttemptRecoveryRunt
 /** The person's call on another device could not be ended, so it goes on there and none starts here. */
 export const VOICE_MOVE_HERE_FAILED_CODE = 'voice_move_here_failed';
 
-async function endVoiceCallElsewhere(): Promise<void> {
+async function endVoiceCallElsewhere(isCurrent: () => boolean): Promise<boolean> {
     try {
         const credentials = await TokenStorage.getCredentials();
+        if (!isCurrent()) return false;
         if (!credentials) throw new Error('voice_move_here_requires_sign_in');
         await releaseHappierVoiceSession(credentials, { endRunning: true });
+        return true;
     } catch (cause) {
         // A Home that was never reached keeps its own words.
         if (cause instanceof HappyError && cause.code === SERVER_UNREACHABLE_ERROR_CODE && cause.effectAttempted === false) throw cause;
@@ -139,6 +141,8 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     recoveryAction: VoiceMachineRecoveryAction | null;
     errorReason?: string | null;
     quotaBinding?: VoiceSessionBinding;
+    /** The ordinary Start action for an idle surface moving a Hosted call. */
+    startAfterMove?: () => Promise<boolean>;
     /** The cause's second remedy (its `alternate`), not its leading one. */
     choice?: 'primary' | 'alternate';
     /**
@@ -152,8 +156,9 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
 }>): Promise<boolean> {
     const { context, navigate, quotaBinding, setupIncomplete } = params;
     const recoveryAction = quotaBinding ? 'retry' : params.recoveryAction;
-    if (params.isCurrent?.() === false) return false;
-    if ('expectedAttempt' in params && !voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null)) return false;
+    const isCurrent = () => params.isCurrent?.() !== false
+        && (!('expectedAttempt' in params) || voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null));
+    if (!isCurrent()) return false;
     const retrySessionId = quotaBinding?.controlSessionId ?? resolveVoiceAttemptRetrySessionId(context);
     const retry = retrySessionId === null ? undefined : async () => {
         if (quotaBinding) await voiceSessionManager.retry(retrySessionId, quotaBinding);
@@ -233,14 +238,11 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
              * would start a *different* conversation from the one the surface
              * named — the retarget the attempt contract forbids.
              */
-            if (!retry) return false;
-            if (!quotaBinding && resolveVoiceSurfaceRecovery(recoveryAction, params.errorReason)?.kind === 'move_here') {
-                await endVoiceCallElsewhere();
-                if (params.isCurrent?.() === false
-                    || ('expectedAttempt' in params && !voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null))) return false;
-            }
-            await retry();
-            return true;
+            const moveHere = !quotaBinding && resolveVoiceSurfaceRecovery(recoveryAction, params.errorReason)?.kind === 'move_here';
+            const start = moveHere ? params.startAfterMove ?? retry : retry;
+            if (!start) return false;
+            if (moveHere && (!await endVoiceCallElsewhere(isCurrent) || !isCurrent())) return false;
+            return (await start()) !== false;
         }
         if (setupIncomplete) {
             await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
@@ -253,12 +255,4 @@ function resolveVoiceAttemptRetrySessionId(context: VoiceAttemptRecoveryContext)
     return normalizeNonEmptyString(context.attemptSessionId)
         ?? normalizeNonEmptyString(context.startSessionId)
         ?? (context.globalStartAuthorized ? '' : null);
-}
-
-export function createVoiceAttemptRecoveryDispatch(params: Parameters<typeof executeVoiceAttemptRecovery>[0]): () => Promise<boolean> {
-    return () => {
-        const pending = executeVoiceAttemptRecovery(params);
-        fireAndForget(pending, { tag: 'VoiceAttemptControl.recover' });
-        return pending;
-    };
 }

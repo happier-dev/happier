@@ -222,6 +222,9 @@ async function startVoiceRuntime(target: SessionAddress | null) {
 
 /** The Home's answer to ending a running Voice call. */
 const releaseVoiceCall = vi.fn((_body: unknown): Response => Response.json({ ok: true }));
+let hostedConversationRunning: boolean | undefined;
+let hostedConcurrentSessions: number | undefined;
+const mintHostedVoice = vi.fn(() => Response.json({ allowed: false, reason: 'too_many_sessions' }, { status: 429 }));
 
 async function installElevenLabsLifecycle(
   target: SessionAddress | null = null,
@@ -380,13 +383,18 @@ function setVoiceAgentFeature(enabled: boolean): void {
   }));
 }
 
-async function restoreAttemptAccount(accountId = 'attempt-account') {
+async function restoreAttemptAccount(
+  accountId = 'attempt-account',
+  hostedVoiceEnabled = false,
+  configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket'],
+) {
   const { loadSyncSingletonForTests } =
     await import('@/dev/testkit/harness/syncSingletonLoader');
   await loadSyncSingletonForTests();
   const features = createRootLayoutFeaturesResponse();
   if (!tryWriteServerEnabledBitInPlace(features, 'voice', true))
     throw new Error('Voice feature fixture unavailable');
+  if (hostedVoiceEnabled) tryWriteServerEnabledBitInPlace(features, 'voice.happierVoice', true);
   const { createSessionMetadataHttpBoundary } =
     await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
   sessionHttp = createSessionMetadataHttpBoundary(
@@ -406,6 +414,7 @@ async function restoreAttemptAccount(accountId = 'attempt-account') {
     credentialScope: 'restored-home',
     activation: 'switch',
     additionalRequestOrigins: [ELEVENLABS_API_ORIGIN],
+    configureSocket,
     request: createSessionReadBatchFetchBoundary(async (url, init) => {
       const { origin, pathname: path } = new URL(String(url));
       if (origin === ELEVENLABS_API_ORIGIN) {
@@ -431,7 +440,14 @@ async function restoreAttemptAccount(accountId = 'attempt-account') {
       });
       if (path === '/v1/account/saved-secrets/resources/materials') return Response.json(elevenLabsCredentialMaterials);
       if (path === '/v1/features') return Response.json(features);
+      if (path === '/v1/voice/token' && hostedVoiceEnabled) return mintHostedVoice();
       if (path === '/v1/voice/session/release') return releaseVoiceCall(JSON.parse(String(init?.body)));
+      if (path === '/v1/voice/balance' && hostedConversationRunning !== undefined) return Response.json({
+        remainingSeconds: 60, monthlyIncludedSeconds: 60, packRemainingSeconds: 0,
+        resetsAt: '2027-01-01T00:00:00Z', planId: null, canPurchaseTopUp: false, status: 'ready',
+        hasRunningConversation: hostedConversationRunning,
+        maxConcurrentSessions: hostedConcurrentSessions,
+      });
       if (path === '/v1/machines') return Response.json([machineRow]);
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
         return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machineRow : null);
@@ -568,6 +584,97 @@ function seedVoiceSettings(voice: unknown): void {
 
 /** The sidebar Horizon vessel's scope, so both owners are asked the same question. */
 const GLOBAL_TARGET: VoiceAttemptIdleTarget = { kind: 'global' };
+
+it('offers to move a running Hosted Voice call before Start, then clears on a Home change', async () => {
+  const { HAPPIER_HOSTED_VOICE_PROVIDER_ID } = await import('@happier-dev/protocol/voice/settings/providerSettings');
+  const { useVoiceAttemptControl } = await import('./useVoiceAttemptControl');
+  const { hostedVoiceConversationChangedType } = await import('@happier-dev/protocol/voice/hostedVoice');
+  const deliverWake: Array<() => void> = [];
+  await connection?.dispose();
+  await restoreAttemptAccount('hosted-voice-account', true, (socket) => {
+    deliverWake.push(() => {
+      for (const listener of socket.listenersAny()) {
+        listener('ephemeral', { type: hostedVoiceConversationChangedType });
+      }
+    });
+  });
+  const { Modal } = await import('@/modal');
+  const notice = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+  releaseVoiceCall.mockReset().mockImplementation(() => Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 }));
+  hostedConversationRunning = true;
+  seedVoiceSettings(acceptHostedVoiceProcessing({
+    ...getStorage().getState().settings.voice, providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  }));
+  const hook = await renderHook(() => useVoiceAttemptControl(GLOBAL_TARGET));
+  try {
+    await vi.waitFor(() => {
+      expect(hook.getCurrent().primaryActionLabel).toBe(t('voicePresence.recovery.moveHere'));
+      expect(hook.getCurrent().captionLabel).toBe(t('settingsVoice.local.machineErrors.voice_in_use'));
+    });
+    const { VoiceTopBarPresence } = await import('@/components/voice/presence/VoiceTopBarPresence');
+    const bar = await renderScreen(<VoiceTopBarPresence voice={hook.getCurrent()} />);
+    try {
+      expect(bar.getTextContent()).toContain(t('voice.readiness.short.voiceInUse'));
+      expect(bar.getTextContent()).toContain(t('voicePresence.recovery.moveHere'));
+      expect(releaseVoiceCall).not.toHaveBeenCalled();
+      await act(async () => { await bar.pressByTestId('voice-top-bar-transport-recover'); });
+    } finally {
+      await bar.unmount();
+    }
+    expect(releaseVoiceCall).toHaveBeenCalledExactlyOnceWith({ endRunning: true });
+    expect(notice).toHaveBeenCalledWith(
+      t('voice.readiness.short.voiceInUse'), t('voicePresence.recovery.moveHereFailed'), expect.any(Array), expect.any(Object),
+    );
+    hostedConversationRunning = false;
+    await act(async () => { for (const emit of deliverWake) emit(); });
+    await vi.waitFor(() => expect(hook.getCurrent().primaryActionLabel).not.toBe(t('voicePresence.recovery.moveHere')));
+  } finally {
+    await hook.unmount();
+    hostedConversationRunning = undefined;
+    notice.mockRestore();
+    releaseVoiceCall.mockReset().mockImplementation(() => Response.json({ ok: true }));
+  }
+});
+
+it('keeps Start and hold to talk when the Home allows multiple Hosted Voice calls', async () => {
+  const { HAPPIER_HOSTED_VOICE_PROVIDER_ID } = await import('@happier-dev/protocol/voice/settings/providerSettings');
+  const { useHostedVoiceBalance } = await import('@/sync/domains/voice/hostedVoiceBalanceResource');
+  const { useVoiceAttemptControl } = await import('./useVoiceAttemptControl');
+  releaseVoiceCall.mockClear();
+  mintHostedVoice.mockClear();
+  hostedConversationRunning = true;
+  hostedConcurrentSessions = 2;
+  await connection?.dispose();
+  await restoreAttemptAccount('hosted-voice-account', true);
+  seedVoiceSettings(acceptHostedVoiceProcessing({
+    ...getStorage().getState().settings.voice, providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  }));
+  await installLifecycle();
+  const hook = await renderHook(() => ({
+    voice: useVoiceAttemptControl(GLOBAL_TARGET),
+    balance: useHostedVoiceBalance(entry => entry.data),
+  }));
+  try {
+    await vi.waitFor(() => expect(hook.getCurrent().balance).toMatchObject({
+      hasRunningConversation: true, maxConcurrentSessions: 2,
+    }));
+    expect(hook.getCurrent().voice.primaryActionLabel).toBe(t('voiceAssistant.startVoice'));
+    expect(hook.getCurrent().voice.canHoldToTalk).toBe(true);
+    await act(async () => {
+      const hold = hook.getCurrent().voice.beginHoldToTalk();
+      expect(hold).not.toBeNull();
+      await hold?.cancel();
+    });
+    await act(async () => { await hook.getCurrent().voice.onPrimaryAction(); });
+    expect(mintHostedVoice).toHaveBeenCalledOnce();
+    expect(releaseVoiceCall).not.toHaveBeenCalled();
+    expect(hook.getCurrent().voice.recoveryLabel).toBe(t('voicePresence.recovery.moveHere'));
+  } finally {
+    await hook.unmount();
+    hostedConversationRunning = undefined;
+    hostedConcurrentSessions = undefined;
+  }
+});
 
 async function renderBothOwners() {
   const { useVoiceSurfaceModel } =

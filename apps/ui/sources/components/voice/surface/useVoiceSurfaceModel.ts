@@ -205,7 +205,7 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     const errorSubtitle = baseAttemptControl.failureMessage ?? null;
     // Target/error channel only. Agent-authored `display_status` text now travels on
     // `delegatedWork` so it stops competing with the target label in one flattened string.
-    const subtitle = errorSubtitle
+    const subtitle = baseAttemptControl.runningElsewhere ? baseAttemptControl.captionLabel : errorSubtitle
         ?? (
             controlsDisabled
                 ? (

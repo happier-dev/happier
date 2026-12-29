@@ -6,7 +6,7 @@ import { afterTx, inTx } from "@/storage/inTx";
 import { reopenVoiceDayInTx } from "@/app/economics/operatorVoiceSettlementCoverage";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
 import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, hostedVoiceImageInputBindingRef,
-    mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
+    mergeHostedVoiceProviderUsage, voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Fastify } from "../../types";
@@ -64,7 +64,7 @@ export function registerVoiceBridgeLeaseRoutes(
                 select: {
                     reservedSeconds: true, attestedDurationSeconds: true, claimedAt: true,
                     endedAt: true, providerConversationId: true, providerUsage: true, expiresAt: true,
-                    providerBindingRef: true,
+                    providerBindingRef: true, accountId: true, purpose: true,
                 },
             });
             if (!lease) return notFound;
@@ -88,6 +88,7 @@ export function registerVoiceBridgeLeaseRoutes(
                 },
             });
             if (claim.count === 0) return conflict;
+            wakeHostedVoiceConversationAfterCommit(tx, [lease]);
             const accumulatedUsage = mergeHostedVoiceProviderUsage(lease.providerUsage);
             const providerUsage = lease.claimedAt === null
                 ? { ...accumulatedUsage, modelRequestCount: 0 }
@@ -164,8 +165,11 @@ export function registerVoiceBridgeLeaseRoutes(
                     endedAt,
                 },
             });
-            if (close.count > 0 && onLeaseCommitted) {
-                afterTx(tx, () => onLeaseCommitted(getHostedVoiceLeaseRecoveryDeadlineMs({ expiresAt: lease.expiresAt, endedAt })));
+            if (close.count > 0) {
+                wakeHostedVoiceConversationAfterCommit(tx, [lease]);
+                if (onLeaseCommitted) {
+                    afterTx(tx, () => onLeaseCommitted(getHostedVoiceLeaseRecoveryDeadlineMs({ expiresAt: lease.expiresAt, endedAt })));
+                }
             }
             return true;
         });

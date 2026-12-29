@@ -11,7 +11,7 @@ import {
     resolveCurrentVoiceRuntimePlatform,
     resolveVoiceStartAdmission,
 } from '@/components/voice/surface/resolveVoiceStartAdmission';
-import { resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type VoiceRecoveryIcon } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import { moveVoiceCallHereRecovery, resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type VoiceRecoveryIcon } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { useVoiceInputSourceActive } from '@/components/voice/light/VoiceEnergyAppProvider';
@@ -90,6 +90,8 @@ import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
 import type { VoiceAttemptPresentation } from '@happier-dev/protocol/voice/attemptPresentation';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
+import { useHostedVoiceBalance, type HostedVoiceBalanceEntry } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import type { ConnectedAccountCatalogValueSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
@@ -100,7 +102,7 @@ import {
 } from './resolveVoiceAttemptControl';
 import { projectVoiceAttemptControlSnapshot } from './projectVoiceAttemptControlSnapshot';
 import {
-    createVoiceAttemptRecoveryDispatch,
+    executeVoiceAttemptRecovery,
     readRetainedVoiceQuotaAttempt,
     resolveVoiceAttemptRecoveryAvailable,
     resolveVoiceAttemptRecoveryRuntimeTarget,
@@ -112,6 +114,9 @@ import {
 type OpenConversationTarget = Readonly<{ address: SessionAddress | null; requestAddress: SessionAddress | null }>;
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
+const selectRunningConversation = (entry: HostedVoiceBalanceEntry) =>
+    entry.status === 'ready' && entry.data?.hasRunningConversation === true
+    && (entry.data.maxConcurrentSessions ?? 1) <= 1;
 const selectPurposeValue = (snapshot: ConnectedAccountCatalogValueSnapshot<'purposes'>) => snapshot.value;
 
 function selectIsVoiceCustodySession(session: Session | null): boolean {
@@ -242,6 +247,7 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     quotaRecovery?: ReturnType<typeof getVoiceSessionSnapshot>['hostedQuotaRecovery'];
     /** Idle Start refusal and remedy, projected from the admission owner. */
     startRefusal?: Readonly<{ reason: string; actionLabel: string; onRecover: () => void }> | null;
+    runningElsewhere?: boolean;
     /** Sanitized read-only public seam, produced from this exact host model. */
     publicPresentation?: VoiceAttemptPresentation;
     statusWord: string;
@@ -393,38 +399,48 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     });
     const { executeValue, isCurrent } = useMountedActionExecution(currentAccountScope);
     const commandBridge = useCurrentUiContextCommandBridge();
-    const executeControlForOutput = React.useCallback(async function executeVoiceControl(
-        actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
-    ): Promise<unknown> {
-        const offerRetry = (title: string, message: string) => {
-            if (!isCurrent()) return;
-            Modal.alert(title, message, [
-                { text: t('common.close'), style: 'cancel' },
-                { text: t('common.retry'), onPress: () => executeVoiceControl(actionId, input, tag, operation) },
-            ], { commandBridge });
-        };
+    const offerControlRetry = React.useCallback((code: string | undefined, onRetry: () => Promise<unknown>) => {
+        const copy = code === VOICE_MOVE_HERE_FAILED_CODE
+            ? [t('voice.readiness.short.voiceInUse'), t('voicePresence.recovery.moveHereFailed')] as const
+            : code === SERVER_UNREACHABLE_ERROR_CODE
+                ? [t('voiceAssistant.connectionError'), t('settingsPlugins.targetSelection.unreachableThisHome')] as const
+                : null;
+        if (!copy) return false;
+        if (isCurrent()) Modal.alert(copy[0], copy[1], [
+            { text: t('common.close'), style: 'cancel' },
+            { text: t('common.retry'), onPress: onRetry },
+        ], { commandBridge });
+        return true;
+    }, [commandBridge, isCurrent]);
+    const runControlWithFeedback = React.useCallback(async function runVoiceControl<T>(
+        run: (retry: () => Promise<unknown>) => Promise<T>, tag: string,
+    ): Promise<T | null> {
+        const retry = () => runVoiceControl(run, tag);
         try {
-            // Approval can await: retain the originating tab and focus-return target, not the then-focused destination.
-            const navigation = actionId === 'ui.voice_global.recover' || actionId === 'ui.voice_global.open_conversation'
-                ? navigateWithFocusReturn.capture() : null;
-            const result = await executeValue(actionId, input, {
-                ...operation,
-                ...(navigation ? { openRoute: (route: string) => navigation.navigate(() => router.push(route as never)) } : {}),
-            });
-            const output = VoiceConversationActionOutputSchemas[actionId].parse(result);
-            if ('status' in output && output.status === 'unavailable' && 'code' in output && output.code === VOICE_MOVE_HERE_FAILED_CODE) {
-                offerRetry(t('voice.readiness.short.voiceInUse'), t('voicePresence.recovery.moveHereFailed'));
-            }
-            return 'status' in output && output.status === 'completed' ? output : null;
+            return await run(retry);
         } catch (error) {
-            if (error instanceof HappyError && error.code === SERVER_UNREACHABLE_ERROR_CODE && error.effectAttempted === false) {
-                offerRetry(t('voiceAssistant.connectionError'), t('settingsPlugins.targetSelection.unreachableThisHome'));
-            } else {
-                fireAndForget(Promise.reject(error), { tag });
-            }
+            const code = error instanceof HappyError
+                && (error.code !== SERVER_UNREACHABLE_ERROR_CODE || error.effectAttempted === false) ? error.code : undefined;
+            if (!offerControlRetry(code, retry)) fireAndForget(Promise.reject(error), { tag });
             return null;
         }
-    }, [commandBridge, executeValue, isCurrent, navigateWithFocusReturn, router]);
+    }, [offerControlRetry]);
+    const executeControlForOutput = React.useCallback((
+        actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
+    ): Promise<unknown> => runControlWithFeedback(async retry => {
+        // Approval can await: retain the originating tab and focus-return target, not the then-focused destination.
+        const navigation = actionId === 'ui.voice_global.recover' || actionId === 'ui.voice_global.open_conversation'
+            ? navigateWithFocusReturn.capture() : null;
+        const result = await executeValue(actionId, input, {
+            ...operation,
+            ...(navigation ? { openRoute: (route: string) => navigation.navigate(() => router.push(route as never)) } : {}),
+        });
+        const output = VoiceConversationActionOutputSchemas[actionId].parse(result);
+        if ('status' in output && output.status === 'unavailable' && 'code' in output && output.code === VOICE_MOVE_HERE_FAILED_CODE) {
+            offerControlRetry(output.code, retry);
+        }
+        return 'status' in output && output.status === 'completed' ? output : null;
+    }, tag), [executeValue, navigateWithFocusReturn, offerControlRetry, router, runControlWithFeedback]);
     const executeControl = React.useCallback(async (
         actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
     ): Promise<boolean> => await executeControlForOutput(actionId, input, tag, operation) !== null, [executeControlForOutput]);
@@ -815,9 +831,14 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const elapsedStartedAt = getVoiceSessionAttemptStartedAt();
     // Hold is not inferred from commitInput or mute: a running call's capture owner admits the gesture,
     // and at rest the configured service says whether its call can. It stays offered while that call connects.
+    const homeUnavailable = useActiveHomeUnavailable();
+    const idleHostedConversation = ownsVoiceRuntime && providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID
+        && !expectedAttempt && snap.status === 'disconnected' && !presentedEnded;
+    const runningElsewhere = useHostedVoiceBalance(selectRunningConversation, idleHostedConversation) && !homeUnavailable;
+    const canMoveHere = runningElsewhere && startAdmission.canStart;
     const canHoldToTalk = snap.status === 'connected' ? snap.canHoldToTalk === true
         : capabilities?.holdToTalk === true && (snap.status === 'connecting'
-            || (snap.status === 'disconnected' && ownsVoiceRuntime && startAdmission.canStart));
+            || (snap.status === 'disconnected' && ownsVoiceRuntime && startAdmission.canStart && !runningElsewhere));
     // One identity for the whole gesture: the call it starts must not look like a new control to the finger holding it.
     const beginHoldToTalk = useEventCallback((): VoiceHeldInput | null => {
         const running = snap.status === 'connected';
@@ -858,7 +879,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         snapshot: snap,
         capturing,
         startAdmitted: ownsVoiceRuntime && startAdmission.canStart,
-        hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && recoveryAvailable,
+        hasRecovery: canMoveHere || (ownsVoiceRuntime && recoveryAction !== 'none' && recoveryAvailable),
         /*
          * Every mount of this projection is already behind the Voice feature gate (the global off
          * switch), so an idle Voice that cannot start offers its setup and the rest mic stays
@@ -870,6 +891,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         sessionStatus,
         cardStatus,
     }), [
+        canMoveHere,
         cardStatus,
         ownsVoiceRuntime,
         setupDismissed,
@@ -975,14 +997,18 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const commitInputLabel = control.canCommitInput !== true ? null
         : t(control.inputToComposer ? 'promptLibrary.templateBehaviorInsert' : 'common.send');
 
-    const recoverBeforeAttempt = React.useMemo(() => createVoiceAttemptRecoveryDispatch({
+    const recoverBeforeAttempt = React.useCallback(async () => await runControlWithFeedback(() => executeVoiceAttemptRecovery({
         expectedAttempt,
-        recoveryAction,
-        errorReason: snap.errorMessage,
+        recoveryAction: canMoveHere ? 'retry' : recoveryAction,
+        errorReason: canMoveHere ? 'too_many_sessions' : snap.errorMessage,
+        ...(canMoveHere ? { isCurrent, startAfterMove: onToggle } : {}),
         setupIncomplete,
         context: recoveryContext,
         navigate: (href: unknown) => navigateWithFocusReturn(() => router.push(href as never)),
-    }), [expectedAttempt, navigateWithFocusReturn, recoveryAction, recoveryContext, router, setupIncomplete, snap.errorMessage]);
+    }), 'VoiceAttemptControl.recover') === true, [
+        canMoveHere, expectedAttempt, isCurrent, navigateWithFocusReturn, onToggle, recoveryAction, recoveryContext,
+        router, runControlWithFeedback, setupIncomplete, snap.errorMessage,
+    ]);
     const onAlternateRecovery = React.useCallback(() =>
         executeControl('ui.voice_global.recover', { expectedAttempt, choice: 'alternate' }, 'VoiceAttemptControl.alternateRecovery'),
     [executeControl, expectedAttempt]);
@@ -1040,6 +1066,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const statusPresentation = resolveVoiceSurfaceStatusPresentation(surfaceState);
     const statusOverride = presentedEnded
         ? t('voicePresence.ended')
+        : runningElsewhere ? t('voice.readiness.short.voiceInUse')
         // A muted conversation says so: its mode may still read "Listening", which would invite talking.
         : control.muted && VOICE_CONVERSING_SURFACE_STATES.has(surfaceState)
         ? t('voicePresence.muted')
@@ -1047,14 +1074,16 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const failureStatusWord = surfaceState === 'error'
         ? publicPresentation.failureTitle ?? t(statusPresentation.wordKey ?? statusPresentation.labelKey)
         : null;
-    const statusLabel = statusOverride ?? (surfaceState === 'error' ? publicPresentation.failureMessage : null) ?? t(statusPresentation.labelKey);
+    const elsewhereReason = runningElsewhere ? t('settingsVoice.local.machineErrors.voice_in_use') : null;
+    const statusLabel = elsewhereReason ?? statusOverride
+        ?? (surfaceState === 'error' ? publicPresentation.failureMessage : null) ?? t(statusPresentation.labelKey);
     const statusWord = presentedEnded ? t('voicePresence.ended') : failureStatusWord ?? (
         control.statusCell === 'working' || control.statusCell === 'needs_you'
             ? t(`workStatus.buckets.${control.statusCell}`)
             : statusOverride ?? t(statusPresentation.wordKey ?? statusPresentation.labelKey)
     );
-    const recoveryLabel = publicPresentation.recovery?.label ?? null;
-    const recoveryIcon = publicPresentation.recovery?.icon ?? null;
+    const recoveryLabel = canMoveHere ? t(moveVoiceCallHereRecovery.labelKey) : publicPresentation.recovery?.label ?? null;
+    const recoveryIcon = canMoveHere ? moveVoiceCallHereRecovery.icon : publicPresentation.recovery?.icon ?? null;
     // Offered only beside the cause's own leading remedy, never under a provider's or permission's.
     const alternate = recoveryLabel !== null && publicPresentation.recovery?.action === recoveryAction
         && control.surfaceState !== 'permission_required' && !publicPresentation.providerError
@@ -1076,14 +1105,13 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
      */
     const failureMessage = publicPresentation.failureMessage;
     const failureReason = surfaceState === 'error' ? failureMessage : null;
-    const homeUnavailable = useActiveHomeUnavailable();
     const homeUnreachable = homeUnavailable && surfaceState === 'connecting'
         ? t('sidebarFooter.homeUnreachableTitle', { home: resolveHomeNameOrHost(getServerProfileById(activeServerSnapshot.serverId)) }) : null;
-    const captionLabel = !control.live && startRefusal ? startRefusal.reason : surfaceState === 'permission_required'
+    const captionLabel = elsewhereReason ?? (!control.live && startRefusal ? startRefusal.reason : surfaceState === 'permission_required'
         ? failureMessage ?? t('voicePresence.captions.blocked')
         : surfaceState === 'error'
             ? failureReason ?? t('voicePresence.captions.failed')
-            : recoveryLabel ?? micStateLabel;
+            : recoveryLabel ?? micStateLabel);
     const primaryActionLabel = control.primaryAction === 'recover'
         ? recoveryLabel
         : control.primaryAction === 'end'
@@ -1094,7 +1122,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
                     ? startRefusal?.actionLabel ?? t('voicePresence.setUp')
                     : null;
     const primaryActionHint = control.primaryAction === 'recover'
-        ? primaryActionLabel
+        ? elsewhereReason ?? primaryActionLabel
         : control.primaryAction === 'end'
             ? t('voiceSurface.orbEndHint')
             : control.primaryAction === 'start'
@@ -1117,6 +1145,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     return React.useMemo(
         () => ({
             ...control,
+            runningElsewhere,
             startRefusal,
             quotaRecovery,
             publicPresentation,
@@ -1163,6 +1192,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         }),
         [
             control,
+            runningElsewhere,
             startRefusal,
             quotaRecovery,
             publicPresentation,

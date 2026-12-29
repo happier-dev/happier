@@ -3,7 +3,7 @@ import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { isPrismaErrorCode } from "@/storage/prisma";
-import { endRunningHostedVoiceLease } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { endRunningHostedVoiceLease, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
 import { recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
@@ -324,6 +324,7 @@ export async function completeVoiceSession(input: Readonly<{
                 });
                 await markAccountChangedForPlanInTx(tx, currentLease.accountId);
             }
+            if (endedNow) wakeHostedVoiceConversationAfterCommit(tx, [currentLease]);
             return {
                 kind: "completed" as const,
                 durationSeconds,

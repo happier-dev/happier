@@ -4,7 +4,7 @@ import { db } from "@/storage/db";
 import { sqlTimestampParam, storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
-import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
+import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "./hostedVoiceLeaseLifecycle";
 import { inHostedVoiceWrite } from "./inHostedVoiceWrite";
 
 /** Bounded sweep batch size so stale/expired lease storms never hold Serializable locks across unbounded sets. */
@@ -26,7 +26,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         where: { ...unsettled, endedAt: null, claimedAt: { not: null }, ...hostedVoiceLeaseHeartbeatWhere(now, "stale") },
         orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
         take: HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE,
-        select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
+        select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true, accountId: true, purpose: true },
     });
     const { sql, identifier: id, dialect } = storageSql();
     if (stale.length) {
@@ -47,7 +47,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         });
         // This cross-Account batch already compares the observed lease state in its UPDATE.
         if (candidates.length) await inHostedVoiceWrite(async tx => {
-            await tx.$executeRaw(sql.sql`
+            const ended = await tx.$executeRaw(sql.sql`
                 UPDATE ${id('VoiceSessionLease')}
                 SET ${id('endedAt')} = CASE ${id('id')} ${sql.join(candidates.map(candidate => candidate.deadline), ' ')} END
                 WHERE ${id('providerId')} = ${hostedRealtimeBridgeProviderId}
@@ -55,6 +55,8 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
                   AND (${sql.join(candidates.map(candidate => candidate.unchanged), ' OR ')})
                   AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
                       WHERE completed.${id('leaseId')} = ${id('VoiceSessionLease')}.${id('id')})`);
+            // A heartbeat can win against one candidate in the batch. The wake just re-reads current state.
+            if (ended > 0) wakeHostedVoiceConversationAfterCommit(tx, stale);
         }, { accountId: null });
     }
     const ready = await db.voiceSessionLease.findMany({
