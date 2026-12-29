@@ -178,6 +178,24 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         expect(harness.controller.isPending()).toBe(false);
     });
 
+    it('dismisses the recovery prompt quietly and still reports an invalid submission', async () => {
+        const harness = createHarness();
+        harness.modal.prompt.mockResolvedValueOnce(null).mockResolvedValueOnce('  ');
+
+        await harness.controller.eraseOrphanedPlugin();
+
+        expect(harness.modal.alert).not.toHaveBeenCalled();
+        expect(harness.controller.isPending()).toBe(false);
+
+        await harness.controller.eraseOrphanedPlugin();
+
+        expect(harness.modal.alert).toHaveBeenCalledExactlyOnceWith(
+            t('settingsPlugins.accountDataErase.invalidTitle'),
+            t('settingsPlugins.accountDataErase.invalidBody'),
+        );
+        expect(harness.execute).not.toHaveBeenCalled();
+    });
+
     it('accepts an orphaned plugin id from the Settings recovery prompt', async () => {
         const harness = createHarness({
             confirmResults: [true],
