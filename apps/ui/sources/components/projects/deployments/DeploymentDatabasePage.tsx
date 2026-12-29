@@ -514,7 +514,7 @@ export function DeploymentDatabasePage(
   const retainedInventory = backup.inventory;
   const readInventory = backup.readInventory;
   const uploadDatabase = database.kind === 'selfHosted'
-    ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup)
+    ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup, database.data.logicalBackup)
     : null;
   const uploadDestinations: NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'] = database.kind === 'selfHosted'
     ? [...(uploadDatabase ? [uploadDatabase] : []),

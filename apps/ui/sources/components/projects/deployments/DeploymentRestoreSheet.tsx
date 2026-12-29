@@ -64,7 +64,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
   uploadTarget?: Readonly<{
     scope: Readonly<{ serverId: string; accountId: string }>;
     operands: Omit<DeploymentRestoreOperands, 'source' | 'destination'>;
-    destinations: readonly (Readonly<{ kind: 'database'; service: string; database?: string }> | Readonly<{ kind: 'volume'; service: string; volume: string }>)[];
+    destinations: readonly (Readonly<{ kind: 'database'; service: string; database?: string; databasePath?: string }> | Readonly<{ kind: 'volume'; service: string; volume: string }>)[];
   }>;
   /**
    * One step through the restore Action; the sheet is its designed confirmation. The request id identifies
@@ -193,7 +193,8 @@ function DeploymentRestoreSheet(
   const uploadDestination = uploadTarget?.destinations[uploadDestinationIndex];
   const [uploadDatabase, setUploadDatabase] = React.useState(uploadDestination?.kind === 'database' ? uploadDestination.database ?? '' : '');
   const [uploaded, setUploaded] = React.useState<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>> | null>(null);
-  const database = uploadDatabase.trim();
+  const databasePath = uploadDestination?.kind === 'database' ? uploadDestination.databasePath : undefined;
+  const database = databasePath ?? uploadDatabase.trim();
   const destinationForUpload = uploadDestination?.kind === 'volume' ? uploadDestination
     : uploadDestination && database ? { kind: 'database' as const, service: uploadDestination.service, database } : null;
   const checkOperands = target?.operands ?? (uploaded && uploadTarget && destinationForUpload
@@ -313,7 +314,8 @@ function DeploymentRestoreSheet(
           }} />
       )) : null}
       {uploadDestination?.kind === 'database' ? <Item title={t('projects.deployments.restoreDatabase')}
-        subtitle={uploadDestination.service} accessoryLayout="adaptive" rightElement={<FieldTextInput testID="project-deployments.restore.uploadDatabase"
+        subtitle={databasePath ?? uploadDestination.service} accessoryLayout="adaptive"
+        rightElement={databasePath ? undefined : <FieldTextInput testID="project-deployments.restore.uploadDatabase"
           value={uploadDatabase} onChangeText={setUploadDatabase} editable={!busy}
           placeholder={t('projects.deployments.settingsSections.restoreExtended.uploadDatabasePlaceholder')}
           accessibilityLabel={t('projects.deployments.restoreDatabase')} autoCapitalize="none" />} /> : null}

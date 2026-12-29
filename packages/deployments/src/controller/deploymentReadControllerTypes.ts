@@ -12,6 +12,8 @@ import type { DeploymentReceiptFactsV1, DeploymentReceiptRetainedHistoryV1, sele
 import type { AutomationDatabaseSubjectReadV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import type { DeploymentActivityItemV1, DeploymentActivityPageV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
+import type { DeploymentEnvironmentHistoryFilterV1, DeploymentHistoryOperationReadersV1 } from '../projection/deploymentActivityPage.js';
 
 /** Local read projection over admitted link and demand-loaded receipt content, never a stored member vector. */
 export type DeploymentEnvironmentReadDetailV1 = DeploymentEnvironmentDetailV1 & Readonly<{
@@ -167,6 +169,11 @@ export type DeploymentReceiptReadDetailV1 = (
     | (Exclude<DeploymentReceiptPresentationV1, { content: null }> & Readonly<{ facts: DeploymentReceiptFactsV1 }>)
 ) & Readonly<{ chip: DeploymentChipV1 }> & Pick<DeploymentObservedReceiptV1, 'promotionSourceEnvironmentId'>;
 export type DeploymentHistoryPageV1 = Omit<DeploymentReceiptHistoryV1, 'nextCursor'> & DeploymentReadPageFactsV1;
+export type DeploymentEnvironmentHistoryPageV1 = Readonly<{
+    items: readonly DeploymentActivityItemV1[];
+    coverage: DeploymentActivityPageV1['coverage'];
+    unavailableSources: DeploymentActivityPageV1['unavailableSources'];
+}> & DeploymentReadPageFactsV1;
 export type DeploymentRetainedHistoryContextV1 = Omit<DeploymentReceiptRetainedHistoryV1, 'items' | 'complete'>;
 export type DeploymentRetainedHistoryFactsV1 = ReturnType<typeof selectDeploymentReceiptRetainedHistoryV1>;
 export type DeploymentRetainedHistoryLeaseV1 = DeploymentReadLeaseV1<DeploymentRetainedHistoryFactsV1> & Readonly<{
@@ -195,6 +202,8 @@ export type DeploymentReadTransportV1 = Readonly<{
     readEnvironment(scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;
     listHistory(scope: DeploymentReadScopeV1, environmentId: string, query: DeploymentHistoryQueryV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;
     readReceipt(scope: DeploymentReadScopeV1, environmentId: string, deploymentId: string, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;
+    readReceiptHeader?(scope: DeploymentReadScopeV1, environmentId: string, deploymentId: string,
+        options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<DeploymentReceiptHeaderV1>>;
     /** One shared, demand-bound subscription to the existing Machine Services Resource. */
     observeEnvironmentHealth?(scope: DeploymentReadScopeV1, detail: DeploymentEnvironmentReadDetailV1,
         publish: (feed: DeploymentEnvironmentHealthFeedV1, aggregate?: DeploymentEnvironmentHealthAggregateV1) => void, options: DeploymentReadOptionsV1): () => void;
@@ -228,6 +237,13 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireEnvironment(environmentId: string, demand: DeploymentReadDemandV1,
         options?: Readonly<{ health?: boolean | string }>): DeploymentReadLeaseV1<DeploymentEnvironmentReadDetailV1>;
     acquireHistory(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1): DeploymentReadPageLeaseV1<DeploymentHistoryPageV1>;
+    acquireEnvironmentHistory(
+        environment: DeploymentEnvironmentHeaderV1,
+        filters: DeploymentEnvironmentHistoryFilterV1,
+        machineIds: readonly string[],
+        readOperations: (signal: AbortSignal) => DeploymentHistoryOperationReadersV1,
+        demand: DeploymentReadDemandV1,
+    ): DeploymentReadPageLeaseV1<DeploymentEnvironmentHistoryPageV1>;
     acquireRetainedHistory(environmentId: string, demand: DeploymentReadDemandV1): DeploymentRetainedHistoryLeaseV1;
     acquireReceipt(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentReceiptReadDetailV1>;
     acquireReceiptChip(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentChipV1>;

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readDeploymentActivityPageV1, type DeploymentActivityReadOwnersV1 } from './deploymentActivityPage.js';
 
 const scope = { serverId: 'home', accountId: 'account-owner' };
@@ -30,6 +32,42 @@ function owners() {
     } satisfies DeploymentActivityReadOwnersV1;
 }
 describe('deployment Activity history read', () => {
+    it('reopens Environment History with completed restores between the release receipts', async () => {
+        const source = owners();
+        const restore = (operationId: string, createdAt: number, result: ActionOperationSnapshotV1['result']): ActionOperationSnapshotV1 => ({
+            ...operation(operationId, createdAt), actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+            domainRef: { kind: 'deploymentEnvironment', serverId: scope.serverId, environmentId: environment.id },
+            result,
+        });
+        const retained = [
+            restore('prepare', 50, { kind: 'prepared', operationId: 'prepare', evidence: {} }),
+            restore('foreign', 45, { kind: 'restored', verified: true, nextAction: 'none', evidence: {} }),
+            restore('sqlite', 40, { kind: 'restored', verified: true, nextAction: 'none', evidence: {} }),
+            { ...restore('postgresql', 20, { kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck',
+                integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' },
+                evidence: {} }), settledAt: 60 },
+        ];
+        source.listOperations.mockImplementation(async (_id, _cursor, filters) => ({
+            items: retained.filter(row => filters?.createdAtToMs === undefined || row.createdAt < filters.createdAtToMs)
+                .map(projectActionOperationListSnapshotV1),
+            nextCursor: null,
+        }));
+        const read = (cursor?: NonNullable<Awaited<ReturnType<typeof readDeploymentActivityPageV1>>['nextCursor']>) => {
+            const input = {
+                scope, owners: source, machineIds: ['machine-a'], query: { environmentId: environment.id, limit: 2, cursor },
+                history: { readOperation: async (_id: string, operationId: string) => retained.find(row =>
+                    row.operationId === (operationId === 'foreign' ? 'sqlite' : operationId)) ?? null },
+            };
+            return readDeploymentActivityPageV1(input);
+        };
+        const first = await read();
+        expect(first.items.map(item => item.id)).toEqual(['operation:machine-a:sqlite', 'receipt:new']);
+        expect(first.unavailableSources).toEqual([{ kind: 'machine', id: 'machine-a', code: 'action_operation_correspondence_mismatch' }]);
+        expect(first.nextCursor).toEqual({ requestedAtMs: 30, id: 'receipt:new' });
+        const second = await read(first.nextCursor!);
+        expect(second.items.map(item => item.id)).toEqual(['operation:machine-a:postgresql', 'receipt:old']);
+        expect(second.nextCursor).toBeNull();
+    });
     it('keeps an unreadable receipt header in its original page slot', async () => {
         const source = owners();
         const other = createDeploymentEnvironmentHeaderV1({ id: 'other-env' });

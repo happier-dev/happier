@@ -9,17 +9,22 @@ import { readPrivateServiceContainerRelayHost } from '@/deployments/targets/ownS
 import { logger } from '@/ui/logger';
 import { readDeploymentSourceForComposeWorkingDirectoryForHost } from '@/deployments/targets/ownServer/paths';
 
-type TelemetryRelayCandidate = Readonly<{ host: string; networkIds: readonly string[] }>;
+type TelemetryRelayCandidate = Readonly<{ containerId: string; host: string; networkIds: readonly string[] }>;
+type NativeComposeSourceIdentity = Readonly<{ deploymentId: string; restorationForDeploymentId?: string; sourcePath: string }>;
+type NativeComposeSource = NativeComposeSourceIdentity & Readonly<{ containerIds: readonly string[] }>;
+type NativeComposeTarget = Readonly<{ environmentId: string; project: string; containerIds: readonly string[] }>;
+type SourcedNativeComposeTarget = NativeComposeTarget & Readonly<{ sources: readonly [NativeComposeSource, ...NativeComposeSource[]] }>;
 
-type NativeComposeLogTarget = Readonly<{
-    environmentId: string; deploymentId: string; restorationForDeploymentId?: string;
-    sourcePath: string; project: string; containerIds: readonly string[];
-}>;
+function projectSingleSource(target: SourcedNativeComposeTarget): NativeComposeTarget & NativeComposeSourceIdentity | null {
+    const { sources: [source, ...others], ...identity } = target;
+    if (others.length) return null;
+    return { ...identity, ...source };
+}
 
-/** Cold logs consume native routing labels, never source or control custody. */
-function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof projectNativeComposeContainers>>,
-    input: Readonly<{ deploymentRoot: string; environmentId: string; environmentInstanceId: string;
-        composeService: string }>): NativeComposeLogTarget | null {
+/** Native routing labels retain each replica's source, even when Compose scaled without recreating the incumbent. */
+function readNativeComposeTargetForHost(rows: NonNullable<ReturnType<typeof projectNativeComposeContainers>>,
+    input: Pick<ColdTargetInput, 'deploymentRoot' | 'environmentId' | 'environmentInstanceId'>
+        & Readonly<{ composeService: string }>): SourcedNativeComposeTarget | null {
     const selected = rows.flatMap(row => {
         if (row.oneOff || row.service !== input.composeService || !row.workingDirectory) return [];
         const identity = readDeploymentSourceForComposeWorkingDirectoryForHost({
@@ -28,16 +33,25 @@ function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof p
         return identity?.environmentInstanceId === input.environmentInstanceId ? [{ row, identity }] : [];
     });
     const first = selected[0];
-    if (!first || selected.some(({ row, identity }) => row.composeProject !== first.row.composeProject
-        || identity.deploymentId !== first.identity.deploymentId
-        || identity.restorationForDeploymentId !== first.identity.restorationForDeploymentId)) return null;
-    return { environmentId: input.environmentId, deploymentId: first.identity.deploymentId,
-        ...(first.identity.restorationForDeploymentId ? { restorationForDeploymentId: first.identity.restorationForDeploymentId } : {}),
-        sourcePath: first.identity.rootPath,
-        project: first.row.composeProject, containerIds: selected.map(({ row }) => row.id) };
+    if (!first || selected.some(({ row }) => row.composeProject !== first.row.composeProject)) return null;
+    const bySource = new Map<string, NativeComposeSource & { containerIds: string[] }>();
+    for (const { row, identity } of selected) {
+        let source = bySource.get(identity.rootPath);
+        if (!source) {
+            source = { deploymentId: identity.deploymentId, sourcePath: identity.rootPath,
+                ...(identity.restorationForDeploymentId ? { restorationForDeploymentId: identity.restorationForDeploymentId } : {}),
+                containerIds: [] };
+            bySource.set(identity.rootPath, source);
+        }
+        source.containerIds.push(row.id);
+    }
+    const [source, ...others] = bySource.values();
+    if (!source) return null;
+    return { environmentId: input.environmentId, project: first.row.composeProject,
+        containerIds: selected.map(({ row }) => row.id), sources: [source, ...others] };
 }
 
-type ColdTarget = NativeComposeLogTarget & Readonly<{
+type ColdTarget<Target extends NativeComposeTarget> = Target & Readonly<{
     configuration: NativeComposeActivatedServiceFacts['configuration'] | undefined;
     containers: NonNullable<ReturnType<typeof projectNativeComposeContainers>>;
     telemetryRelayCandidates?: readonly TelemetryRelayCandidate[];
@@ -45,8 +59,8 @@ type ColdTarget = NativeComposeLogTarget & Readonly<{
 
 /** Native inspection supplies effective ports even when no activation render
  * survives. Never re-open runtime secrets or copy Config.Env/commands/paths. */
-function readColdConfiguration(rows: readonly unknown[], target: NativeComposeLogTarget,
-    composeService: string): ColdTarget['configuration'] {
+function readColdConfiguration(rows: readonly unknown[], target: SourcedNativeComposeTarget,
+    composeService: string): ColdTarget<SourcedNativeComposeTarget>['configuration'] {
     const selected = rows.filter((row): row is Record<string, unknown> => record(row)
         && typeof row.Id === 'string' && target.containerIds.includes(row.Id));
     const first = selected[0];
@@ -71,7 +85,7 @@ function readColdConfiguration(rows: readonly unknown[], target: NativeComposeLo
         mem_limit: typeof host.Memory === 'number' && host.Memory > 0 ? host.Memory : undefined,
         ...(healthcheck ? { healthcheck: { disable: Array.isArray(healthcheck.Test) && healthcheck.Test[0] === 'NONE' } } : {}),
         volumes: mounts.map(({ type, read_only }) => ({ type, read_only })),
-    } } }, target.sourcePath, value => value).services[0];
+    } } }, target.sources[0].sourcePath, value => value).services[0];
     return configuration ? { ...configuration, ports, ...(copiesUnavailable ? { copiesUnavailable } : {}) } : undefined;
 }
 
@@ -90,7 +104,7 @@ function readTelemetryRelayCandidates(rows: readonly unknown[], ids: readonly st
         const networks = record(row.NetworkSettings) && record(row.NetworkSettings.Networks) ? row.NetworkSettings.Networks : {};
         const networkIds = Object.values(networks).flatMap(network =>
             record(network) && typeof network.NetworkID === 'string' && network.NetworkID ? [network.NetworkID] : []);
-        return [{ host, networkIds }];
+        return [{ containerId: row.Id, host, networkIds }];
     });
 }
 
@@ -121,18 +135,28 @@ type ColdTargetInput = Readonly<{
     run(args: readonly string[]): Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
 }>;
 
-/** Read-only generation selection shared by cold logs and retained observations.
- * The deployment identifies the allowed candidate project. Each native row
+type ColdGenerationInput = ColdTargetInput & Readonly<{ candidateForDeploymentId?: string }>;
+
+/** Cold logs and serving-generation proofs require one source per service. */
+export function readColdNativeComposeTargetsForHost(input: ColdGenerationInput) {
+    return readColdNativeComposeTargets(input, projectSingleSource);
+}
+
+/** Retained service recovery proves every replica source before restoring an observation. */
+export function readRetainedNativeComposeTargetsForHost(input: ColdGenerationInput) {
+    return readColdNativeComposeTargets(input, target => target);
+}
+
+/** The deployment identifies the allowed candidate project. Each native row
  * identifies its own retained source, which can belong to an earlier release. */
-export async function readColdNativeComposeTargetsForHost(input: ColdTargetInput & Readonly<{
-    candidateForDeploymentId?: string;
-}>): Promise<readonly (ColdTarget | null)[] | null> {
-    let selected: readonly (ColdTarget | null)[] | undefined;
+async function readColdNativeComposeTargets<Target extends NativeComposeTarget>(input: ColdGenerationInput,
+    project: (target: SourcedNativeComposeTarget) => Target | null): Promise<readonly (ColdTarget<Target> | null)[] | null> {
+    let selected: readonly (ColdTarget<Target> | null)[] | undefined;
     const projects = new Set([input.projectName]);
     if (input.candidateForDeploymentId !== undefined)
         projects.add(resolveNativeComposeCandidateProjectName(input.projectName, input.candidateForDeploymentId));
     for (const projectName of projects) {
-        const inventory = await readColdNativeComposeProjectInventoryForHost({ ...input, projectName },
+        const inventory = await readColdNativeComposeProjectInventory({ ...input, projectName }, project,
             input.composeServices.length === 1 ? input.composeServices[0] : undefined);
         if (!inventory) return null;
         const { targets } = inventory;
@@ -144,10 +168,15 @@ export async function readColdNativeComposeTargetsForHost(input: ColdTargetInput
     return selected ?? input.composeServices.map(() => null);
 }
 
-/** Read the whole project unless the caller only needs a specific service's inventory. */
-export async function readColdNativeComposeProjectInventoryForHost(input: ColdTargetInput, onlyComposeService?: string): Promise<Readonly<{
+/** Retain the single-source proof used to settle interrupted releases. */
+export function readColdNativeComposeProjectInventoryForHost(input: ColdTargetInput, onlyComposeService?: string) {
+    return readColdNativeComposeProjectInventory(input, projectSingleSource, onlyComposeService);
+}
+
+async function readColdNativeComposeProjectInventory<Target extends NativeComposeTarget>(input: ColdTargetInput,
+    project: (target: SourcedNativeComposeTarget) => Target | null, onlyComposeService?: string): Promise<Readonly<{
     hasContainers: boolean;
-    targets: readonly (ColdTarget | null)[];
+    targets: readonly (ColdTarget<Target> | null)[];
 }> | null> {
     const listed = await input.run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${input.projectName}`,
         ...(onlyComposeService !== undefined ? ['--filter', `label=com.docker.compose.service=${onlyComposeService}`] : []),
@@ -167,8 +196,10 @@ export async function readColdNativeComposeProjectInventoryForHost(input: ColdTa
     const containers = projectNativeComposeContainers(inspectedRows, input.projectName);
     if (!containers || containers.length !== ids.length || containers.some(row => !ids.includes(row.id))) return null;
     const targets = input.composeServices.map(composeService => {
-        const target = readNativeComposeLogTargetForHost(containers, { ...input, composeService });
-        return target ? { ...target, configuration: readColdConfiguration(inspectedRows, target, composeService),
+        const sourced = readNativeComposeTargetForHost(containers, { ...input, composeService });
+        if (!sourced) return null;
+        const target = project(sourced);
+        return target ? { ...target, configuration: readColdConfiguration(inspectedRows, sourced, composeService),
             containers: containers.filter(row => target.containerIds.includes(row.id)),
             ...(input.observeTelemetryRelay ? { telemetryRelayCandidates: readTelemetryRelayCandidates(inspectedRows, target.containerIds) } : {}),
         } : null;

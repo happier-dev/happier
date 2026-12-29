@@ -324,6 +324,8 @@ describe('database backup capture choices', () => {
 
 it('offers a file target for PostgreSQL and SQLite without offering MongoDB file restore', () => {
     expect(deploymentRestoreDatabaseUploadDestination('db', 'postgres', null)).toEqual({ kind: 'database', service: 'db' });
-    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null)).toEqual({ kind: 'database', service: 'db' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null, { adapter: 'sqlite-v1', path: '/data/app.sqlite' }))
+        .toEqual({ kind: 'database', service: 'db', databasePath: '/data/app.sqlite' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null)).toBeNull();
     expect(deploymentRestoreDatabaseUploadDestination('db', 'mongo', null)).toBeNull();
 });

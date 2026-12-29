@@ -9,7 +9,6 @@ import {
 } from './nativeRestore';
 import { createNativeSqliteRestore } from './nativeSqliteRestore';
 import { restoreOwnServerDeploymentServices } from './restoreOwnServerDeploymentServices';
-import * as nativeComposeDiscovery from '@/daemon/local/services/launch/nativeComposeDiscovery';
 import * as nativeComposeEngine from '@/daemon/local/services/launch/nativeComposeEngine';
 import * as serviceCommandModule from '@/daemon/local/services/launch/serviceCommand';
 import * as execModule from '@/plugins/runtime/invocation/services/exec';
@@ -533,7 +532,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
         } as never);
         vi.spyOn(nativeRuntimeModule, 'createOwnServerNativeRuntime').mockReturnValue({
             exec: { systemTools: { resolve: resolveSystemTool } },
-            nativeIo: { run: vi.fn() },
+            nativeIo: { run: vi.fn().mockResolvedValue({ exitCode: 1, stdout: '' }) },
             settleNative,
         } as never);
         vi.spyOn(execModule, 'authorizePluginExecLaunchForHost').mockResolvedValue({
@@ -548,7 +547,6 @@ describe('restore and service recovery cleanup never replaces primary result', (
         } as never);
         vi.spyOn(nativeComposeEngine, 'readNativeComposeEngine').mockResolvedValue({ id: 'engine-1' } as never);
         vi.spyOn(nativeComposeEngine, 'retainNativeDockerContainerRemoval').mockReturnValue(vi.fn() as never);
-        vi.spyOn(nativeComposeDiscovery, 'readColdNativeComposeTargetsForHost').mockResolvedValue(null);
 
         const base = createDeploymentReceiptDetailV1();
         const receipt = {

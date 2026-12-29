@@ -106,7 +106,7 @@ export function observeActionOperation(input: OperationObservation & (
                         machineId: input.machineId, operationId,
                         actionId: input.requestIdentity ? input.requestIdentity.actionId : input.actionId,
                         expectedRevision: selected?.revision });
-                    if (!input.requestIdentity) { finish(null); return; }
+                    if (!input.requestIdentity || input.waitForPublication === false) { finish(null); return; }
                     retained = null;
                     retainedComplete = false;
                     return;
@@ -143,8 +143,8 @@ export function observeActionOperation(input: OperationObservation & (
                 retained = operation;
                 retainedComplete = complete;
                 input.onUpdate?.(operation);
-                if (reading && activeWaitOperationId === operation.operationId
-                    && !(complete && isActionOperationTerminal(operation.state))) return;
+                // Keep a terminal summary as a wake even if the outstanding owner read loses its reply.
+                if (reading && activeWaitOperationId === operation.operationId && !isActionOperationTerminal(operation.state)) return;
                 void read();
             } });
         // Subscription immediately publishes a retained result when one exists.

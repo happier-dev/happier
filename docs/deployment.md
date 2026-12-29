@@ -648,9 +648,14 @@ unknown, including a peer that returns only the earlier boolean projection.
 The UI History transport opens the visible receipt page through the Account's
 mode-aware Artifact reader in a batch. `projectDeploymentReceiptHistoryEntryV1`
 exposes controller and Machine member `steps`, preserving their labels, states
-and recorded timing; member steps carry `machineId`. This is a client read
-projection, with no added receipt storage or per-row operation read. After a
-failed native activation, the Machine receipt records the failed step.
+and recorded timing; member steps carry `machineId`. Environment History uses
+the Activity page projection to combine those receipts with completed
+standalone restore results retained by the Environment's Computers in the
+viewer's authenticated Machine inventory. It opens the result of each candidate
+restore to distinguish a completed restore from a prepared copy. The restore
+sheet does not own this record. An unreachable Computer makes restore coverage
+partial while the History tab presents readable Home receipts as a normal list.
+After a failed native activation, the Machine receipt records the failed step.
 First-deploy candidate cleanup has its own step and log range. The Overview
 opens the failed step's retained service output.
 

@@ -1,13 +1,15 @@
 import * as React from 'react';
 import { readHostedDeploymentTarget } from './deploymentPresentation';
 import type { DeploymentUiRollbackInput } from './deploymentActions';
-import type { DeploymentEnvironmentCollectionV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentHeaderV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import { selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deployments';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createDeploymentActivityOperationReaders } from './deploymentActivityRead';
 import type {
     DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1,
     DeploymentReadPageFactsV1, DeploymentReadPageLeaseV1,
     DeploymentCollectionQueryV1, DeploymentHistoryQueryV1, DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1,
-    DeploymentEnvironmentHealthMemberV1,
+    DeploymentEnvironmentHealthMemberV1, DeploymentEnvironmentHistoryFilterV1, DeploymentActivityItemV1,
 } from '@happier-dev/deployments';
 
 const IDLE = Object.freeze({ status: 'idle' as const, value: null, failure: null });
@@ -22,14 +24,15 @@ export type DeploymentEnvironmentTabResult<T> = Readonly<{ items: readonly T[] }
 );
 
 export function projectDeploymentEnvironmentTabResult<T>(snapshot: Pick<DeploymentReadSnapshotV1<unknown>, 'status' | 'failure'>,
-    items: readonly T[], retry: () => Promise<void>, coverage?: DeploymentEnvironmentCollectionV1['coverage']): DeploymentEnvironmentTabResult<T> {
+    items: readonly T[], retry: () => Promise<void>, coverage?: DeploymentEnvironmentCollectionV1['coverage'],
+    partialReason = 'deployment_content_unavailable'): DeploymentEnvironmentTabResult<T> {
     if (snapshot.status === 'unavailable') {
         if (snapshot.failure?.code === 'deployment_access_denied') return { status: 'denied', reason: snapshot.failure.code, items: NO_TAB_ITEMS };
         return { status: 'unavailable', items, reason: snapshot.failure?.code ?? 'deployment_unavailable',
             retryable: snapshot.failure?.retryable ?? false, retry };
     }
     if (snapshot.status !== 'ready') return { status: 'loading', items };
-    if (coverage === 'partial') return { status: 'unavailable', items, reason: 'deployment_content_unavailable',
+    if (coverage === 'partial') return { status: 'unavailable', items, reason: partialReason,
         retryable: true, retry };
     return { status: items.length ? 'ready' : 'empty', items };
 }
@@ -312,6 +315,42 @@ export function useDeploymentHistory(controller: DeploymentReadControllerV1 | nu
     const read = useDeploymentPage(acquire, demand);
     return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? NO_TAB_ITEMS,
         read.refresh, read.snapshot.value?.coverage) };
+}
+
+/** The full History tab borrows a mixed page. Redacted readers retain their receipt-only view. */
+export function useDeploymentEnvironmentHistory(input: Readonly<{
+    controller: DeploymentReadControllerV1;
+    environmentId: string;
+    environment: DeploymentEnvironmentHeaderV1 | null;
+    machineIds: readonly string[];
+    lifetime: ServerAccountScopeLifetime | null;
+    demand: DeploymentReadDemandV1;
+    filters: DeploymentEnvironmentHistoryFilterV1;
+    headersOnly: boolean;
+}>) {
+    const { controller, environmentId, environment, machineIds, lifetime, demand, headersOnly } = input;
+    const { state, actorAccountId, operation } = input.filters;
+    const mixed = Boolean(environment && lifetime && !headersOnly && machineIds.length > 0);
+    const legacy = useDeploymentHistory(mixed ? null : controller, environmentId, demand, {
+        state, actorAccountId, operation: operation === 'restore' ? undefined : operation, ...(headersOnly ? { headersOnly: true } : {}),
+    });
+    const acquire = React.useMemo(() => mixed && environment && lifetime
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireEnvironmentHistory(environment,
+            { state, actorAccountId, operation }, machineIds, signal => createDeploymentActivityOperationReaders(lifetime, signal), initialDemand)
+        : null, [mixed, controller, environment, lifetime, machineIds, state, actorAccountId, operation]);
+    const read = useDeploymentPage(acquire, demand);
+    const receipts = React.useMemo(() => legacy.result.items.map(receipt =>
+        ({ kind: 'receipt' as const, id: `receipt:${receipt.id}`, receipt })), [legacy.result.items]);
+    type Row = Extract<DeploymentActivityItemV1, { kind: 'operation' }> | typeof receipts[number];
+    const page = read.snapshot.value;
+    // Offline Computers can withhold restore rows while Home receipts remain readable.
+    const onlyOfflineMachines = page && page.items.length > 0 && page.unavailableSources.length > 0
+        && page.unavailableSources.every(source => source.kind === 'machine' && source.code === 'machine_rpc_unavailable');
+    const result = mixed
+        ? projectDeploymentEnvironmentTabResult<Row>(read.snapshot, page?.items ?? NO_TAB_ITEMS,
+            read.refresh, onlyOfflineMachines ? undefined : page?.coverage, page?.unavailableSources[0]?.code)
+        : { ...legacy.result, items: receipts };
+    return { ...(mixed ? read : legacy), result, restoreFilter: mixed };
 }
 
 export function useDeploymentAttemptHistory(controller: DeploymentReadControllerV1 | null, environmentId: string | null,

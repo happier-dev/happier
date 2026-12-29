@@ -5,6 +5,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from
 import { readDeploymentActionOperationRequestIdV1, DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { Platform } from 'react-native';
+import { reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -2097,20 +2098,24 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         }
     });
 
-it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore front door', 'restore failure front door', 'backup verification front door'] as const)(
+it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore terminal update during lost read front door', 'restore missing after lookup front door', 'restore front door', 'restore failure front door', 'backup terminal update during lost read front door', 'backup verification front door'] as const)(
     'recovers a lost native Action response from its retained result (%s)', async scenario => {
     const writer = requireAccount();
     const detail = createDeploymentEnvironmentDetailV1();
     const machineId = detail.environment.controllerMachineId;
     const template = scenario.startsWith('template');
     const interruptedRead = scenario.includes('after reconnect');
-    const { DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1: verifyActionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const interruptedWait = scenario.includes('terminal update during lost read');
+    const missingOperation = scenario === 'restore missing after lookup front door';
+    const { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1: backupActionId, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1: verifyActionId } =
+        await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     const verify = scenario === 'backup verification front door';
-    const actionId = verify ? verifyActionId : template ? 'deployments.templates.instantiate'
+    const backup = scenario === 'backup terminal update during lost read front door';
+    const actionId = verify ? verifyActionId : backup ? backupActionId : template ? 'deployments.templates.instantiate'
         : scenario.startsWith('restore') ? 'deployments.backups.restore' : 'deployments.deploy';
     const verification = { backupOperationId: 'backup', snapshotId: 'a'.repeat(64), level: 'repositoryCheck' } as const;
-    const input = DeploymentActionInputSchemasV1[actionId].parse(verify ? {
-        ...verification, serverId: writer.serverIdentityId, environmentId: detail.environment.id, machineId,
+    const input = DeploymentActionInputSchemasV1[actionId].parse(verify || backup ? {
+        ...(verify ? verification : {}), serverId: writer.serverIdentityId, environmentId: detail.environment.id, machineId,
         installationId: `installation-${machineId}`, targetLinkId: 'target', deploymentId: 'capture',
         expectedRevision: 1, configRevision: 1,
     } : template ? {
@@ -2133,6 +2138,13 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
     const result = DeploymentActionOutputSchemasV1[actionId].parse(verify ? {
         ...verification, kind: 'verified', verified: true, operationId: `retained-native-${scenario}`,
         environmentId: detail.environment.id, configRevision: 1, repositoryId: 'd'.repeat(64),
+    } : backup ? {
+        kind: 'verified', operationId: `retained-native-${scenario}`, manifests: [{
+            schemaVersion: 1, kind: 'dump', environmentId: detail.environment.id, sourceId: 'database', configRevision: 1,
+            repositoryId: 'd'.repeat(64), snapshot: { snapshotId: 'a'.repeat(64), treeId: 'b'.repeat(64),
+                hostname: 'database', time: '2026-12-01T10:00:00Z', paths: ['/backup'], tags: [] },
+            totalBytesProcessed: 10, totalFilesProcessed: 1, producerChecksumSha256: 'c'.repeat(64),
+        }],
     } : template ? partial
         ? { kind: 'partial', phase: 'generation', environmentId: detail.environment.id, revision: 2,
             savedSecrets: [], errorCode: 'deployment_content_unavailable' }
@@ -2162,18 +2174,33 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
     });
     const observations: string[] = [];
     let reconnected = false;
+    let loseWaitReply: (() => void) | undefined;
+    const pending = ActionOperationSnapshotV1Schema.parse({
+        version: 1, operationId: operation.operationId, revision: 1, actionId, requestId: retainedRequestId,
+        state: 'running', scope: operation.scope, title: operation.title, createdAt: 1, startedAt: 1, cancellation: 'supported',
+    });
     operationSocketBoundary = installDisconnectedServerSocketBoundary(socket => {
         configureConnectedServerSocketBoundary(socket);
         socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error(`Unexpected socket event: ${event}`);
             observations.push(request.method);
             if (request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`) {
+                if (interruptedWait && loseWaitReply) {
+                    expect(request.params).toEqual({});
+                    const { result: _result, ...summary } = operation;
+                    return { ok: true, result: { items: [summary], nextCursor: null } };
+                }
                 expect(request.params).toEqual({ requestIdentity: { actionId, requestId: retainedRequestId } });
                 if (interruptedRead && !reconnected) throw new TypeError('Failed to fetch');
                 const { result: _result, ...summary } = operation;
-                return { ok: true, result: { items: [summary], nextCursor: null } };
+                return { ok: true, result: { items: [interruptedWait || missingOperation ? pending : summary], nextCursor: null } };
             }
             if (request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`) {
+                if (missingOperation) return { ok: true, result: { kind: 'not_found' } };
+                if (interruptedWait && !loseWaitReply) {
+                    await new Promise<void>(resolve => { loseWaitReply = resolve; });
+                    throw new TypeError('Failed to fetch');
+                }
                 return { ok: true, result: { kind: 'found', operation } };
             }
             throw new Error(`Unexpected Machine method: ${request.method}`);
@@ -2192,8 +2219,21 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
             publishHomeAccountChange(serverId, undefined, { source: 'connected' });
             await vi.waitFor(() => expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`));
         }
+        let observed: Awaited<typeof run> | undefined;
+        void run.then(value => { observed = value; });
+        if (interruptedWait) {
+            await vi.waitFor(() => expect(loseWaitReply).toBeDefined());
+            await reconcileActionOperationsOnce({
+                scope: { serverId: writer.serverId, accountId: writer.accountId, machineId },
+            });
+            loseWaitReply?.();
+            await vi.waitFor(() => expect(observed).toMatchObject({ ok: true, result }));
+        }
+        if (missingOperation) {
+            await vi.waitFor(() => expect(observed).toMatchObject({ ok: false, errorCode: 'outcome_unknown' }));
+        }
         const recovered = await run;
-        const expected = failure ? { ok: false, ...failure, ...(restoreFailure ? { details: {
+        const expected = missingOperation ? expect.objectContaining({ ok: false, errorCode: 'outcome_unknown' }) : failure ? { ok: false, ...failure, ...(restoreFailure ? { details: {
             steps: [{ id: 'safety', status: 'completed' }, { id: 'restore', status: 'failed' }] } } : {}) }
             : scenario.endsWith('front door') ? { ok: true, result } : result;
         expect(recovered, JSON.stringify({ recovered, observations })).toEqual(expected);
@@ -2201,6 +2241,7 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
         expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
         expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
     } finally {
+        loseWaitReply?.();
         controller.abort();
         await run;
     }

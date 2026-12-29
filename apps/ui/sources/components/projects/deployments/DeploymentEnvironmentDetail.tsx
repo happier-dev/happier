@@ -57,6 +57,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1, type DeploymentOnFailureV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
+import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { buildSessionListDateGroups, formatDayGroupedAge } from '@/sync/domains/session/listing/sessionListDateGroups';
 import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
@@ -72,9 +73,12 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { StatusPill, StatusWord } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import {
   useActiveServerAccountScope,
   useMachineDisplayNamesById,
+  useMachineListForServerSelection,
   useServerScopedMachine,
 } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -209,6 +213,7 @@ import {
   useDeploymentDataServicePage,
   useDeploymentEnvironment,
   useDeploymentHistory,
+  useDeploymentEnvironmentHistory,
   useReceiptRead,
   useDeploymentReceiptWithContext,
   projectEnvironmentBackupSummary,
@@ -1323,7 +1328,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const uploadDestinations = backupSources.flatMap<NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'][number]>(source => {
       if (source.kind === 'volume') return [{ kind: 'volume', service: source.service, volume: source.volume }];
       const data = environmentContent.template?.data?.find(entry => entry.service === source.service);
-      const destination = deploymentRestoreDatabaseUploadDestination(source.service, data?.engine, retainedBackup);
+      const destination = deploymentRestoreDatabaseUploadDestination(source.service, data?.engine, retainedBackup, data?.logicalBackup);
       return destination ? [destination] : [];
     });
     const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && restoreTarget && activeId && uploadDestinations.length
@@ -2262,6 +2267,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               lifetime={props.lifetime ?? null}
               activeId={activeId}
               removalSubject={deploymentEnvironmentSubject(props.project?.name, detail.content.name)}
+              detail={detail}
               phone={props.phone}
               onOpen={openReceipt}
             />
@@ -2885,8 +2891,8 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
 });
 
 /**
- * History (lab d1 `history`, P2): every receipt, newest first, narrowed at the read owner by state, who started it
- * and operation. The funnel opens the shared filter menu; what is on reads as tokens beneath it. The
+ * History shows release receipts and completed restores, newest first, narrowed at the read owner
+ * by state, who started it and operation. The funnel opens the shared filter menu; what is on reads as tokens beneath it. The
  * tab names the list, so it carries no section title.
  */
 type HistoryOutcome = 'all' | 'succeeded' | 'failed';
@@ -2905,21 +2911,43 @@ function DeploymentHistoryPage(
     activeId: string | null;
     /** What a settled removal in this History removed ("Team Wiki Production"), for its row's title. */
     removalSubject: string | null;
+    detail?: DeploymentEnvironmentDetailV1;
     phone: boolean;
     onOpen?: (deploymentId: string) => void;
   }>,
 ) {
   const [filters, setFilters] = React.useState<DeploymentHistoryFilter>(EMPTY_DEPLOYMENT_HISTORY_FILTER);
-  const history = useDeploymentHistory(props.controller, props.environmentId, props.demand,
-    props.onOpen ? filters : { ...filters, headersOnly: true });
-  const registry = React.useMemo(() => createDeploymentHistoryFilterRegistry(props.accountId), [props.accountId]);
+  const { detail } = props;
+  const controllerMachineId = detail?.environment.controllerMachineId;
+  const targetLinks = detail?.targetLinks;
+  const candidates = React.useMemo(() => new Set([
+    ...(controllerMachineId ? [controllerMachineId] : []),
+    ...(targetLinks?.flatMap(({ targetLink }) => targetLink.members.map(member => member.machineId)) ?? []),
+  ]), [controllerMachineId, targetLinks]);
+  const selectHistoryMachines = React.useMemo(() => {
+    let selected: readonly string[] = [];
+    return (inventory: readonly Machine[]) => {
+      const next = inventory.filter(machine => candidates.has(machine.id) && isMachineVisibleForLaunchSelection(machine))
+        .map(machine => machine.id).sort();
+      if (next.length !== selected.length || next.some((id, index) => id !== selected[index])) selected = next;
+      return selected;
+    };
+  }, [candidates]);
+  const machines = useMachineListForServerSelection(
+    props.onOpen && candidates.size > 0 ? props.lifetime?.scope.serverId ?? null : null, selectHistoryMachines);
+  const history = useDeploymentEnvironmentHistory({ controller: props.controller, environmentId: props.environmentId,
+    demand: props.demand, lifetime: props.lifetime, environment: detail?.environment ?? null,
+    machineIds: machines, filters, headersOnly: !props.onOpen });
+  const registry = React.useMemo(() => createDeploymentHistoryFilterRegistry(props.accountId, history.restoreFilter),
+    [props.accountId, history.restoreFilter]);
   const bindings = React.useMemo((): CollectionConditionBindings => ({ fields: {
     state: { label: t('projects.deployments.receipt.state'), icon: 'neutral', valueOptions: registry[0]!.conditions!.valueOptions
       .map(value => ({ value, label: deploymentStateLabel(value as DeploymentReceiptHeaderV1['state']) })) },
     actorAccountId: { label: t('projects.deployments.receipt.actor'), icon: 'assigned',
       valueOptions: [{ value: props.accountId, label: t('projects.deployments.receipt.you') }] },
     operation: { label: t('projects.deployments.receipt.operation'), icon: 'action', valueOptions: registry[2]!.conditions!.valueOptions
-      .map(value => ({ value, label: deploymentOperationLabel(value as DeploymentReceiptHeaderV1['operation']) })) },
+      .map(value => ({ value, label: value === 'restore' ? t('projects.deployments.restoreAction')
+        : deploymentOperationLabel(value as DeploymentReceiptHeaderV1['operation']) })) },
   } }), [registry, props.accountId]);
   const header = useCollectionConditionHeader({
     testIDPrefix: 'project-deployments.history',
@@ -2935,21 +2963,24 @@ function DeploymentHistoryPage(
   });
   const filtered = Object.keys(filters).length > 0;
   const outcome: HistoryOutcome = filters.state === 'succeeded' || filters.state === 'failed' ? filters.state : 'all';
-  const receipts = history.result.items;
+  const rows = history.result.items;
   // Who acted, through the one actor display owner (as Recent activity and the Services rows read it).
-  const actors = React.useMemo(() => receipts.map((receipt) => receipt.actor), [receipts]);
+  const actors = React.useMemo(() => rows.map(row => row.kind === 'receipt' ? row.receipt.actor : row.operation.actor), [rows]);
   const presentations = useDeploymentActorPresentations({ actors, scope: props.lifetime?.scope ?? NO_ACTOR_SCOPE,
     accountLifetime: props.lifetime, active: props.lifetime !== null });
-  const actorById = React.useMemo(() => new Map(receipts.map((receipt, index) => {
+  const actorById = React.useMemo(() => new Map(rows.map((row, index) => {
+    const actor = actors[index];
     const presentation = presentations[index];
-    return [receipt.id, deploymentActorIsViewer(receipt.actor, props.accountId) ? t('projects.deployments.byYou')
-      : presentation ? deploymentActorLabel(presentation, receipt.actor, props.accountId) : null] as const;
-  })), [presentations, props.accountId, receipts]);
+    return [row.id, deploymentActorIsViewer(actor, props.accountId) ? t('projects.deployments.byYou')
+      : presentation ? deploymentActorLabel(presentation, actor, props.accountId) : null] as const;
+  })), [actors, presentations, props.accountId, rows]);
+  const readRowDate = React.useCallback((row: typeof rows[number]) => row.kind === 'receipt'
+    ? deploymentReceiptAtMs(row.receipt) : row.requestedAtMs, []);
   // Newest first, by local day, through the one day-grouping owner the Session lists use.
   // The shared minute clock moves the ages and the day groups on while the page stays open.
   const nowMs = useSessionListRelativeNowMs(props.demand.mounted && props.demand.visible);
-  const days = React.useMemo(() => buildSessionListDateGroups({ items: receipts, readMeaningfulActivityAt: deploymentReceiptAtMs, nowMs }),
-    [receipts, nowMs]);
+  const days = React.useMemo(() => buildSessionListDateGroups({ items: rows, readMeaningfulActivityAt: readRowDate, nowMs }),
+    [rows, nowMs, readRowDate]);
   return (
     <>
       {/* The filter line stands on the list's column, the same inset as the day sections below it. An untitled
@@ -2974,18 +3005,39 @@ function DeploymentHistoryPage(
       </ItemGroup>
       {days.map((day) => (
         <ItemGroup key={day.dateKey} testID={`project-deployments.environment.history.day.${day.dateKey}`} title={day.title}>
-          {day.items.map((receipt) => (
-            <DeploymentReceiptRow
-              key={receipt.id}
-              receipt={receipt}
-              live={receipt.id === props.activeId}
-              removalSubject={props.removalSubject}
-              actor={actorById.get(receipt.id) ?? null}
-              age={formatDayGroupedAge(deploymentReceiptAtMs(receipt), nowMs)}
-              phone={props.phone}
-              onOpen={props.onOpen}
-            />
-          ))}
+          {day.items.map(row => {
+            const age = formatDayGroupedAge(readRowDate(row), nowMs);
+            const actor = actorById.get(row.id) ?? null;
+            if (row.kind === 'receipt') return (
+              <DeploymentReceiptRow
+                key={row.id}
+                receipt={row.receipt}
+                live={row.receipt.id === props.activeId}
+                removalSubject={props.removalSubject}
+                actor={actor}
+                age={age}
+                phone={props.phone}
+                onOpen={props.onOpen}
+              />
+            );
+            const { operation } = row;
+            const facts = [...(actor ? [actor] : []), ...(props.phone ? [age] : [])];
+            return (
+              <Item
+                key={row.id}
+                testID={`project-deployments.history.restore.${operation.operationId}`}
+                title={detail?.content ? t('projects.deployments.restoreRestored', { name: detail.content.name })
+                  : t('projects.deployments.restoreAction')}
+                accessibilityRole="button"
+                onPress={() => openActionOperationDetail({ serverId: props.controller.scope.serverId, snapshot: operation })}
+                leftElement={<WorkStatusGlyph status={deploymentWorkStatus('succeeded')} testIDSuffix={row.id} />}
+                subtitle={facts.length > 0 ? <ReceiptFactsLine sha={null} lead={null} facts={facts} lines={props.phone ? 2 : 1} />
+                  : undefined}
+                rightElement={props.phone ? undefined : <Text variant="meta" style={[styles.rowMetaText, styles.rowAge]}>{age}</Text>}
+                rightElementYields
+              />
+            );
+          })}
         </ItemGroup>
       ))}
       <ItemGroup

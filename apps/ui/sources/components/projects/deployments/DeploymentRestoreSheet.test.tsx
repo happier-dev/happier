@@ -96,7 +96,7 @@ type Answer = (
   | Readonly<{ ok: false; errorCode: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>;
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
-async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres',
+async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sqlite' = 'postgres',
   openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void, keptByRestore?: true, inventoryErrorCode?: string) {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
@@ -183,7 +183,8 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'pos
         ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
         definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
         services: [engine], data: [{ engine, service: engine, ...(engine === 'mysql' ? { port: 3306 }
-          : { logicalBackup: { adapter: 'postgres-v1' as const, database: 'POSTGRES_DB' } }) }] } },
+          : { logicalBackup: engine === 'sqlite' ? { adapter: 'sqlite-v1' as const, path: '/data/app.sqlite' }
+            : { adapter: 'postgres-v1' as const, database: 'POSTGRES_DB' } }) }] } },
   };
   homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: {
     ok: true, environment: withBackup.environment, targetLinks: withBackup.targetLinks.map(row => row.targetLink),
@@ -527,8 +528,8 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.findByTestId('project-deployments.restore.fact.volume')).not.toBeNull();
   });
 
-  it('uploads a local backup through Machine RPC before checking its opaque source', async () => {
-    const bytes = new TextEncoder().encode('PGDMP-local-backup');
+  it.each(['postgres', 'sqlite'] as const)('uploads a local %s backup before checking its opaque source', async engine => {
+    const bytes = new TextEncoder().encode(engine === 'sqlite' ? 'SQLite format 3' : 'PGDMP-local-backup');
     const file = Object.assign(new Blob([bytes]), { name: 'backup.dump', lastModified: 0, webkitRelativePath: '' });
     uploadBoundary.pick.mockResolvedValue({ canceled: false, assets: [{ file }] });
     const uploaded: number[] = [];
@@ -556,28 +557,42 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       const result = prepared(String(input.environmentId), true);
       const { repository: _repository, ...native } = result.evidence.native.prepared;
       if (input.destination?.kind !== 'database') throw new Error('Expected a database destination');
+      if (engine === 'sqlite' && input.destination.database !== '/data/app.sqlite') return { ok: false, errorCode: 'stale_input' };
       return { ok: true, result: { ...result, evidence: { input: {}, native: { prepared: { ...native,
-        destination: { ...native.destination, database: input.destination.database },
+        destination: engine === 'sqlite'
+          ? { adapter: 'sqlite-v1', service: 'sqlite', path: input.destination.database,
+            environmentId: input.environmentId, revision: 1, stagingVolume: 'sqlite-stage',
+            hasMeaningfulData: true, writerServices: ['app'] }
+          : { ...native.destination, database: input.destination.database },
+        sourceFormat: engine === 'sqlite' ? 'sqlite' : native.sourceFormat,
         source: { kind: 'upload', transferId: 'retained-upload', sizeBytes: bytes.length, sha256: 'f'.repeat(64) },
       } } } } };
-    });
+    }, engine);
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
       await view.until('project-deployments.restore.upload');
+      if (engine === 'sqlite') {
+        const database = view.screen.findByTestId('project-deployments.restore.uploadDatabase');
+        if (database?.props.editable) await act(async () => database.props.onChangeText('linkding'));
+      }
       await view.screen.pressByTestIdAsync('project-deployments.restore.upload');
       await view.until('project-deployments.restore.uploaded');
-      await view.until('project-deployments.restore.uploadDatabase');
-      const database = view.screen.findByTestId('project-deployments.restore.uploadDatabase')!;
-      await act(async () => database.props.onChangeText(''));
-      const check = view.screen.findByTestId('project-deployments.restore.check');
-      expect(check?.props.disabled ?? check?.props['aria-disabled']).toBe(true);
-      await act(async () => database.props.onChangeText(' edited_shop '));
+      await view.until('project-deployments.restore.check');
+      if (engine === 'postgres') {
+        await view.until('project-deployments.restore.uploadDatabase');
+        const database = view.screen.findByTestId('project-deployments.restore.uploadDatabase')!;
+        await act(async () => database.props.onChangeText(''));
+        const check = view.screen.findByTestId('project-deployments.restore.check');
+        expect(check?.props.disabled ?? check?.props['aria-disabled']).toBe(true);
+        await act(async () => database.props.onChangeText(' edited_shop '));
+      }
       await view.screen.pressByTestIdAsync('project-deployments.restore.check');
-      await view.until('project-deployments.restore.confirm');
+      const expectedDatabase = engine === 'sqlite' ? '/data/app.sqlite' : 'edited_shop';
       expect(view.observed[0]).toMatchObject({ source: { kind: 'upload', transferId: 'retained-upload' },
-        destination: { kind: 'database', service: 'postgres', database: 'edited_shop' } });
-      expect(view.screen.getTextContent()).toContain('edited_shop');
+        destination: { kind: 'database', service: engine, database: expectedDatabase } });
+      await view.until('project-deployments.restore.confirm');
+      expect(view.screen.getTextContent()).toContain(expectedDatabase);
       expect(uploaded).toEqual([...bytes]);
       expect(methods).not.toContain(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT);
       expect(JSON.stringify(view.observed)).not.toContain('backup.dump');

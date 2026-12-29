@@ -115,8 +115,14 @@ export function deploymentRestoreDatabaseUploadDestination(
   service: string,
   engine: DeploymentTemplateDataV1['engine'] | undefined,
   retainedBackup: DeploymentRetainedBackup | null,
+  logicalBackup?: DeploymentTemplateDataV1['logicalBackup'],
 ) {
   if (engine === 'mysql' || engine === 'mariadb' || engine === 'mongo') return null;
+  if (engine === 'sqlite') {
+    return logicalBackup?.adapter === 'sqlite-v1' && logicalBackup.path
+      ? { kind: 'database' as const, service, databasePath: logicalBackup.path }
+      : null;
+  }
   return { kind: 'database' as const, service,
     ...(retainedBackup?.service === service ? { database: retainedBackup.database } : {}) };
 }
