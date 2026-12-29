@@ -144,11 +144,13 @@ function isWorktreeCaptureClear(actionId: string, input: unknown): boolean {
 }
 
 type DatabaseTargetV1 = z.infer<typeof DatabaseTargetV1Schema>;
-export type DatabaseMachineLocalTargetV1 = Extract<DatabaseTargetV1, Readonly<{ kind: 'worktree' | 'connection' }>>;
+export type DatabaseMachineLocalTargetV1 = Extract<DatabaseTargetV1, Readonly<{ kind: 'worktree' | 'connection' | 'session_file' }>>;
 
 function readMachineLocalDatabaseTarget(input: unknown): DatabaseMachineLocalTargetV1 | null {
   const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target);
-  return target.success && (target.data.kind === 'worktree' || target.data.kind === 'connection') ? target.data : null;
+  if (!target.success) return null;
+  return target.data.kind === 'worktree' || target.data.kind === 'connection' || target.data.kind === 'session_file'
+    ? target.data : null;
 }
 
 /** The database plugin's own answer for the asking Agent: the level, whether a person chose it, and what it allows. */

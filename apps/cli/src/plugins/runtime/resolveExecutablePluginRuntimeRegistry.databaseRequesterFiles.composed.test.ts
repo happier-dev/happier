@@ -82,8 +82,6 @@ const token = (accountId: string, device = 'phone') => `e30.${Buffer.from(JSON.s
 
 const fileSessionId = 'plain-folder-session';
 
-const agentCaller = { kind: 'session', sessionId: 'database-agent-session', starterDepth: 0, turnDepth: 0 } as const;
-
 /** A database address that only counts who connects; nothing behind it answers. */
 async function listenForConnections() {
     let connections = 0;
@@ -107,8 +105,11 @@ const sharedConnection = { kind: 'connection', ownerAccountId: ownerId, connecti
 
 async function openHarness(input: Readonly<{ directory: string; requester: 'owner' | 'guest'; rootPath: string;
     separateUsers: boolean | 'unread'; agent?: true; sharedConnectionGrant?: 'view' | 'edit';
-    sessionAccess?: () => boolean; recordedMachineId?: string | null; replacedMachine?: boolean;
+    sessionAccess?: () => boolean; requestApproval?: () => void; recordedMachineId?: string | null; replacedMachine?: boolean;
     daemonHomeForEncryptedGuest?: string }>) {
+    const agentCaller = { kind: 'session', sessionId: input.sessionAccess ? fileSessionId : 'database-agent-session',
+        starterDepth: 0, turnDepth: 0 } as const;
+    const routeAgentApproval = input.sharedConnectionGrant !== undefined || input.requestApproval !== undefined;
     const accountId = input.requester === 'owner' ? ownerId : guestId;
     const custodianAccountId = input.sharedConnectionGrant ? accountId : ownerId;
     const accountEncryptionMode = input.daemonHomeForEncryptedGuest ? 'e2ee' : 'plain';
@@ -292,13 +293,16 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
                 serverHttpBaseUrl: origin, isCurrent: async () => true, ...(input.agent ? { getBoundSessionId: () => agentCaller.sessionId } : {}) } });
         if (!authorization) throw new Error('Requester custody did not project');
         return runWithServerHttpBaseUrl(origin, () => registry.targetActionInvocations.invoke({ pluginId, localId, input: body, surface: 'plugin',
-            ...(input.sharedConnectionGrant ? { invocationSurface: 'agent' as const,
-                requestCurrentIntent: async () => ({ status: 'deferred' as const, artifactId: 'person-review' }) } : {}),
+            ...(routeAgentApproval ? { invocationSurface: 'agent' as const,
+                requestCurrentIntent: async () => {
+                    input.requestApproval?.();
+                    return { status: 'deferred' as const, artifactId: 'person-review' };
+                } } : {}),
             approvalContext: projectAdmittedExternalActionMachineContext({ ...(input.agent
                 ? { surface: 'agent', authority: 'account_automation', actionCaller: agentCaller } as const
                 : { surface: 'ui', authority: 'present_user' } as const), runtimeAccountId: custodianAccountId, actionRequestId: 'database-request',
             externalActionTarget: target, externalActionExecutionAuthorization: authorization,
-            ...(input.sharedConnectionGrant || input.daemonHomeForEncryptedGuest ? { serverIdentityId: serverId } : {}),
+            ...(routeAgentApproval || input.daemonHomeForEncryptedGuest ? { serverIdentityId: serverId } : {}),
             verifyMachineAdmissionCurrent: async () => true }, machineId, accountEncryptionMode) }));
     };
     const target = (source: JsonValue) => ({ ...scope, source });
@@ -317,6 +321,10 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         sessionRows: () => invoke(DATABASE_ROWS_READ_ACTION_ID_V1, { operation: 'rows.read',
             target: sessionFile,
             relation: { schema: 'main', name: 'orders' }, columns: ['label'], order: [], page: { rows: 10 } }),
+        writeSessionFile: () => invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+            operation: 'statement.run', target: sessionFile, mode: 'write', executionMode: 'transaction',
+            statements: [{ sql: 'UPDATE orders SET label = label', parameters: [] }],
+        }),
         readSharedAccess: () => invoke(DATABASE_ACCESS_READ_ACTION_ID_V1, { target: sharedConnection }),
         writeShared: () => invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
             operation: 'statement.run', target: sharedConnection, mode: 'write', executionMode: 'transaction',
@@ -373,6 +381,22 @@ it.each(['owner', 'guest'] as const)('reads the plain Session WAL as the %s, the
             const revoked = await person.sessionRows();
             expect(revoked, text(revoked)).toMatchObject({ status: 'failed', code: 'workspace_target_unavailable' });
         } finally { writer.close(); }
+    });
+});
+
+it('refuses an Agent SQL write to its Session file before asking for approval', async () => {
+    await withTempDir('database-session-agent-', async directory => {
+        const writer = openSqliteDatabaseSync(join(directory, 'selected.sqlite'));
+        writer.exec('CREATE TABLE orders(label TEXT);');
+        writer.close();
+        const requestApproval = vi.fn();
+        const agent = await openHarness({ directory, rootPath: directory, requester: 'owner', separateUsers: false,
+            agent: true, sessionAccess: () => true, requestApproval });
+        const result = await agent.writeSessionFile();
+        expect(result, text(result)).toMatchObject({
+            status: 'failed', code: 'database_agent_access_none', actionHandlerInvocation: 'notStarted',
+        });
+        expect(requestApproval).not.toHaveBeenCalled();
     });
 });
 
