@@ -104,6 +104,11 @@
       "types": "./dist/database/index.d.ts",
       "default": "./dist/database/index.js"
     },
+    "./database/statement-table": {
+      "happier-source": "./src/database/statement-table/index.ts",
+      "types": "./dist/database/statement-table/index.d.ts",
+      "default": "./dist/database/statement-table/index.js"
+    },
     "./database/value-draft": {
       "happier-source": "./src/database/value-draft/index.ts",
       "types": "./dist/database/value-draft/index.d.ts",

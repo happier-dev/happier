@@ -13,7 +13,7 @@ import type {
     DatabaseReadStatementInputV1,
     DatabaseValueRangeV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson } from '@happier-dev/plugin-sdk/database';
+import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson } from '@happier-dev/plugin-sdk/database/statement-table';
 import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
     isExternalActionResultWithinResponseEnvelopeLimitV1,
