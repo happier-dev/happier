@@ -2008,8 +2008,8 @@ export async function startDaemon(
           'managed-operation-auth',
         ),
         purposeBindingOwner: connectedAccountPurposeBindingRuntime,
-        listActionFormConnectedAccountOptions:
-          connectedAccountPurposeBindingRuntime.listActionFormConnectedAccountOptions,
+        createActionFormConnectedAccountOptionsReader:
+          connectedAccountPurposeBindingRuntime.createActionFormConnectedAccountOptionsReader,
         requestAuthRegistry: connectedAccountRequestAuthRegistry,
         resolveRequestAuthHttpPort: readConnectedAccountRequestAuthHttpPort,
         createRedactionLease: () =>

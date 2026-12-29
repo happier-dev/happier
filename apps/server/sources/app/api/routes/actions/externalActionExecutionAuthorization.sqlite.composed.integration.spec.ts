@@ -23965,6 +23965,57 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('admits signed provisioner discovery only for the requester’s entitled Team metadata', async () => {
+        const { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+        const { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/teams/credentials/actionIdsV1');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const other = await createFixture({ qualifiedPat: false });
+        await db.team.updateMany({ where: { id: { in: [fixture.team.id, other.team.id] } }, data: { authenticationPolicy: { v: 1, mode: 'inherit' } } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const createResource = async (recipient: typeof fixture) => {
+            await db.teamMembership.create({ data: { teamId: recipient.team.id, accountId: custodian.id, role: 'member' } });
+            return db.teamCredentialResource.create({ data: {
+                teamId: recipient.team.id, custodianAccountId: custodian.id, displayName: 'Provisioner credential', sourceBindingJson: '{}',
+                disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
+            } });
+        };
+        const ownResource = await createResource(fixture);
+        const otherResource = await createResource(other);
+        vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
+        const app = await createRealTeamApp();
+        try {
+            const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const provisioners = await mint(app, fixture, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, { ...fixture.envelope,
+                input: { homeId: await getOrCreateServerIdentityId(), controller: { machineId: fixture.machine.id, installationId: fixture.machine.installationId } },
+            }, token);
+            const unrelated = await mint(app, fixture, 'agents.models.list', {
+                ...fixture.envelope, requestId: crypto.randomUUID(), input: { purpose: 'scm_diff_summary', machineId: fixture.machine.id },
+            }, token);
+            const request = bindHomeDomainActionHttpRequestV1(TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1,
+                { teamIds: [fixture.team.id, other.team.id], includeAccountShares: true });
+            const body = request.body as Record<string, unknown>;
+            const discover = (authorization: typeof provisioners, payload = body) =>
+                app.inject({ method: request.method, url: request.path, payload,
+                    headers: machineHeaders({ authorizationToken: authorization.token,
+                        effectActionId: TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1, method: request.method,
+                        path: request.path, body: payload, privateKey: fixture.keyPair.secretKey }) });
+            for (const refused of [await discover(unrelated), await discover(provisioners, { ...body, accountId: other.account.id }),
+                await discover(provisioners, { ...body, resourceIds: [otherResource.id] })]) {
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(refused.json()).toMatchObject({ authorizationRefusal: 'effect_family' });
+            }
+            const admitted = await discover(provisioners);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toMatchObject({ resources: [{ id: ownResource.id }], failures: [{
+                teamId: other.team.id, error: 'not_found_or_not_visible',
+            }] });
+        } finally {
+            await app.close();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('admits the signed spawn default-preparation Team credential catalog read', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });

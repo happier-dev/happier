@@ -40,7 +40,7 @@ export type ManagedProviderOperationAuthorityActivation = Readonly<{
 
 export type ManagedProviderOperationAuthority = Readonly<{
   forPurposeBindingOwner(owner: ManagedOperationPurposeOwner): ManagedProviderOperationAuthority;
-  listActionFormConnectedAccountOptions?: DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
+  createActionFormConnectedAccountOptionsReader?: DaemonConnectedAccountPurposeBindingRuntime['createActionFormConnectedAccountOptionsReader'];
   activate(input: ConnectedAccountInvocationPurposeBinding & Readonly<{
     /** The Session on this computer whose model requests this operation serves. */
     modelSourceSessionId?: string;
@@ -97,7 +97,7 @@ type ManagedProviderRequestAuthHost = Readonly<{
 
 export function createManagedProviderOperationAuthority(input: Readonly<{
   purposeBindingOwner: ManagedOperationPurposeOwner;
-  listActionFormConnectedAccountOptions?: DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
+  createActionFormConnectedAccountOptionsReader?: DaemonConnectedAccountPurposeBindingRuntime['createActionFormConnectedAccountOptionsReader'];
 }> & (ManagedProviderRequestAuthHost | Readonly<{ [K in keyof ManagedProviderRequestAuthHost]?: never }>)): ManagedProviderOperationAuthority {
   // Finite Account Actions consume exact purpose custody without issuing process request-auth.
   const requestAuthHost = input.requestAuthRegistry === undefined ? undefined : input;
@@ -105,7 +105,8 @@ export function createManagedProviderOperationAuthority(input: Readonly<{
   return Object.freeze({
     forPurposeBindingOwner: (purposeBindingOwner: ManagedOperationPurposeOwner) =>
       createManagedProviderOperationAuthority({ ...input, purposeBindingOwner }),
-    ...(input.listActionFormConnectedAccountOptions ? { listActionFormConnectedAccountOptions: input.listActionFormConnectedAccountOptions } : {}),
+    ...(input.createActionFormConnectedAccountOptionsReader
+      ? { createActionFormConnectedAccountOptionsReader: input.createActionFormConnectedAccountOptionsReader } : {}),
     async activate(operationInput) {
       const captured = captureConnectedAccountInvocationPurposeBinding(operationInput);
       const { managedOperation, isCurrent, identity, operationId, purposes } = captured;

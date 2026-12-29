@@ -101,6 +101,20 @@ export type DaemonConnectedAccountRuntimeRegistry = Readonly<{
 /** A transient Action-form choice; credentials and service authority stay private. */
 export type DaemonConnectedAccountActionFormOption = DaemonPluginActionFormConnectedAccountOption;
 
+type ActionFormConnectedAccountDiscoveryScope = Readonly<{
+  requesterInventory?: RequesterActionFormConnectedAccountInventory;
+  signal: AbortSignal;
+}>;
+
+type ActionFormConnectedAccountOptionsInput = Readonly<{
+  purpose: QualifiedConnectedAccountPurposeV1;
+  serviceRefs: readonly PluginContributionRef[];
+  nativeServicePath?: string;
+}>;
+
+type ReadActionFormConnectedAccountOptions = (input: ActionFormConnectedAccountOptionsInput) =>
+  Promise<readonly DaemonConnectedAccountActionFormOption[]>;
+
 export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
   owner: ConnectedAccountPurposeBindingOwner;
   readSessionPurposeBindingSnapshot: ConnectedAccountPurposeBindingOwner['readSessionPurposeBindingSnapshot'];
@@ -127,13 +141,9 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
    * one purpose already authorized by the caller. Group selection remains
    * the separate interactive Connected Account binding flow.
    */
-  listActionFormConnectedAccountOptions(input: Readonly<{
-    purpose: QualifiedConnectedAccountPurposeV1;
-    serviceRefs: readonly PluginContributionRef[];
-    nativeServicePath?: string;
-    requesterInventory?: RequesterActionFormConnectedAccountInventory;
-    signal: AbortSignal;
-  }>): Promise<readonly DaemonConnectedAccountActionFormOption[]>;
+  listActionFormConnectedAccountOptions(input: ActionFormConnectedAccountOptionsInput & ActionFormConnectedAccountDiscoveryScope):
+    Promise<readonly DaemonConnectedAccountActionFormOption[]>;
+  createActionFormConnectedAccountOptionsReader(scope: ActionFormConnectedAccountDiscoveryScope): ReadActionFormConnectedAccountOptions;
   listCoordinatorAccounts(
     signal?: AbortSignal,
     service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][],
@@ -657,47 +667,49 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     return inventory;
   };
 
-  const listActionFormConnectedAccountOptions = async (input: Readonly<{
-    purpose: QualifiedConnectedAccountPurposeV1;
-    serviceRefs: readonly PluginContributionRef[];
-    nativeServicePath?: string;
-    requesterInventory?: RequesterActionFormConnectedAccountInventory;
-    signal: AbortSignal;
-  }>): Promise<readonly DaemonConnectedAccountActionFormOption[]> => {
-    input.signal.throwIfAborted();
-    const lease = await runtimeRegistry.acquire();
-    try {
-      assertCurrentRegistry(lease, input.signal);
-      const inventory = await readAuthorizedAccountInventory({
-        lease,
-        serviceRefs: input.serviceRefs,
-        requesterInventory: input.requesterInventory,
-        signal: input.signal,
-      });
-      const readTeamResources = input.requesterInventory ? input.requesterInventory.listTeamResources : params.listTeamResources;
-      const selectable = projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs,
-        teamResources: await readTeamResources?.(input.signal) });
-      const nativeOptions: DaemonConnectedAccountActionFormOption[] = [];
-      if (input.nativeServicePath && !input.requesterInventory && params.allowNativeAccountCredentials !== false) {
-        for (const serviceRef of input.serviceRefs) {
-          const service = lease.resolveService(serviceRef);
-          if (service?.availability !== 'available' || !service.authentication.native) continue;
-          if (nativeOptions.some(option => 'nativeServicePath' in option
-            && option.value.pluginId === service.service.pluginId && option.value.localId === service.service.localId)) continue;
-          nativeOptions.push(Object.freeze({ value: service.service, label: service.authentication.native.systemTool,
-            nativeServicePath: input.nativeServicePath }));
-        }
-      }
-      if (selectable.length + nativeOptions.length > CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND) {
-        throw new PluginError({
-          code: 'plugin_ui_unavailable',
-          message: 'Connected Account Action-form selection is unavailable because the authorized account inventory is too large',
+  const createActionFormConnectedAccountOptionsReader = ({
+    requesterInventory, signal,
+  }: ActionFormConnectedAccountDiscoveryScope): ReadActionFormConnectedAccountOptions => {
+    const readTeamResources = requesterInventory ? requesterInventory.listTeamResources : params.listTeamResources;
+    // The full Team catalog and its opened labels are shared only within this discovery.
+    let teamCatalog: ReturnType<NonNullable<typeof readTeamResources>> | undefined;
+    return async input => {
+      signal.throwIfAborted();
+      const lease = await runtimeRegistry.acquire();
+      try {
+        assertCurrentRegistry(lease, signal);
+        const inventory = await readAuthorizedAccountInventory({
+          lease,
+          serviceRefs: input.serviceRefs,
+          requesterInventory,
+          signal,
         });
+        const teamResources = await (teamCatalog ??= readTeamResources?.(signal));
+        signal.throwIfAborted();
+        const selectable = projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs,
+          teamResources });
+        const nativeOptions: DaemonConnectedAccountActionFormOption[] = [];
+        if (input.nativeServicePath && !requesterInventory && params.allowNativeAccountCredentials !== false) {
+          for (const serviceRef of input.serviceRefs) {
+            const service = lease.resolveService(serviceRef);
+            if (service?.availability !== 'available' || !service.authentication.native) continue;
+            if (nativeOptions.some(option => 'nativeServicePath' in option
+              && option.value.pluginId === service.service.pluginId && option.value.localId === service.service.localId)) continue;
+            nativeOptions.push(Object.freeze({ value: service.service, label: service.authentication.native.systemTool,
+              nativeServicePath: input.nativeServicePath }));
+          }
+        }
+        if (selectable.length + nativeOptions.length > CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND) {
+          throw new PluginError({
+            code: 'plugin_ui_unavailable',
+            message: 'Connected Account Action-form selection is unavailable because the authorized account inventory is too large',
+          });
+        }
+        return Object.freeze([...selectable, ...nativeOptions]);
+      } finally {
+        await lease.release();
       }
-      return Object.freeze([...selectable, ...nativeOptions]);
-    } finally {
-      await lease.release();
-    }
+    };
   };
 
   /**
@@ -869,7 +881,8 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       // A pool whose active member is borrowed from a Team exists too, without an account of its own.
       return (await resolveTarget.readBrokerSelection(target, signal, true, pickPoolAccount)) !== null;
     },
-    listActionFormConnectedAccountOptions,
+    createActionFormConnectedAccountOptionsReader,
+    listActionFormConnectedAccountOptions: input => createActionFormConnectedAccountOptionsReader(input)(input),
     async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {
       signal.throwIfAborted();
       if (

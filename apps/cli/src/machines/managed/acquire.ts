@@ -1887,6 +1887,9 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             .declaration.execution.target as ManagedProvisionerDiscoveryEntry['acquireExecutionTarget'],
                     }] : [];
                 });
+                const list = input.managedProviderOperationAuthority.createActionFormConnectedAccountOptionsReader?.({
+                    requesterInventory, signal,
+                });
                 return await executeManagedProvisionerDiscovery({ actionId: action, value: request,
                     controller: input.controller, entries, readCredentialPurposes: async provider => {
                     signal.throwIfAborted();
@@ -1900,10 +1903,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     });
                     if (!authorizations) return undefined;
                     return await Promise.all(authorizations.map(async authorization => {
-                        const list = input.managedProviderOperationAuthority.listActionFormConnectedAccountOptions;
                         if (!list) throw new ManagedMachineControllerError('credential_unavailable');
-                        const choices = await list({ purpose: authorization.purpose, serviceRefs: authorization.serviceRefs, signal,
-                            ...(requesterInventory ? { requesterInventory } : {}) });
+                        const choices = await list({ purpose: authorization.purpose, serviceRefs: authorization.serviceRefs });
                         signal.throwIfAborted();
                         const options = choices.flatMap(choice => 'nativeServicePath' in choice
                             ? [] : [{ value: choice.value, label: choice.label }]);
