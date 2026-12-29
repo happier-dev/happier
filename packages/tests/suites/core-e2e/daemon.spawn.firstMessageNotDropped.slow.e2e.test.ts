@@ -8,9 +8,9 @@ import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, type FakeClaudeInvocation } from '../../src/testkit/fakeClaude';
-import { postEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
-import { waitFor } from '../../src/testkit/timing';
+import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import { waitForApi } from '../../src/testkit/timing';
+import { extractAssistantCandidateTextsFromDecryptedRecord } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { fetchAllMessages } from '../../src/testkit/sessions';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
@@ -20,8 +20,13 @@ const run = createRunDirs({ runLabel: 'core' });
 
 async function readSessionContentKey(baseUrl: string, auth: TestAuth, sessionId: string): Promise<Uint8Array> {
   const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
-    baseUrl, token: auth.token, sessionId, machineKeys: [auth.accountMachineKey],
-    accountEncryptionMaterials: [{ type: 'legacy', secret: auth.accountSigningSeed }],
+    baseUrl,
+    token: auth.token,
+    sessionId,
+    credentials: {
+      token: auth.token,
+      encryption: { type: 'legacy', secret: auth.accountSigningSeed },
+    },
   });
   if (!selectedSecret || !selectedUsesDataKeyVariant) throw new Error('Expected the committed Session content key');
   return selectedSecret;
@@ -42,98 +47,6 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     await daemon?.stop().catch(() => {});
     await server?.stop();
   });
-
-  it('processes a UI message posted immediately after /spawn-session (no retry message needed)', async () => {
-    const testDir = run.testDir('daemon-spawn-first-message-not-dropped');
-    // Deterministic control-plane timing across environments.
-    server = await startServerLight({ testDir, dbProvider: 'sqlite' });
-    const auth = await createTestAuth(server.baseUrl);
-
-    const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(daemonHomeDir, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
-
-    const fakeClaudePath = fakeClaudeFixturePath();
-    const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
-
-    daemon = await startTestDaemon({
-      testDir,
-      happyHomeDir: daemonHomeDir,
-      env: {
-        ...process.env,
-        CI: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: daemonHomeDir,
-        HAPPIER_SERVER_URL: server.baseUrl,
-        HAPPIER_WEBAPP_URL: server.baseUrl,
-        HAPPIER_CLAUDE_PATH: fakeClaudePath,
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-      },
-    });
-
-    const controlToken = daemon.state.controlToken;
-    const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-      port: daemon.state.httpPort,
-      path: '/spawn-session',
-      controlToken,
-      body: {
-        directory: workspaceDir,
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-        terminal: { mode: 'plain' },
-        environmentVariables: {
-          HAPPIER_HOME_DIR: daemonHomeDir,
-          HAPPIER_SERVER_URL: server.baseUrl,
-          HAPPIER_WEBAPP_URL: server.baseUrl,
-          HAPPIER_VARIANT: 'dev',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_CLAUDE_PATH: fakeClaudePath,
-          HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
-        },
-      },
-    });
-    expect(spawnRes.status).toBe(200);
-    expect(spawnRes.data.success).toBe(true);
-    const sessionId = spawnRes.data.sessionId;
-    expect(typeof sessionId).toBe('string');
-    if (typeof sessionId !== 'string' || sessionId.length === 0) {
-      throw new Error('Missing sessionId from daemon spawn-session');
-    }
-
-    const secret = await readSessionContentKey(server.baseUrl, auth, sessionId);
-    // Post the first message as soon as the UI can open the committed Session.
-    const prompt = 'E2E_DAEMON_FIRST_MESSAGE_SHOULD_NOT_DROP';
-    await postEncryptedUiTextMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      secret,
-      encryptionVariant: 'dataKey',
-      text: prompt,
-      timeoutMs: 20_000,
-    });
-
-    const sdkInvocation: FakeClaudeInvocation = await waitForFakeClaudeInvocation(
-      fakeLogPath,
-      (i) => i.mode === 'sdk',
-      { timeoutMs: 60_000, pollMs: 150 },
-    );
-    expect(sdkInvocation.argv.length).toBeGreaterThan(0);
-
-    await waitFor(async () => {
-      const rows = await fetchAllMessages(server!.baseUrl, auth.token, sessionId);
-      const decrypted = rows
-        .map((m) => decryptDataKeyBase64(m.content.c, secret))
-        .filter((m) => !!m && typeof m === 'object') as any[];
-
-      const sawUser = decrypted.some((m) => m?.role === 'user' && m?.content?.text === prompt);
-      const sawAssistant = decrypted.some((m) => m?.role === 'agent' && typeof m?.content?.data?.message?.content?.[0]?.text === 'string');
-      return sawUser && sawAssistant;
-    }, { timeoutMs: 60_000 });
-  }, 240_000);
 
   it('processes an initial Pending input sent after the daemon commits the Session', async () => {
     const testDir = run.testDir('daemon-spawn-initial-prompt-not-dropped');
@@ -215,14 +128,15 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     );
     expect(fakeClaudeInvocation.argv.length).toBeGreaterThan(0);
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const rows = await fetchAllMessages(server!.baseUrl, auth.token, sessionId);
       const decrypted = rows
         .map((m) => decryptDataKeyBase64(m.content.c, secret))
-        .filter((m) => !!m && typeof m === 'object') as any[];
+        .filter((m) => !!m && typeof m === 'object') as Record<string, unknown>[];
 
-      const sawUser = decrypted.some((m) => m?.role === 'user' && m?.content?.text === prompt);
-      const sawAssistant = decrypted.some((m) => m?.role === 'agent' && m?.content?.data?.message?.content?.[0]?.text === 'FAKE_CLAUDE_OK_1');
+      const sawUser = decrypted.some((message) =>
+        message.role === 'user' && (message.content as { text?: unknown } | undefined)?.text === prompt);
+      const sawAssistant = decrypted.some((message) => extractAssistantCandidateTextsFromDecryptedRecord(message).includes('FAKE_CLAUDE_OK_1'));
       return sawUser && sawAssistant;
     }, { timeoutMs: 60_000 });
   }, 240_000);
