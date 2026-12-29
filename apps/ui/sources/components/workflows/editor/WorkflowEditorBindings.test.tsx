@@ -40,6 +40,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } from '@/text/i18n';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
@@ -56,11 +57,22 @@ vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-    // The How-and-where sentence shows which Agent clause it was given; every other key reads as itself.
-    translate: (key: string, params?: Record<string, unknown>) => key.startsWith('workflows.page.sections.howWhere')
-        ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}`
-        : key === 'workflows.issue.fieldInvalid' ? `${key}|${params?.field}` : key }));
+vi.mock('@/text', async (importOriginal) => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const actual = await importOriginal<typeof import('@/text')>();
+    return {
+        ...createTextModuleMock({
+            // Keep the How-and-where Agent clause readable in the binding tests.
+            translate: (key: string, params?: Record<string, unknown>) => actual.getPreferredLanguage() === 'de'
+                ? Reflect.apply(actual.t, undefined, [key, params])
+                : key.startsWith('workflows.page.sections.howWhere') ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}`
+                    : key === 'workflows.issue.fieldInvalid' ? `${key}|${params?.field}` : key,
+        }),
+        getTranslationValue: actual.getTranslationValue,
+        preloadTranslations: actual.preloadTranslations,
+        usePreferredLanguage: actual.usePreferredLanguage,
+    };
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Native/web portals are a platform boundary; retain the real menu and selection logic.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -211,6 +223,25 @@ describe('workflow editor declared bindings', () => {
         expect(screen.getTextContent()).toContain(builtin.title);
         expect(home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts')).toHaveLength(0);
         expect(machineRpc).not.toHaveBeenCalled();
+    });
+    it('uses the German built-in input title on a nested workflow binding', async () => {
+        await preloadTranslations('de');
+        const priorLanguage = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const block = { kind: 'workflow' as const, id: 'review', workflowRef: 'builtin:review-and-converge', input: {} };
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Parent',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            const screen = await renderScreen(<harness.WorkflowNestedWorkflowBlockEditor block={block} draft={draft}
+                ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+            try {
+                expect(screen.getTextContent()).toContain('Prüfende Agenten');
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(priorLanguage);
+        }
     });
     it('names a missing Action catalog entry without blaming private content', async () => {
         const block = { kind: 'action' as const, id: 'missing', actionId: 'example.tools/actions/missing', input: {} };

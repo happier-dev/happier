@@ -159,7 +159,7 @@ import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/u
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { localizeWorkflowBuiltinStepNames } from '../presentation/workflowBuiltinInputPresentation';
+import { localizeWorkflowBuiltinDefinition } from '../presentation/workflowBuiltinInputPresentation';
 import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
 import {
@@ -581,7 +581,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             draftId: randomUUID(),
                             name: tLoose(catalogSeed.titleKey),
                             definition: builtinSeed === undefined ? catalogSeed.definition
-                                : localizeWorkflowBuiltinStepNames(builtinSeed.id, builtinSeed.definition),
+                                : localizeWorkflowBuiltinDefinition(builtinSeed.id, builtinSeed.definition),
                         })
                         : createWorkflowEditorDraft({ draftId: randomUUID() })
     );

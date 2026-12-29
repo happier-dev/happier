@@ -12,7 +12,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
-import { t, tLoose } from '@/text';
+import { t, tLoose, usePreferredLanguage } from '@/text';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { useActiveServerAccountScopeLifetime, useSessionAcceptedWorkspaceRef } from '@/sync/domains/state/storage';
@@ -24,8 +24,7 @@ import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentati
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation, resolveWorkflowRepositoryCheckoutProblem } from '../presentation/workflowProblemPresentation';
 import {
     listWorkflowPersonInputs,
-    resolveWorkflowBuiltinPreviewInputTitle,
-    resolveWorkflowBuiltinPreviewStepName,
+    localizeWorkflowBuiltinDefinition,
     resolveWorkflowInputTitle,
 } from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
@@ -67,11 +66,9 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** The highlighted pattern itself: what it does, the steps it takes, and what it asks for. */
-function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelection; builtinId?: BuiltinWorkflowIdV1 }>) {
+function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelection }>) {
     const { definition } = props.selection;
-    const { builtinId } = props;
-    const inputs = listWorkflowPersonInputs(definition.inputs)
-        .map(builtinId === undefined ? resolveWorkflowInputTitle : resolveWorkflowBuiltinPreviewInputTitle);
+    const inputs = listWorkflowPersonInputs(definition.inputs).map(resolveWorkflowInputTitle);
     return <ScrollView testID={`workflow-start-preview:${props.selection.id}`} contentContainerStyle={styles.preview}>
         <View style={styles.previewHead}>
             <Text style={styles.previewTitle}>{props.selection.name}</Text>
@@ -82,8 +79,7 @@ function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelectio
             {definition.blocks.map((block, index) => <View key={block.id} style={styles.previewStep}>
                 <Text style={styles.previewOrdinal}>{index + 1}</Text>
                 <Text style={styles.previewStepName}>
-                    {(builtinId === undefined ? undefined : resolveWorkflowBuiltinPreviewStepName(builtinId, block))
-                        ?? workflowBlockReferenceLabel(block, t('workflows.start.workflow'))}
+                    {workflowBlockReferenceLabel(block, t('workflows.start.workflow'))}
                 </Text>
             </View>)}
         </View>}
@@ -204,6 +200,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
         });
         return promise;
     }, [accountLifetime]);
+    const language = usePreferredLanguage();
     const builtinSelections = React.useMemo(() => {
         // What cannot start here waits at the end.
         const rank = (entry: (typeof BUILTIN_WORKFLOW_CATALOG_V1)[number]) => {
@@ -213,17 +210,18 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
         };
         return [...BUILTIN_WORKFLOW_CATALOG_V1].sort((left, right) => rank(left) - rank(right)).map((entry): WorkflowStartSelection => ({
             id: entry.id, name: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey),
-            definition: entry.definition, source: { kind: 'catalog', workflow: entry.id },
+            definition: localizeWorkflowBuiltinDefinition(entry.id, entry.definition, language),
+            source: { kind: 'catalog', workflow: entry.id },
         }));
-    }, [props.forDiscussion, props.hasOriginSession]);
+    }, [props.forDiscussion, props.hasOriginSession, language]);
     const pluginSelections = React.useMemo(() => library.pluginWorkflows.map((entry): WorkflowStartSelection => ({
         id: entry.workflow, name: entry.title, description: entry.description ?? '', definition: entry.definition,
         source: { kind: 'catalog', workflow: entry.workflow, pluginVersion: entry.version },
     })), [library.pluginWorkflows]);
-    const asks = React.useCallback((definition: WorkflowDefinitionV1, title = resolveWorkflowInputTitle) => {
+    const asks = React.useCallback((definition: WorkflowDefinitionV1) => {
         const asked = listWorkflowPersonInputs(definition.inputs);
         return asked.length === 0 ? t('workflows.start.noInputs')
-            : t('workflows.start.asksFor', { names: asked.map(title).join(', ') });
+            : t('workflows.start.asksFor', { names: asked.map(resolveWorkflowInputTitle).join(', ') });
     }, []);
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'workflow-start-picker', inputPlaceholder: t('workflows.start.search'),
@@ -237,9 +235,9 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 // An unavailable pattern says why in place of what it does; the reason is the line that matters here.
                 id: entry.id, label: entry.name,
                 icon: builtin ? <WorkflowBuiltinMark icon={builtin.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : undefined,
-                subtitle: needsSession ? t('workflows.start.needsSession') : entry.description || asks(entry.definition, resolveWorkflowBuiltinPreviewInputTitle),
+                subtitle: needsSession ? t('workflows.start.needsSession') : entry.description || asks(entry.definition),
                 testID: `workflow-choice:${entry.id}`,
-                detailContent: () => <WorkflowStartPreview selection={entry} builtinId={builtin?.id} />,
+                detailContent: () => <WorkflowStartPreview selection={entry} />,
                 disabled: needsSession,
             }; }) },
             { kind: 'dynamic', id: 'library', title: t('workflows.start.library'),

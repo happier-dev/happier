@@ -16,8 +16,6 @@ import {
     type WorkflowInputDefinition,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { formatWorkflowFieldLabel } from './workflowValuePresentation';
-
 function readWorkflowTranslation(key: string, language?: SupportedLanguage): string | undefined {
     const translation = getTranslationValue(key, language);
     return typeof translation === 'string' ? translation : undefined;
@@ -32,7 +30,7 @@ export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): strin
     return workflowInputTitle(input, resolveWorkflowInputCopy);
 }
 
-export function resolveWorkflowBuiltinPreviewStepName(
+function resolveWorkflowBuiltinStepName(
     builtinId: BuiltinWorkflowIdV1,
     block: Pick<WorkflowBlock, 'id'>,
     language?: SupportedLanguage,
@@ -40,8 +38,8 @@ export function resolveWorkflowBuiltinPreviewStepName(
     return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`, language);
 }
 
-/** Apply the label copy used by the picker to the catalog's editor and draft views. */
-export function localizeWorkflowBuiltinStepNames(
+/** Built-in copy used by the picker, editor and launch form. Saved definitions keep their authored copy. */
+export function localizeWorkflowBuiltinDefinition(
     builtinId: BuiltinWorkflowIdV1,
     definition: WorkflowDefinitionV1,
     language?: SupportedLanguage,
@@ -49,21 +47,37 @@ export function localizeWorkflowBuiltinStepNames(
     // The catalog definition is already a document of JSON values. Only the presentation copy is edited.
     const localized = JSON.parse(JSON.stringify(definition)) as WorkflowDefinitionV1;
     const localizeName = (step: Pick<WorkflowBlock, 'id' | 'name'>) => {
-        const name = resolveWorkflowBuiltinPreviewStepName(builtinId, step, language);
+        const name = resolveWorkflowBuiltinStepName(builtinId, step, language);
         if (name !== undefined) Object.assign(step, { name });
     };
     for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(localized))) {
         localizeName(block);
         if (block.kind === 'parallel') block.branches.forEach(localizeName);
     }
-    return localized;
+    return { ...localized, inputs: localized.inputs.map(input => localizeWorkflowBuiltinInput(input, language)) };
 }
 
-export function resolveWorkflowBuiltinPreviewInputTitle(input: WorkflowInputDefinition): string {
-    if (input.presentation?.title !== undefined) return resolveWorkflowInputTitle(input);
+function localizeWorkflowBuiltinInput(input: WorkflowInputDefinition, language?: SupportedLanguage): WorkflowInputDefinition {
+    const { presentation } = input;
+    const resolveCopy = (copy: PluginLocalizedStringV2) => typeof copy === 'string' ? copy
+        : resolvePluginLocalizedStringV2Text(copy, readWorkflowTranslation(copy.key, language));
     const key = input.name === 'reviewers' ? 'workflows.builtins.reviewAndConverge.inputs.engines'
         : `workflows.builtins.previewInputs.${input.name}`;
-    return readWorkflowTranslation(key) ?? formatWorkflowFieldLabel(input.name, resolveWorkflowInputTitle(input));
+    const title = presentation?.title === undefined
+        ? readWorkflowTranslation(key, language) ?? readWorkflowTranslation(`workflows.page.fields.${input.name}`, language)
+        : resolveCopy(presentation.title);
+    if (!presentation && (title === undefined || !isWorkflowPersonInput(input))) return input;
+    return {
+        ...input,
+        presentation: {
+            ...(title === undefined ? {} : { title }),
+            ...(presentation?.description === undefined ? {} : { description: resolveCopy(presentation.description) }),
+            ...(presentation?.placeholder === undefined ? {} : { placeholder: resolveCopy(presentation.placeholder) }),
+            ...(presentation?.optionLabels === undefined ? {} : {
+                optionLabels: Object.fromEntries(Object.entries(presentation.optionLabels).map(([value, copy]) => [value, resolveCopy(copy)])),
+            }),
+        },
+    };
 }
 
 /**

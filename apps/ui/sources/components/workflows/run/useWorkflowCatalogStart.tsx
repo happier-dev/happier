@@ -12,7 +12,7 @@ import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowP
 import { tLoose, usePreferredLanguage } from '@/text';
 import type { SupportedLanguage } from '@/text/_all';
 
-import { localizeWorkflowBuiltinStepNames } from '../presentation/workflowBuiltinInputPresentation';
+import { localizeWorkflowBuiltinDefinition } from '../presentation/workflowBuiltinInputPresentation';
 import { resolveContextualWorkflowProjectTarget } from '../screens/resolveContextualWorkflowTarget';
 import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -29,7 +29,7 @@ export function readWorkflowCatalogEntry(entry: WorkflowCatalogEntry, language?:
         source: { kind: 'catalog' as const, workflow: entry.workflow, pluginVersion: entry.version },
         builtin: null, testIDPrefix: 'workflow-plugin',
     } : {
-        workflow: entry.id, version: entry.version, definition: localizeWorkflowBuiltinStepNames(entry.id, entry.definition, language),
+        workflow: entry.id, version: entry.version, definition: localizeWorkflowBuiltinDefinition(entry.id, entry.definition, language),
         title: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey), pluginId: undefined,
         source: { kind: 'catalog' as const, workflow: entry.id },
         builtin: entry, testIDPrefix: 'workflow-builtin',
