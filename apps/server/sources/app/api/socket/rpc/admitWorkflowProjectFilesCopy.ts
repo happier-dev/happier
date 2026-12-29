@@ -72,7 +72,7 @@ async function matchesFrozenPlainOperand(tx: Tx, input: Readonly<{
     return sameStrictJsonValue(expected, input.rawOperand);
 }
 
-/** An installed receiver spends its current scheduled Run claim to reach the exact own source installation. */
+/** An installed receiver spends its current trigger Run claim to reach the exact own source installation. */
 export async function admitWorkflowProjectFilesCopy(input: Readonly<{
     accountId: string;
     socket: Socket;
@@ -100,7 +100,8 @@ export async function admitWorkflowProjectFilesCopy(input: Readonly<{
     return await inReadSnapshot(async tx => {
         const [run, machines] = await Promise.all([
             tx.automationRun.findFirst({ where: {
-                id: runId, accountId, originKind: 'automation', causeKind: 'trigger', causeTriggerKind: 'schedule',
+                id: runId, accountId, originKind: 'automation', causeKind: 'trigger',
+                causeTriggerKind: restricted ? 'schedule' : { in: ['schedule', 'pluginEvent'] },
                 state: 'claimed', attempt, claimedByMachineId: receiverMachineId, leaseExpiresAt: workerLeaseActiveWhere(new Date()),
                 assignments: { some: { machineId: receiverMachineId, admittedMachineInstallationId: receiverInstallationId } },
                 workflowAcceptedSnapshotEnvelope: null,

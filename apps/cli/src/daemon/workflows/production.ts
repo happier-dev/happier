@@ -2878,7 +2878,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           restoreManagedWorkspaceSource: restricted ? undefined : params.restoreManagedWorkspaceSource,
           signal: claim.signal,
           ...(copyScheduledProjectFiles && claim.automationCause?.kind === 'trigger'
-            && claim.automationCause.triggerKind === 'schedule' ? {
+            && (claim.automationCause.triggerKind === 'schedule'
+              || (!restricted && claim.automationCause.triggerKind === 'pluginEvent')) ? {
               copyScheduledProjectFiles: (copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => copyScheduledProjectFiles(claim, copy),
             } : {}),
           ...(params.resolveRequesterFolder ? { resolveRequesterFolder: params.resolveRequesterFolder } : {}),

@@ -1858,8 +1858,10 @@ read, an older start can use its existing authored folder. A missing or empty
 authored folder with a remote source fails before steps. A configured Sandbox
 can copy from its managing computer through its existing opener.
 
-A scheduled remote **Copy once** uses an installed-Machine RPC carrying the
-active Run address. A Plain Account's Home verifies the requested folder and
+Scheduled Runs and plugin-event Runs on an Account's own Full-access computers
+use the same installed-Machine RPC for remote **Copy once**, carrying the active
+Run address. Plugin-event copies need a matching 0.3 CLI and Home. A Plain
+Account's Home verifies the requested folder and
 copy policy against the frozen input and the exact named preset where applicable.
 An encrypted operand opens on its source installation. An ordinary own receiver
 authenticates with the Account key. A Restricted receiver needs the delegated V2
