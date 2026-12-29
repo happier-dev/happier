@@ -544,9 +544,15 @@ probe_worker() { # caller size needs places
   free_memory "$(emergency_memory)"
   if [ "${memory:-0}" -lt "$(needed_memory "$2")" ]; then
     # It waits for memory: the others hold back for it, but not on a small computer, where it would hardly ever get so much.
-    [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory "$2"))) ] || gives_way "$2"
+    if [ "$(memory_gb MemTotal)" -ge $((2 * $(needed_memory "$2"))) ]; then
+      gives_way "$2"
+      [ "$2" = small ] || [ "$(free_here "$2" "${4:-$(default_places "$2")}")" -eq 0 ] || touch "$HOME/.happier-stack/run/places/large.short"
+    fi
     echo "$memory GB $what, needs $(needed_memory "$2")"; return
   fi
+  # Small runs take every piece of memory that gets free. On 29 December 2026 large ones waited two hours beside them.
+  if [ "$2" = small ] && [ -n "$(find "$HOME/.happier-stack/run/places/large.short" -mmin -0.5 2>/dev/null)" ] \
+    && [ -z "$(find "$HOME/.happier-stack/run/places" -name 'large-*.start' -mmin -20)" ]; then echo 'a large run has waited here for 20 minutes and is next'; return; fi
   count_room "$2" "${4:-$(default_places "$2")}"
   if gives_way "$2" && [ "$fit" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"; return; }

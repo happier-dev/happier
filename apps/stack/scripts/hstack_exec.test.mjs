@@ -1278,6 +1278,29 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
 });
 
+test('small runs leave the memory to a large one when none has started for 20 minutes', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher, run, worker } = checkout(t);
+  const start = (...options) => spawn(launcher, options, { cwd: repo, env });
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 3 }] }));
+  const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  const places = join(worker, '.happier-stack/run/places'), started = time => execFileSync('touch', ['-d', time, join(places, 'large-1.start')]);
+  mkdirSync(places, { recursive: true });
+  const waits = async (one, why) => { let said = ''; one.stderr.on('data', data => { said += data; }); while (!said.includes(why)) await sleep(50, null, { signal: t.signal }); };
+  free(15); started('10 minutes ago');
+  const large = start('--worker', '--', 'echo', 'large');
+  t.after(() => large.kill());
+  await waits(large, 'needs 20');
+  assert.equal(run('--worker', '--', 'echo', 'a.test.mjs').stdout, 'a.test.mjs\n');
+  started('21 minutes ago');
+  const small = start('--worker', '--', 'echo', 'b.test.mjs');
+  t.after(() => small.kill());
+  await waits(small, 'w: a large run has waited here');
+  free(40);
+  assert.deepEqual(await Promise.all([large, small].map(one => once(one, 'close'))), [[0, null], [0, null]]);
+});
+
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
   for (const [name, bytes] of [['disk', 19_400_000], ['taken', 500_000_000]]) {
