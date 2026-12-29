@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 
 import { extractTextFromContentBlock } from '../../updates/content';
@@ -73,7 +75,7 @@ export function projectLegacyAcpToolResultMessage(
     const decorated = isRecord(value)
         // The native result stays primary. Keep supplemental ACP blocks alongside it.
         ? { ...value, _acp: { ...nativeAcp, ...metadata, ...(commandContent ? { commandContent } : {}) } }
-        : value === undefined && commandContent
+        : commandContent && (value === undefined || isDeepStrictEqual(value, commandContent))
             ? { content: commandContent, _acp: metadata }
             : {
                 ...(reportedWithoutOutput ? {} : { output: value }),

@@ -48,3 +48,40 @@ it.each(['Session', 'Run'] as const)('publishes the FX shell row only when it ch
     expect(shown).toContain(lines.at(-1)!.trim());
   } finally { await conversation.dispose(); }
 }));
+
+it.each(['Session', 'Run'] as const)('completes large FX command output and accepts the next prompt in a %s', surface => withFxEngine(async engine => {
+  const prompt = 'Run the command that prints BIGBEGIN, seq 1 600000, and BIGFINISH.';
+  const conversation = surface === 'Session'
+    ? await openSession(engine, prompt)
+    : await startRun(engine, prompt, { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    const toolCallId = 'call_fx_big_output';
+    const command = 'echo BIGBEGIN; seq 1 600000; echo BIGFINISH';
+    const update = (fields: object) => ({
+      method: 'session/update', params: { sessionId: '$conversation', update: { toolCallId, ...fields } },
+    });
+    const output = (text: string) => [{ type: 'content', content: { type: 'text', text } }];
+    // The audit saw a final content block with the full output. Use only its first and last
+    // progress frames to isolate the completed result from the volume of live updates.
+    const lines = Array.from({ length: 600_000 }, (_, index) => String(index + 1));
+    await engine.vendor.replay!([
+      update({ sessionUpdate: 'tool_call', kind: 'execute', title: 'Running', status: 'pending',
+        rawInput: { action: 'run', command }, _meta: { fx: { toolCall: { internal: false } } } }),
+      update({ sessionUpdate: 'tool_call_update', status: 'in_progress' }),
+      update({ sessionUpdate: 'tool_call_update', content: output('BIGBEGIN\n') }),
+      update({ sessionUpdate: 'tool_call_update', content: output('BIGFINISH\n') }),
+      update({ sessionUpdate: 'tool_call_update', status: 'completed', content: output(`BIGBEGIN\n${lines.join('\n')}\nBIGFINISH\n`) }),
+      { id: '$prompt', result: { stopReason: 'end_turn' } },
+    ]);
+
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.shown()).toContain('BIGBEGIN\\n1\\n2');
+    expect(conversation.shown()).toContain('599999\\n600000\\nBIGFINISH');
+
+    await conversation.send('Continue after the command.');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+    await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'end_turn' } }]);
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));
