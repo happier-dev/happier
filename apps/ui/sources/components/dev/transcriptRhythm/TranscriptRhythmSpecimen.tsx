@@ -22,7 +22,7 @@ const T0 = 1_764_340_000_000;
  * rhythm: thinking, a Tool calls group, a lone tool call and prose, so each neighbour pairing draws once
  * (run → run, run → prose, prose → run, prose → prose).
  */
-function createMessages(run: 'live' | undefined): readonly Message[] {
+function createMessages(run: 'live' | 'failed' | undefined): readonly Message[] {
   let seq = 0;
   const next = () => {
     seq += 1;
@@ -34,13 +34,13 @@ function createMessages(run: 'live' | undefined): readonly Message[] {
     const base = next();
     return { kind: 'agent-text', ...base, text, isThinking, ...(isThinking ? { sourceCreatedAt: base.createdAt, sourceUpdatedAt: base.createdAt + 6_000 } : {}) };
   };
-  const tool = (name: string, input: Record<string, unknown>, options?: Readonly<{ description?: string; running?: boolean }>): Message => {
+  const tool = (name: string, input: Record<string, unknown>, options?: Readonly<{ description?: string; running?: boolean; failure?: string }>): Message => {
     const base = next();
     const call: ToolCall = {
       name,
-      state: options?.running ? 'running' : 'completed',
+      state: options?.running ? 'running' : options?.failure ? 'error' : 'completed',
       input,
-      result: options?.running ? undefined : 'ok',
+      result: options?.running ? undefined : options?.failure ?? 'ok',
       createdAt: base.createdAt,
       // A call still running started moments ago, so its live line counts a real elapsed time.
       startedAt: options?.running ? Date.now() - 48_000 : base.createdAt,
@@ -49,6 +49,19 @@ function createMessages(run: 'live' | undefined): readonly Message[] {
     };
     return { kind: 'tool-call', ...base, tool: call, children: [] };
   };
+  if (run === 'failed') {
+    // One group whose calls failed under short and long paths: every reason stands in the same place.
+    const refused = 'Invalid arguments for tool "read":\n- filePath: Required';
+    return [
+      user('Read the README and the pear notes in the orchard folder and report what they say.'),
+      agent('I will read the two named files.', true),
+      tool('Read', { file_path: 'README.md' }, { failure: refused }),
+      tool('Read', { file_path: 'work/harbor-ledger/QA Orchard 31/README.md' }, { failure: refused }),
+      tool('Read', { file_path: '.happier/stacks/main-live/work-harbor-ledger/QA Orchard 31/sub folder/pear.txt' }, { failure: refused }),
+      tool('Read', { file_path: 'notes/pear.txt' }, { failure: 'File not found: notes/pear.txt' }),
+      agent('I could not read either file: the read tool refused its arguments.'),
+    ];
+  }
   if (run === 'live') {
     // A turn still working: finished edits, then the suite running (#996: one live line names it in Compact).
     return [
@@ -178,10 +191,10 @@ function createGrownRow(messages: readonly Message[]): Message {
 
 /**
  * `plan`: draw a planned turn grouped by its plan steps (previews the `by_plan_step` setting, never saves it).
- * `density`: preview this device's transcript density (#996) without saving it. `run=live`: a turn still running.
+ * `density`: preview this device's transcript density (#996) without saving it. `run=live`: a turn still running; `run=failed`: a group of failed calls.
  * `grow`: six seconds after opening, the turn adds one more row, so an open or folded choice can be seen to hold.
  */
-export function TranscriptRhythmSpecimen(props: Readonly<{ plan?: 'live' | 'done'; density?: TranscriptDensityPreference; run?: 'live'; grow?: boolean }>) {
+export function TranscriptRhythmSpecimen(props: Readonly<{ plan?: 'live' | 'done'; density?: TranscriptDensityPreference; run?: 'live' | 'failed'; grow?: boolean }>) {
   const [planned] = React.useState(() => props.plan ? createPlannedTurn(props.plan) : null);
   const [messages] = React.useState(() => planned?.messages ?? createMessages(props.run));
   const previewGroupStrategy = useSettingPreview('transcriptTurnToolCallsGroupStrategy');

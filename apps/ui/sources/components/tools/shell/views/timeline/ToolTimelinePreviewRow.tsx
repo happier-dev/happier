@@ -127,6 +127,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
                 ? 'tool-timeline-preview-row-permission-blocked'
                 : 'tool-timeline-preview-row-error'}
             label={terminalStatusSummary}
+            reason={statusKind === 'error'}
             glyph={statusKind === 'stopped' || statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
             tone={statusKind === 'stopped' || isRefusal ? 'quiet' : 'danger'}
         />
@@ -142,6 +143,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
         canOpen: false,
         onOpen: null,
         terminalStatus,
+        terminalStatusFails: statusKind === 'error',
     };
     // The collapsed group's last lines read an agent's Project command the same way its full rows do.
     return projectCommandCall ? (

@@ -387,6 +387,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             testID={statusKind === 'stopped' ? 'tool-timeline-row-stopped'
                 : statusKind === 'permission_blocked' ? 'tool-timeline-row-permission-blocked' : 'tool-timeline-row-error'}
             label={terminalStatusSummary}
+            reason={statusKind === 'error'}
             glyph={statusKind === 'stopped' || statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
             tone={statusKind === 'stopped' || isRefusal || (statusKind === 'permission_blocked' && declinedApproval !== null) ? 'quiet' : 'danger'}
         />
@@ -514,6 +515,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         onOpen: handleOpen,
         rightElement: headerRightElement,
         terminalStatus: headerTerminalStatus,
+        terminalStatusFails: statusKind === 'error',
         revealAction: props.headerAction?.node ?? null,
         revealActionSticky: props.headerAction?.pinned === true,
         disclosure: disclosure,

@@ -37,11 +37,13 @@ export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Re
     glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check' | 'arrow-down';
     /** `quiet` for a refusal, an approval wait or unsettled work: the product saying no is not a break. */
     tone: 'danger' | 'quiet';
+    /** The label is a call's own reason: it takes the room its row gives it instead of a short word's width. */
+    reason?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const quiet = props.tone === 'quiet';
     return (
-        <View testID={props.testID} accessible={true} accessibilityLabel={props.label} style={styles.container}>
+        <View testID={props.testID} accessible={true} accessibilityLabel={props.label} style={[styles.container, props.reason ? styles.containerReason : null]}>
             <Icon
                 name={props.glyph}
                 size={ICON_SIZE.sm}
@@ -100,6 +102,9 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
         minWidth: 0,
         maxWidth: 220,
+    },
+    containerReason: {
+        maxWidth: '100%',
     },
     text: {
         color: theme.colors.state.danger.textForeground,
