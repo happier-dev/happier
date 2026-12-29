@@ -715,6 +715,48 @@ it.each(['authorization', 'delivery'] as const)('resumes the accepted requester 
     expect(execute).toHaveBeenCalledTimes(1);
 });
 
+it('reads the requester handoff terminal result on its controller after Home reconnects', async () => {
+    const { observeActionOperationByRequestId } = await import('@/sync/domains/actionOperations/observeActionOperationByRequestId');
+    const { ACTION_OPERATION_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
+    const machineId = 'handoff-controller';
+    const requestId = 'move-with-workspace-sync';
+    const operationId = 'admitted-handoff';
+    const requestIdentity = { actionId: 'session.handoff', requestId };
+    const accepted = { version: 1, revision: 1, operationId, ...requestIdentity,
+        scope: { accountId: binding.accountId, machineId }, state: 'running', title: 'Move Session',
+        createdAt: 1, startedAt: 2, cancellation: 'unsupported' };
+    const terminal = { ...accepted, revision: 2, state: 'failed', settledAt: 3,
+        error: { errorCode: 'workspace_ref_not_ready', error: 'Workspace endpoint unavailable' } };
+    const list = vi.fn((input: unknown) => {
+        expect(input).toMatchObject({ machineId, requestIdentity });
+        return { items: [accepted], nextCursor: null };
+    });
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: ACTION_OPERATION_LIST_ACTION_ID_V1,
+        machineId, tokenEpoch: 0, requesterInvocation: 'none', execute: list });
+    const execute = vi.fn((input: unknown) => {
+        expect(input).toMatchObject({ machineId, operationId, waitForTerminal: true });
+        return { kind: 'found', operation: terminal };
+    });
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: ACTION_OPERATION_GET_ACTION_ID_V1,
+        machineId, tokenEpoch: 0, requesterInvocation: 'none', execute });
+    let interrupted = false;
+    setRuntimeFetch((input, init) => {
+        if (!interrupted && String(input) === `${account!.endpointUrl}/v1/actions/${ACTION_OPERATION_GET_ACTION_ID_V1}`) {
+            interrupted = true;
+            return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return homes.request(input, init);
+    });
+    const controller = new AbortController();
+    onTestFinished(() => controller.abort());
+    const pending = observeActionOperationByRequestId({ serverId, accountId: binding.accountId, machineId, requestIdentity,
+        requesterScopedLookup: true, waitForPublication: false, signal: controller.signal });
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await expect(pending).resolves.toMatchObject(terminal);
+    expect(interrupted).toBe(true);
+});
+
 it('settles an accepted operation wait when its Account retires before Home reconnects', async () => {
     const captured = account!;
     const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;

@@ -2039,13 +2039,12 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       updateMetadata: (update, sentSecrets) => sync.patchSessionMetadataWithRetry(sessionId, update, { serverId, accountLifetime, sentSecrets }),
       readAdmittedStart: requestId => withActionAccountRequestSignal(account, signal, async ownedSignal => {
-        const [{ listRequesterActionOperations }, { readActionOperationTerminalResultV1 }] = await Promise.all([
-          import('@/sync/ops/actionOperations'), import('@happier-dev/protocol/actions/operations/v1'),
+        const [{ observeActionOperationByRequestId }, { readActionOperationTerminalResultV1 }] = await Promise.all([
+          import('@/sync/domains/actionOperations/observeActionOperationByRequestId'), import('@happier-dev/protocol/actions/operations/v1'),
         ]);
-        const { items } = await listRequesterActionOperations({ serverId, accountId: account.accountId, machineId: targetMachineId,
-          requestIdentity: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId }, signal: ownedSignal ?? new AbortController().signal });
-        const operation = items.find(item => isSessionSpawnNewActionIdV1(item.actionId) && item.requestId === requestId
-          && item.scope.accountId === account.accountId && item.scope.machineId === targetMachineId);
+        const operation = await observeActionOperationByRequestId({ serverId, accountId: account.accountId, machineId: targetMachineId,
+          requestIdentity: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId }, signal: ownedSignal,
+          requesterScopedLookup: true, waitForPublication: false });
         if (!operation) return null;
         const result = readActionOperationTerminalResultV1(operation);
         if (!result || !result.ok) return result;

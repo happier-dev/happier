@@ -149,13 +149,14 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
             ...(normalizeId(options.serverId) ? { accountServerId: normalizeId(options.serverId) } : {}),
         };
         const account = await captureLazyActionAccountContext(normalizeId(options.serverId) || getActiveServerSnapshot().serverId, options.signal);
+        let requesterScopedLookup: true | undefined = true;
         const recoverLostWorkspaceMove = async (result: unknown) => {
             if (!options.workspaceAction || options.workspaceAction.kind === 'none'
                 || !isActionOutcomeUnknownErrorCodeV1(readError(result)?.errorCode)) return result;
             const operation = await withActionAccountRequestSignal(account, options.signal, signal => observeActionOperationByRequestId({
                 serverId: account.serverId, accountId: account.accountId, machineId, signal,
                 requestIdentity: { actionId: 'session.handoff', requestId },
-                waitForPublication: false,
+                requesterScopedLookup, waitForPublication: false,
             }));
             account.assertCurrent();
             return operation ? readActionOperationTerminalResultV1(operation) ?? result : result;
@@ -190,6 +191,7 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                 return invocation ? await recoverLostWorkspaceMove(await send(invocation) ?? requesterResult) : requesterResult;
             }
             if (options.onHandoffRecapFrame) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false };
+            requesterScopedLookup = undefined;
             const result = await machineRpcWithServerScope<unknown, unknown>({
                 machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, requestId,
                 payload: options.observeAdmission ? { ...payload, observeAdmission: true, actionRequestId: requestId } : payload,

@@ -10,7 +10,7 @@ import { projectCopiedSessionStart, projectSessionStartRecap } from '@happier-de
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CopiedSessionStart, HandoffRecapReceiver, MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
 import type { StartSessionHandoffResult } from '@/sync/ops/sessionHandoffs';
@@ -305,7 +305,11 @@ export async function moveSessionByRecap(input: Readonly<{
                 onSecretsSent: secrets => { sentSecrets = secrets; },
                 leave: leftAtSeq === undefined ? leave : async () => leftAtSeq,
                 ...(handoff ? { handoff } : {}),
-            } });
+            } }).catch(error => {
+                const refusal = parseActionExecuteFailure(error);
+                if (!handoff || !refusal || !isUncertainMoveFailure(refusal)) throw error;
+                return refusal;
+            });
             if (!started.ok && isUncertainMoveFailure(started) && handoff && input.readAdmittedStart) {
                 const recorded = await input.readAdmittedStart(handoff.authorization.binding.requestId).catch(() => null);
                 if (recorded && (recorded.ok ? recorded.sessionId === session.id : recorded.effectAttempted === false)) {

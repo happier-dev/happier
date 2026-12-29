@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionHandoffActionResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -21,7 +22,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await database?.close(); });
 
-it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply lost', 'target outcome unknown'] as const)('settles a recap move with %s', async timing => {
+it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply lost', 'target reply dropped', 'target outcome unknown'] as const)('settles a recap move with %s', async timing => {
     const operationId = 'move-with-recap';
     const sourcePath = join(database.baseDir, timing, 'source');
     const targetPath = join(database.baseDir, timing, 'target');
@@ -63,6 +64,7 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
     const resumes: string[] = [];
     const observations: string[] = [];
     const targetRequestId = 'admitted-target-start';
+    const replyLost = timing === 'target reply lost' || timing === 'target reply dropped';
     const move = {
         serverId: 'home', requestId: operationId, targetMachineId, targetPath, workspaceAction,
         settings: { sessionReplayMaxSeedChars: 9000 },
@@ -73,7 +75,7 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
         readAdmittedStart: async (startRequestId: string) => {
             observations.push(startRequestId);
             const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
-            return timing === 'target reply lost' && row.active ? { ok: true as const, sessionId } : null;
+            return replyLost && row.active ? { ok: true as const, sessionId } : null;
         },
         readDataKey: async () => createSessionDataKeyFixture(),
         checkFolder: unexpected,
@@ -103,6 +105,9 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
             });
             launches.push({ cutoff, messages: rows.map(row => row.seq), file: await readFile(targetFile, 'utf8') });
             await db.session.update({ where: { id: sessionId }, data: { active: true } });
+            if (timing === 'target reply dropped') {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'RPC_OUTCOME_UNKNOWN', error: 'Connection closed' });
+            }
             if (timing === 'target reply lost') {
                 return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
             }
@@ -152,14 +157,14 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
     };
     const result = await moveSessionByRecap(move);
 
-    if (timing === 'no wake' || timing === 'target reply lost') {
+    if (timing === 'no wake' || replyLost) {
         expect(result).toMatchObject({ ok: true, result: { workspace: { kind: 'copied' } } });
         expect(launches).toEqual([{ cutoff: 1, messages: [1], file: 'before wake' }]);
         expect(resumes).toEqual([]);
-        expect(observations).toEqual(timing === 'target reply lost' ? [targetRequestId] : []);
+        expect(observations).toEqual(replyLost ? [targetRequestId] : []);
         const moved = await readSource();
         expect(moved).toMatchObject({ active: true, metadata: { machineId: targetMachineId } });
-        if (timing === 'target reply lost') {
+        if (replyLost) {
             expect(await moveSessionByRecap({ ...move, opened: { session: moved, machineId: targetMachineId } }))
                 .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
             expect(launches).toHaveLength(1);
