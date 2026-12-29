@@ -22,6 +22,8 @@ import { useReversePairingSession } from '@/hooks/auth/useReversePairingSession'
 import { useHomeCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { resolveLinkOnlyHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     formatHomeEnrollmentTargetLabel,
@@ -38,7 +40,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
-import { STEP_DOOR_WIDTH_PX, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
+import { STEP_DOOR_WIDTH_PX, StepFieldHelp, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
 import { useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
 import { stepRowBackWay, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 
@@ -523,6 +525,9 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         </GlassSurface>
                     ) : null}
                 </View>}
+                {hasStatusContent && targetProfile
+                    && isPrivateHttpHomeApplicationUrl(linkedAddress ?? resolveHomeConnectionAddress(targetProfile))
+                    ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null}
 
                 {showEmbeddedActions ? (
                     // Approved keeps the ways visible during credential adoption and the exit animation.

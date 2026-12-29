@@ -94,7 +94,6 @@ describe('AuthContext descriptor publication', () => {
                     result = await connectHomeAtAddress({
                         serverUrl: alternate, expectedServerIdentityId: movedIdentity,
                         confirmCanonicalUrl: async () => decision !== 'declined',
-                        confirmInsecureHttp: async () => true,
                     });
                 });
                 if (decision === 'accepted' || decision === 'inactive') {

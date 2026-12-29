@@ -138,7 +138,6 @@ export function DirectHomePathPane(props: Readonly<{
                 serverUrl: requestedAddress,
                 signal: controller.signal,
                 confirmed: true,
-                confirmInsecureHttp: (value) => { clearTimeout(silentNotice); return questions.confirmInsecureHttp(value); },
                 confirmCanonicalUrl: (change) => { clearTimeout(silentNotice); return questions.confirmCanonicalUrl(change); },
             });
             clearTimeout(silentNotice);

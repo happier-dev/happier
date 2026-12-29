@@ -1,5 +1,4 @@
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
-import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { Platform } from 'react-native';
 import type { TerminalAuthRequestStatus } from '@happier-dev/protocol/auth/terminalApproval';
@@ -18,8 +17,8 @@ import { focusTerminalConnectHome } from './focusTerminalConnectHome';
 import { clearPendingTerminalConnect, getPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { isTerminalPairingExpired } from '@/sync/domains/pending/pendingTerminalConnect.shared';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerUrl, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { isSelectedHomeConnectionAddress, resolveHomeConnectionAddress, resolveHttpsHomeAddressForUnselectedHttp } from '@/sync/domains/server/homeAddressSelection';
+import { getActiveServerUrl, resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { resolveHttpsHomeAddressForUnselectedHttp } from '@/sync/domains/server/homeAddressSelection';
 import { normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
@@ -142,14 +141,10 @@ export async function resolveTerminalConnectLinkState(
                 if (!descriptor) return {
                     ...unavailable, homeFailure: { kind: 'invalid_address', secureAddress },
                 };
-            } else if (candidateAddress && isPrivateHttpHomeApplicationUrl(candidateAddress)
-                && (!savedProfile || resolveLinkOnlyHomeDescriptor(savedProfile) || !isSelectedHomeConnectionAddress(savedProfile, candidateAddress))
-                && !await confirmLinkedHomeHttpAddress(candidateAddress, signal)) {
+            } else if (savedProfile && candidateAddress
+                && !await confirmLinkedHomeHttpAddress(savedProfile, candidateAddress, signal)) {
                 return { kind: 'declined' };
             }
-        } else if (profile?.serverIdentityId && resolveLinkOnlyHomeDescriptor(profile)
-            && !await confirmLinkedHomeHttpAddress(resolveHomeConnectionAddress(profile), signal)) {
-            return { kind: 'declined' };
         }
         const target = await resolveTerminalConnectPreAuthTarget({
             requestedServerUrl: profile?.serverUrl ?? request.serverUrl,

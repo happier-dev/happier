@@ -68,6 +68,21 @@ describe('terminal pairing storage disclosure', () => {
         expect(unnamed.getTextContent()).toContain('terminal.connectLead(https://target-home.example.test)');
     });
 
+    it.each([
+        { homeUrl: 'http://192.168.10.11:3005', times: 1 },
+        { homeUrl: 'http://home.tailnet.ts.net:3005', times: 1 },
+        { homeUrl: 'https://target-home.example.test', times: 0 },
+    ])('says $times time(s) that $homeUrl is not encrypted, before sign-in and in the question', async ({ homeUrl, times }) => {
+        const said = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            screen.getTextContent().split('errors.privateHomeHttpNotice').length - 1;
+        const signIn = await renderScreen(<TerminalConnectSurface state={{ kind: 'sign-in', homeUrl, onReject: vi.fn(),
+            action: { testID: 'terminal-connect-sign-in', label: 'Sign in', onPress: vi.fn() } }} />);
+        expect(said(signIn)).toBe(times);
+        const approval = await renderScreen(<TerminalConnectSurface state={{ kind: 'approval', isLoading: false, storageMode: 'e2ee',
+            homeUrl, onApprove: vi.fn(), onReject: vi.fn() }} />);
+        expect(said(approval)).toBe(times);
+    });
+
     it('asks the signed-in question on the same atmosphere as the signed-out page', async () => {
         const screen = await renderScreen(<TerminalConnectSurface state={{
             kind: 'approval', isLoading: false, storageMode: 'e2ee', homeUrl: 'https://target-home.example.test',

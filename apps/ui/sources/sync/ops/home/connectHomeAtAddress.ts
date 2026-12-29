@@ -19,7 +19,6 @@ import {
     isActiveServerSelectionExplicit,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
-    resolveUniqueServerProfileByUrl,
     setServerProfileIdentityForUrl,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
@@ -49,7 +48,6 @@ export type ConnectHomeAtAddressInput = Readonly<{
     advisoryDescriptor?: HomeConnectionDescriptorV1;
     signal?: AbortSignal;
     certificateAttempt?: HomeCertificateAttempt | null;
-    confirmInsecureHttp: (address: string) => Promise<boolean>;
     /** Before a saved Home, and the sign-in kept for it, moves to an address this device hasn't used for it. */
     confirmCanonicalUrl: (addressChange: HomeAddressChangeConfirmation) => Promise<boolean>;
     /** An Action can ask for the Home's main address. A person's device keeps the address that just answered. */
@@ -57,9 +55,7 @@ export type ConnectHomeAtAddressInput = Readonly<{
 }>;
 
 /** Every question a connection can need answered. A caller with a person present asks all of them. */
-export type HomeAddressQuestions = Readonly<{
-    [Question in 'confirmInsecureHttp' | 'confirmCanonicalUrl']: ConnectHomeAtAddressInput[Question];
-}>;
+export type HomeAddressQuestions = Readonly<Pick<ConnectHomeAtAddressInput, 'confirmCanonicalUrl'>>;
 
 export type ConnectHomeAtAddressResult =
     | Readonly<{ kind: 'invalid_address'; secureAddress?: string }>
@@ -108,14 +104,6 @@ export async function prepareHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     throwIfAborted(input.signal);
     const enteredUrl = canonicalizeServerUrl(input.serverUrl);
     if (!enteredUrl || !HomeApplicationOriginV1Schema.safeParse(input.serverUrl).success) return { kind: 'invalid_address' };
-
-    if ((input.source === 'url' || input.source === 'notification') && isPrivateHttpHomeApplicationUrl(enteredUrl)) {
-        const saved = resolveUniqueServerProfileByUrl(enteredUrl);
-        const accepted = (saved && !resolveLinkOnlyHomeDescriptor(saved))
-            || await input.confirmInsecureHttp(enteredUrl);
-        throwIfAborted(input.signal);
-        if (!accepted) return { kind: 'declined' };
-    }
 
     let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
     try {
@@ -372,7 +360,6 @@ async function connectAtPreparedAddress(
         }
     }
     // Retain the exact address that answered without establishing the link's descriptor.
-    // For private HTTP the person has also chosen or confirmed this address.
     const exactLinkedAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
         && (resolveHomeClientCertificateOrigin(enteredUrl) || isHttpHomeApplicationUrl(enteredUrl));
     const differsFromMain = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);

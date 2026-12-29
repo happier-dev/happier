@@ -817,6 +817,59 @@ it('keeps an authenticated Home focused and saves nothing before its user answer
     await hook.unmount();
 });
 
+it.each([
+    { known: 'not at all', asks: false, carries: 'descriptor' },
+    { known: 'not at all', asks: false, carries: 'address' },
+    { known: 'only from a link', asks: false, carries: 'descriptor' },
+    { known: 'only from a link', asks: false, carries: 'address' },
+    { known: 'from another link', asks: false, carries: 'descriptor' },
+    { known: 'at another address', asks: true, carries: 'descriptor' },
+] as const)('opens a terminal link to a private HTTP Home known $known (asks: $asks, link carries: $carries)', async ({ known, asks, carries }) => {
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    vi.stubGlobal('location', { protocol: 'http:' });
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const address = 'http://192.168.10.12:3005';
+    const serverIdentityId = 'srv_private_http_terminal';
+    const descriptorAt = (url: string) => ({ v: 1 as const, homeServerIdentityId: serverIdentityId, canonicalServerUrl: url,
+        revision: 1, endpoints: [{ kind: 'https' as const, url }] });
+    if (known === 'only from a link') await profiles.adoptHomeProfile({ descriptor: descriptorAt(address), source: 'qr', descriptorAuthority: 'advisory' });
+    if (known === 'from another link') await profiles.adoptHomeProfile({ descriptor: descriptorAt('http://192.168.10.11:3005'), source: 'qr', descriptorAuthority: 'advisory' });
+    if (known === 'at another address') await profiles.adoptHomeProfile({ descriptor: descriptorAt('http://192.168.10.11:3005'), source: 'manual',
+        descriptorAuthority: 'current_connection_observation' });
+    const asked: string[] = [];
+    runtimeFetchSpy.mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        asked.push(url.origin);
+        expect(new Headers(init?.headers).get('authorization')).toBeNull();
+        switch (url.pathname) {
+            case '/v1/auth/request/status': return Response.json({ status: 'pending', supportsV2: true });
+            case '/health': return Response.json({ status: 'ok' });
+            case '/v1/features': return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId } } }));
+            default: return new Response('', { status: 404 });
+        }
+    });
+    confirmSpy.mockClear();
+    confirmSpy.mockResolvedValue(false);
+    const presented = vi.fn();
+    const hook = await renderHook(() => useConnectTerminal({ onPresentation: presented }), { wrapper: signedOut });
+    vi.useFakeTimers({ now: 1_900_000_000_000, toFake: ['Date'] });
+    try {
+        await act(async () => {
+            await hook.getCurrent().connectWithUrl(`https://app.example.test${buildTerminalConnectWebHref({
+                ...terminalRequest(address, serverIdentityId),
+                ...(carries === 'descriptor' ? { homeConnectionDescriptor: descriptorAt(address) } : {}),
+            })}`);
+        });
+    } finally { vi.useRealTimers(); }
+    expect(presented).toHaveBeenLastCalledWith(expect.objectContaining({ kind: asks ? 'declined' : 'ready' }), expect.anything());
+    expect(confirmSpy).toHaveBeenCalledTimes(asks ? 1 : 0);
+    expect([...new Set(asked)]).toEqual(asks ? [] : [address]);
+    await hook.unmount();
+});
+
 it.each(['https-origin', 'native-iroh-origin', 'browser-iroh-carrier'] as const)(
     'borrows the authenticated active transport while exact descriptor reconciliation is pending (%s)', async (transportKind) => {
     vi.stubGlobal('localStorage', createStorage());

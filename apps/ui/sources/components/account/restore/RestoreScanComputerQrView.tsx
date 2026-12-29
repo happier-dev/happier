@@ -59,7 +59,7 @@ import { PairingStatusPill, PairingStatusWaitingDot, pairingStatusStyles } from 
 import { StepPrimaryButton, useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
 import { stepRowBackWay, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { StepActions, StepProblemHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
-import { StepQuietAction, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepFieldHelp, StepQuietAction, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { trackAccountRestored, trackAuthEnrollmentTransientRetry } from '@/track';
@@ -97,7 +97,7 @@ import {
     resolveServerProfileForPortableIdentity,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
-import { isSelectedHomeConnectionAddress, resolveHttpsHomeAddressForUnselectedHttp } from '@/sync/domains/server/homeAddressSelection';
+import { resolveHttpsHomeAddressForUnselectedHttp } from '@/sync/domains/server/homeAddressSelection';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -948,9 +948,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     Modal.alert(t('common.error'), t('errors.homeUseSavedHttpsAddress', { address: secureAddress }));
                     return;
                 }
-                if (route && isPrivateHttpHomeApplicationUrl(route)
-                    && (!profile || resolveLinkOnlyHomeDescriptor(profile) || !isSelectedHomeConnectionAddress(profile, route))
-                    && !await confirmLinkedHomeHttpAddress(route, attempt.controller.signal)) {
+                if (route && profile && !await confirmLinkedHomeHttpAddress(profile, route, attempt.controller.signal)) {
                     publishTerminalResult('rejected');
                     return;
                 }
@@ -1539,6 +1537,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         <StepPrimaryButton testID={chooseCertificate.testID} title={chooseCertificate.label} onPress={chooseCertificate.onPress} />
     ));
 
+    // Said on the page this device joins from. A new device's code never leads this device anywhere.
+    const joiningAddress = activeInvite && activeInvite.direction !== 'requester_displays'
+        ? resolveDescriptorApplicationOrigin(activeInvite.home) : null;
+    const plainHttpNotice = joiningAddress && isPrivateHttpHomeApplicationUrl(joiningAddress)
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
+
     if (requesterStage) {
         return (
             <RequesterApprovalQuestion
@@ -1570,6 +1574,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     await processPairingLink(link);
                     return true;
                 })}
+                {plainHttpNotice}
                 {contactRetry ? renderAlternative('restore-enrollment-cancel', t('common.cancel'), cancelEnrollmentAttempt) : null}
             </>
         );
@@ -1716,6 +1721,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         </PairingStatusPill>
                     }
                 />
+                {plainHttpNotice}
                 {props.renderAdditionalSignInWays
                     ? props.renderAdditionalSignInWays(undefined, leading)
                     : <StepWaysRow ways={ownWays} />}
@@ -1828,6 +1834,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             </Text>
                         </>
                     ) : null}
+                    {plainHttpNotice}
                 </View> : null}
 
                 {enrollmentResult ? (

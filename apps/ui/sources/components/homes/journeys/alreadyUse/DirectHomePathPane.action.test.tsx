@@ -325,7 +325,6 @@ it.each([
         expect(await hook.getCurrent().connect({
             serverUrl: address,
             confirmed: true,
-            confirmInsecureHttp: async () => false,
             confirmCanonicalUrl: async () => false,
         })).toMatchObject({ kind: 'unreachable', certificateFailure: { code } });
     });

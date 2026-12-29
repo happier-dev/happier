@@ -1,6 +1,5 @@
 import type { ClassifiedPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
-import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { ConnectHomeAtAddressResult, HomeAddressChangeConfirmation, HomeAddressQuestions } from '@/sync/ops/home/connectHomeAtAddress';
@@ -44,7 +43,6 @@ export async function confirmCanonicalHomeUrl(
 /** Everything connecting to a Home can ask the person in front of it. */
 export function homeAddressQuestions(signal?: AbortSignal): HomeAddressQuestions {
     return {
-        confirmInsecureHttp: address => confirmLinkedHomeHttpAddress(address, signal),
         confirmCanonicalUrl: change => confirmCanonicalHomeUrl(change, signal),
     };
 }

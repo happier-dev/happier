@@ -1568,7 +1568,6 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         const connected = await connectHomeAtAddress({
             serverUrl: 'https://new-home.example.test',
             source: 'notification',
-            confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
         });
         expect(connected.kind).toBe('connected');
@@ -1606,7 +1605,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(pendingStorage.getString(key)).toBeUndefined();
     });
 
-    it('preserves a later explicit Home confirmation as a new navigation intent', FRESH_PROCESS, async () => {
+    it('opens a new Home at a private HTTP address without a question', FRESH_PROCESS, async () => {
         const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `notification_connected_${Date.now()}`;
         try {
@@ -1615,7 +1614,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
             network.healthy = true;
             const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
             expect(listServerProfiles()).toHaveLength(0);
-            // The question is the phone's own dialog.
+            // A question would be the phone's own dialog.
             const { Alert } = await import('react-native');
             const dialog = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
             await mountRouting();
@@ -1626,15 +1625,8 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
                 serverUrl: 'http://192.168.10.20:3005',
                 identifier: 'n-connected',
             }));
-            // Plain http asks before anything is sent, so the answer can come after another intent.
-            await waitFor(() => dialog.mock.calls.length === 1);
-            await act(async () => { notifications.listener!(permissionResponse({
-                actionIdentifier: 'open-settings:notifications', identifier: 'n-newer-settings',
-            })); });
-            await waitFor(() => pushSpy.mock.calls.length === 1);
-            expect(pushSpy).toHaveBeenCalledWith('/settings/notifications');
-            await act(async () => { dialog.mock.calls[0]![2]!.at(-1)!.onPress!(); });
-            await waitFor(() => pushSpy.mock.calls.length === 2);
+            await waitFor(() => pushSpy.mock.calls.length + dialog.mock.calls.length > 0);
+            expect(dialog).not.toHaveBeenCalled();
 
             const [connected] = listServerProfiles();
             expect(connected).toBeDefined();

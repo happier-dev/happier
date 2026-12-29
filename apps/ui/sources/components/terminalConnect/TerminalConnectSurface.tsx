@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -131,6 +132,12 @@ function TerminalConnectHomeFact(props: Readonly<{ homeUrl: string }>) {
     );
 }
 
+/** Null without a body to draw, so an encrypted address leaves no empty space on the sheet. */
+function terminalConnectPlainHttpNotice(homeUrl: string) {
+    return isPrivateHttpHomeApplicationUrl(homeUrl)
+        ? <Text style={stylesheet.howNote}>{t('errors.privateHomeHttpNotice')}</Text> : null;
+}
+
 /**
  * How it works, in place of the question: what you, Home and the terminal each do under the picture, what that means
  * for this Account's storage, and the Home it joins. Back returns to the question. Every sentence restates what the
@@ -201,7 +208,10 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
             primary={props.state.action}
             secondary={{ testID: 'terminal-connect-reject', label: t('terminal.reject'), onPress: props.state.onReject }}
         >
-            <View style={styles.how}><TerminalConnectHomeFact homeUrl={props.state.homeUrl} /></View>
+            <View style={styles.how}>
+                <TerminalConnectHomeFact homeUrl={props.state.homeUrl} />
+                {terminalConnectPlainHttpNotice(props.state.homeUrl)}
+            </View>
         </TerminalConnectFrame>;
     }
 
@@ -270,6 +280,8 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
                     )}
                 </View>
             )}
-        />
+        >
+            {terminalConnectPlainHttpNotice(approval.homeUrl)}
+        </TerminalConnectFrame>
     );
 }

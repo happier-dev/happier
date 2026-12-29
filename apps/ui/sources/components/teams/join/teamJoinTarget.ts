@@ -6,7 +6,6 @@ import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 import { verifyTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 
 import { log } from '@/log';
-import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -291,7 +290,6 @@ export async function acquirePortableHomeLinkTarget(
                 advisoryDescriptor: request.descriptor,
                 signal: options?.signal,
                 certificateAttempt: options?.certificateAttempt,
-                confirmInsecureHttp: address => confirmLinkedHomeHttpAddress(address, options?.signal),
                 confirmCanonicalUrl: async () => false,
             });
             if (result.kind !== 'connected') {

@@ -137,7 +137,6 @@ describe('activeServerSwitch device scope', () => {
         const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
         const reconnected = await connectHomeAtAddress({
             serverUrl: 'https://focus-adopted.test',
-            confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
         });
         expect(reconnected.kind).toBe('connected');
@@ -174,7 +173,6 @@ describe('activeServerSwitch device scope', () => {
             const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
             const reconnected = await connectHomeAtAddress({
                 serverUrl: 'https://focus-known.test',
-                confirmInsecureHttp: async () => true,
                 confirmCanonicalUrl: async () => true,
             });
             expect(reconnected.kind).toBe('connected');

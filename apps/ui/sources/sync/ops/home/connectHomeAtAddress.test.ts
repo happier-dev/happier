@@ -138,12 +138,10 @@ describe('connectHomeAtAddress', () => {
         serverUrl: string;
         source: 'manual' | 'url' | 'notification';
         signal: AbortSignal;
-        confirmInsecureHttp: () => Promise<boolean>;
         confirmCanonicalUrl: ConnectHomeAtAddressInput['confirmCanonicalUrl'];
     }> = {}) {
         return {
             serverUrl: enteredUrl,
-            confirmInsecureHttp: vi.fn(async () => true),
             confirmCanonicalUrl: vi.fn(async () => true),
             ...overrides,
         };
@@ -383,7 +381,7 @@ describe('connectHomeAtAddress', () => {
 
     it('refuses public HTTP before prompting or saving an address', async () => {
         const { operation, before, profileFacts } = await owner();
-        const attempt = input({ serverUrl: 'http://home.example.test', confirmInsecureHttp: async () => false });
+        const attempt = input({ serverUrl: 'http://home.example.test' });
         expect(await operation.connectHomeAtAddress(attempt)).toEqual({ kind: 'invalid_address' });
         expect(boundary.fetch).not.toHaveBeenCalled();
         expect(profileFacts()).toEqual(before);
@@ -428,13 +426,35 @@ describe('connectHomeAtAddress', () => {
         expect(profiles.getSavedHomeConnectionAddress(target)).toBe(source === 'url' ? secureAddress : address);
     });
 
-    it('connects to an HTTP address on a tailnet without a question', async () => {
+    it.each((['manual', 'url', 'notification'] as const).flatMap(source => [
+        'http://home.tailnet.ts.net:3005', 'http://192.168.10.11:3005', 'http://127.0.0.1:3005', 'http://localhost:3005', 'http://[::1]:3005',
+    ].map(address => ({ source, address }))))('connects a new Home at $address without a question ($source)', async ({ source, address }) => {
         vi.stubGlobal('location', { protocol: 'http:' });
         const { operation } = await owner();
-        const confirmInsecureHttp = vi.fn(async () => false);
-        const result = await operation.connectHomeAtAddress(input({ serverUrl: 'http://home.tailnet.ts.net:3005', confirmInsecureHttp }));
-        expect(result).toMatchObject({ kind: 'connected', profile: { addressSelection: { enteredUrl: 'http://home.tailnet.ts.net:3005' } } });
-        expect(confirmInsecureHttp).not.toHaveBeenCalled();
+        const attempt = input({ serverUrl: address, source });
+        expect(await operation.connectHomeAtAddress(attempt))
+            .toMatchObject({ kind: 'connected', profile: { addressSelection: { enteredUrl: address } } });
+        expect(attempt.confirmCanonicalUrl).not.toHaveBeenCalled();
+    });
+
+    it.each(['url', 'notification'] as const)('asks before a %s moves a saved Home to another private HTTP address', async source => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const address = 'http://192.168.10.11:3005';
+        const offered = 'http://192.168.10.12:3005';
+        advertisedFeatures = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        const { operation, profileFacts } = await owner();
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: address }))).toMatchObject({ kind: 'connected' });
+        const saved = profileFacts();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl(address, { serverId: homeIdentity }, { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' });
+        boundary.fetch.mockClear();
+        const attempt = input({ serverUrl: offered, source, confirmCanonicalUrl: vi.fn(async () => false) });
+        expect(await operation.connectHomeAtAddress(attempt)).toEqual({ kind: 'declined' });
+        expect(attempt.confirmCanonicalUrl).toHaveBeenCalledWith(expect.objectContaining({ previousUrl: address, nextUrl: offered }));
+        expect(JSON.stringify(boundary.fetch.mock.calls)).not.toContain('eyJzdWIiOiJhY2NvdW50X2EifQ');
+        expect(profileFacts()).toEqual(saved);
     });
 
     it.each(['http://localhost:3005', 'http://192.168.10.11:3005'])(
@@ -448,7 +468,6 @@ describe('connectHomeAtAddress', () => {
             const saved = profiles.getServerProfileById(homeIdentity)!;
             expect(resolveHomeConnectionAddress(saved)).toBe(address);
             expect(saved.canonicalServerUrl).toBe(canonicalUrl);
-            expect(reconnect.confirmInsecureHttp).not.toHaveBeenCalled();
             expect(reconnect.confirmCanonicalUrl).not.toHaveBeenCalled();
         },
     );
@@ -464,17 +483,7 @@ describe('connectHomeAtAddress', () => {
             const saved = profiles.getServerProfileById(homeIdentity)!;
             expect(resolveHomeConnectionAddress(saved)).toBe(address);
             expect(saved.canonicalServerUrl).toBe(canonicalUrl);
-            expect(typed.confirmInsecureHttp).not.toHaveBeenCalled();
-        },
-    );
-
-    it.each(['http://127.0.0.1:3005', 'http://localhost:3005', 'http://[::1]:3005'])(
-        'opens a link to %s without asking about HTTP', async address => {
-            vi.stubGlobal('location', { protocol: 'http:' });
-            const { operation } = await owner();
-            const attempt = input({ serverUrl: address, source: 'url', confirmInsecureHttp: vi.fn(async () => false) });
-            expect(await operation.connectHomeAtAddress(attempt)).toMatchObject({ kind: 'connected' });
-            expect(attempt.confirmInsecureHttp).not.toHaveBeenCalled();
+            expect(typed.confirmCanonicalUrl).toHaveBeenCalledTimes(1);
         },
     );
 
@@ -500,7 +509,6 @@ describe('connectHomeAtAddress', () => {
         expect(result).toMatchObject({ kind: 'connected', profile: {
             canonicalServerUrl: canonicalUrl, homeConnectionDescriptor: descriptor,
         } });
-        expect(attempt.confirmInsecureHttp).not.toHaveBeenCalled();
         expect(resolveHomeConnectionAddress(profiles.getServerProfileById(homeIdentity)!)).toBe(address);
         expect(await TokenStorage.getCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity })).toEqual(credentials);
     });

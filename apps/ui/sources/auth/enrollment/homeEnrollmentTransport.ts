@@ -1,12 +1,12 @@
 import { AccountDirectoryHomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { HomeCarrierPolicyError, resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import {
     HomeApplicationOriginV1Schema,
     HomeConnectionDescriptorV1Schema,
     type HomeConnectionDescriptorV1,
     type HomeCredentialDestinationSelectionV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
-import { HttpsOrLoopbackApplicationOriginV1Schema, isHomeApplicationTransportDowngrade, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { HttpsOrLoopbackApplicationOriginV1Schema, isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { createHomeAddressMismatchFailure, isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
@@ -330,11 +330,6 @@ export async function acquireHomeAuthenticationTransport(
     const normalizeEndpoint = certificateScope === 'accountService'
         ? normalizeAccountDirectoryEndpoint : approvedApplicationOrigin;
     const canonicalEndpoint = 'canonicalServerUrl' in target ? normalizeEndpoint(target.canonicalServerUrl) : null;
-    const linkedAddress = linked && (address ?? resolveDescriptorApplicationOrigin(linked));
-    if (certificateScope === 'home' && saved?.source !== 'account-directory' && linkedAddress && isPrivateHttpHomeApplicationUrl(linkedAddress)) {
-        const { confirmLinkedHomeHttpAddress } = await import('@/auth/flows/homeAddressTrust');
-        if (!await confirmLinkedHomeHttpAddress(linkedAddress, signal)) throw createHomeAddressMismatchFailure();
-    }
     let checkedOrigin: string | undefined;
     if ('canonicalServerUrl' in target && !address) {
         const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);

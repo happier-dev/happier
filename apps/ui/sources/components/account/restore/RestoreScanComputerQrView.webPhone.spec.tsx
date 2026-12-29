@@ -264,6 +264,7 @@ beforeEach(async () => {
             if (credentials) return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
         }
         if (url.pathname === '/v1/auth/pairing/consume') return Response.json({});
+        if (url.origin === privateOrigin && url.pathname === '/health') return Response.json({ status: 'ok' });
         return handler ? await waitForNetworkResponseForTests(Promise.resolve(handler(request)), init?.signal) : homes.request(input, init);
     });
 });
@@ -466,6 +467,58 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.getTextContent()).toContain('home-b.test');
         expect(screen.findByTestId('restore-enrollment-done')).not.toBeNull();
         expect(boundary.alert).not.toHaveBeenCalled();
+    });
+    it.each([
+        { saved: 'nowhere', asks: false }, { saved: 'at another address', asks: true },
+        { saved: 'from another link', asks: false }, { saved: 'from another link, signed in', asks: true },
+        { saved: 'from another link, signed in, and twice', asks: false },
+    ] as const)('joins a private HTTP Home from its code (saved $saved, asks: $asks)', async ({ saved, asks }) => {
+        // An https page may not contact a plain http address at all.
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const descriptorAt = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
+        await profiles.removeServerProfile(targetHomeId);
+        const earlier = 'http://192.168.10.12:3005';
+        if (saved !== 'nowhere') await profiles.adoptHomeProfile({ descriptor: descriptorAt(earlier), source: saved === 'at another address' ? 'manual' : 'qr',
+            descriptorAuthority: saved === 'at another address' ? 'current_connection_observation' : 'advisory' });
+        if (saved.includes('signed in')) await TokenStorage.setCredentialsForServerUrl(earlier, { serverId: home.homeServerIdentityId },
+            { token: createAccountTokenForTests('kept-sign-in') });
+        if (saved.endsWith('twice')) {
+            const key = [...localStorage.store.keys()].find((name) => name.endsWith('server-state-v1'))!;
+            const state = JSON.parse(localStorage.store.get(key)!);
+            state.servers[focusedHomeId].legacyServerIds = [home.homeServerIdentityId];
+            localStorage.store.set(key, JSON.stringify(state));
+            expect(profiles.resolveServerProfileForPortableIdentity(home.homeServerIdentityId).kind).toBe('ambiguous');
+        }
+        features.capabilities.server.canonicalServerUrl = privateOrigin;
+        focusedRuntimeOrigin = privateOrigin;
+        const poll = hold();
+        if (!asks) http.poll.mockImplementationOnce(() => poll.promise);
+        const screen = await mount({ entryIntent: 'enter_home' });
+        const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptorAt(privateOrigin) });
+        const { completion } = await beginScan(screen, invite);
+        if (asks) {
+            await act(async () => { await completion; });
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(requests).toEqual([]);
+            return;
+        }
+        if (saved.endsWith('twice')) {
+            // Nothing says which of the two the code means, so nothing is joined.
+            await act(async () => { await completion; });
+            expect(new Set(requests.map(({ url }) => url.pathname))).toEqual(new Set(['/v1/features', '/health']));
+            expect(requests.filter(({ token }) => token !== null)).toEqual([]);
+            return;
+        }
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalled());
+        // Said while this device joins; the code itself was the person's choice.
+        expect(screen.getTextContent().split('errors.privateHomeHttpNotice')).toHaveLength(2);
+        poll.resolve(await authorized(observed('/v2/auth/account/request').at(-1)!));
+        await act(async () => { await completion; });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(boundary.replace).toHaveBeenCalledWith('/');
+        expect(new Set(requests.map(({ url }) => url.origin))).toEqual(new Set([privateOrigin]));
     });
     it('reads session organization at the address used to add the Home', async () => {
         await profiles.removeServerProfile(targetHomeId);

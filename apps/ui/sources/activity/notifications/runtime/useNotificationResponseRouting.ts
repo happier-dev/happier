@@ -244,11 +244,6 @@ export function useNotificationResponseRouting(params: Readonly<{
                     const connected = await connectHomeAtAddress({
                         serverUrl,
                         source: 'notification',
-                        confirmInsecureHttp: async (address) => {
-                            const accepted = await questions.confirmInsecureHttp(address);
-                            if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
-                            return accepted;
-                        },
                         confirmCanonicalUrl: async (addressChange) => {
                             const accepted = await questions.confirmCanonicalUrl(addressChange);
                             if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();

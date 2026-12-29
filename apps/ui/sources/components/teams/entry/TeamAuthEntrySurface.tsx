@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { teamAcceptedSignInNames, type TeamSignInNameSource } from '@/components/teams/entry/teamSignInRequirement';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -1066,6 +1068,12 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                     : 'teams.entry.signInServiceOrigin', { service: signInServiceName })}
             </Text>
         ) : null;
+        const targetProfile = resolvedTarget ? getServerProfileById(resolvedTarget.serverId) : null;
+        const headerNotice = <>
+            {signInServiceNotice}
+            {targetProfile && isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(targetProfile))
+                ? <Text style={styles.guidance}>{t('errors.privateHomeHttpNotice')}</Text> : null}
+        </>;
         // An admission answer replaces the offer or the ready body; the identity header stays.
         const retryAdmission = () => runAction('team-auth-entry-admission-retry', () => acceptInvitation(projection));
         const admissionStateCard = admissionTerminal && admissionTerminalPresentation ? (
@@ -1151,7 +1159,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 testID="team-auth-entry-ready"
                 previewState={offeredInvitation}
                 homeLabel={homeDisplayName ?? t('common.homeProductName')}
-                headerNotice={signInServiceNotice}
+                headerNotice={headerNotice}
                 status={admissionStateCard}
                 signedIn={Boolean(accountScope)}
                 accountLine={accountLabel}
@@ -1180,7 +1188,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                                 })}
                             </Text>
                         )}
-                        {signInServiceNotice}
+                        {headerNotice}
                         {accountLabel ? (
                             <Text
                                 testID="team-auth-entry-account-label"

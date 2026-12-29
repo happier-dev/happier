@@ -1,5 +1,6 @@
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -15,7 +16,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePortableHomeLinkTarget } from '@/components/teams/join/teamJoinTarget';
 import { Text } from '@/components/ui/text/Text';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
-import { StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepFieldHelp, StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
@@ -24,6 +25,7 @@ import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { encodeBase64 } from '@/encryption/base64';
 import {
@@ -123,6 +125,8 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
             label={homeName}
         />
     ) : undefined;
+    const plainHttpNotice = targetProfile && isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(targetProfile))
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
     const destination = useExactHomeDestination({
         refreshAuth: auth.refreshFromActiveServer,
         onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace, returnTo }), [returnTo, router]),
@@ -374,6 +378,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
             subtitle={t('connect.restoreWithSecretKeyDescription')}
             context={homeContext}
         >
+            {plainHttpNotice}
             <SecretKeyEntryForm
                 submitTitle={t('settingsAccount.nativePassword.continue')}
                 onSubmit={handleKey}
@@ -430,6 +435,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     onSubmitEditing={() => { void submitRecovery(); }}
                 />
             </> : null}
+            {plainHttpNotice}
             {problem?.field === 'form' && problemMessage ? (
                 <Text testID="e2ee-password-recovery-error" accessibilityRole="alert" style={styles.error}>
                     {problemMessage}

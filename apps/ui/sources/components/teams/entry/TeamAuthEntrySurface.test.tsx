@@ -292,6 +292,28 @@ describe('TeamAuthEntrySurface', () => {
         })]);
     });
 
+    it.each([
+        { address: 'http://192.168.10.11:3005', times: 1 }, { address: 'https://plain-home.example.test', times: 0 },
+    ])('says $times time(s) that $address is not encrypted, for a Team page and an invitation', async ({ address, times }) => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const plainId = await home.addHome({ name: 'Plain Home', serverUrl: address, serverIdentityId: 'srv_plain-home',
+            accountId: null, active: false, teamsEnabled: true });
+        home.answer(plainId, ENTRY_PATH, { select: async () => {
+            const response = readyResponse(entryScope);
+            return { status: response.status, body: await response.json() };
+        } });
+        home.answer(plainId, PREVIEW_PATH, { body: previewResult });
+        const plainTarget = { kind: 'saved_profile', profileRef: plainId } as const;
+        for (const props of [{ teamId: 'team-1' }, { invitation: { token: 'I'.repeat(43) } }]) {
+            entryScope = 'invitation' in props ? 'invitation' : 'team';
+            const screen = await renderScreen(<TeamAuthEntrySurface {...props} target={plainTarget} onSelectAction={vi.fn()} onBack={() => {}} />);
+            await waitForTestId(screen, 'team-auth-entry-ready');
+            expect(screen.getTextContent().split(t('errors.privateHomeHttpNotice')).length - 1).toBe(times);
+            await screen.unmount();
+        }
+        vi.unstubAllGlobals();
+    });
+
     it('renders native mTLS for invitation entry when the Home admits it', async () => {
         entryScope = 'invitation';
         endpointFetch.mockImplementation(async (path: string) => (
