@@ -53,7 +53,7 @@ describe('theme proposal card controller', () => {
         expect(hook.getCurrent()?.onEdit).toBeUndefined();
         expect(state.selection.dark).toEqual(saved.reference);
         await act(async () => hook.getCurrent()!.onKeep());
-        await vi.waitFor(() => expect(hook.getCurrent()?.phase.kind).toBe('kept'));
+        await vi.waitFor(() => expect(hook.getCurrent()?.phase.kind).toBe('applied'));
         expect(state.selection.dark).toBeNull();
         expect(hook.getCurrent()?.onEdit).toBeUndefined();
         await act(async () => hook.getCurrent()!.onUndo());

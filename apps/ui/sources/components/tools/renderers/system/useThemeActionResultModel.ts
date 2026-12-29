@@ -198,7 +198,7 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
         ? { kind: preview ? 'trying' : 'replaced' }
         : outcome.kind === 'undone'
             ? outcome.previous === 'preview' ? { kind: 'reverted' } : { kind: 'undone', restoredName: null }
-            : { kind: outcome.kind === 'kept' ? 'kept' : 'applied' });
+            : { kind: outcome.kind === 'kept' && outcome.output.entry ? 'kept' : 'applied' });
     const coverage = outcome.kind === 'preview' ? outcome.output.coverage : null;
     const mode = selected?.input.mode ?? display.mode;
     const hiddenSurfaces = coverage === null ? undefined : new Set(coverage.hides
