@@ -89,6 +89,9 @@ async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; 
     if (!serverRecord?.policy) throw new Error('Expected a published profile');
     serverRecord = { ...serverRecord, policy: mergePublicProfilePolicy(serverRecord.policy, { fields: { avatar: false } }),
       metadata: { ...serverRecord.metadata, links: [{ label: 'B’s new link', url: 'https://link.test' }] } };
+  }, showNameFromAnotherDevice: () => {
+    if (!serverRecord?.policy) throw new Error('Expected a published profile');
+    serverRecord = { ...serverRecord, policy: mergePublicProfilePolicy(serverRecord.policy, { fields: { name: true } }) };
   }, publishBio: (bio: string) => {
     if (!serverRecord?.policy?.fields.bio) throw new Error('Expected Bio sharing to be on');
     serverRecord = { ...serverRecord, metadata: { ...serverRecord.metadata, bio } };
@@ -129,6 +132,8 @@ describe('published profile consent', () => {
     await act(async () => { await hook.getCurrent().updateField('name', false); });
     expect(hook.getCurrent().state.kind).toBe('acknowledged');
     editFromAnotherDevice();
+    await act(async () => { await hook.getCurrent().reload(); });
+    expect(hook.getCurrent().state.kind).toBe('acknowledged');
     await act(async () => { await hook.getCurrent().undo(); });
     expect(writes).toEqual([{ policy: { fields: { name: false } } }, { policy: { fields: { name: true } } }]);
     expect(hook.getCurrent().record?.policy?.fields).toMatchObject({ name: true, avatar: false });
@@ -157,6 +162,18 @@ describe('published profile consent', () => {
     expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: false });
     expect(hook.getCurrent().record!.metadata).not.toHaveProperty('bio');
     expect(writes).toEqual([{ policy: { fields: { bio: true } } }]);
+  });
+
+  it('withdraws a hide acknowledgment after another device shares that field', async () => {
+    const { hook, release, showNameFromAnotherDevice } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('name', false); });
+    expect(hook.getCurrent().record?.policy?.fields.name).toBe(false);
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', field: 'name' });
+    showNameFromAnotherDevice();
+    await act(async () => { await hook.getCurrent().reload(); });
+    expect(hook.getCurrent().record?.policy?.fields.name).toBe(true);
+    expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
   });
 
   it('updates the Bio consent status when the published edition gets content', async () => {
