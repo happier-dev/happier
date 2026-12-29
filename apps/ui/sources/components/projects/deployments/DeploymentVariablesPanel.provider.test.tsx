@@ -205,7 +205,7 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
     await measureMountedCollections(screen, { width: desktop ? 704 : 320 });
     if (desktop) {
       expect(screen.getTextContent()).toContain('Value from');
-      expect(screen.getTextContent()).not.toContain('At provider');
+      expect(screen.getTextContent()).not.toContain('Changed on the platform');
     }
   } finally {
     providerResponse.resolve();
@@ -214,7 +214,7 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
   await vi.waitFor(() => {
     if (desktop) {
       expect(screen.getTextContent()).toContain('Value from');
-      expect(screen.getTextContent()).toContain('At provider');
+      expect(screen.getTextContent()).toContain('Changed on the platform');
     }
     expect(screen.findByTestId(key)).not.toBeNull();
   });
@@ -442,7 +442,7 @@ it.each(['hydrated', 'header-only'] as const)('adds a scoped Railway database re
   } finally { await screen.unmount(); await installed.dispose(); context.dispose(); }
 });
 
-it('draws no At provider column when the provider read failed, only the retryable notice (RAILWAY-VISUAL-ACCEPT D3)', async () => {
+it('says nothing about the platform in the rows when the provider read failed, only the retryable notice (RAILWAY-VISUAL-ACCEPT D3)', async () => {
   const serverId = await homes.addHome({ name: 'Failed Provider Read', serverUrl: 'https://variables-provider-failed.test',
     serverIdentityId: `srv_${'b'.repeat(32)}`, accountId: 'owner', currentAccount: true });
   const base = createDeploymentEnvironmentDetailV1();
@@ -473,7 +473,7 @@ it('draws no At provider column when the provider read failed, only the retryabl
   await measureMountedCollections(screen);
   const text = screen.getTextContent();
   expect(text).toContain('Value from');
-  expect(text).not.toContain('At provider');
+  expect(text).not.toMatch(/on the platform|not there yet/iu);
 });
 
 it.each(['vercel', 'cloudflare-workers'] as const)('names saved variables %s does not have and sends them with the same Save', async targetKind => {
@@ -528,10 +528,18 @@ it.each(['vercel', 'cloudflare-workers'] as const)('names saved variables %s doe
   await vi.waitFor(() => expect(notice('notSent')?.details).toEqual(workers ? ['MODE'] : ['MODE', 'BUILD_ID']));
   const neverTaken = () => screen.findAllHostsByTestId('project-deployments.environment.variables.provider.buildUnsupported').length;
   expect(neverTaken()).toBe(workers ? 1 : 0);
+  // The row says what the person has to know; what can't be compared is no status, and the choice is explained once.
+  const said = (name: string) => screen.findAllHostsByTestId(`project-deployments.environment.variables.provider.${name}`)
+    .map(host => screen.getTextContent(host));
+  expect(said('MODE')).toEqual(['Not there yet']);
+  expect(said('BUILD_ID')).toEqual(workers ? [] : ['Not there yet']);
+  expect(said('THEIRS')).toEqual([expect.stringMatching(/^The platform has its own value\s*Use ours\s*Keep theirs$/u)]);
+  expect(screen.findAllHostsByTestId('project-deployments.environment.variables.provider.choice')).toHaveLength(1);
   await act(async () => notice('notSent')!.action!.onPress());
   await vi.waitFor(() => expect(notice('notSent')).toBeUndefined());
   expect(saves).toEqual([expect.objectContaining({ environmentId: detail.environment.id, expectedRevision: detail.environment.revision, set: [], remove: [] })]);
   // What the platform never takes is said once, by the standing line.
   expect(notice('partial')).toBeUndefined();
   expect(neverTaken()).toBe(workers ? 1 : 0);
+  expect(said('MODE')).toEqual(['On the platform']);
 });

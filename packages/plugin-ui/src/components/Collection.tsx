@@ -455,6 +455,11 @@ export type CollectionAnatomy<Item> = Readonly<{
    */
   columnsOverflow?: 'scroll';
   /**
+   * `content`: in a page-scrolled table without a detail, a row whose cells need more than one line grows to them, and the
+   * one-line rows keep the table's pitch. A `columnsOverflow: 'scroll'` grid there always does. Omitted, every row is one line.
+   */
+  tableRowHeight?: 'content';
+  /**
    * A data grid's first column drawn like its fields (`columnsOverflow: 'scroll'`, where the title is a column like
    * the others): the table's title cell renders this value at the field's alignment instead of the record-name label.
    * The list row and the accessible name still read `title`.
@@ -3153,8 +3158,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const cards = presentation === 'board' || presentation === 'grid';
   // A data grid keeps its columns beside an open detail (lab dbBrowse fk): its rows never become list rows there.
   const gridScroll = anatomy.columnsOverflow === 'scroll' && presentation === 'table';
-  // A standalone page grid can keep multiline controls in the row's normal flow.
-  const growTableRows = gridScroll && props.scroll === 'page' && detail === 'none';
+  // A standalone page table can keep multiline controls in the row's normal flow.
+  const growTableRows = (gridScroll || anatomy.tableRowHeight === 'content') && props.scroll === 'page' && detail === 'none';
   const gridBesideDetail = gridScroll && (composition === 'split' || (composition === 'list' && pane && openKey !== null));
   const rowGeometry: 'table' | 'list' = transition?.kind === 'travel' || (composition !== 'table' && !gridBesideDetail) ? 'list' : 'table';
   const layoutMode = resolveHappierCollectionLayoutState(geometry).mode;

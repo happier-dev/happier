@@ -24,7 +24,8 @@ installWebLayoutBridge();
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
-it('keeps the provider drift choices inside their own Variables row at desktop width', async () => {
+it.each([1440, 768, 560, 390])('keeps the platform choices whole and pressable inside their own Variables row at %d', async viewportWidth => {
+    const phone = viewportWidth < 480;
     const restoreLocks = installBrowserStorageLockBoundary();
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -60,17 +61,17 @@ it('keeps the provider drift choices inside their own Variables row at desktop w
         function Page() {
             const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
                 snapshot: { status: 'ready', value: detail, failure: null }, setBindings });
-            return <DeploymentVariablesPanel draft={draft} phone={false} environmentName={() => null} sealedOn={null}
+            return <DeploymentVariablesPanel draft={draft} phone={phone} environmentName={() => null} sealedOn={null}
                 review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
                 projectSourceId={detail.environment.projectSourceId} providerTargetLinkId={targetLink.id} providerVariablesActive
                 scope={lifetime.scope} lifetime={lifetime} />;
         }
         await React.act(async () => root.render(
             <ListPresentationProvider value="page">
-                <View style={{ width: 900 }}><Page /></View>
+                <View style={{ width: Math.min(viewportWidth, 900) }}><Page /></View>
             </ListPresentationProvider>,
         ));
-        const viewport = { width: 1440, height: 1000 };
+        const viewport = { width: viewportWidth, height: 1000 };
         const settle = (replay: () => Promise<void>) => React.act(replay);
         await measureWebLayout(host, { viewport, settle });
         const choiceId = 'project-deployments.environment.variables.provider.LOG_LEVEL.keepTheirs';
@@ -84,6 +85,17 @@ it('keeps the provider drift choices inside their own Variables row at desktop w
         expect.soft(choice.top).toBeGreaterThanOrEqual(row.top);
         expect.soft(choice.bottom).toBeLessThanOrEqual(row.bottom);
         expect.soft(choice.bottom).toBeLessThanOrEqual(nextRow.top);
+        // At rest: focusing a control scrolls a cut-off one into view.
+        const resting = await measureWebLayout(host, { viewport, settle });
+        const useOurs = resting.rect('project-deployments.environment.variables.provider.LOG_LEVEL.useOurs');
+        const status = resting.rect('project-deployments.environment.variables.provider.LOG_LEVEL');
+        const section = resting.rect('project-deployments.environment.variables');
+        expect.soft(row.right).toBeLessThanOrEqual(section.right);
+        for (const part of [status, useOurs, resting.rect(choiceId)]) {
+            expect.soft(part.left).toBeGreaterThanOrEqual(row.left);
+            expect.soft(part.right).toBeLessThanOrEqual(section.right);
+        }
+        expect.soft(row.right).toBeLessThanOrEqual(viewportWidth);
         expect(choice.receivesPointer).toBe(true);
     } finally {
         await React.act(async () => root.unmount());

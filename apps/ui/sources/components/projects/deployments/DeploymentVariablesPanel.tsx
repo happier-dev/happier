@@ -191,8 +191,6 @@ export const DeploymentVariablesPanel = React.memo(
       environmentId: props.environmentId, targetLinkId: props.providerTargetLinkId });
     const providerVariables = provider.value?.variables;
     const providerByKey = React.useMemo(() => new Map(providerVariables?.map(fact => [fact.key, fact]) ?? []), [providerVariables]);
-    // A failed read without retained data has its own notice.
-    const providerColumn = Boolean(props.providerTargetLinkId) && !(provider.failure && !provider.value);
     const [providerSaveState, setProviderSave] = React.useState<Readonly<{ lifetime: typeof props.lifetime; environmentId: string; result: ProviderSaveResult }> | null>(null);
     const providerSave = providerSaveState?.lifetime === props.lifetime && providerSaveState.environmentId === props.environmentId
       ? providerSaveState.result : null;
@@ -228,7 +226,7 @@ export const DeploymentVariablesPanel = React.memo(
     const { buildUnsupported, notSent } = React.useMemo(() => {
       const takesBuild = !props.providerTargetLinkId || platformTakesBuildVariables(props.providerTargetKind);
       const never = takesBuild ? [] : rows.filter(row => row.phase !== 'runtime').map(row => row.name);
-      const left = providerVariables ? rows.filter(row => !row.provider && (takesBuild || row.phase !== 'build') && row.binding.managedBy !== 'telemetry'
+      const left = providerVariables ? rows.filter(row => !row.provider?.present && (takesBuild || row.phase !== 'build') && row.binding.managedBy !== 'telemetry'
         && (row.binding.source.kind === 'value' || row.binding.source.kind === 'secret')).map(row => row.name) : [];
       return { buildUnsupported: [...new Set(never)], notSent: [...new Set(left)] };
     }, [props.providerTargetKind, props.providerTargetLinkId, providerVariables, rows]);
@@ -429,10 +427,14 @@ export const DeploymentVariablesPanel = React.memo(
           referenceTestID={`project-deployments.environment.variable.${row.name}.reference`}
         />
       );
-      const providerStatus = (row: VariableRow) => row.provider === undefined ? null : (
-        <ProviderVariableStatus fact={row.provider} choice={draft.providerChoices.get(row.name)} editable={editable}
-          onChoose={choice => draft.chooseProviderVariable(row.name, choice)} />
-      );
+      const platform = (row: VariableRow) => row.provider?.present ? platformStatus(row.provider)
+        : notSent.includes(row.name) && !(row.phase === 'build' && buildUnsupported.includes(row.name)) ? t('projects.deployments.providerVariablesMissing') : null;
+      const providerStatus = (row: VariableRow) => {
+        const status = platform(row);
+        return status === null ? null : <ProviderVariableStatus name={row.name} status={status}
+          {...(editable && row.provider && platformDiffers(row.provider) ? { choice: draft.providerChoices.get(row.name) ?? null } : {})}
+          onChoose={choice => draft.chooseProviderVariable(row.name, choice)} />;
+      };
       return {
         glyph: (row) => (
           <Icon
@@ -444,7 +446,7 @@ export const DeploymentVariablesPanel = React.memo(
         title: (row) => row.name,
         // The list reads one row as the lab's `rowsp`: the name, then where it is used and its value.
         byline: (row: VariableRow) => (
-              <View>
+              <View style={styles.byline}>
                 <Text
                   variant="meta"
                   numberOfLines={2}
@@ -459,6 +461,7 @@ export const DeploymentVariablesPanel = React.memo(
                 {providerStatus(row)}
               </View>
               ),
+        bylineHasControls: true,
         fields: [
                 {
                   key: 'usedAt',
@@ -473,24 +476,22 @@ export const DeploymentVariablesPanel = React.memo(
                 {
                   key: 'valueFrom',
                   title: t('projects.deployments.columnValueFrom'),
-                  render: source,
+                  // What the platform holds stands with our value, in the same cell: the two are read against each other, and
+                  // the choice between them stays at every width the table stands at.
+                  render: (row) => props.providerTargetLinkId
+                    ? <View style={styles.valueAndPlatform}><View style={styles.platformPart}>{source(row)}</View>{providerStatus(row)}</View> : source(row),
                   // Where a value comes from is the row's longest fact (a secret's name and revision): it gets the room.
                   minWidth: 240,
-                  priority: 4,
+                  priority: props.providerTargetLinkId ? 6 : 4,
+                  control: Boolean(props.providerTargetLinkId),
                 },
-                ...(providerColumn ? [{
-                  key: 'provider', title: t('projects.deployments.providerVariablesColumn'),
-                  render: providerStatus,
-                  // What the provider holds compares against Value from, so Value from keeps its column first.
-                  minWidth: 180, priority: 3, control: true,
-                }] : []),
               ],
         accessibilityLabel: (row) =>
           [row.name, phaseLabel(row.phase), deploymentBindingSourceTitle(row.binding, props.environmentName, secretName),
-            referenceRows.has(row.key) ? referenceStatusLabel(referenceRows.get(row.key)!) : null].filter(Boolean).join(', '),
+            referenceRows.has(row.key) ? referenceStatusLabel(referenceRows.get(row.key)!) : null, platform(row)].filter(Boolean).join(', '),
         testID: (row) => `project-deployments.environment.variable.${row.name}`,
-        // Provider comparison needs both values even beside the Environment list.
-        ...(providerColumn ? { columnsOverflow: 'scroll' as const } : {}),
+        // A choice between the two values stands beneath them: its row grows, the others keep one line.
+        ...(props.providerTargetLinkId ? { tableRowHeight: 'content' as const } : {}),
         columnTitles: { title: t('projects.deployments.columnName') },
         // Names are short identifiers: the title column keeps what a name needs, not a sentence's room.
         titleMinWidth: 160,
@@ -499,7 +500,9 @@ export const DeploymentVariablesPanel = React.memo(
       editable,
       draft.providerChoices,
       draft.chooseProviderVariable,
-      providerColumn,
+      buildUnsupported,
+      notSent,
+      props.providerTargetLinkId,
       railpack,
       props.environmentName,
       secretName,
@@ -513,7 +516,7 @@ export const DeploymentVariablesPanel = React.memo(
       glyph: () => null,
       loadingGlyph: false,
       title: fact => fact.key,
-      byline: fact => <ProviderVariableStatus fact={fact} editable={false} onChoose={noop} />,
+      byline: fact => <ProviderVariableStatus name={fact.key} status={t('projects.deployments.providerVariablesOnlyThere')} onChoose={noop} />,
       accessibilityLabel: fact => fact.key,
       columnTitles: anatomy.columnTitles,
     }), [anatomy.columnTitles]);
@@ -822,6 +825,14 @@ export const DeploymentVariablesPanel = React.memo(
               return result.ok;
             }}
           />
+        ) : null}
+        {mode === 'table' && editable && rows.some(row => row.provider && platformDiffers(row.provider)) ? (
+          <View testID="project-deployments.environment.variables.provider.choice" style={styles.sealed}>
+            <Icon name="info" size={14} color={theme.colors.text.tertiary} />
+            <Text variant="meta" style={[styles.sealedText, { color: theme.colors.text.secondary }]}>
+              {t('projects.deployments.providerVariablesChoiceBody')}
+            </Text>
+          </View>
         ) : null}
         {mode === 'bulk' ? null : rows.length === 0 ? (
           adding ? null : (
@@ -1640,31 +1651,31 @@ function SaveOutcome(
   );
 }
 
-/** Masked provider facts, beside the authored source. The provider owner decides drift and ownership. */
+/** The platform holds something other than what Happier put there: the person chooses. The provider owner decides both facts. */
+const platformDiffers = (fact: DeploymentTargetVariableMetadataV1) => fact.present && (!fact.owned || fact.drift === 'changed');
+
+/** What a person needs to know about the platform's copy. A copy that can't be compared is still on the platform. */
+function platformStatus(fact: DeploymentTargetVariableMetadataV1): string {
+  if (!platformDiffers(fact)) return t('projects.deployments.providerVariablesPresent');
+  return fact.owned ? t('projects.deployments.providerVariablesChanged') : t('projects.deployments.providerVariablesExternal');
+}
+
+/** The platform's word beside our value. `choice` (null until picked) offers which of the two stays. */
 function ProviderVariableStatus(props: Readonly<{
-  fact: DeploymentTargetVariableMetadataV1; choice?: 'useOurs' | 'keepTheirs'; editable: boolean;
+  name: string; status: string; choice?: 'useOurs' | 'keepTheirs' | null;
   onChoose: (choice: 'useOurs' | 'keepTheirs') => void;
 }>) {
-  const { fact } = props;
-  const prefix = `project-deployments.environment.variables.provider.${fact.key}`;
-  const conflict = fact.present && (!fact.owned || fact.drift === 'changed');
-  return <View testID={prefix}>
-    <Text variant="meta">{[
-      fact.present ? t('projects.deployments.providerVariablesPresent') : t('projects.deployments.providerVariablesMissing'),
-      fact.secret ? t('projects.deployments.providerVariablesSecret') : t('projects.deployments.providerVariablesPlain'),
-      fact.owned ? t('projects.deployments.providerVariablesOwned') : t('projects.deployments.providerVariablesExternal'),
-      fact.drift === 'changed' ? t('projects.deployments.providerVariablesChanged')
-        : fact.drift === 'unknown' ? t('projects.deployments.providerVariablesUnknown') : null,
-    ].filter(Boolean).join(' · ')}</Text>
-    {conflict && props.editable ? <>
-      <Text variant="meta">{t('projects.deployments.providerVariablesChoiceBody')}</Text>
-      <SegmentedTabBar<'useOurs' | 'keepTheirs' | ''>
-      accessibilityLabel={fact.key} compact activeTabId={props.choice ?? ''}
+  const { theme } = useUnistyles();
+  const prefix = `project-deployments.environment.variables.provider.${props.name}`;
+  return <View testID={prefix} style={styles.platformPart}>
+    <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{props.status}</Text>
+    {props.choice !== undefined ? <View style={styles.platformChoice}><SegmentedTabBar<'useOurs' | 'keepTheirs' | ''>
+      accessibilityLabel={props.name} compact segmentSizing="content" activeTabId={props.choice ?? ''}
       onSelectTab={choice => { if (choice) props.onChoose(choice); }}
       tabs={[
         { id: 'useOurs', label: t('projects.deployments.providerVariablesUseOurs'), testID: `${prefix}.useOurs` },
         { id: 'keepTheirs', label: t('projects.deployments.providerVariablesKeepTheirs'), testID: `${prefix}.keepTheirs` },
-      ]} /></> : null}
+      ]} /></View> : null}
   </View>;
 }
 
@@ -1845,6 +1856,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s12,
   },
   sealedText: { flex: 1 },
+  byline: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+  // One line while the value and the platform's word fit; otherwise the platform's word goes beneath the value.
+  valueAndPlatform: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, rowGap: theme.space.s2, width: '100%', minWidth: 0, paddingVertical: theme.space.s6 },
+  platformPart: { flexShrink: 1, minWidth: 0, maxWidth: '100%', gap: theme.space.s4 },
+  platformChoice: { alignSelf: 'flex-start', maxWidth: '100%', pointerEvents: 'auto' },
   bulk: { gap: theme.space.s12 },
   bulkFooter: {
     flexDirection: 'row',
