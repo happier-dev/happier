@@ -6115,8 +6115,8 @@ export class ApiSessionClient extends EventEmitter {
                 retryable: false,
             });
         }
-        const credentials = await this.readCurrentOwnerCredentials();
-        if (!credentials) throw new SessionOwnerAuthorityUnavailableError('Current-publisher Session transition authority');
+        const token = this.isSessionKeyRuntime() ? this.token : (await this.readCurrentOwnerCredentials())?.token;
+        if (!token) throw new SessionOwnerAuthorityUnavailableError('Current-publisher Session transition authority');
         const divider = buildSessionAgentTransitionDividerPayload({
             ...this.storedContentCrypto,
             sessionId: this.sessionId,
@@ -6125,7 +6125,7 @@ export class ApiSessionClient extends EventEmitter {
         });
         await this.runSessionRequest(() => publishSessionRouteModelTransitionDivider({
             serverUrl: this.transport.serverUrl,
-            token: credentials.token,
+            token,
             sessionId: this.sessionId,
             publisher,
             divider,

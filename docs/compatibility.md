@@ -402,6 +402,13 @@ field in private Session custody.
 
 ## Session start on another person's Machine (unreleased 0.3)
 
+In unreleased 0.3, a Session runner on another person's Machine can publish the
+route/model divider through its existing signed runtime transport. Home binds
+that write to the same Machine and exact live publisher generation. The owner
+transport and request shape are unchanged. A Home from before this admission
+was added can refuse the Machine's divider, so this path needs a matching Home
+and CLI.
+
 The Home decides whether a start carries the requester's sign-in and answers
 `access.sessionStart: 'scoped'` in the Machine and grants reads when it doesn't:
 the access is Restricted, or the requester's Account is post-quantum. Senders use

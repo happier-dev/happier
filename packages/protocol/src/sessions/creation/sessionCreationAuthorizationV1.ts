@@ -81,6 +81,7 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/materialize-next' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/activation/fail' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/agent-transition/cutover/route-model' },
   { method: 'POST', route: '/v1/sessions/:sessionId/turns/mutations' },
   // A Session whose Agent never started there is put away, as on the person's own computer.
   { method: 'POST', route: '/v2/sessions/:sessionId/archive' },

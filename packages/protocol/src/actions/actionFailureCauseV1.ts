@@ -268,6 +268,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
         'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_IOERR', 'SQLITE_FULL', 'SQLITE_CONSTRAINT', 'SQLITE_ERROR',
         'SQLITE_CANTOPEN', 'SQLITE_CORRUPT',
         'session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required',
+        'session_owner_authority_required', 'session_publisher_authority_lost', 'session_transition_divider_unavailable', 'credential_scope_denied',
         'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
         'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
         MACHINE_RPC_TIMEOUT_ERROR_CODE,

@@ -311,6 +311,10 @@ export function registerSessionAgentTransitionRoute(
         },
     }, async (request, reply) => {
         const { sessionId } = request.params;
+        const signedRuntime = request.restrictedMachineSessionAdmission;
+        if (signedRuntime?.kind === "runtime-call" && signedRuntime.machineId !== request.body.publisher.machineId) {
+            return reply.code(403).send({ error: "session_publisher_authority_lost" });
+        }
         const written = await appendSessionTransitionDivider({
             actorUserId: request.userId,
             sessionId,

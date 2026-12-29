@@ -104,6 +104,14 @@ describe('Action failure cause projection', () => {
       .toMatchObject({ errorCode: code, httpStatus: 503 });
   });
 
+  it.each(['session_owner_authority_required', 'session_publisher_authority_lost',
+    'session_transition_divider_unavailable', 'credential_scope_denied'])('logs the typed divider failure %s', code => {
+    const error = Object.assign(new Error('private Session context'), { code });
+    const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+    expect(diagnostic.errorCode).toBe(code);
+    expect(JSON.stringify(diagnostic)).not.toContain(error.message);
+  });
+
   it('retains the native invalid spawn argument code without exposing the argument', () => {
     const error = Object.assign(new TypeError('private launch argument'), { code: 'ERR_INVALID_ARG_VALUE' });
     expect(projectActionFailureCauseV1(error, 'exec.spawn')).toEqual({
