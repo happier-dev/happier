@@ -257,6 +257,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
      */
     serverId?: string | null;
     recipient?: PendingMessage['recipient'];
+    pendingRunTurnInFlight?: boolean;
     pendingMessages: readonly PendingMessage[];
     /** Complete queue context when this block paints only one committed transcript slot. */
     pendingQueueContexts?: PendingMessagesPresentationByRecipient;
@@ -385,7 +386,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             : settingsDefaults.sessionPendingQueueDeliveryTiming;
     const pendingQueueRuntimeReachable = session ? isSessionRuntimeRunning(session) : false;
     const computerUnreachable = useSessionMachineReachability(props.sessionId, props.serverId).machineReachability === 'unreachable';
-    const { sendNowActionLabel } = getPendingMessageSendPresentation(session);
+    const { sendNowActionLabel } = getPendingMessageSendPresentation(session,
+        props.recipient?.kind === 'execution_run' ? { inFlight: props.pendingRunTurnInFlight } : undefined);
     const deliversByResume = sessionDeliversHeldInputByResume(session);
     const canDeliverByResume = canDeliverHeldInputByResume(session);
     const resumesForRequeued = canDeliverByResume || (session != null && session.active !== true && canStartSession(session));

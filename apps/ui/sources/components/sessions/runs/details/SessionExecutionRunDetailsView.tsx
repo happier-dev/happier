@@ -1624,6 +1624,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     bottomCleared
                     header={notifyScrolls ? notifyChoice : null}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
+                    pendingRunTurnInFlight={targetRunTurnInFlight}
                 />
             ) : null}
             {showsConversation && props.sessionId !== null && session ? (
@@ -1644,6 +1645,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         pendingMessages={targetPending.messages}
                         discardedMessages={targetPending.discarded}
                         pendingRecipient={executionRunRecipient}
+                        pendingRunTurnInFlight={targetRunTurnInFlight}
                         messageWrapperTestIdPrefix="session-run-details-transcript-message"
                     />
                 </View>
@@ -1654,6 +1656,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     sessionId={props.sessionId}
                     serverId={pendingScopeServerId ?? null}
                     recipient={executionRunRecipient}
+                    pendingRunTurnInFlight={targetRunTurnInFlight}
                     pendingMessages={targetPending.messages}
                     discardedMessages={targetPending.discarded}
                     canOpenFiles={interaction.canOpenFiles === true}

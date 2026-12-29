@@ -73,6 +73,7 @@ interface ToolFullViewProps {
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     /** The exact destination those rows belong to; omitted means the main Session. */
     pendingRecipient?: PendingMessage['recipient'];
+    pendingRunTurnInFlight?: boolean;
     /** A tool-details header can use the same projected call as the body. */
     header?: React.ReactNode | ((tool: ToolCall) => React.ReactNode);
     /** The same matched Action approval decision that the page header displays. */
@@ -87,7 +88,7 @@ export function ToolFullView(props: ToolFullViewProps) {
     return <SessionTranscriptSourceProvider source={detailSource}><ToolFullViewContent {...props} /></SessionTranscriptSourceProvider>;
 }
 
-function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, header, declinedApproval }: ToolFullViewProps) {
+function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, header, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const detachedOutput = useDetachedToolOutput(source, tool);
@@ -321,6 +322,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             pendingMessages={pendingMessages}
                             discardedMessages={discardedMessages}
                             pendingRecipient={pendingRecipient}
+                            pendingRunTurnInFlight={pendingRunTurnInFlight}
                             isInitialLoadInFlight={showSidechainLoading}
                             loadOlder={sidechainId ? loadOlderSidechain : undefined}
                             jumpToMessageId={normalizedJumpChildId}

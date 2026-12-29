@@ -126,6 +126,7 @@ type ChainTranscriptListProps = Readonly<{
     // from this value, so a sidechain that paints a run's queue without it would both
     // show nothing and address the main queue.
     pendingRecipient?: PendingMessage['recipient'];
+    pendingRunTurnInFlight?: boolean;
 }>;
 
 const OPEN_APPROVALS_ONLY = [] as const;
@@ -698,6 +699,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     sessionId={props.sessionId}
                     serverId={props.serverId ?? null}
                     recipient={props.pendingRecipient}
+                    pendingRunTurnInFlight={props.pendingRunTurnInFlight}
                     pendingMessages={item.pendingMessages}
                     pendingQueueContexts={item.pendingQueueContexts}
                     discardedMessages={item.discardedMessages}

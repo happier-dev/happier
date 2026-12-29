@@ -142,6 +142,7 @@ function ToolCallDetailsView(props: Readonly<{
     showComposer: boolean | 'host';
     bottomCleared: boolean;
     recipientOverride?: ParticipantRecipientV1;
+    pendingRunTurnInFlight?: boolean;
     header?: React.ComponentProps<typeof ToolFullView>['header'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) {
@@ -286,6 +287,8 @@ function ToolCallDetailsView(props: Readonly<{
                 pendingMessages={executionRunRecipient ? targetPending.messages : null}
                 discardedMessages={executionRunRecipient ? targetPending.discarded : null}
                 pendingRecipient={executionRunRecipient}
+                pendingRunTurnInFlight={props.recipientOverride ? props.pendingRunTurnInFlight
+                    : runningExecutionRuns.find(run => run.runId === executionRunRecipient?.runId)?.turnInFlight ?? undefined}
                 header={props.header}
                 declinedApproval={props.declinedApproval}
             />
@@ -305,6 +308,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     /** The page around this one already keeps the bottom clear. */
     bottomCleared?: boolean;
     recipientOverride?: ParticipantRecipientV1;
+    pendingRunTurnInFlight?: boolean;
     /** What scrolls above the conversation: the tool-details page's own header, or a phone Run page's choices. */
     header?: React.ComponentProps<typeof ToolFullView>['header'];
     declinedApproval?: DeclinedApprovalDisposition | null;
@@ -331,6 +335,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         showComposer={props.showComposer ?? true}
                         bottomCleared={props.bottomCleared === true}
                         recipientOverride={props.recipientOverride}
+                        pendingRunTurnInFlight={props.pendingRunTurnInFlight}
                         header={props.header}
                         declinedApproval={props.declinedApproval}
                     />

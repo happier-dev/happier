@@ -29,11 +29,17 @@ export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 
     return typeof message.localId === 'string' && message.localId.length > 0 ? message.localId : message.id;
 }
 
-export function getPendingMessageSendPresentation(session: Session | null) {
-    const canSteerNow = canSteerUserMessageNow({ session });
-    const { backgroundActive, working } = derivePendingMessagesRuntimePresentation(session);
+export function getPendingMessageSendPresentation(session: Session | null, runTurn?: Readonly<{ inFlight: boolean | undefined }>) {
     // The button is the whole warning, so it names an ended turn whether or not the Agent could take the message mid-turn.
-    const endsRunningTurn = canSteerNow || (working && session !== null && isSessionRuntimeRunning(session));
+    let endsRunningTurn: boolean;
+    let backgroundActive = false;
+    if (runTurn) {
+        endsRunningTurn = runTurn.inFlight === true;
+    } else {
+        const runtime = derivePendingMessagesRuntimePresentation(session);
+        backgroundActive = runtime.backgroundActive;
+        endsRunningTurn = canSteerUserMessageNow({ session }) || (runtime.working && session !== null && isSessionRuntimeRunning(session));
+    }
     return {
         endsRunningTurn,
         sendNowActionLabel: endsRunningTurn ? t('session.pendingMessages.actions.sendNowInterrupt')

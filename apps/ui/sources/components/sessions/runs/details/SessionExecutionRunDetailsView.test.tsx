@@ -791,6 +791,35 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
     });
 
+    it.each([
+        { runBusy: false, parentBusy: true, withMarker: false },
+        { runBusy: true, parentBusy: false, withMarker: true },
+    ])('labels pending Send now by the Run turn (busy=$runBusy, marker=$withMarker)', async ({ runBusy, parentBusy, withMarker }) => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform }); });
+        recyclerBoundary.measured = true;
+        runState = liveRun({ intent: 'agent', turnInFlight: runBusy });
+        if (withMarker) publishMarker();
+        const store = getStorage().getState();
+        store.applySessions([{ ...store.sessions.s1!, active: true, thinking: parentBusy,
+            runtimeActivityState: parentBusy ? 'active' : 'idle', runtimeActivityActiveCount: parentBusy ? 1 : 0 }]);
+        const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
+        const queued = createPendingMessageFixture({ id: 'later', localId: 'later', recipient, text: 'Keep going' });
+        pendingRows.push({ localId: 'later', recipient, messageRole: 'user',
+            content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
+                role: 'user', content: { type: 'text', text: queued.text }, meta: {},
+            } }), status: 'queued', position: 0, createdAt: 1, updatedAt: 1 });
+        store.applyPendingSnapshot('s1', { messages: [queued], discarded: [] });
+        await mount(); await loaded();
+        const row = () => screen.findByTestId('pendingMessages.row:later');
+        await vi.waitFor(() => expect(row()).not.toBeNull());
+        await act(async () => { row()!.props.onPointerEnter(); });
+        expect(screen.findByTestId('pendingMessages.sendNow:later')?.props.accessibilityLabel).toBe(
+            runBusy ? 'session.pendingMessages.actions.sendNowInterrupt' : 'session.pendingMessages.actions.sendNow',
+        );
+    });
+
     it('sends a promoted Side Question follow-up to the same attached Run', async () => {
         const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
         const expression = buildExpressionAttachment({
