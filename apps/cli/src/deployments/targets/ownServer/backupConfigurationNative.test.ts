@@ -183,6 +183,43 @@ it.each([
 });
 
 
+it('gives a destination configuration refusal when a local backup path goes through a file', async () => {
+    await withFiniteComposeFixture(async ({ docker, source, root, exec, io, project }) => {
+        await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
+        await installRestoreBoundary(root, 'repositoryOnly');
+        const file = join(root, 'not-a-directory');
+        await writeFile(file, 'fixture');
+        const seed = new Uint8Array(32).fill(48);
+        const keys = await machineSecretGrantTestKeys(seed);
+        const binding: Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> = {
+            purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
+            source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('password'), resourceRevision: 1 },
+        };
+        const grants = [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
+            environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
+            resourceId: 'password', resourceRevision: 1 }, installationXWingPublicKey: keys.xWingPublicKey,
+            content: { kind: 'secret', value: 'private-repository-password' } })];
+        const signal = new AbortController().signal;
+        const operationId = 'test-invalid-local-path';
+        const test = withNativeBackupRepositoryForHost({
+            cwd: source.rootPath, directory: root, environmentInstanceId: source.environmentInstanceId,
+            projectName: 'configuration-only', operation: { operationId, kind: 'deployments.backups.test', signal },
+            runtime: { exec, nativeIo: io, settleNative: project.settleNative },
+            async prepareDestination() {
+                return createDeploymentBackupEnvironmentForHost({
+                    repository: '/run/happier/backup/repository', local: { path: join(file, 'backup') },
+                    signal, isCurrent: () => true, preparation: { environmentId: source.environmentId,
+                        machineId: source.machineId, installationId: source.installationId,
+                        installationXWingSeed: keys.xWingSeed, bindings: [binding], backupDestinationUses: [binding],
+                        grants, backupConfigBaseDir: root, async assertCurrent() {} },
+                });
+            },
+        }, native => testDeploymentBackupDestinationV1({ environmentId: source.environmentId, operationId, ...native }));
+        await expect(test).rejects.toMatchObject({ code: 'invalid_backup_configuration' });
+        expect((await docker.readInvocations()).some(invocation => invocation.args.includes('--repo'))).toBe(false);
+    });
+});
+
 it('retains both password captures for an explicit repository re-key and retires their files after native settlement', async () => {
     await withFiniteComposeFixture(async ({ docker, source, root, exec, io, project }) => {
         await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
