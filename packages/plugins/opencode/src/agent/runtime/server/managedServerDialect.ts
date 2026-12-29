@@ -40,6 +40,13 @@ export type OpenCodeManagedServerDialectLogger = Readonly<{
 }>;
 
 export class OpenCodeDialectUnknownError extends Error {
+  readonly failureCause = {
+    code: 'agent_startup_transport_failed',
+    phase: 'client_start',
+    failureReason: 'unknown',
+    providerErrorMessage: 'Couldn’t verify the OpenCode version on this computer.',
+  } as const;
+
   constructor() {
     super('OpenCode native generation is unavailable: the declared version command did not identify a supported native generation');
   }

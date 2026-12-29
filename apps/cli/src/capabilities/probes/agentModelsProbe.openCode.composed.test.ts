@@ -11,6 +11,7 @@ import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettings
 import { createRequesterActionsHostExecutor } from '@/plugins/runtime/invocation/services/requesterActions';
 import type { PluginActionsHostExecutor } from '@/plugins/runtime/invocation/services/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentPreflightSessionControlsProbeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import axios from 'axios';
@@ -54,6 +55,35 @@ vi.mock('@/daemon/controlServer', async importOriginal => ({
 }));
 
 afterEach(resetAgentModelsProbeCacheForTests);
+
+it('explains why the guest cannot list models when the OpenCode version command fails', async () => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
+  const home = runtime.happyHomeDir;
+  try {
+    const program = await writeExecutableShim({ dir: home, fileName: process.platform === 'win32' ? 'opencode.cmd' : 'opencode',
+      contents: process.platform === 'win32' ? '@echo off\r\necho PRIVATE_VERSION_FAILURE 1>&2\r\nexit /b 1\r\n'
+        : '#!/bin/sh\necho PRIVATE_VERSION_FAILURE >&2\nexit 1\n' });
+    vi.stubEnv('HAPPIER_OPENCODE_PATH', program);
+    const entry = await runtime.registry.acquireAgentCatalogEntry?.('opencode');
+    if (!entry) throw new Error('Missing OpenCode catalog entry');
+    const result = await invokeCliPreflightMethod('opencode', 'probeModels', {
+      cwd: home, bypassCache: true, configOptionOverrides: { opencodeBackendMode: 'server' },
+    }, {
+      agentCatalogEntry: entry, agentRegistrySnapshot: runtime.registry.contributes,
+      accountContext: { credentials: null, accountSettings: null },
+      isAgentRegistryCurrent: () => runtime.controller.isRuntimeRegistryCurrent(runtime.registry),
+    }, { machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' } });
+
+    expect(result).toMatchObject({ ok: true, result: { availableModels: [], source: 'unavailable', refreshError: true,
+      failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+        providerErrorMessage: 'Couldn’t verify the OpenCode version on this computer.' } } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_VERSION_FAILURE');
+  } finally {
+    vi.unstubAllEnvs();
+    await runtime.dispose();
+  }
+});
 
 it.each(['saved', 'explicit'] as const)('reads models and modes from the %s OpenCode server through the admitted runtime', async placement => {
   const pluginId = 'happier.agent.opencode';
