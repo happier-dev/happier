@@ -113,6 +113,7 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
     /** Canonical tracked Session object, also used by the exact exit owner. */
     identity: object;
     parentSessionId: string | null;
+    teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
     requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
     /**
      * Present whenever the Run's person has no sign-in here, also when they lent nothing: then these are its only accounts.
@@ -592,6 +593,7 @@ export function createExecutionRunConnectedServicesBridge(
                 : resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
                     agentId: input.agentId,
                     bindings: input.connectedServicesBindings,
+                    teamCredentialBindings: input.runner.teamCredentialBindings,
                     contributions: contributionLease.contributions,
                     catalogEntry: contributionLease.catalogEntry,
                 });
@@ -1083,6 +1085,7 @@ export function createExecutionRunConnectedServicesBridge(
                             resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
                                 agentId,
                                 bindings,
+                                teamCredentialBindings: runner.teamCredentialBindings,
                                 contributions: contributionLease.contributions,
                                 catalogEntry: contributionLease.catalogEntry,
                             }),

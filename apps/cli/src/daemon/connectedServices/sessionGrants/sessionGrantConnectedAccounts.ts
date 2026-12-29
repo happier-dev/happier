@@ -14,7 +14,7 @@ import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/Co
 import { createEstablishedAccountReadScope } from '../establishedAccountRead';
 import { observeCurrentConnectedServiceMaterializationPhase } from '../materialize/materializationPhase';
 import type { RestrictedDaemonSessionConnectedServiceGrant, RestrictedDaemonSessionTeamGrant } from '../../spawn/readRestrictedDaemonSessionEnvironment';
-import { materializeOpenedTeamDirectMaterial } from '../purposeBindings/teamDirectMaterialAdmission';
+import { admitOpenedTeamDirectMaterial } from '../purposeBindings/teamDirectMaterialAdmission';
 
 export type SessionGrantConnectedAccountAccess = Readonly<{
   profileId: string;
@@ -119,18 +119,15 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
       return grant ? Object.freeze({ displayName: grant.account.accountId, account: grant.account }) : null;
     },
     materializeAccount: createConnectedAccountPurposeMaterializer(established),
-    async materializeTeamDirect(materialize) {
-      const grant = materialize.consumer.kind === (input.teamCredentialConsumer ?? 'session') ? input.teamCredentials?.find(({ pick, disclosedMember }) =>
-        pick.resourceId === materialize.origin.resourceId && pick.slot.kind === 'connected_service_purpose'
-        && qualifiedPurposeKey(pick.slot.purpose) === qualifiedPurposeKey(materialize.origin.purpose)
-        && sameQualifiedConnectedAccountRef(disclosedMember, materialize.origin.disclosedMember)) : undefined;
+    async openTeamDirect({ consumer, origin, account, signal }) {
+      signal.throwIfAborted();
+      const grant = consumer.kind === (input.teamCredentialConsumer ?? 'session') ? input.teamCredentials?.find(({ pick, disclosedMember }) =>
+        pick.resourceId === origin.resourceId && pick.slot.kind === 'connected_service_purpose'
+        && qualifiedPurposeKey(pick.slot.purpose) === qualifiedPurposeKey(origin.purpose)
+        && sameQualifiedConnectedAccountRef(disclosedMember, origin.disclosedMember)) : undefined;
       if (!grant) throw outOfScope();
-      return await materializeOpenedTeamDirectMaterial({ establishedRuntimeOwner: established, input: materialize,
-        opened: { ok: true, payload: grant.content.payload },
-        isCurrent: async () => {
-          materialize.signal.throwIfAborted();
-          return true;
-        } });
+      return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: established, account,
+        opened: { ok: true, payload: grant.content.payload } });
     },
     async projectTargetAccounts() { throw outOfScope(); },
     async assertTargetAccountMaterializable() { throw outOfScope(); },

@@ -101,6 +101,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })
       : undefined;
     return Object.freeze({ identity: tracked, parentSessionId,
+      ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
       lentAccountsOwnMachine: params.externalActionAccountId === undefined
         ? undefined
         : (requesterAccountId ?? sessionAccountId) === params.externalActionAccountId,

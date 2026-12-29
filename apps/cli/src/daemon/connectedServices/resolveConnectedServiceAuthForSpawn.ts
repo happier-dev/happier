@@ -6,6 +6,7 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef, QualifiedConnectedAccountPurposeBindingV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
@@ -1243,9 +1244,14 @@ function buildSelectionsByServiceIdForSpawn(params: Readonly<{
 
 function assertRequestAuthCredentialRevisions(input: Readonly<{
   purposeBindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
+  directMaterialOrigins: AgentSpawnQualifiedPurposeBindingSnapshot['directMaterialOrigins'];
   credentialRevisionsByServiceId: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
 }>): void {
   for (const binding of input.purposeBindings) {
+    // Direct Team material is admitted by the Home and carries the lender's
+    // source version. The recipient's personal credential map has no entry.
+    if (input.directMaterialOrigins?.some(origin =>
+      qualifiedPurposeKey(origin.purpose) === qualifiedPurposeKey(binding.purpose))) continue;
     const service = binding.target.kind === 'account'
       ? binding.target.account.service
       : binding.target.service;
@@ -1726,6 +1732,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
     );
     assertRequestAuthCredentialRevisions({
       purposeBindings: requestAuthPurposeBindings,
+      directMaterialOrigins: qualifiedPurposeBindingSnapshot?.directMaterialOrigins,
       credentialRevisionsByServiceId,
     });
 

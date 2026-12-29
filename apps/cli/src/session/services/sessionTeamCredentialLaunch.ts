@@ -2,7 +2,7 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { mergeSessionTeamCredentialBindingIntents, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolvePurposeTeamCredentialBindingIntents, type PurposeTeamResourceSelectionForSession } from './spawnConnectedServicesDefaults';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
@@ -193,19 +193,29 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
           || explicitModelBinding.expectedResourceRevision > explicitModelResource.resourceRevision)))) {
     throw new SessionTeamCredentialLaunchUnavailableError(explicitModelResource ? 'resource_changed' : 'resource_unavailable', 'resource_selection');
   }
-  const purposeSelections: PurposeTeamResourceSelectionForSession[] = selectedPurposes.map(({ scope, selection }) => {
+  const purposeSelections: PurposeTeamResourceSelectionForSession[] = [];
+  const retainedDirectRoutes: SessionTeamCredentialBindingIntentV1[] = [];
+  for (const { scope, selection } of selectedPurposes) {
     const resource = resources.find(candidate => candidate.id === selection.resourceId);
     if (!resource) throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
-    return { purpose: scope.purpose, services: scope.serviceRefs, selection, teamId: resource.teamId };
-  });
+    if (fresh) {
+      purposeSelections.push({ purpose: scope.purpose, services: scope.serviceRefs, selection, teamId: resource.teamId });
+    } else if (selection.deliveryMode === 'direct') {
+      // The Home already admitted this slot. Carry its Team route into the
+      // material opener using the resource this launch has already read.
+      retainedDirectRoutes.push({ v: 1, slot: { kind: 'connected_service_purpose', purpose: scope.purpose },
+        resourceId: resource.id, teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision,
+        deliveryMode: 'direct' });
+    }
+  }
   let teamCredentialBindings = options.teamCredentialBindings;
-  if (fresh && purposeSelections.length > 0) {
+  if (purposeSelections.length > 0 || retainedDirectRoutes.length > 0) {
     try {
       teamCredentialBindings = mergeSessionTeamCredentialBindingIntents({
         explicit: teamCredentialBindings,
-        admitted: resolvePurposeTeamCredentialBindingIntents({
+        admitted: fresh ? resolvePurposeTeamCredentialBindingIntents({
           teamResourceSelections: purposeSelections, teamCredentialResourceCatalog: { resources },
-        }),
+        }) : retainedDirectRoutes,
       });
     } catch (error) {
       throw projectTeamCredentialLaunchFailure(error, 'purpose_binding', 'resource_unavailable');

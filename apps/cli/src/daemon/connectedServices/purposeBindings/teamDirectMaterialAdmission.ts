@@ -7,8 +7,7 @@ import { connectedAccountListedAccountOutOfScope as listedAccountOutOfScope } fr
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE, type TeamCredentialDirectMaterialOperationFailure, type TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
-import { projectTeamResourceSelectionToSessionPurposeBinding, type ConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies, type ConnectedAccountTeamDirectMaterialOrigin, type ConnectedAccountPurposeBindingSubject } from './ConnectedAccountPurposeBindingOwner';
-import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
+import { projectTeamResourceSelectionToSessionPurposeBinding, type ConnectedAccountPurposeBindingOwner, type OpenedTeamDirectMaterial, type ConnectedAccountTeamDirectMaterialOrigin, type ConnectedAccountPurposeBindingSubject } from './ConnectedAccountPurposeBindingOwner';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 
 export function teamDirectMaterialFailure(
@@ -77,49 +76,50 @@ export function teamDirectMaterialFailure(
 }
 
 type InvokeDirectMaterial = QualifiedConnectedAccountEstablishedRuntimeOwner['invokeDirectMaterial'];
-type TeamDirectMaterializeInput = Parameters<NonNullable<ConnectedAccountPurposeBindingOwnerDependencies['materializeTeamDirect']>>[0];
+type TeamDirectMaterializeInput = Parameters<OpenedTeamDirectMaterial['materialize']>[0];
 
 /**
  * Runs one opened direct Team payload through the account's provider runtime. Shared by material the
  * Home opens for this Machine's own Account and material a teammate's Session grant carries.
  */
-export async function materializeOpenedTeamDirectMaterial(params: Readonly<{
+export function admitOpenedTeamDirectMaterial(params: Readonly<{
   establishedRuntimeOwner: Readonly<{
     invokeDirectMaterial(input: Parameters<InvokeDirectMaterial>[0]): ReturnType<InvokeDirectMaterial>;
   }>;
-  input: TeamDirectMaterializeInput;
+  account: QualifiedConnectedAccountRef;
   opened: Extract<Awaited<ReturnType<TeamCredentialDirectMaterialClient['open']>>, { ok: true }>;
-  isCurrent(): Promise<boolean>;
-}>) {
-  const { input, opened } = params;
+}>): OpenedTeamDirectMaterial {
+  const { account, opened } = params;
   if (
     opened.payload.material.kind !== 'qualified_connected_account'
     || opened.payload.sourceMember.kind !== 'connected_account'
-    || opened.payload.sourceMember.connectedAccountId !== input.account.accountId
-    || opened.payload.sourceMember.service.pluginId !== input.account.service.pluginId
-    || opened.payload.sourceMember.service.localId !== input.account.service.localId
+    || opened.payload.sourceMember.connectedAccountId !== account.accountId
+    || opened.payload.sourceMember.service.pluginId !== account.service.pluginId
+    || opened.payload.sourceMember.service.localId !== account.service.localId
   ) {
-    throw teamDirectMaterialFailure('invalid_material', input.account.service);
+    throw teamDirectMaterialFailure('invalid_material', account.service);
   }
-  const materialization = await params.establishedRuntimeOwner.invokeDirectMaterial({
-    account: input.account,
-    sourceVersion: opened.payload.sourceVersion,
-    material: opened.payload.material,
-    operation: Object.freeze({ kind: 'materialize', request: input.request,
-      ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
-      ...(input.sourceFiles ? { sourceFiles: input.sourceFiles } : {}) }),
-    ...(input.observeMaterializationSecretValues
-      ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
-    isCurrent: params.isCurrent,
-    signal: input.signal,
+  const { sourceVersion, material, teamId, resourceRevision } = opened.payload;
+  return Object.freeze({
+    sourceVersion,
+    async materialize(input: TeamDirectMaterializeInput) {
+      const result = await params.establishedRuntimeOwner.invokeDirectMaterial({
+        account, sourceVersion, material,
+        operation: Object.freeze({ kind: 'materialize', request: input.request,
+          ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
+          ...(input.sourceFiles ? { sourceFiles: input.sourceFiles } : {}) }),
+        ...(input.observeMaterializationSecretValues
+          ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
+        isCurrent: async () => {
+          input.signal.throwIfAborted();
+          return true;
+        },
+        signal: input.signal,
+      });
+      input.captureAdmittedResource?.({ teamId, displayName: null, resourceRevision });
+      return result;
+    },
   });
-  input.credentialRevisionBasis?.captureCredentialRevision(input.origin.resourceId as ConnectedServiceCredentialRevisionV1);
-  input.captureAdmittedResource?.({
-    teamId: opened.payload.teamId,
-    displayName: null,
-    resourceRevision: opened.payload.resourceRevision,
-  });
-  return materialization;
 }
 
 export function teamDirectMaterialOperationFailure(
@@ -164,7 +164,7 @@ export async function admitTeamDirectActionMaterialOrigins(input: Readonly<{
   });
   const openedResults = await Promise.all(prepared.map(({ origin, pluginVersion }) => (
     openTeamDirect({
-      ...(origin.teamId ? { teamId: origin.teamId } : {}),
+      ...(origin.teamId === undefined ? {} : { teamId: origin.teamId }),
       resourceId: origin.resourceId,
       consumer: { kind: 'action_operation', operationId: operation?.requestId ?? input.subject.operationId,
         actionId: input.subject.actionId, pluginVersion, purpose: origin.purpose },

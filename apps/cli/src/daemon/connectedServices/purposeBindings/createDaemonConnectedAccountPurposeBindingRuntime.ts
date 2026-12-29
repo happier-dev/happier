@@ -37,7 +37,7 @@ import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitize
 import type { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createPurposeTargetResolver } from './resolveTarget';
 import { createCoordinatorInventory } from './coordinatorInventory';
-import { createActionPurposeBindingAdmission, materializeOpenedTeamDirectMaterial, teamDirectMaterialFailure, teamDirectMaterialOperationFailure, type ExecuteTeamCredentialBrokerAction } from './teamDirectMaterialAdmission';
+import { createActionPurposeBindingAdmission, admitOpenedTeamDirectMaterial, teamDirectMaterialFailure, teamDirectMaterialOperationFailure, type ExecuteTeamCredentialBrokerAction } from './teamDirectMaterialAdmission';
 
 import {
   createActiveAccountSettingsConnectedAccountPurposeBindingStore,
@@ -790,13 +790,13 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         await lease.release();
       }
     },
-    async materializeTeamDirect(input) {
+    async openTeamDirect(input) {
       if (input.consumer.kind === 'action_operation' && !input.origin.admittedActionMaterial) throw listedAccountOutOfScope();
       if (!params.openTeamDirect && input.consumer.kind !== 'action_operation') throw listedAccountOutOfScope();
       const open = async () => input.consumer.kind === 'action_operation'
         ? input.origin.admittedActionMaterial!
         : await params.openTeamDirect!({
-        ...(input.origin.teamId ? { teamId: input.origin.teamId } : {}),
+        ...(input.origin.teamId === undefined ? {} : { teamId: input.origin.teamId }),
         resourceId: input.origin.resourceId,
         consumer: input.consumer.kind !== 'execution_run'
           ? input.consumer
@@ -813,12 +813,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError);
         throw teamDirectMaterialFailure(opened.reason, input.account.service);
       }
-      return await materializeOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, input, opened,
-        isCurrent: async () => {
-          input.signal.throwIfAborted();
-          return true;
-        },
-      });
+      return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, account: input.account, opened });
     },
     projectTargetAccounts,
     assertTargetAccountMaterializable,

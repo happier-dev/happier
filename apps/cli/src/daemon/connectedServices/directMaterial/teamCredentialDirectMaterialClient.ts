@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -35,7 +36,12 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
     readRecipientEncryptionMaterial: params.readRecipientEncryptionMaterial,
     async fetchCurrent(input) {
       const teamId = input.teamId === undefined ? params.teamId : input.teamId;
-      if (teamId === undefined) return { ok: false, reason: 'access_removed' };
+      if (teamId === undefined) {
+        throw new PluginError({
+          code: 'plugin_connected_account_direct_team_route_missing',
+          message: 'The Team route for this shared Connected Account is missing',
+        });
+      }
       try {
         const result = await fetchTeamCredentialDirectMaterial({
           token: params.token,

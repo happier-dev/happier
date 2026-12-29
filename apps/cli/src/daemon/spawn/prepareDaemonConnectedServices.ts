@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isDeepStrictEqual } from 'node:util';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { projectConnectedAccountPoolSpawnRefusal } from './projectConnectedAccountPoolSpawnRefusal';
@@ -48,6 +49,7 @@ import {
     admitConnectedServiceAuthForSpawn,
     type ConnectedServiceSpawnAdmission,
     ConnectedServiceQualifiedPurposeAuthorityError,
+    ConnectedServiceRequestAuthCredentialRevisionRequiredError,
     ConnectedServiceSpawnNoEligibleMemberError,
     ConnectedServiceSpawnResumeUnreachableError,
     resolveConnectedServiceAuthForSpawn,
@@ -212,6 +214,9 @@ function projectCredentialAdmissionError(
             ...projectSpawnValidationFailure(error.code, `Selected Connected Account is not authorized for this Agent (${error.reason})`),
             errorMessage: error.code,
         };
+    }
+    if (error instanceof ConnectedServiceRequestAuthCredentialRevisionRequiredError) {
+        return projectSpawnValidationFailure(error.kind, error.message);
     }
     const result = buildConnectedServiceCredentialSpawnErrorResult({ agentId, error });
     if (result) {
@@ -489,6 +494,9 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                         diagnostics: error.diagnostics,
                     }),
                 };
+            }
+            if (isPluginError(error) && error.code.startsWith('plugin_connected_account_direct_')) {
+                return { ok: false, result: projectSpawnValidationFailure(error.code, sanitizeConnectedServiceDiagnosticError(error)) };
             }
             // An unclassified resolution failure is still upstream/plugin text:
             // it can name a credential or a local path, and it crosses both the
