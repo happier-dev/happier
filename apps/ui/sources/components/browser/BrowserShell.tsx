@@ -1015,7 +1015,8 @@ export function BrowserShell(props: Readonly<{
     );
 
     // Opening a row in place hands this page over: the launchpad fades from above the opening page while the
-    // load line starts under the pressed row. Reduced motion swaps the two at once.
+    // load line starts under the pressed row. Reduced motion swaps the two at once, and so does a phone: the page
+    // brings its own bars there, which would push the leaving start page down.
     const launchpadOpen = showLaunchpad && !firstUseConnecting;
     const reducedMotion = useReducedMotionPreference();
     const pageRegionRef = React.useRef<View>(null);
@@ -1061,7 +1062,7 @@ export function BrowserShell(props: Readonly<{
         durationMs: motionTokens.overlay.modal.exitMs,
         useNativeDriver: Platform.OS !== 'web',
     });
-    const launchpad = launchpadOpen || !reducedMotion ? launchpadPresence.node : null;
+    const launchpad = launchpadOpen || !(reducedMotion || showPhoneChrome) ? launchpadPresence.node : null;
 
     // The retained Browser body mounts outside the details workspace, so it takes its state step here:
     // the page's states (Ended, Can't reach, Start failed) read at the pane's measure, as the lab draws them.

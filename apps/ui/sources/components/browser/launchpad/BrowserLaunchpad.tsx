@@ -143,6 +143,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     listContent: {
         paddingBottom: theme.space.s16,
     },
+    // Air under a pinned label, so a row passing beneath it is not cut right at the words.
+    pinnedHead: {
+        paddingBottom: theme.space.s4,
+    },
     urlEntry: {
         marginHorizontal: theme.space.s16,
         marginTop: theme.space.s12,
@@ -515,12 +519,14 @@ export function BrowserLaunchpad(props: Readonly<{
             return [
                 { key: `${section}-head`, head: true, content: (
                     // The same group label as Local services (lab Lp): what the rows share, and how many.
-                    <CollectionListGroupLabel
-                        testID={`${testID}-section-${section}-label`}
-                        title={titleForSection(section)}
-                        count={rows.length}
-                        first={section === firstSection && props.refreshStatus === 'idle'}
-                    />
+                    <View style={stylesheet.pinnedHead}>
+                        <CollectionListGroupLabel
+                            testID={`${testID}-section-${section}-label`}
+                            title={titleForSection(section)}
+                            count={rows.length}
+                            first={section === firstSection && props.refreshStatus === 'idle'}
+                        />
+                    </View>
                 ) },
                 { key: `${section}-rows`, content: <>
                     {section === 'recent' && showDevServerHint ? (

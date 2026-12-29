@@ -76,6 +76,14 @@ describe('BrowserLoadProgressBar', () => {
         expect(screen.findHostByTestId(TEST_ID)?.props['aria-valuenow']).toBeUndefined();
     });
 
+    it('drifts from its first sliver while a load that has begun still stands at 0', async () => {
+        const element = <BrowserLoadProgressBar testID={TEST_ID} progress={0} loadingState="loading" reducedMotion={false} />;
+        const screen = await renderScreen(element);
+        await settle(screen, element);
+        expect(fillScale(screen)).toBeGreaterThan(0.5);
+        expect(fillScale(screen)).toBeLessThan(1);
+    });
+
     it.each(['failed', 'idle'] as const)('removes the line without completing when navigation becomes %s', async (loadingState) => {
         const screen = await renderScreen(
             <BrowserLoadProgressBar testID={TEST_ID} progress={0.4} loadingState="loading" reducedMotion={false} />,

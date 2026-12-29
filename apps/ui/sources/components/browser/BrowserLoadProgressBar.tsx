@@ -108,7 +108,8 @@ export function BrowserLoadProgressBar(props: Readonly<{
                     });
                 }
             }
-            const known = typeof props.progress === 'number' && Number.isFinite(props.progress);
+            // A page that has only begun is at 0 until its engine says more, and an iframe never does.
+            const known = typeof props.progress === 'number' && Number.isFinite(props.progress) && props.progress > 0;
             const target = known ? Math.max(INITIAL_SLIVER, Math.min(1, props.progress as number)) : UNKNOWN_PROGRESS_DRIFT_TARGET;
             if (reducedMotion) {
                 fill.value = known ? target : INITIAL_SLIVER;
