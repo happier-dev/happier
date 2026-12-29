@@ -11,6 +11,7 @@ import { withVerifiedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthe
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { createServerFetchAtEndpoint, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -124,13 +125,11 @@ function readAdditionalTypedErrorCode<TCode extends string>(
     return domain?.success ? domain.data : null;
 }
 
-async function readJsonBody(response: Response): Promise<unknown> {
+async function readJsonBody(response: Response, requireCompleteBody = false): Promise<unknown> {
+    const text = requireCompleteBody && response.ok ? await response.text() : await response.text().catch(() => '');
     try {
-        const text = await response.text();
         return text.length > 0 ? JSON.parse(text) : null;
     } catch {
-        // An unreadable or non-JSON body is not itself the outcome; the status
-        // already classified the answer and the typed code stays absent.
         return null;
     }
 }
@@ -309,6 +308,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     authorityCeiling?: 'account_automation';
     /** Borrows an already admitted Account lifetime; never captures another authority. */
     requestAuthority?: HomeDomainRequestAuthority;
+    projectCurrentAccountResult?: (result: HomeDomainResult<TValue, TCode | HomeDomainErrorCode>) => void;
 }>): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> {
     let issued = false;
     const requestAuthority = params.requestAuthority;
@@ -352,7 +352,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 if (params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
             } };
             const consume = async (response: Response): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> => {
-                const body = await readJsonBody(response);
+                const body = await readJsonBody(response, params.effect === 'write');
                 // An Action's write acknowledgement settles to the original
                 // invoker. Reads still require custody through body completion.
                 if (!params.requestAuthority?.requestWithResponse || params.effect === 'read') {
@@ -390,8 +390,12 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)
                 : await consume(await authority.request(params.path, init, options));
         };
-        if (params.requestAuthority) return await carry(params.requestAuthority);
-        return await runWithServerRequestAuthorityForServerAccountScope({
+        if (requestAuthority) {
+            const result = await carry(requestAuthority);
+            if (requestAuthority.isAccountCurrent?.() === true) params.projectCurrentAccountResult?.(result);
+            return result;
+        }
+        const requestScoped = () => runWithServerRequestAuthorityForServerAccountScope({
             scope: params.scope,
             // A Home-family intent is always explicitly addressed. Falling back
             // to the focused Home would silently retarget it.
@@ -399,6 +403,13 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 throw new Error('Home domain requests require an explicit Home target');
             },
         }, carry);
+        const project = params.projectCurrentAccountResult;
+        if (!project) return await requestScoped();
+        return await runWithHomeCredentialRequestSignal(params.scope.serverId, async (credentialSignal) => {
+            const result = await requestScoped();
+            if (!credentialSignal.aborted) project(result);
+            return result;
+        });
     } catch (error) {
         // Cancellation is the caller's own supersession, not a Home failure.
         if (params.signal?.aborted || isAbortError(error)) throw error;

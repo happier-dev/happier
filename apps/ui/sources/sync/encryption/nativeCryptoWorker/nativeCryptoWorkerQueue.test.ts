@@ -408,6 +408,38 @@ describe('createNativeCryptoWorkerBatchQueue', () => {
         expect(dispatches).toEqual([[1, 2], [3, 4], [10], [5]]);
     });
 
+    it('shares the native queue again after the first enqueue window drains', async () => {
+        const nextWindowStarted = createDeferred<void>();
+        const releaseNextWindow = createDeferred<void>();
+        const dispatches: number[][] = [];
+        const common = {
+            owner: {},
+            operation: 'decryptSecretboxJson' as const,
+            scope: { accountId: 'account', serverId: 'server', generation: 1 },
+            maxBatchSize: 1,
+            dispatch: async (items: readonly number[]) => {
+                dispatches.push([...items]);
+                if (items.includes(3)) {
+                    nextWindowStarted.resolve();
+                    await releaseNextWindow.promise;
+                }
+                return items;
+            },
+        };
+
+        const first = runNativeCryptoWorkerQueuedBatch({ ...common, items: [1, 2, 3] });
+        await nextWindowStarted.promise;
+        const second = runNativeCryptoWorkerQueuedBatch({ ...common, items: [4] });
+        try {
+            expect(await getPromiseSettlement(second)).toBeNull();
+            expect(dispatches).toEqual([[1], [2], [3]]);
+        } finally {
+            releaseNextWindow.resolve();
+            await Promise.all([first, second]);
+        }
+        expect(dispatches).toEqual([[1], [2], [3], [4]]);
+    });
+
     it('records queue depth and wait telemetry only when worker telemetry is enabled', async () => {
         let now = 0;
         const telemetry = createSyncPerformanceTelemetry({

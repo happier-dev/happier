@@ -25,28 +25,27 @@ const SESSION_INVENTORY_PATHS = [
     '/v2/sessions/archived',
 ] as const;
 
-export async function fetchAccountEncryptionMigrationSessionInventory(
-    params: Readonly<{
-        token: string;
-        /** Must be the request captured for the mounted Home/Account scope. */
-        request: SessionInventoryRequest;
-        scope: AccountEncryptionMigrationScope;
-        /** Every visible Session, including layout-0 and recipients, before migration filtering. */
-        onSession?: (session: Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>) => void;
-    }>,
-): Promise<readonly AccountEncryptionMigrationSessionRow[]> {
-    const request = params.request;
+type SessionInventoryScan = Readonly<{
+    token: string;
+    /** Must be the request captured for the mounted Home/Account scope. */
+    request: SessionInventoryRequest;
+    scope: AccountEncryptionMigrationScope;
+}>;
+
+export async function scanAccountEncryptionSessionInventory(
+    params: SessionInventoryScan,
+    onSession: (row: Awaited<ReturnType<typeof fetchSessionListPageCompat>>['sessions'][number],
+        encryptionMode: 'plain' | 'e2ee') => void,
+): Promise<void> {
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
-    const rows: AccountEncryptionMigrationSessionRow[] = [];
     const seenSessionIds = new Set<string>();
-    const ownedSessions = new Map<string, 'plain' | 'e2ee'>();
 
     for (const sessionListPath of SESSION_INVENTORY_PATHS) {
         let cursor: string | null = null;
         const seenCursors = new Set<string>();
         while (true) {
             const page = await fetchSessionListPageCompat({
-                request,
+                request: params.request,
                 token: params.token,
                 sessionListPath,
                 cursor,
@@ -64,22 +63,7 @@ export async function fetchAccountEncryptionMigrationSessionInventory(
                 if (row.encryptionMode !== 'plain' && row.encryptionMode !== 'e2ee') {
                     throw new Error(`Session encryption mode is unavailable (${row.id})`);
                 }
-                params.onSession?.({ sessionId: row.id, encryptionMode: row.encryptionMode });
-                const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
-                if (metadataLayoutVersion === 0) continue;
-                if (metadataLayoutVersion !== 1) {
-                    throw new Error(
-                        `Unsupported Session metadata layout (${row.id})`,
-                    );
-                }
-                const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
-                if (!access) {
-                    throw new Error(
-                        `Session ownership is unavailable (${row.id})`,
-                    );
-                }
-                if (access.role !== 'owner') continue;
-                ownedSessions.set(row.id, row.encryptionMode);
+                onSession(row, row.encryptionMode);
             }
             if (!page.hasNext) break;
             if (!page.nextCursor) {
@@ -97,6 +81,31 @@ export async function fetchAccountEncryptionMigrationSessionInventory(
         }
     }
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
+}
+
+export async function fetchAccountEncryptionMigrationSessionInventory(
+    params: SessionInventoryScan,
+): Promise<readonly AccountEncryptionMigrationSessionRow[]> {
+    const request = params.request;
+    const rows: AccountEncryptionMigrationSessionRow[] = [];
+    const ownedSessions = new Map<string, 'plain' | 'e2ee'>();
+    await scanAccountEncryptionSessionInventory(params, (row, encryptionMode) => {
+        const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
+        if (metadataLayoutVersion === 0) return;
+        if (metadataLayoutVersion !== 1) {
+            throw new Error(
+                `Unsupported Session metadata layout (${row.id})`,
+            );
+        }
+        const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
+        if (!access) {
+            throw new Error(
+                `Session ownership is unavailable (${row.id})`,
+            );
+        }
+        if (access.role !== 'owner') return;
+        ownedSessions.set(row.id, encryptionMode);
+    });
     if (!ownedSessions.size) return rows;
     const parts = await readSessionParts({
         request: (path, init) => request(path, { ...init, headers: {

@@ -225,7 +225,7 @@ export function describeEmailPasswordFailure(
     if (code === 'password_not_accepted') {
         return { field: 'password', messageKey: 'settingsAccount.nativePassword.passwordRequirements' };
     }
-    if (code === 'authentication_failed') {
+    if (code === 'authentication_failed' || (error instanceof Error && error.message === 'password_authentication_failed')) {
         if (context.credentialField === 'accountKey') {
             return { field: 'form', messageKey: 'settingsAccount.nativePassword.accountVerificationFailed' };
         }
@@ -238,7 +238,7 @@ export function describeEmailPasswordFailure(
     if (status === null && !(error instanceof HappyError)) {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.offline' };
     }
-    // Only `authentication_failed` (above) is a credential verdict. Anything unrecognised is the
+    // Only a recognised authentication failure is a credential verdict. Anything unrecognised is the
     // Home's failure to complete the request, said as such rather than blamed on the password.
     return { field: 'form', messageKey: 'settingsAccount.nativePassword.serverUnavailable' };
 }

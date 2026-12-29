@@ -543,40 +543,40 @@ export async function runNativeCryptoWorkerQueuedBatch<T, R>(
         return [];
     }
 
-    let queues = queuesByOwner.get(options.owner);
-    if (!queues) {
-        queues = new Map<string, NativeCryptoWorkerBatchQueue<unknown, unknown>>();
-        queuesByOwner.set(options.owner, queues);
-    }
-
     const key = queueKeyFor(options as RunNativeCryptoWorkerQueuedBatchOptions<unknown, unknown>);
-    let queue = queues.get(key) as NativeCryptoWorkerBatchQueue<T, R> | undefined;
-    if (!queue) {
-        let createdQueue: NativeCryptoWorkerBatchQueue<T, R> | undefined;
-        createdQueue = createNativeCryptoWorkerBatchQueue<T, R>({
-            maxBatchSize: options.maxBatchSize,
-            operation: options.operation,
-            dispatchKind: options.dispatchKind,
-            telemetry: options.telemetry,
-            telemetryEnabled: options.telemetryEnabled,
-            onIdle: () => {
-                const currentQueues = queuesByOwner.get(options.owner);
-                if (!currentQueues || createdQueue === undefined) return;
-                if (currentQueues.get(key) !== createdQueue) return;
-                currentQueues.delete(key);
-                if (currentQueues.size === 0) {
-                    queuesByOwner.delete(options.owner);
-                }
-            },
-            dispatch: options.dispatch,
-        });
-        queue = createdQueue;
-        queues.set(key, queue as NativeCryptoWorkerBatchQueue<unknown, unknown>);
-    }
-
     const results: R[] = [];
     const enqueueWindowSize = Math.max(1, Math.trunc(options.maxBatchSize)) * 2;
     for (let index = 0; index < options.items.length; index += enqueueWindowSize) {
+        let queues = queuesByOwner.get(options.owner);
+        if (!queues) {
+            queues = new Map<string, NativeCryptoWorkerBatchQueue<unknown, unknown>>();
+            queuesByOwner.set(options.owner, queues);
+        }
+
+        let queue = queues.get(key) as NativeCryptoWorkerBatchQueue<T, R> | undefined;
+        if (!queue) {
+            let createdQueue: NativeCryptoWorkerBatchQueue<T, R> | undefined;
+            createdQueue = createNativeCryptoWorkerBatchQueue<T, R>({
+                maxBatchSize: options.maxBatchSize,
+                operation: options.operation,
+                dispatchKind: options.dispatchKind,
+                telemetry: options.telemetry,
+                telemetryEnabled: options.telemetryEnabled,
+                onIdle: () => {
+                    const currentQueues = queuesByOwner.get(options.owner);
+                    if (!currentQueues || createdQueue === undefined) return;
+                    if (currentQueues.get(key) !== createdQueue) return;
+                    currentQueues.delete(key);
+                    if (currentQueues.size === 0) {
+                        queuesByOwner.delete(options.owner);
+                    }
+                },
+                dispatch: options.dispatch,
+            });
+            queue = createdQueue;
+            queues.set(key, queue as NativeCryptoWorkerBatchQueue<unknown, unknown>);
+        }
+
         const window = options.items.slice(index, index + enqueueWindowSize);
         results.push(...await Promise.all(window.map((item) => queue.enqueue(item, { signal: options.signal, shouldContinue: options.shouldContinue }))));
     }

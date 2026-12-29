@@ -3401,7 +3401,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         await hook.unmount();
     });
-    it('picker keeps corrupt rows unselectable and deletes owned corruption by its opaque retained identity', async () => {
+    it.each([false, true])('picker deletes owned corruption by its opaque retained identity (retry: %s)', async (retry) => {
         const account = await openAccount();
         await vi.waitFor(() => expect(storage.getState().settingsVersion).toBe(7));
         const ownerCorruption = { materialStatus: 'resource_corrupt' as const, relationship: 'owner' as const,
@@ -3413,7 +3413,13 @@ describe('Saved Secret operations through their real Account and Action owners',
         await act(async () => { await hook.getCurrent().reload(); });
         expect(hook.getCurrent()).toMatchObject({ entries: [], usableSecrets: [],
             corruptEntries: [ownerCorruption, recipientCorruption] });
+        let attempts = 0;
         account.setEffect(() => {
+            if (++attempts === 1 && retry) {
+                account.resources.set('opaque-row-id', { entry: { ...ownerCorruption,
+                    repair: { ...ownerCorruption.repair, expectedRevision: -2 } } });
+                return Response.json({ error: 'resource_changed' }, { status: 409 });
+            }
             account.resources.delete('opaque-row-id');
             return Response.json({ resourceId: 'opaque-row-id' });
         });
@@ -3423,7 +3429,9 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(getSavedSecretCatalogSnapshot(account.scope)?.corruptEntries).toEqual([recipientCorruption]);
         expect(account.writes).toEqual([expect.objectContaining({ body: expect.objectContaining({
             resourceId: 'opaque-row-id', expectedRevision: -3, expectedSettingsVersion: 7,
-        }) })]);
+        }) }), ...(retry ? [expect.objectContaining({ body: expect.objectContaining({
+            resourceId: 'opaque-row-id', expectedRevision: -2, expectedSettingsVersion: 7,
+        }) })] : [])]);
         expect(hook.getCurrent().corruptEntries).toEqual([recipientCorruption]);
         await hook.unmount();
     });

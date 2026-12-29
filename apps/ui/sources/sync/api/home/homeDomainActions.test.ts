@@ -1,5 +1,6 @@
 import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
-import '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -341,6 +342,24 @@ describe('createHomeDomainActionExecutorForScope', () => {
             ...(status === 409 ? {} : { effectAttempted: false }) });
     });
 
+    it('retires an absent archived Session only from the addressed Home', async () => {
+        const { scope } = await scopeForNewHome('https://archived-delete.example');
+        const other = await homes.addHome({ serverUrl: 'https://other-delete.example', name: 'Other', accountId: 'other', active: false });
+        const row = createSessionListRenderableSessionFixture({ id: 'archived-session', active: false, archivedAt: 1 });
+        for (const serverId of [scope.serverId, other]) {
+            storage.getState().applyServerScopedSessionListRows(serverId, [row], { source: 'ordinary', mode: 'replace' });
+        }
+        runtimeFetchMock.mockResolvedValue(jsonResponse({ error: 'Session not found or not owned by user' }, 404));
+
+        const result = await createHomeDomainActionExecutorForScope(scope)({
+            actionId: 'session.delete', input: { sessionId: row.id }, context: {},
+        });
+
+        expect(result).toMatchObject({ ok: false, errorCode: 'session_absent' });
+        expect(storage.getState().sessionListRowsByServerId[scope.serverId]?.[row.id]).toBeUndefined();
+        expect(storage.getState().sessionListRowsByServerId[other]?.[row.id]).toBeDefined();
+    });
+
     it('settles a confirmed transaction rollback as a typed failure instead of an unknown mutation outcome', async () => {
         const { scope } = await scopeForNewHome('https://delete-rollback.example');
         runtimeFetchMock.mockResolvedValue(jsonResponse({
@@ -441,6 +460,25 @@ describe('createHomeDomainActionExecutorForScope', () => {
             errorCode: 'home_unreachable',
             error: 'home_unreachable',
         });
+    });
+
+    it.each([
+        { answer: () => new Response(new ReadableStream({ start(controller) {
+            controller.error(new TypeError('response stream closed'));
+        } })), code: 'outcome_unknown' },
+        { answer: () => new Response('{'), code: 'home_invalid' },
+    ])('distinguishes a truncated write response from invalid JSON: $code', async ({ answer, code }) => {
+        const { scope } = await scopeForNewHome('https://write-answer.example');
+        runtimeFetchMock.mockResolvedValue(answer());
+
+        await expect(createHomeDomainActionExecutorForScope(scope)({
+            actionId: 'identity.githubApps.create',
+            input: {
+                owner: { kind: 'home' }, githubHost: 'https://github.com', githubAppId: '44',
+                githubClientId: 'Iv1.client', secrets: { privateKey: 'fixture' },
+            },
+            context: { surface: 'ui', authority: 'present_user' },
+        })).resolves.toMatchObject({ ok: false, errorCode: code });
     });
 
     it('reports a Home denial as a typed Action failure instead of throwing', async () => {

@@ -314,7 +314,7 @@ import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget, 
 import { resolveSessionActionDefaultBackendTitle } from "@/sync/domains/session/resolveSessionActionDefaultBackendTitle";
 import type { OpenApprovalAttentionArtifactForSession } from "@/sync/domains/artifacts/approvalArtifacts";
 import { resolveServerIdForSessionIdFromLocalCache } from "@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache";
-import { narrowSessionModelPickerToAllowedModels, readEffectiveAllowedModelRef, narrowEmbeddedComposerInputLock, resolveEmbeddedComposerControls, type SessionViewEmbeddedPresentation } from "@/components/sessions/shell/embedded/embeddedSessionPresentation";
+import { narrowSessionModelPickerToAllowedModels, readEffectiveAllowedModelRef, narrowEmbeddedComposerInputLock, resolveEmbeddedComposerControls, resolveEmbeddedComposerInputPresentation, type SessionViewEmbeddedPresentation } from "@/components/sessions/shell/embedded/embeddedSessionPresentation";
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from "@/sync/domains/server/serverProfiles";
 import { useAttachmentsUploadConfig } from "@/components/sessions/attachments/useAttachmentsUploadConfig";
 import { useAttachmentDraftManager } from "@/components/sessions/attachments/useAttachmentDraftManager";
@@ -5482,9 +5482,8 @@ export function useSessionComposerController({
     const bottomNotice = runtimeDisplayState.bottomNotice;
 
     const isReadOnly = session.access?.capabilities.submitAgentInput !== true;
-    // An embedded arm that cannot send but may change the model keeps the composer's controls only:
-    // no text field or send that could never succeed.
-    const embeddedComposerControlsOnly = embedded !== null && isReadOnly && canSelectModel;
+    const embeddedComposerInputPresentation = resolveEmbeddedComposerInputPresentation(embedded, { canSend: !isReadOnly, canSelectModel });
+    const embeddedComposerControlsOnly = embeddedComposerInputPresentation === 'controlsOnly';
     const shouldShowInput = ownsComposerSeat && inactiveUi.shouldShowInput
         && !sessionMachineAccessRemoved
         && !isEncryptedSessionLocked
@@ -8064,7 +8063,7 @@ export function useSessionComposerController({
                 onUnarmRoute={armedRouteContinuation && hasWriteAccess ? unarmRoute : null}
                 unarmRoutePending={unarmRoutePending || (isComposerSending && !modelChoiceHoldsSend)}
                 composeAgentPickerOptions={embedded ? undefined : composeAgentPickerOptionsWithRoles}
-                inputPresentation={embeddedComposerControlsOnly ? 'controlsOnly' : undefined}
+                inputPresentation={embeddedComposerInputPresentation}
                 {...(embeddedComposerControls ? {
                     voiceAffordance: embeddedComposerControls.voiceAffordance,
                     engineControls: embeddedComposerControls.engineControls,

@@ -58,8 +58,7 @@ export type ChangesCursorContractAnomalyContext = Readonly<{
 }>;
 
 function normalizeApplySafeCursor(result: PlannedChangesApplyResult, pageNextCursor: string): string | null {
-    if (!result) return pageNextCursor;
-    if (result.status === 'complete') return result.safeAdvanceCursor ?? pageNextCursor;
+    if (!result || result.status === 'complete') return pageNextCursor;
     return result.safeAdvanceCursor;
 }
 

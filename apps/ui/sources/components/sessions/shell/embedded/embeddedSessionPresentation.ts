@@ -74,6 +74,14 @@ export function narrowEmbeddedComposerInputLock(
     return inputLock ?? (presentation?.composerInputLocked ? { mode: 'submit', reasons: [reason] } : null);
 }
 
+/** An embedded viewer who can choose a model gets the composer's controls without a Send field. */
+export function resolveEmbeddedComposerInputPresentation(
+    presentation: SessionViewEmbeddedPresentation | null,
+    access: Readonly<{ canSend: boolean; canSelectModel: boolean }>,
+): 'controlsOnly' | undefined {
+    return presentation && !access.canSend && access.canSelectModel ? 'controlsOnly' : undefined;
+}
+
 export function readEmbeddedSessionPresentation(
     presentation: SessionViewPresentation | null | undefined,
 ): SessionViewEmbeddedPresentation | null {

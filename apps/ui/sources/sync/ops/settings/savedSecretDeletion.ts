@@ -17,7 +17,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, type Action
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { applySavedSecretCatalogDeletion, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
-import { applySavedSecretUpgradeDiagnostics, getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { applySavedSecretUpgradeDiagnostics, getSavedSecretCatalogSnapshot, readSavedSecretCatalogDeletionRevision } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { captureSavedSecretReferenceStateInContext, projectSavedSecretResourceOperationError, projectSavedSecretResourceOperationFailure,
     readSavedSecretResourceApprovalFailure,
     type SavedSecretAdmittedMutationExecute, type SavedSecretResourceOperationResult } from './savedSecretResourceOperations';
@@ -206,11 +206,9 @@ export async function deleteSavedSecretResource(params: Readonly<{
             await refreshSavedSecretCatalog(params.scope, { includeMaterial: false });
             context.assertCurrent();
             const snapshot = getSavedSecretCatalogSnapshot(params.scope);
-            const entry = snapshot?.data?.find(candidate => candidate.ref === resourceRef);
-            if (!snapshot || snapshot.stale || snapshot.error || entry?.revision == null) {
-                return { ok: false, reason: 'unavailable' };
-            }
-            return attempt(entry.revision);
+            if (!snapshot || snapshot.stale || snapshot.error) return { ok: false, reason: 'unavailable' };
+            const revision = readSavedSecretCatalogDeletionRevision(snapshot, params.resourceId);
+            return revision === undefined ? { ok: false, reason: 'unavailable' } : attempt(revision);
         };
         return await (params.revokedConnectionContext ? admitProfileAccount(params.revokedConnectionContext, remove)
             : withProfileAccount(params.scope, undefined, remove));
