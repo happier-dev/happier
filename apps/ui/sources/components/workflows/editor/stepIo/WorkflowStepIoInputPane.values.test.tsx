@@ -1025,6 +1025,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       await waitForHomeGovernance(() => {
         const text = screen.getTextContent();
         expect(text).toContain('Producer output 1');
+        expect(text).toContain('Producer output 0');
         expect(text).toContain('happier-repo');
         expect(text).toContain('Beta');
         expect(text).toContain('/worktrees/producer-1/src');
@@ -1113,7 +1114,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       // serializes each requested path once, without re-encoding candidate paths.
       const producerPaths = items.slice(0, 2).map(item => item.producerPath);
       const producerProgress = await renderHook((paths: typeof producerPaths) => useWorkflowInputProducerProgress({
-        enabled: true, runId, definition, visitProducerPaths: read => { paths.forEach(read); },
+        enabled: true, runId, definition, visitProducerPaths: read => { paths.forEach(path => read(path)); },
       }), { initialProps: producerPaths.slice(0, 1) });
       const stringify = JSON.stringify;
       let pathSerializations = 0;
