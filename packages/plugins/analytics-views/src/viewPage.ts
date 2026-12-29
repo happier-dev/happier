@@ -1,4 +1,5 @@
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import { readAlignedTimestamp } from './viewSeries.js';
 
 /** Why the page shows less than the whole View; its words belong to the App that draws the page. */
 export type AnalyticsViewPageNotice = 'moreAtSource' | 'incomplete' | 'unavailable' | 'collectorElsewhere';
@@ -43,8 +44,12 @@ export function readAnalyticsViewPage(page: unknown, root: unknown): Readonly<{
         ? { title: first.text, described: false, children: nodes.slice(1) } : { described: false, children: nodes };
 }
 
-const day = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]00(?::?00)?)?)?$/u;
+const day = /^\d{4}-\d{2}-\d{2}(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]00(?::?00)?)?)?$/u;
 const noValue = 'NULL';
+
+function readTableDay(cell: unknown): number {
+    return typeof cell === 'string' && day.test(cell) ? readAlignedTimestamp(cell) : NaN;
+}
 
 /** A table column that holds nothing but days reads as the person writes a date; every other cell stays as the query gave it. */
 function readDayColumns(node: unknown, locale: string, continues: boolean): unknown {
@@ -53,11 +58,13 @@ function readDayColumns(node: unknown, locale: string, continues: boolean): unkn
     const value = record(data?.value);
     if (table?.kind !== 'table' || !value || !Array.isArray(value.rows)) return node;
     const rows = value.rows.map(record);
-    const years = new Map<string, Set<string>>();
+    const years = new Map<string, Set<number>>();
     for (const key of Object.keys(rows[0] ?? {})) {
         const cells = rows.map(row => row?.[key]).filter(cell => cell !== noValue);
-        const matches = cells.map(cell => typeof cell === 'string' ? day.exec(cell) : null);
-        if (matches.length > 0 && matches.every(match => match !== null)) years.set(key, new Set(matches.map(match => match[1]!)));
+        const dates = cells.map(readTableDay);
+        if (dates.length > 0 && dates.every(Number.isFinite)) {
+            years.set(key, new Set(dates.map(date => new Date(date).getUTCFullYear())));
+        }
     }
     if (years.size === 0) return node;
     const formats = new Map([...years].map(([key, seen]) => [key, new Intl.DateTimeFormat(locale, {
@@ -66,8 +73,8 @@ function readDayColumns(node: unknown, locale: string, continues: boolean): unkn
         day: 'numeric', month: 'short', timeZone: 'UTC', ...(continues || table.next !== undefined || seen.size > 1 ? { year: 'numeric' as const } : {}),
     })]));
     return { ...table, data: { ...data, value: { ...value, rows: rows.map(row => row && Object.fromEntries(Object.entries(row).map(([key, cell]) => {
-        const match = typeof cell === 'string' && formats.has(key) ? day.exec(cell) : null;
-        return [key, match ? formats.get(key)!.format(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) : cell];
+        const format = formats.get(key);
+        return [key, format && cell !== noValue ? format.format(readTableDay(cell)) : cell];
     }))) } } };
 }
 

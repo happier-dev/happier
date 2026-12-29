@@ -38,12 +38,9 @@ function parseDigits(text: string, start: number, length: number): number {
     return value;
 }
 
-function readAlignedTimestamp(cell: DatabaseCellV1 | undefined): number {
-    // SQLite keeps dates in TEXT columns; the strict shape below refuses any other text.
-    if (cell?.type !== 'temporal' && cell?.type !== 'text') return NaN;
+export function readAlignedTimestamp(raw: string): number {
     // PostgreSQL returns a space separator and can report an hour-only offset.
     // Offset-less TIMESTAMP and DATE values represent UTC period starts here.
-    const raw = cell.value;
     const len = raw.length;
     if (len < 10 || raw.charCodeAt(4) !== 45 || raw.charCodeAt(7) !== 45) return NaN;
     const year = parseDigits(raw, 0, 4);
@@ -141,7 +138,9 @@ function readMappedDatabasePeriods(
     let seen: Set<number> | null = null;
     for (let i = 0; i < result.rows.length; i += 1) {
         const cells = result.rows[i]!.cells;
-        const from = readAlignedTimestamp(cells[periodIndex]);
+        const period = cells[periodIndex];
+        // SQLite keeps dates in TEXT columns; the timestamp parser refuses other text.
+        const from = period?.type === 'temporal' || period?.type === 'text' ? readAlignedTimestamp(period.value) : NaN;
         if (!Number.isFinite(from) || from !== floor(from)) {
             return { unavailable: 'period_start_unaligned' } as const;
         }

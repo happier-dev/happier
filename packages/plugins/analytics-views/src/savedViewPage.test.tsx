@@ -127,6 +127,14 @@ describe('the page of a saved Data View', () => {
         expect(chart()).toBeNull();
     });
 
+    it('preserves date-shaped SQLite text when one value is not a real day', async () => {
+        const view = ordersPerDay([[text('2026-02-31'), number('7')], [text('2026-02-28'), number('12')]]);
+        Object.assign(view.result.results[0]!.columns[0]!, { nativeType: 'TEXT', semanticType: 'text' });
+        await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, view));
+        expect(chart()).toBeNull();
+        expect(cells()).toEqual(['2026-02-31', '7', '2026-02-28', '12']);
+    });
+
     it('leaves the Board tile and the mail as they were: the table alone, with its source', async () => {
         const { root } = JSON.parse(await readFromComputer(ANALYTICS_VIEW_DOCUMENT_ID, threeDays));
         expect(root.children.map((child: { kind: string }) => child.kind)).toEqual(['text', 'table', 'text', 'status', 'status', 'action']);
