@@ -2086,6 +2086,7 @@ describe('SessionHandoffPickerModal', () => {
             sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
         />);
         expect(screen.findByTestId('session-handoff-retained-history')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('errors.machineNotAnsweringNamed');
         expect(screen.getTextContent()).toContain('machineRequester.resumeElsewhere');
         // No machine row to pick, no Hand off to press, and the footer doesn't repeat the message.
         expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(0);

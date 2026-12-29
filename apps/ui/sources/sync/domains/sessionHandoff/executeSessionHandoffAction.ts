@@ -7,6 +7,7 @@ import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actio
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SessionHandoffCancellationDetailsV1Schema, SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** The receiving Machine's typed refusal of a bare handoff that its isolation policy would sandbox (CLI `sessionHandoff/handlers.ts`). */
 export const SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED = 'handoff_target_requires_sandbox_preset';
@@ -42,7 +43,8 @@ export type ExecuteSessionHandoffActionResult =
       errorCode?: string;
       failureCause?: ActionFailureCauseV1;
       effectAttempted?: boolean;
-      details?: Extract<OpenProjectResultV1, { kind: 'refused' }>;
+      details?: Extract<OpenProjectResultV1, { kind: 'refused' }> |
+        Readonly<{ diagnostic: MachineAvailabilityDiagnosticV1; machineDisplayName?: string }>;
       recovery?: ReturnType<typeof SessionHandoffSourceStoppedV1Schema.parse>;
       cancellation?: ReturnType<typeof SessionHandoffCancellationDetailsV1Schema.parse>;
       workspacePreparation?: Extract<WorkspaceSyncPrepareBetweenResultV1, { ok: false }>;
@@ -78,12 +80,17 @@ export async function executeSessionHandoffAction(
     const detail = args.workspaceAction?.kind === 'linked_workspace'
       ? WorkspaceSyncPrepareBetweenResultV1Schema.safeParse(actionResult.details)
       : null;
+    const carried = readRecord(actionResult.details);
+    const diagnostic = actionResult.errorCode === 'target_unavailable'
+      ? MachineAvailabilityDiagnosticV1Schema.safeParse(carried.diagnostic ?? actionResult.details).data : undefined;
     return {
       ok: false,
       error: normalizeNonEmptyString(actionResult.error) ?? 'failed_to_start_session_handoff',
       ...(actionResult.failureCause ? { failureCause: actionResult.failureCause } : {}),
       ...(actionResult.effectAttempted === undefined ? {} : { effectAttempted: actionResult.effectAttempted }),
       ...(handoffDetails && 'kind' in handoffDetails ? { details: handoffDetails } : {}),
+      ...(diagnostic ? { details: { diagnostic,
+        ...(typeof carried.machineDisplayName === 'string' ? { machineDisplayName: carried.machineDisplayName } : {}) } } : {}),
       ...(recovery ? { recovery } : {}),
       ...(cancellation ? { cancellation } : {}),
       ...(normalizeNonEmptyString(actionResult.errorCode) ? { errorCode: actionResult.errorCode } : {}),

@@ -3,7 +3,7 @@ import { readPageCreateAction } from '@/components/navigation/mobile/chrome/page
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
-import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
@@ -798,6 +798,23 @@ export function buildCommandPaletteCommands(
       icon: 'lightning', category: t('commandPalette.commands.actionsCategory'),
       ...(sessionScoped && contextCategory ? { contextCategory } : {}),
       action: async () => {
+        if (spec.id === SESSION_HANDOFF_ACTION_ID_V1 && selected.length <= 1) {
+          const picked = selected[0];
+          const sessionId = picked?.context.defaultSessionId ?? activeSessionId;
+          if (sessionId) {
+            const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+            await runSessionHandoffPickerFlow({
+              sessionId,
+              serverId: picked ? picked.target.serverId || null : activeSessionServerId ?? null,
+              sourceMachineId: picked ? picked.context.defaultSessionMachineId : metadata?.machineId,
+              placement: 'command_palette',
+              execute: async (id, input, context) => await actions.execute(id, input, {
+                ...context, surface: 'ui', serverId: context?.serverId ?? undefined,
+              }) as ActionExecuteResult,
+            });
+            return;
+          }
+        }
         if (selected.length) {
           const executions = selected.map(({ target, context: targetContext }) => ({
             context: targetContext, label: target.label,

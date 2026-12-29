@@ -13,6 +13,7 @@ import { HandoffTargetReplacementApprovalV1Schema, sameHandoffTargetReplacementA
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectExternalActionHandoffAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -29,6 +30,8 @@ import { readCarriedReview } from './actions/executeMachineActionAtDaemon';
 import { bindPresentUserActionConfirmation } from './actions/presentUserConfirmation';
 import { executeOriginalAccountMachineAction, type HandoffRecapReceiver } from '@/sync/api/externalActionAccountTransport';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 /** UI-side request/status adapter. The daemon owns all handoff phases, retries and recovery. */
 type HandoffErrorResult = Readonly<Omit<ActionExecuteFailure, 'error'> & { errorMessage: string; handoffId?: string; status?: SessionHandoffStatus; recovery?: unknown }>;
@@ -213,6 +216,14 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
             return await recoverLostWorkspaceMove(result);
         } catch (error) {
             if (isActionOutcomeUnknownErrorCodeV1(readRpcErrorCode(error))) return await recoverLostWorkspaceMove(error);
+            const refusal = readError(error);
+            if (refusal?.errorCode === 'target_unavailable' && refusal.effectAttempted === false) {
+                const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data;
+                if (diagnostic?.reason === 'machine_offline') {
+                    const machine = resolveServerScopedMachine(storage.getState(), account.serverId, machineId);
+                    return { ...refusal, details: { diagnostic, ...(machine ? { machineDisplayName: getMachineSentenceName(machine) } : {}) } };
+                }
+            }
             throw error;
         } finally { account.dispose(); }
     } catch (error) {

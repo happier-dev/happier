@@ -72,6 +72,7 @@ import { orderMachinesByRecentIds } from '@/utils/sessions/recentMachines';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -597,8 +598,10 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     // its retained history on another machine), never a form that can't succeed.
     // Only a source the inventory shows and the current Account can't reach: an inventory still loading, a
     // presence not yet answered, or an Account binding not yet current isn't a verdict.
-    const sourceUnavailable = !movesByRecap && scope !== null && sourceMachine !== null && !canAttemptSourceMachine && !awaitingAdmission
-        && resolveMachineReachability(scope, sourceMachine) !== 'unknown';
+    const sourceReachability = !movesByRecap && scope !== null && sourceMachine !== null && !canAttemptSourceMachine && !awaitingAdmission
+        ? resolveMachineReachability(scope, sourceMachine)
+        : 'unknown';
+    const sourceUnavailable = sourceReachability !== 'unknown';
     const continueElsewhere = React.useCallback(() => {
         if (!binding?.isCurrent()) return;
         // The sheet's Account binding retires with the sheet, so the sheet closes once New Session has opened.
@@ -697,7 +700,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                     // The sheet's whole body: why it can't move, then what Continue does, each its own sentence
                     // (a line state would join them with " · ").
                     layout="inline"
-                    title={t('machineRequester.handoffUnavailable')}
+                    title={(sourceReachability === 'unreachable' ? resolveMachineAvailabilityReasonCopy('machine_offline', sourceMachineName) : null)
+                        ?? t('machineRequester.handoffUnavailable')}
                     reason={t('machineRequester.resumeElsewhere', { machine: sourceMachine ? getMachineSentenceName(sourceMachine, undefined, allServerMachines) : currentSessionMetadata?.host ?? t('status.unknown') })}
                     action={{ testID: 'session-handoff-retained-history:continue', label: t('common.continue'), onPress: continueElsewhere }}
                 />
