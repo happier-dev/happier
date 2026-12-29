@@ -12,7 +12,7 @@ import type { ScmDiffSummaryTurnEvidenceMode } from '@happier-dev/protocol/scm';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '../checkpoints/gitCheckpointAdapter';
-import { createScmTemporaryIndex, runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
+import { createGitCheckpointTemporaryIndex, createScmTemporaryIndex, GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
 import { buildRepositoryCheckpointRefs, encodeRepositoryCheckpointScope, parseRepositoryCheckpointRef } from '../checkpoints/refs';
 import { findRepositoryCheckpointTurnEvidenceByReceipt, readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointTurnEvidence } from '../checkpoints/sessionEvidence';
 import { readGitComparisonFiles, type GitComparisonFile } from './readGitComparisonFiles';
@@ -567,18 +567,31 @@ async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: ()
   return { before: baseTreeOid, baseTreeOid, commitTarget: undefined };
 }
 
-function readWorkingTreeComparisonIndex(rootPath: string): Promise<string>;
-function readWorkingTreeComparisonIndex(rootPath: string, options: { allowUnmerged: true }): Promise<string | undefined>;
-async function readWorkingTreeComparisonIndex(rootPath: string, options?: { allowUnmerged: true }): Promise<string | undefined> {
-  const index = await runGitCheckpointCommand({ cwd: rootPath, args: ['write-tree'] });
-  const oid = index.stdout.trim();
-  if (index.success && oid) return oid;
-  if (!index.success && options?.allowUnmerged) {
-    // An unmerged index cannot match a captured tree, but the retained diff is still usable.
-    const unmerged = await runGitCheckpointCommand({ cwd: rootPath, args: ['ls-files', '--unmerged'] });
-    if (unmerged.success && unmerged.stdout.length > 0) return undefined;
+function readWorkingTreeComparisonIndex(rootPath: string, options: { indexPath?: string; allowUnmerged?: false }): Promise<string>;
+function readWorkingTreeComparisonIndex(rootPath: string, options: { indexPath?: string; allowUnmerged: true }): Promise<string | undefined>;
+async function readWorkingTreeComparisonIndex(rootPath: string, options: { indexPath?: string; allowUnmerged?: boolean }): Promise<string | undefined> {
+  // Git write-tree can update the index's cache tree and take its lock.
+  const snapshot = await createGitCheckpointTemporaryIndex({ cwd: rootPath, indexPath: options.indexPath });
+  if (!snapshot.success) {
+    logger.warn('[SCM] Could not snapshot the staged comparison index', { reason: snapshot.reason });
+    throw new Error('Staged comparison endpoint is unavailable');
   }
-  throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
+
+  const { env, cleanup } = snapshot.tempIndex;
+  try {
+    const index = await runGitCheckpointCommand({ cwd: rootPath, env, args: [...GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, 'write-tree'] });
+    const oid = index.stdout.trim();
+    if (index.success && oid) return oid;
+    if (!index.success && options.allowUnmerged) {
+      // An unmerged index cannot match a captured tree, but the retained diff is still usable.
+      const unmerged = await runGitCheckpointCommand({ cwd: rootPath, env, args: ['ls-files', '--unmerged'] });
+      if (unmerged.success && unmerged.stdout.length > 0) return undefined;
+    }
+    logger.warn('[SCM] Could not write the staged comparison tree', { exitCode: index.exitCode });
+    throw new Error('Staged comparison endpoint is unavailable');
+  } finally {
+    await cleanup().catch(() => logger.warn('[SCM] Could not remove the temporary comparison index'));
+  }
 }
 
 /**
@@ -594,7 +607,7 @@ export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   const { before, baseTreeOid, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () =>
     captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry }));
   if (commitTarget?.headOid === null) return undefined;
-  const indexOid = await readWorkingTreeComparisonIndex(rootPath, { allowUnmerged: true });
+  const indexOid = await readWorkingTreeComparisonIndex(rootPath, { indexPath: context.checkpointGitPaths?.index, allowUnmerged: true });
   if (!indexOid) return undefined;
   const pending = await gitCheckpointAdapter.readTree(context);
   if (!pending.success) throw new Error(pending.error);
@@ -743,7 +756,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       ({ before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () => input.captureCommitTarget
         ? input.captureCommitTarget(rootPath)
         : captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry })));
-      indexOid = await readWorkingTreeComparisonIndex(rootPath);
+      indexOid = await readWorkingTreeComparisonIndex(rootPath, { indexPath: context?.checkpointGitPaths?.index });
       const area = source.area ?? 'both';
       after = area === 'included' ? indexOid : await snapshot();
       if (area === 'pending') before = indexOid;

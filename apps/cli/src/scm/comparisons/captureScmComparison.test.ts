@@ -18,12 +18,38 @@ import { materializeScmCommitPlan } from '../commitPlans/materializeCommitPlan';
 import { runWithScmAccountScope } from '../accountScope';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { captureScmComparison, deleteCapturedScmComparison, prepareCapturedScmComparisonInvestigation, readCapturedScmComparison } from './captureScmComparison';
+import { captureScmComparison, deleteCapturedScmComparison, prepareCapturedScmComparisonInvestigation, readCapturedScmComparison, readCurrentWholeWorkingTreeComparison } from './captureScmComparison';
 import { readStoredScmComparison, writeStoredScmComparison, resolveStoredScmComparisonPath } from './comparisonStorage';
 
 describe('captured SCM comparison storage', () => {
   const directories: string[] = [];
   afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+
+  it('reads the captured checkout for both reviewers while another Git operation holds the index lock', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-review-index-lock-' });
+    directories.push(fixture.rootPath);
+    const cwd = fixture.rootPath;
+    const tracked = join(cwd, fixture.trackedPath);
+    await writeFile(tracked, 'staged change\n');
+    execFileSync('git', ['add', '--', fixture.trackedPath], { cwd });
+    await writeFile(tracked, 'pending change\n');
+    const captured = await captureScmComparison({ cwd, source: { kind: 'workingTree', area: 'pending' } });
+    const readCheckout = () => readCurrentWholeWorkingTreeComparison({ cwd, area: 'pending' });
+    const expected = { id: captured.comparison.id, hasStagedChanges: true };
+    const lockPath = join(cwd, '.git', 'index.lock');
+    try {
+      await expect(readCheckout()).resolves.toEqual(expected);
+      // Model the instant after another Git command has acquired the native lock,
+      // but before it publishes its index. The real Git commands still run.
+      await writeFile(lockPath, '', { flag: 'wx' });
+      try {
+        expect(await Promise.allSettled([readCheckout(), readCheckout()])).toEqual([
+          { status: 'fulfilled', value: expected },
+          { status: 'fulfilled', value: expected },
+        ]);
+      } finally { await rm(lockPath); }
+    } finally { await deleteCapturedScmComparison({ cwd, comparisonId: captured.comparison.id }); }
+  }));
 
   it('retains all comparison endpoints and retires the temporary checkpoint in two Git subprocesses', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-batched-retention-' });
