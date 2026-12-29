@@ -35,11 +35,16 @@ import { useMachinePageScroll } from './machinePageScroll';
 import { readRememberedMachinePageTab, rememberMachinePageTab } from './machinePageTabMemory';
 import { isMachinePageTabPushed, isMachinePageTabRoot, machinePageTabQuery, machinePageTabRouteParams } from './machinePageTabQuery';
 import { MACHINE_PAGE_TABS, machinePagePluginTabEntry, machinePageTabEntryKey, resolveMachinePageTab, type MachinePageTabEntry } from './machinePageTabs';
-import { MachinePagePluginPagesProvider, useMachinePagePluginCatalog } from './useMachinePagePluginCatalog';
+import { MachinePagePluginPagesProvider, useMachinePagePluginCatalog, type MachinePagePluginCatalog } from './useMachinePagePluginCatalog';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginPageLaunchInputScope, usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
-import { useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import {
+    PluginSurfaceDestinationNavigationBindingProvider,
+    usePluginSurfaceDestinationNavigationBinding,
+    usePluginSurfaceDestinationNavigationBindingForScope,
+    useRegisterPluginSurfaceDestinationNavigationOwner,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { MachinePageTabBodies } from './MachinePageTabBodies';
 import { MachinePagePinnedBarContext, MachinePagePinnedBarHost, createMachinePagePinnedBarSlot } from './machinePagePinnedBar';
@@ -301,7 +306,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         />
     );
     return (
-        <MachinePagePluginScope pages={pluginPages} target={pluginCatalog.target}>
+        <MachinePagePluginScope catalog={pluginCatalog}>
         <MachinePageStateContext.Provider value={pageState}>
         <MachineWorkingCountsProvider>
             <Stack.Screen options={screenOptions} />
@@ -395,22 +400,27 @@ function MachinePageBarAccessory(props: Omit<MachinePageTabBarAccessoryProps, 'o
     return <Component {...body} online={online} />;
 }
 
-/**
- * The Machine page is its plugin pages' destination host: it stages their launch input and answers their own
- * `openSurface` for this Machine through the shared page owners, as the Project page does for its pages.
- */
+/** Machine tabs can stay mounted alongside App pages, so their destination owner is local to this host. */
 function MachinePagePluginScope(props: Readonly<{
-    pages: readonly PluginPage[];
-    target: ReturnType<typeof useMachinePagePluginCatalog>['target'];
+    catalog: MachinePagePluginCatalog;
     children: React.ReactNode;
 }>) {
+    const { target, pluginPages: pages, projection, authority } = props.catalog;
     const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
+    const enclosingNavigation = usePluginSurfaceDestinationNavigationBinding();
+    const placements = React.useMemo(() => pages.map(page => page.placement), [pages]);
+    const binding = usePluginSurfaceDestinationNavigationBindingForScope({
+        targetKind: 'machine', placements, projection, accountLifetime: authority,
+        enclosingOpenSurface: enclosingNavigation?.openSurface,
+    });
     return (
-        <PluginPageLaunchInputScope pluginUiProjection={pluginUiProjection} target={props.target} pages={props.pages}>
-            <MachinePageNavigationRegistration pages={props.pages}>
-                <MachinePagePluginPagesProvider value={props.pages}>{props.children}</MachinePagePluginPagesProvider>
-            </MachinePageNavigationRegistration>
-        </PluginPageLaunchInputScope>
+        <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+            <PluginPageLaunchInputScope pluginUiProjection={pluginUiProjection} target={target} pages={pages}>
+                <MachinePageNavigationRegistration pages={pages}>
+                    <MachinePagePluginPagesProvider value={pages}>{props.children}</MachinePagePluginPagesProvider>
+                </MachinePageNavigationRegistration>
+            </PluginPageLaunchInputScope>
+        </PluginSurfaceDestinationNavigationBindingProvider>
     );
 }
 
