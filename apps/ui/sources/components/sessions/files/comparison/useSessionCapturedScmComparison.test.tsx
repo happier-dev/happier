@@ -662,6 +662,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const hook = await renderHook((revision: number) => useFileChangesScope({
             host: { sessionId }, serverId, machine: { machineId: 'machine:capture-session', basePath: '/repo/exact' },
             identity: { machineId: 'machine:capture-session', basePath: '/repo/exact' },
+            filePath: '/repo/exact/src/a.ts', liveChanged: true,
             view: { changesScope: { kind: 'workingTree' } }, onChangesScopeChange: () => {}, latestTurnId: 'turn-4',
         }), { initialProps: 0 });
         for (const revision of [1, 2, 3]) await hook.rerender(revision);
@@ -672,6 +673,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const pinned = await renderHook(() => useFileChangesScope({
             host: { sessionId }, serverId, machine: { machineId: 'machine:capture-session', basePath: '/repo/exact' },
             identity: { machineId: 'machine:capture-session', basePath: '/repo/exact' }, active: false,
+            filePath: '/repo/exact/src/a.ts', liveChanged: true,
             onChangesScopeChange: () => {}, initialChanges: { kind: 'turnCheckpoint', turnId: 'turn-3', comparisonId: 'a'.repeat(64) }, latestTurnId: 'turn-4',
         }));
         expect(pinned.getCurrent().options.map(option => option.sourceKind).sort()).toEqual(['session', 'turnCheckpoint', 'workingTree']);

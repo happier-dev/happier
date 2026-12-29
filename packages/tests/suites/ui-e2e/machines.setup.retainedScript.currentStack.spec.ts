@@ -24,12 +24,14 @@ import {
   MachineSetupApplyInputV1Schema,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
-  MachinePresetActionInputSchemasV1,
-  MachinePresetActionOutputSchemasV1,
+  MachinePresetWireInputSchemasV1,
+  MachinePresetWireOutputSchemasV1,
   machinePresetActionEndpointPathV1,
-  type MachinePresetActionIdV1,
-  type MachinePresetActionInputV1,
+  type MachinePresetHttpActionIdV1,
+  type MachinePresetWireInputV1,
 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentSchemaV1';
+import type { MachineSetupOpaquePresetSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 
 import { ensureQaUiUrlHasHmrDisabled, withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
 import { fetchJson } from '../../src/testkit/http';
@@ -63,6 +65,12 @@ function accountToken(context: CurrentManagedStackPluginUiContext): string {
   return credentials.token;
 }
 
+function readPlainPresetContent(input: unknown) {
+  const stored = ManagedMachinePresetStoredContentV1Schema.parse(input);
+  if (stored.t !== 'plain') throw new Error('machine_setup_current_stack_preset_content_not_plain');
+  return stored.v;
+}
+
 test.describe('current managed Stack retained Machine setup script', () => {
   test.skip(!enabled, 'Requires explicit HAPPIER_E2E_MACHINE_SETUP_CURRENT_STACK=1 and QA-owned runtime inputs; a skip is not journey evidence.');
   test.describe.configure({ mode: 'serial', timeout: 12 * 60_000 });
@@ -83,9 +91,10 @@ test.describe('current managed Stack retained Machine setup script', () => {
     const token = accountToken(context);
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
       ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
-    const seed = MachinePresetActionInputSchemasV1['machines.presets.create'].parse(JSON.parse(await readFile(seedPath, 'utf8')));
+    const seed = MachinePresetWireInputSchemasV1['machines.presets.create'].parse(JSON.parse(await readFile(seedPath, 'utf8')));
     expect(seed.homeId).toBe(homeId);
     expect(seed.owner).toEqual({ kind: 'account', accountId: context.account.accountId });
+    const seedContent = readPlainPresetContent(seed.content);
     const nonce = randomUUID();
     const presetId = `machine-setup-qa-${nonce}`;
     const originalSentinel = `HAPPIER_SETUP_ORIGINAL_${nonce}`;
@@ -103,13 +112,13 @@ test.describe('current managed Stack retained Machine setup script', () => {
     });
     await installAuthBootstrapStorageSnapshot(page, context.authStorage);
 
-    const presetAction = async <T extends MachinePresetActionIdV1>(actionId: T, input: MachinePresetActionInputV1<T>) => {
-      const body = MachinePresetActionInputSchemasV1[actionId].parse(input);
+    const presetAction = async <T extends MachinePresetHttpActionIdV1>(actionId: T, input: MachinePresetWireInputV1<T>) => {
+      const body = MachinePresetWireInputSchemasV1[actionId].parse(input);
       const response = await fetchJson<unknown>(`${context.serverUrl}${machinePresetActionEndpointPathV1(actionId)}`, {
         method: 'POST', headers, body: JSON.stringify(body),
       });
       expect(response.status, `Preset ${actionId} HTTP status`).toBe(200);
-      return MachinePresetActionOutputSchemasV1[actionId].parse(response.data);
+      return MachinePresetWireOutputSchemasV1[actionId].parse(response.data);
     };
     // This is the ordinary authenticated Account ingress, not a daemon RPC or
     // injected executor. It supplies no authority, approval, or replay flags.
@@ -212,10 +221,17 @@ test.describe('current managed Stack retained Machine setup script', () => {
       // setup: the authorization is inert stdout only, never a package install,
       // another person's script, a toolchain, or secret materialization.
       expect(before.sources).toEqual([{ kind: 'direct', setup: {} }]);
-      const created = await presetAction('machines.presets.create', { ...seed, id: presetId, name: 'Retained script QA', setup: originalSetup });
+      const created = await presetAction('machines.presets.create', { ...seed, id: presetId,
+        content: { t: 'plain', v: { ...seedContent, name: 'Retained script QA', setup: originalSetup } } });
       if (created.kind !== 'saved') throw new Error(`machine_setup_current_stack_preset_create_${created.kind}`);
       createdRevision = created.preset.revision;
-      expect(created.preset.setup).toEqual(originalSetup);
+      const createdContent = readPlainPresetContent(created.preset.content);
+      expect(createdContent.setup).toEqual(originalSetup);
+      const attachedSource = {
+        kind: 'accountPresetOpaque', presetId, presetRevision: created.preset.revision,
+        contentEncryptionMode: created.preset.contentEncryptionMode,
+        ...(created.preset.setupRevision === undefined ? {} : { setupRevision: created.preset.setupRevision }),
+      } satisfies MachineSetupOpaquePresetSourceV1;
 
       const machinePath = `/settings/machines/${encodeURIComponent(machineId)}`;
       await visit(`${machinePath}?serverId=${encodeURIComponent(context.account.uiServerId)}`, machinePath, 'machine-detail-menu.trigger');
@@ -233,9 +249,7 @@ test.describe('current managed Stack retained Machine setup script', () => {
       expect(initialApply).toMatchObject({ homeId, machineId, targets: [{ homeId, machineId,
         desiredRevision: before.desiredRevision, recipePlans: [] }] });
       expect(initialApply.targets).toHaveLength(1);
-      expect(initialApply.targets[0]!.sources).toContainEqual({
-        kind: 'accountPreset', presetId, presetRevision: createdRevision, setup: originalSetup,
-      });
+      expect(initialApply.targets[0]!.sources).toContainEqual(attachedSource);
       const initialEnvelope = ExternalActionResponseEnvelopeV1Schema.parse(await initial.json());
       if (!initialEnvelope.execution.ok) throw new Error(`machine_setup_current_stack_initial_apply_${initialEnvelope.execution.errorCode}`);
       const ask = ActionApprovalRequestCreatedResultSchema.parse(initialEnvelope.execution.result);
@@ -254,14 +268,13 @@ test.describe('current managed Stack retained Machine setup script', () => {
       const first = await operationForRequest(request.requestId, true);
       await showOutput(first);
 
-      const edited = await presetAction('machines.presets.update', { homeId, id: presetId, expectedRevision: createdRevision,
-        patch: { setup: editedSetup } });
+      const edited = await presetAction('machines.presets.update', { homeId, id: presetId, expectedRevision: created.preset.revision,
+        patch: { content: { t: 'plain', v: { ...createdContent, setup: editedSetup } } } });
       if (edited.kind !== 'saved') throw new Error(`machine_setup_current_stack_preset_update_${edited.kind}`);
       createdRevision = edited.preset.revision;
-      expect(edited.preset.setup).toEqual(editedSetup);
+      expect(readPlainPresetContent(edited.preset.content).setup).toEqual(editedSetup);
       const current = await readCurrent();
-      expect(current.sources.find(source => source.kind === 'accountPreset' && source.presetId === presetId))
-        .toEqual(expect.objectContaining({ presetRevision: created.preset.revision, setup: originalSetup }));
+      expect(current.sources).toContainEqual(attachedSource);
       // Reapply exactly the held copies. Reselecting the edited Preset in the
       // Sheet would deliberately replace that copy and prove the wrong flow.
       const second = await applyCurrent(current.sources);
@@ -296,7 +309,7 @@ test.describe('current managed Stack retained Machine setup script', () => {
       try {
         if (attachmentMayExist) {
           const current = await readCurrent();
-          const remaining = current.sources.filter(source => source.kind !== 'accountPreset' || source.presetId !== presetId);
+          const remaining = current.sources.filter(source => source.kind !== 'accountPresetOpaque' || source.presetId !== presetId);
           expect(remaining).toEqual([{ kind: 'direct', setup: {} }]);
           if (remaining.length !== current.sources.length) await applyCurrent(remaining, false);
         }

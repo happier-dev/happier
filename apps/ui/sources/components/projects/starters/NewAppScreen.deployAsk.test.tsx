@@ -57,9 +57,13 @@ async function answerRunningDeployment(
   ids: { deploymentId: string; environmentId: string; targetLinkId: string },
 ) {
   const artifactId = `${ids.deploymentId}-receipt`;
-  const deployment = createDeploymentReceiptHeaderV1({ id: ids.deploymentId, environmentId: ids.environmentId,
-    targetLinkId: ids.targetLinkId, state: 'running', settledAtMs: undefined, contentArtifactId: artifactId });
-  const { content } = createDeploymentReceiptDetailV1({ deployment });
+  const { deployment, content } = createDeploymentReceiptDetailV1({
+    deployment: {
+      ...createDeploymentReceiptHeaderV1({ id: ids.deploymentId, environmentId: ids.environmentId,
+        targetLinkId: ids.targetLinkId, state: 'running', settledAtMs: undefined }),
+      contentArtifactId: artifactId,
+    },
+  });
   await account.createArtifactDocument({ artifactId,
     header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify(content) });
   homes.answer(serverId, `GET /v1/deployments/environments/${ids.environmentId}/deployments`, {

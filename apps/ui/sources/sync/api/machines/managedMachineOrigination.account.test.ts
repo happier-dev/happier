@@ -95,7 +95,7 @@ describe('Account managed creation through the app Action executor', () => {
             context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId,
                 ...(mode === 'ordinary' ? {} : { bypassApprovals: true }),
                 ...(mode === 'reviewed' || mode === 'reviewed-e2ee' || mode === 'reviewed-retention' ? {
-                    approvedActionReplay: { artifactId, origin: { surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
+                    approvedActionReplay: { artifactId, origin: { authority: 'present_user', surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
                     presentUserApproval: recordPresentUserApprovalV1({ actionId, input, requestId, artifactId,
                         requestSurface: 'ui', decidingAccountId: account.accountId }),
                 } : {}) },
