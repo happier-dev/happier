@@ -43,6 +43,7 @@ import { restorePluginErrorFromWire } from '@happier-dev/protocol/plugins/errors
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
 import { changeTextTestInstance, collectNodeText, createDeferred, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
@@ -269,6 +270,7 @@ let relayedReviewStarts: ReviewStartInput[];
 let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
 /** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
 let loseReviewStartAcknowledgement = false;
+let reviewReply: Promise<void> | undefined;
 /** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
 let relayedCrewStarts: Array<Record<string, unknown>>;
 let crewStartRefusal: Readonly<{ ok: false; errorCode: string; error: string; details?: unknown; effectAttempted: false }> | null = null;
@@ -592,6 +594,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         relayedReviewStarts = [];
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
+        reviewReply = undefined;
         relayedCrewStarts = [];
         crewStartRefusal = null;
         detachedInputs = [];
@@ -797,6 +800,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+                if (reviewResponse && request.path === '/v1/actions/review.start') await reviewReply;
                 if (reviewResponse && loseReviewStartAcknowledgement && request.path === '/v1/actions/review.start') {
                     return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_outcome_unknown',
                         requestId: record(request.body).requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }), { status: 502 });
@@ -4141,6 +4145,58 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ kind: 'engine', engineId: 'codex', childSelection: 'agentDefault' }] }]);
     });
+    it.each(['stayed', 'left', 'returned', 'refused', 'dismissed'] as const)(
+        'handles a pending Review reply when the person %s', async (journey) => {
+            const reply = createDeferred<void>();
+            reviewReply = reply.promise;
+            if (journey === 'refused') {
+                answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+            }
+            const onStartAccepted = vi.fn();
+            const props = { intent: 'review', onStartAccepted, initialActionInput: { scope: 'repository',
+                reviewers: [{ kind: 'engine', engineId: 'claude' }] } } as const;
+            let focused = true;
+            const navigation = { push: reviewRouterPush, replace: vi.fn(), back: vi.fn() };
+            function Destination({ children }: { children?: React.ReactNode }) {
+                return <DestinationInstanceContext.Provider value={{
+                    tabId: 'session-tab', ref: { kind: 'session', params: { id: 'session_1', serverId } },
+                    pathname: '/session/session_1', focused, visible: focused, isFocused: () => focused,
+                    ...(journey === 'returned' ? { stackOwned: true } : { navigation }),
+                }}>{children}</DestinationInstanceContext.Provider>;
+            }
+            const launcher = <SessionInteractiveExecutionRunDraftView sessionId="session_1" serverId={serverId}
+                onRunStarted={vi.fn()} {...props} />;
+            await mount(props, content => <Destination>{content}</Destination>);
+            try {
+                await send('Review with a delayed reply', false);
+                await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+                if (journey === 'left' || journey === 'returned') {
+                    focused = false;
+                    await screen.update(<Destination>{launcher}</Destination>);
+                }
+                if (journey === 'returned') {
+                    focused = true;
+                    await screen.update(<Destination>{launcher}</Destination>);
+                }
+                if (journey === 'dismissed') await screen.update(<Destination />);
+            } finally {
+                reply.resolve();
+            }
+            if (journey === 'dismissed') {
+                await settle();
+            } else {
+                await waitFor(() => expect(screen.findByTestId('execution-run-conversation-phase')).toBeNull());
+                expect(input().props.value).toBe(journey === 'refused' ? 'Review with a delayed reply' : '');
+            }
+            if (journey === 'stayed') {
+                expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
+                expect(onStartAccepted).toHaveBeenCalledOnce();
+            } else {
+                expect(reviewRouterPush).not.toHaveBeenCalled();
+                expect(onStartAccepted).not.toHaveBeenCalled();
+            }
+        },
+    );
     it('keeps a single native reviewer refusal and opens its Review after choosing the Agent default', async () => {
         answerReviewStart = request => {
             if (relayedReviewStarts.length > 1) return acceptedReviewStart(request);

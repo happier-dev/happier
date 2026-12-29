@@ -25,6 +25,9 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationFocusSignal, useDestinationInstance } from '@/components/appShell/workspace/destinationInstanceContext';
+import { allSignals, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { buildRolesRailPickerOption } from '@/components/roles/rail/buildRolesRailPickerOption';
 import { ContextualStartComposerBody, ContextualStartWhere, useContextualStartComposer, type ContextualStartSource, type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
@@ -348,6 +351,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         onHeadChange?: (head: ReviewStartSheetHead) => void }>;
 }>) => {
     const router = useRouter();
+    const mounted = useMountedRef();
+    const destinationFocus = useDestinationFocusSignal();
+    const isDestinationFocused = useDestinationInstance(destination => destination?.isFocused);
+    const layoutPresentation = useLayoutPresentationSignal();
     const intent = props.intent ?? null;
     const optionsIntent: ExecutionRunIntent = intent ?? 'delegate';
     const styles = stylesheet;
@@ -705,6 +712,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         childChoice.begin();
         setError(null);
         setPhase('starting');
+        const presentation = allSignals(destinationFocus, layoutPresentation);
+        let stayedAtLaunch = presentation.get();
+        const stopWatchingLaunch = boundedIntent === 'review' ? presentation.subscribe(() => {
+            if (!presentation.get()) stayedAtLaunch = false;
+        }) : undefined;
+        const canOpenStartedReview = () => stayedAtLaunch && mounted.current && accountLifetime.isCurrent()
+            && presentation.get() && (isDestinationFocused?.() ?? true);
         try {
             if (props.reviewSelectionProjection) {
                 const selection = await settleReviewInputSelection({
@@ -780,8 +794,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 && (reviewStart.kind === 'workflow' || reviewStart.runs.length > 0 || reviewStart.failed.length === 0)) {
                 launcherDraft.clearAcceptedSelection(selectionCapture, submission.onOutboundHandoff());
                 setPhase('idle');
-                props.onStartAccepted?.();
-                router.push(reviewViewRoute(reviewStart.reviewRound.reviewId, serverId ? { serverId } : undefined) as never);
+                if (canOpenStartedReview()) {
+                    props.onStartAccepted?.();
+                    router.push(reviewViewRoute(reviewStart.reviewRound.reviewId, serverId ? { serverId } : undefined) as never);
+                }
                 return;
             }
             // Several reviewers start as one group (`display.groupId`); its pane shows them all, so
@@ -799,6 +815,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ));
             launcherDraft.clearAcceptedSelection(selectionCapture, submission.onOutboundHandoff());
             setPhase('idle');
+            if (boundedIntent === 'review' && !canOpenStartedReview()) return;
             props.onRunStarted(runId, undefined, {
                 title: resolveExecutionRunLaunchTitle({
                     intent: boundedIntent,
@@ -822,9 +839,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 : cause instanceof Error ? cause.message : t('common.requestFailed')));
             throw new ParticipantComposerSubmissionHeld();
         } finally {
+            stopWatchingLaunch?.();
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, launcher, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 
