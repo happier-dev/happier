@@ -822,7 +822,10 @@ function createHomeOperationsActionSpecs() {
     title: 'List Home administration activity',
     description: 'Page through this Home\'s administration events, newest first, optionally about one target.',
     inputHints: { description: 'Page through this Home\'s administration events, newest first, optionally about one target.', fields: [
+      { path: 'targetId', title: 'Target id', widget: 'text' },
       { path: 'billingHistory', title: 'Billing history of one Account', widget: 'boolean' },
+      { path: 'limit', title: 'Limit', widget: 'integer' },
+      { path: 'cursor', title: 'Cursor', widget: 'text' },
     ] },
     safety: 'safe',
     sideEffectClass: 'read',
