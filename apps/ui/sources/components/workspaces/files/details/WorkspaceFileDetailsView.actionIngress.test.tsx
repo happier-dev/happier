@@ -78,7 +78,9 @@ async function setPolicy(action: 'shell.column.set' | 'file.view.set', mode: 'of
         : mode === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {} } });
     serverSettings = settingsParse({ ...serverSettings, actionsSettingsV1: policy });
     settingsVersion += 1;
-    await act(async () => fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion));
+    await act(async () => {
+        fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion);
+    });
     holdConfirmations = mode === 'ask';
 }
 async function waitForConfirmation(index: number) {
@@ -412,7 +414,9 @@ describe('explicit File and pane Action ingress', () => {
         policy = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'daemon.filesystem.writeFile': { approvalRequiredSurfaces: ['ui'] } } });
         serverSettings = settingsParse({ ...fixture.storage.getState().settings, actionsSettingsV1: policy });
         settingsVersion += 1;
-        await act(async () => fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion));
+        await act(async () => {
+            fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion);
+        });
         const { FileEditorPanel } = await import('../file/editor/FileEditorPanel');
         const screen = await fixture.render(<Scene file />);
         await vi.waitFor(() => expect(screen.findByType(FilePageHeader).props.edit).toBeTruthy());

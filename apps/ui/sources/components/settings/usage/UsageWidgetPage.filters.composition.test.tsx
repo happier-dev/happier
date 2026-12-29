@@ -531,15 +531,19 @@ describe('mounted Usage page scope commands', () => {
             if (selection === 'agents') {
                 const scope = { serverId: server.id, accountId: 'account-a' };
                 const settings = getStorage().getState().settings;
-                await act(async () => getStorage().getState().applySettingsForScope(scope, { ...settings,
-                    actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-                        actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } } }),
-                }, 2));
+                await act(async () => {
+                    getStorage().getState().applySettingsForScope(scope, { ...settings,
+                        actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                            actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } } }),
+                    }, 2);
+                });
                 await screen.pressByTestIdAsync(`${chip(field).testID}:${option.id}`);
                 await flushHookEffects({ cycles: 10 });
                 expect(chip(field).active, 'The menu still requires ordinary Action admission').toBe(false);
                 expect(ledger()).toHaveLength(3);
-                await act(async () => getStorage().getState().applySettingsForScope(scope, settings, 3));
+                await act(async () => {
+                    getStorage().getState().applySettingsForScope(scope, settings, 3);
+                });
             }
             await screen.pressByTestIdAsync(`${chip(field).testID}:${option.id}`);
             await flushHookEffects({ cycles: 40 });
@@ -1536,14 +1540,18 @@ describe('mounted Usage page scope commands', () => {
         const scope = { serverId: home!.homes.a!.id, accountId: 'account-a' };
         const { settings, settingsVersion, applySettingsForScope } = getStorage().getState();
         const nextVersion = (settingsVersion ?? 0) + 1;
-        await act(async () => applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } },
-        }) }, nextVersion));
+        await act(async () => {
+            applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } },
+            }) }, nextVersion);
+        });
         await screen.pressByTestIdAsync('usage-filters.metric:cost');
         await flushHookEffects({ cycles: 10 });
         expect(screen.findByType(UsageFilterBar).props.metric).toBe('tokens');
 
-        await act(async () => applySettingsForScope(scope, settings, nextVersion + 1));
+        await act(async () => {
+            applySettingsForScope(scope, settings, nextVersion + 1);
+        });
         await screen.pressByTestIdAsync('usage-filters.metric:cost');
         await waitForHomeGovernance(() => {
             const bar = screen.findByType(UsageFilterBar).props;
@@ -3898,17 +3906,21 @@ describe('mounted Usage page scope commands', () => {
         const scope = { serverId: server.id, accountId: 'account-a' };
         const settings = state.settings;
         const settingsVersion = state.settingsVersion ?? 0;
-        await act(async () => state.applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } },
-        }) }, settingsVersion + 1));
+        await act(async () => {
+            state.applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } },
+            }) }, settingsVersion + 1);
+        });
         expect(selectedView()).toBe('overview');
         await screen.pressByTestIdAsync(plansLinkId);
         await flushHookEffects({ cycles: 10 });
         expect(selectedView()).toBe('overview');
 
-        await act(async () => state.applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, actions: { 'widgets.area.layout.select': { disabledSurfaces: ['agent'] } },
-        }) }, settingsVersion + 2));
+        await act(async () => {
+            state.applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'widgets.area.layout.select': { disabledSurfaces: ['agent'] } },
+            }) }, settingsVersion + 2);
+        });
         const plansView = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((layout: { id: string }) => layout.id === 'plans');
         const plansCommand = reader?.readCurrentUiContext()?.commands.find(command => command.title === plansView?.name);
         expect(plansCommand).toBeDefined();
@@ -3921,7 +3933,9 @@ describe('mounted Usage page scope commands', () => {
         });
         expect(selectedView()).toBe('overview');
 
-        await act(async () => state.applySettingsForScope(scope, settings, settingsVersion + 3));
+        await act(async () => {
+            state.applySettingsForScope(scope, settings, settingsVersion + 3);
+        });
         await screen.pressByTestIdAsync(plansLinkId);
         await waitForHomeGovernance(() => expect(selectedView()).toBe('plans'));
     });
@@ -4054,11 +4068,13 @@ describe('mounted Usage page scope commands', () => {
         await sync.awaitBootstrapForegroundAcquisition();
         const scope = { serverId: server.id, accountId: account.id };
         const { settings, settingsVersion, applySettingsForScope } = getStorage().getState();
-        await act(async () => applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, approvalWaivedSurfaces: { 'widgets.area.layout.create': ['ui', 'agent'] },
-            ...(disposition === 'select-refused' ? { actions: { 'widgets.area.layout.select': { disabledSurfaces: ['agent'] } } } : {}),
-            ...(disposition === 'create-refused' ? { actions: { 'widgets.area.layout.create': { disabledSurfaces: ['agent'] } } } : {}),
-        }) }, (settingsVersion ?? 0) + 1));
+        await act(async () => {
+            applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, approvalWaivedSurfaces: { 'widgets.area.layout.create': ['ui', 'agent'] },
+                ...(disposition === 'select-refused' ? { actions: { 'widgets.area.layout.select': { disabledSurfaces: ['agent'] } } } : {}),
+                ...(disposition === 'create-refused' ? { actions: { 'widgets.area.layout.create': { disabledSurfaces: ['agent'] } } } : {}),
+            }) }, (settingsVersion ?? 0) + 1);
+        });
         const bar = () => screen.findByType(WidgetAreaLayoutBar).props;
         await waitForHomeGovernance(() => {
             expect(bar().selectedId).toBe('overview');

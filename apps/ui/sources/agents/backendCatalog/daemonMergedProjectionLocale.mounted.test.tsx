@@ -181,9 +181,11 @@ describe('mounted locale-narrowed daemon projection readers', () => {
         const frenchInputs = hook.getCurrent().merged.inputs;
         const frenchUi = hook.getCurrent().currentness.pluginUiProjection;
         const requests = machineRpc.mock.calls.length;
-        await act(async () => storage.getState().applySettingsForScope(accountScope, {
-            ...storage.getState().settings, analyticsOptOut: !storage.getState().settings.analyticsOptOut,
-        }, 3));
+        await act(async () => {
+            storage.getState().applySettingsForScope(accountScope, {
+                ...storage.getState().settings, analyticsOptOut: !storage.getState().settings.analyticsOptOut,
+            }, 3);
+        });
         await flushHookEffects();
         expect(hook.getCurrent().merged.inputs).toBe(frenchInputs);
         expect(hook.getCurrent().currentness.pluginUiProjection).toBe(frenchUi);

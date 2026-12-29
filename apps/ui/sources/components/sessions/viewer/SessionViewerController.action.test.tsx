@@ -250,7 +250,9 @@ describe('Session viewer semantic Action ingress', () => {
       };
       const version = (loadAccountSettings(scope).version ?? 0) + 1;
       home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version } });
-      await act(async () => current.applySettingsForScope(scope, settings, version));
+      await act(async () => {
+          current.applySettingsForScope(scope, settings, version);
+      });
     };
     try {
       stage = 'exact binding';

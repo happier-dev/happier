@@ -2101,7 +2101,9 @@ describe('reachable preset detail', () => {
     ).not.toBeNull();
     expect(screen.findByTestId('machine-preset.edit')).not.toBeNull();
     expect(screen.findByTestId('machine-preset.detail.archive')).not.toBeNull();
-    await act(async () => storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, managedMachineCreationEnabled: true }, 2));
+    await act(async () => {
+        storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, managedMachineCreationEnabled: true }, 2);
+    });
     await waitForHomeGovernance(() =>
       expect(
         screen.findByTestId('machine-preset.detail.createOne'),
