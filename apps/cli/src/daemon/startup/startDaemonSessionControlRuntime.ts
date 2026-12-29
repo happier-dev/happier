@@ -6538,6 +6538,7 @@ export async function startDaemonSessionControlRuntime(
       policy: 'defer_until_turn_boundary' | 'defer_until_idle';
       target: ConnectedServiceSwitchTarget;
       signal?: AbortSignal;
+      acknowledgeTurnBoundary?: () => void;
       restartSignalDelayMs: number;
       beforeReplacementLaunch?: () => Promise<boolean>;
       restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
@@ -6595,7 +6596,7 @@ export async function startDaemonSessionControlRuntime(
           const observingActionId = input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined;
           return resolveSessionRunnerActivityDisabledReason(input.sessionId, observingActionId)
             ?? await waitForSessionRunnerChildTurns(input.sessionId,
-              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId, holdInput, acknowledgeBoundary);
+              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId, holdInput, acknowledgeBoundary ?? input.acknowledgeTurnBoundary);
         },
         requestSignal: async (signalInput) => {
           // This raw SIGTERM is the gated restart primitive's signal. It
@@ -17324,6 +17325,7 @@ export async function startDaemonSessionControlRuntime(
             // gate at respawn, binding persistence, hot-apply-in-place when eligible).
             const result = await switchSessionConnectedServiceAuth({
               core: connectedServiceSessionAuthSwitchCore,
+              turnDeferral: { queue: connectedServiceTurnDeferralQueue, signal },
               getChildren: () => Array.from(params.trackedSessionsByKey.values()),
               sessionLaunchActivity: spawnRequestCoalescer,
               resolveInactiveSession: async ({ sessionId }) => {
@@ -17431,7 +17433,7 @@ export async function startDaemonSessionControlRuntime(
                   },
                 );
               },
-              restartSession: async (tracked) => {
+              restartSession: async (tracked, acknowledgeTurnBoundary, switchSignal) => {
                 const serviceIds = Object.keys(
                   input.bindings.bindingsByServiceId,
                 );
@@ -17455,7 +17457,8 @@ export async function startDaemonSessionControlRuntime(
                   tracked,
                   source: 'manual',
                   policy: 'defer_until_turn_boundary',
-                  signal,
+                  signal: switchSignal ?? signal,
+                  acknowledgeTurnBoundary,
                   target: normalizeSwitchTarget({
                     serviceId: primaryServiceId,
                     profileId:

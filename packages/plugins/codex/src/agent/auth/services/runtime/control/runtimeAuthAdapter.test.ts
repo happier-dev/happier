@@ -33,7 +33,7 @@ describe('Codex runtime auth adapter', () => {
       selection: { serviceId: 'happier.agent.codex/openai-codex' },
     })).resolves.toEqual({
       supported: true,
-      supportsInTurnApply: true,
+      supportsInTurnApply: false,
     });
   });
 

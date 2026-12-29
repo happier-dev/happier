@@ -444,12 +444,9 @@ export function classifyCodexConnectedServiceAuthFailure(
 
   if (
     input.providerErrorPath
-    && (
-      classifyProviderLimitEvidence(codexErrorInfo === 'serverOverloaded'
-        ? { code: 'server_overloaded' }
-        : input.error).category === 'capacity'
-      || /\bapplication\s+network\s+permission\s+was\s+revoked\b/iu.test(text)
-    )
+    && classifyProviderLimitEvidence(codexErrorInfo === 'serverOverloaded'
+      ? { code: 'server_overloaded' }
+      : input.error).category === 'capacity'
   ) {
     return buildClassification(input, {
       kind: 'capacity',

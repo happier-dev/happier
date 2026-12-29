@@ -5178,64 +5178,6 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
-  it('hot-applies a connected-service identity change during an in-flight turn without interrupting it', async () => {
-    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-plugin-live-auth-busy-'));
-    try {
-      await mkdir(codexHome, { recursive: true });
-      const runtime = asConnectedServiceAuthRuntime(createRuntime({
-        initialModelId: 'gpt-5.4',
-        processEnv: { CODEX_HOME: codexHome },
-      }));
-      await runtime.runtimeAuth.apply({
-        serviceId: 'openai-codex',
-        authGeneration: {
-          credential: buildConnectedCodexCredential('target'),
-          forcedWorkspaceId: 'acct_target',
-          selection: {
-            kind: 'profile',
-            serviceId: 'openai-codex',
-            profileId: 'target',
-          },
-        },
-      });
-      await startCodexAppServerRuntime(runtime);
-      clientState.deferTurnStartForPrompt('busy prompt');
-      const send = runtime.send({ v: 1, text: 'busy prompt' });
-      await waitForRequestCount('turn/start', 1);
-      const loginCountBeforeIdentityChange = clientState.requests.filter(
-        ({ method }) => method === 'account/login/start',
-      ).length;
-
-      await expect(runtime.runtimeAuth.apply({
-        serviceId: 'openai-codex',
-        reason: 'same_provider_account_exhausted',
-        authGeneration: {
-          credential: buildConnectedCodexCredential('backup'),
-          forcedWorkspaceId: 'acct_target',
-          selection: {
-            kind: 'profile',
-            serviceId: 'openai-codex',
-            profileId: 'backup',
-          },
-        },
-      })).resolves.toMatchObject({
-        ok: true,
-        activeAccountId: 'acct_target',
-      });
-
-      expect(clientState.requests.filter(
-        ({ method }) => method === 'account/login/start',
-      )).toHaveLength(loginCountBeforeIdentityChange + 1);
-      clientState.resolveDeferredTurnStart('turn-busy');
-      await send;
-      const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
-      emitNotification('turn/completed', completedTurn('turn-busy'));
-      await completion;
-    } finally {
-      await rm(codexHome, { recursive: true, force: true });
-    }
-  });
-
   it('requires a selected model before starting a ChatGPT Connected Account session', async () => {
     const runtime = createRuntime({
       connectedAccountService: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },

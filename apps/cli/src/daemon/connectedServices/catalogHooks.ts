@@ -3,7 +3,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { logger } from '@/utils/logger';
 import { resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey, resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveConnectedServiceNativeHomeTargetRoot } from './materialize/resolveConnectedServiceNativeHomeTarget';
 import type {
   AgentConnectedAccountSwitchTransitionV1,
@@ -175,6 +175,19 @@ export async function resolveConnectedServiceGenerationApplicationScope(
   }
 }
 
+export function readConnectedServiceAccountSwitchTiming(
+  agentId: CatalogAgentId,
+  serviceId: ConnectedAccountServiceKey,
+): 'mid_turn' | 'turn_end' | undefined {
+  const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
+  if (!agent?.pluginId) return undefined;
+  const pluginId = agent.pluginId;
+  return agent.richDefinition?.definition.connectedAccounts?.find(purpose =>
+    purpose.accountSwitchTiming !== undefined
+    && buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(purpose.service, pluginId)) === serviceId
+  )?.accountSwitchTiming;
+}
+
 /** Projects the provider's predictive application capability through its current runtime. */
 export async function resolveConnectedServicePredictiveSoftSwitchCapability(
   agentId: CatalogAgentId,
@@ -185,6 +198,9 @@ export async function resolveConnectedServicePredictiveSoftSwitchCapability(
     if (!adapter) return 'unsupported';
     const materialization = await adapter.materializeActiveProfile({ target: { agentId }, selection });
     if (materialization.supported !== true) return 'unsupported';
+    if (selection.serviceId && readConnectedServiceAccountSwitchTiming(agentId, selection.serviceId) === 'turn_end') {
+      return 'supported';
+    }
     if (materialization.supportsInTurnApply === true) return 'supported_in_turn';
     if (selection.serviceId) {
       const application = await resolveConnectedServiceGenerationApplicationScope(selection.serviceId, agentId);

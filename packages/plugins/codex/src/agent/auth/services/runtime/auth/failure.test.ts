@@ -437,7 +437,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
     });
   });
 
-  it('classifies revoked application network permission as a transient provider failure', () => {
+  it('does not attribute revoked application network permission to provider capacity', () => {
     expect(
       classifyCodexConnectedServiceAuthFailure({
         providerErrorPath: true,
@@ -448,11 +448,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
         profileId: 'work',
         groupId: 'pool',
       }),
-    ).toMatchObject({
-      kind: 'capacity',
-      limitCategory: 'capacity',
-      quotaScope: 'provider',
-    });
+    ).toBeNull();
   });
 
   it('does not treat ambiguous local-time retry wording as authoritative reset metadata', () => {

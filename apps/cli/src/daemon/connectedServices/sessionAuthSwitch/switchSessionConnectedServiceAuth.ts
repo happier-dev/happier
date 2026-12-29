@@ -2,6 +2,7 @@ import { readPersonalConnectedAccountMachineRefusal } from '../connectedAccountM
 import { groupHasEnabledMember } from './groupHasEnabledMember';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -52,7 +53,12 @@ import type { ConnectedServiceTransitionLockMode } from './locking/connectedServ
 import { runSerializedConnectedServiceTransition } from './locking/runSerializedConnectedServiceTransition';
 import { buildConnectedServiceSwitchContinuationAttemptId } from './buildConnectedServiceSwitchContinuationAttemptId';
 import { resolveTrackedConnectedServiceVendorResumeId } from './resolveTrackedConnectedServiceSwitchContinuityContext';
-import { ConnectedServiceSwitchDeferralConflictError } from './connectedServiceSwitchDeferralQueue';
+import {
+  ConnectedServiceSwitchDeferralConflictError,
+  type ConnectedServiceSwitchDeferralQueue,
+} from './connectedServiceSwitchDeferralQueue';
+import { readConnectedServiceAccountSwitchTiming } from '../catalogHooks';
+import { normalizeSwitchTarget } from './targets';
 import { isConnectedServiceRestartSignalStaleProcessError } from './requestConnectedServiceSessionRestartSignal';
 import { resolveSwitchUxDiagnosticSource } from './resolveSwitchUxDiagnosticSource';
 import {
@@ -622,6 +628,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   terminalPoolAccountChanged?: true;
   ownMachine?: boolean;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
+  turnDeferral?: Readonly<{ queue: ConnectedServiceSwitchDeferralQueue; signal?: AbortSignal }>;
   getChildren: () => ReadonlyArray<TrackedSession>;
   /**
    * Waits for resume spawns of this Session that were in flight when the inactive switch persisted
@@ -674,7 +681,11 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     input: SessionConnectedServiceRuntimeAuthSelectionMaterializerInput,
   ): Promise<unknown | null>;
   /** Void means the restart completed; planned restarts retain admission/completion outcomes. */
-  restartSession(tracked: TrackedSession): Promise<void | Readonly<{
+  restartSession(
+    tracked: TrackedSession,
+    acknowledgeBoundary?: () => void,
+    switchSignal?: AbortSignal,
+  ): Promise<void | Readonly<{
     signaled: boolean;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
     completion?: Readonly<{ ok: boolean; diagnostics?: Record<string, unknown> }>;
@@ -2405,24 +2416,76 @@ export async function switchSessionConnectedServiceAuth(
   input: SwitchSessionConnectedServiceAuthInput,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
-  const { core, transitionLockMode, ...applyInput } = input;
-  const result = await runSerializedConnectedServiceTransition({
+  const { core, transitionLockMode, turnDeferral, ...applyInput } = input;
+  const { sessionId } = input.request;
+  const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void) => runSerializedConnectedServiceTransition({
     core,
     transitionLockMode,
-    sessionId: input.request.sessionId,
+    sessionId,
     reason: switchReason,
-    execute: async () => await applyConnectedServiceAuthGenerationToTrackedSession({
-      ...applyInput,
-      reason: switchReason,
-    }),
+    execute: async () => {
+      if (signal?.aborted) {
+        throw new ConnectedServiceSwitchDeferralConflictError({
+          code: 'switch_cancelled',
+          message: 'Connected-service deferred switch was cancelled before application',
+        });
+      }
+      return await applyConnectedServiceAuthGenerationToTrackedSession({
+        ...applyInput,
+        reason: switchReason,
+        ...(signal || acknowledgeBoundary
+          ? { restartSession: (tracked: TrackedSession) => input.restartSession(tracked, acknowledgeBoundary, signal) }
+          : {}),
+      });
+    },
   });
-  if (!input.dryRun && (result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
-    await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
-      emitSessionEvent: input.emitSessionEvent,
-      sessionId: input.request.sessionId,
-      result,
-      reason: input.runtimeAuthApplyReason,
-    }));
+
+  // Wait before taking the transition lock. A newer manual choice can replace the
+  // pending choice, and the active turn keeps its original materialized credentials.
+  if (turnDeferral && switchReason === 'manual' && !input.dryRun && turnDeferral.queue.isTurnInFlight(sessionId)) {
+    const tracked = findTrackedSession(input.getChildren(), sessionId);
+    const agentId = tracked ? resolveTrackedSessionCatalogAgentId(tracked) : null;
+    const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.request.bindings);
+    if (matchesSessionAgentId(input.request.agentId, agentId) && parsed.success) {
+      const selection = Object.entries(parsed.data.bindingsByServiceId).find(([serviceId]) =>
+        readConnectedServiceAccountSwitchTiming(agentId, serviceId) === 'turn_end');
+      if (selection) {
+        const [serviceId, binding] = selection;
+        const result = await turnDeferral.queue.requestSwitch({
+          sessionId,
+          source: 'manual',
+          policy: 'defer_until_turn_boundary',
+          target: normalizeSwitchTarget({
+            serviceId,
+            profileId: binding.source === 'connected' ? binding.profileId : undefined,
+            groupId: binding.source === 'connected' && binding.selection === 'group' ? binding.groupId : undefined,
+            generation: input.request.expectedGroupGenerationByServiceId?.[serviceId],
+          }),
+          requestIdentity: randomUUID(),
+          signal: turnDeferral.signal,
+          runSwitch: apply,
+        });
+        if (result && typeof result === 'object' && 'ok' in result && typeof result.ok === 'boolean') {
+          return await settleEvidence(result as SessionConnectedServiceAuthSwitchResult);
+        }
+        throw new ConnectedServiceSwitchDeferralConflictError({
+          code: 'switch_cancelled',
+          message: 'Connected-service switch joined a planned runner restart',
+        });
+      }
+    }
   }
-  return result;
+  return await settleEvidence(await apply());
+
+  async function settleEvidence(result: SessionConnectedServiceAuthSwitchResult): Promise<SessionConnectedServiceAuthSwitchResult> {
+    if (!input.dryRun && (result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
+      await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
+        emitSessionEvent: input.emitSessionEvent,
+        sessionId,
+        result,
+        reason: input.runtimeAuthApplyReason,
+      }));
+    }
+    return result;
+  }
 }

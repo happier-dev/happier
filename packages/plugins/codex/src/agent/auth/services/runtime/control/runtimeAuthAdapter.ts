@@ -82,9 +82,9 @@ function classifyProbeError(error: unknown): Readonly<{
   };
 }
 
-/** The app-server can replace the selected ChatGPT OAuth credentials during a turn. */
-export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | undefined {
-  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'mid_turn' : undefined;
+/** App-server sign-in can revoke the network permission of a running answer. */
+export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | 'turn_end' | undefined {
+  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'turn_end' : undefined;
 }
 
 export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedServiceRuntimeAuthAdapter {
@@ -104,7 +104,7 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
     async materializeActiveProfile({ selection }) {
       return {
         supported: true,
-        supportsInTurnApply: readCodexAccountSwitchTiming(selection.serviceId) !== undefined,
+        supportsInTurnApply: readCodexAccountSwitchTiming(selection.serviceId) === 'mid_turn',
       };
     },
     canHotApply(input: RuntimeAuthHotApplyInput) {

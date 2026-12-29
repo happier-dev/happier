@@ -2279,6 +2279,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       onAfterLoopBoundary:
         async (loopParams) => {
           await drainRuntimeTranscriptProjections();
+          if (loopParams.reason === 'turn_completed') {
+            // The daemon settles a deferred account change at this marker.
+            // Keep the next queued prompt behind that existing boundary.
+            await sessionTurnLifecycle.drainAcceptedLifecycle();
+          }
           await flushCapabilitiesAfterSettlement(lastCapabilitySettledTurnId);
           await params.sessionSwapStrategy.flushPendingSessionSwap?.();
           await params.config.lifecycleHooks?.onAfterLoopBoundary?.({ ...loopParams, session: params.session, runtime: hookRuntimeForCallbacks });

@@ -2640,6 +2640,9 @@ holds for an account that has no usage reading, such as a Claude setup token.
 A running Session follows its pool when its Agent declares `connected_to_connected` or `same_connected_group`
 in `switchContinuity`: it goes on with the new account in the same conversation. An Agent that needs
 shared conversation storage for a change of account needs it here too.
+A manual Codex subscription account change waits for the
+current answer to finish. The latest choice takes effect before the next message,
+including a message already in the queue. An idle Session changes accounts immediately.
 When the Agent explicitly refuses a queued message before accepting it because
 the account ran out of allowance, the Home releases that same message after the
 pool moves to a usable account. It keeps its place in the queue, its sender, and
