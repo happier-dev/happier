@@ -2482,6 +2482,7 @@ describe('hosted Design editor mounted observation', () => {
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
         let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' | 'directed' = 'refused';
+        let sendSticker = false;
         let acknowledgeReply: (() => void) | undefined;
         const storedReplies = new Map<string, { id: string }>();
         const presentFailure = vi.fn(async () => 'Please try posting again.');
@@ -2547,7 +2548,8 @@ describe('hosted Design editor mounted observation', () => {
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
-            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction, openExpressionPicker: async () => sticker },
+            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction,
+                openExpressionPicker: async () => sendSticker ? { kind: 'compose', delivery: 'send', choice: sticker } : sticker },
             presentFailure, hostApi: { openSideChat, deviceState, publishCurrentUiContext() {} },
             watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
             watchDiscussion: async (discussionId, listener) => {
@@ -2817,6 +2819,35 @@ describe('hosted Design editor mounted observation', () => {
             { artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: otherGuest.id,
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'For the second reviewer.' }], publicReview: { name: 'Mika Tanaka' } } } } },
             expect.anything());
+
+        // The Home can finish the standalone reply after its editor has closed.
+        sendSticker = true;
+        replyOutcome = 'posted';
+        acknowledgeReply = undefined;
+        const keepForLater = 'Keep this review note for later.';
+        const note = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, keepForLater);
+            note.dispatchEvent(new Event('input', { bubbles: true }));
+            host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click();
+        });
+        const stickerReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply').at(-1)?.[1];
+        expect(stickerReply).toMatchObject({ comment: { content: { v: {
+            parts: [expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })],
+        } } } });
+        expect(acknowledgeReply).toBeDefined();
+        await act(async () => detach?.());
+        await act(async () => acknowledgeReply!());
+        expect(storedReplies.size).toBe(3);
+        await mount();
+        await act(async () => [...host.querySelectorAll('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        const reviewThread = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes('Jules Roche'))!;
+        await act(async () => reviewThread.click());
+        await chooseAudience(host, 'comment');
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe(keepForLater);
+        expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
     });
 
     it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {
@@ -3608,6 +3639,7 @@ describe('hosted Studio parity', () => {
             },
         });
         let createAttempt = 0;
+        let delayedStickerReceipt: Promise<void> | undefined;
         const postedComments = new Map<string, { id: string; input: unknown }>();
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -3686,6 +3718,7 @@ describe('hosted Studio parity', () => {
                     sharedComments.push(written.firstMessage.content);
                 }
                 if (attempt === 1) throw new PluginError({ code: 'action_outcome_unknown', message: 'The stored comment response was lost.' });
+                if (delayedStickerReceipt) await delayedStickerReceipt;
                 return { v: 1, serverId: 'home', discussion: { ...discussion, id: postedId, anchor: written.anchor },
                     firstMessage: { ...firstMessage, discussionId: postedId, messageRef: { ...parentMessageRef,
                         discussion: { serverId: 'home', discussionId: postedId } }, content: written.firstMessage.content } };
@@ -3724,7 +3757,7 @@ describe('hosted Studio parity', () => {
         const mount = () => act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked ? { canEdit: true } : {}), opened: { artifactId: 'work', revision: openedRevision, title: 'Pricing', work, projectKey, storageMode },
             hostApi: { openSideChat, publishCurrentUiContext, deviceState },
-            expressionHost: { openExpressionPicker: async () => sticker },
+            expressionHost: { openExpressionPicker: async () => delayedStickerReceipt ? { kind: 'compose', delivery: 'send', choice: sticker } : sticker },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus,
         }); });
         await mount();
@@ -3846,6 +3879,33 @@ describe('hosted Studio parity', () => {
                 content: { v: 1, parts: [{ t: 'text', text: 'This can be shared.' }] } })]);
             expect(privateNotes).toEqual([expect.stringContaining('Raise contrast.')]);
             expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(2);
+
+            const openComposer = () => act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
+            await act(async () => detach?.());
+            await mount();
+            await openComposer();
+            const pending = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(pending, 'comment');
+            const pendingNote = pending.querySelector('textarea')!;
+            const noteForLater = 'Keep this layer note for later.';
+            const receipt = Promise.withResolvers<void>();
+            delayedStickerReceipt = receipt.promise;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(pendingNote, noteForLater);
+                pendingNote.dispatchEvent(new Event('input', { bubbles: true }));
+                pending.querySelector<HTMLButtonElement>('[aria-label="Add expression"]')!.click();
+            });
+            expect(sharedComments.at(-1)).toMatchObject({
+                kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'expression', attachment: { value: sticker } }] },
+            });
+            await act(async () => detach?.());
+            await act(async () => receipt.resolve());
+            await mount();
+            await openComposer();
+            const restored = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(restored, 'comment');
+            expect(restored.querySelector('textarea')?.value).toBe(noteForLater);
+            expect(restored.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         }
         if (hasThread) {
             // Retry next on another real layer/thread, so a stale target or parent cannot pass.

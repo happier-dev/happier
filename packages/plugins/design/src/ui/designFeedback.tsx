@@ -18,7 +18,7 @@ import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey
 import { captureDesignMarkup, observeDesignMarkupApproval, sendDesignMarkup, type SavedMarkupScene, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designFramePlacements, designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
-import { designMarkupApprovalInbox, errorMessage, failureText, presentDesignHandoff, readDesignHandoff, type DesignHandoff, type PresentDesignFailure } from './designMessages.js';
+import { designMarkupApprovalInbox, errorMessage, failureText, isDesignCommentOutcomeUnknown, presentDesignHandoff, readDesignHandoff, type DesignHandoff, type PresentDesignFailure } from './designMessages.js';
 import { designSelectionAttachment, designUiContext } from './designWorkIntents.js';
 import { say } from './designText.js';
 
@@ -105,6 +105,11 @@ type AttachedDrawing = Readonly<{
   approvalOutcome?: DesignHandoff;
 }>;
 
+function sameDrawing(left: AttachedDrawing['draft'], right: AttachedDrawing['draft']) {
+  return left.note === right.note && JSON.stringify(left.strokes) === JSON.stringify(right.strokes)
+    && JSON.stringify(left.view) === JSON.stringify(right.view);
+}
+
 function drawingLoadFailure(error: unknown) {
   return { error: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) };
 }
@@ -155,12 +160,12 @@ export function DesignFeedbackSheet(props: Readonly<{
 
   const attached = drawing && drawing !== 'loading' && 'image' in drawing ? drawing : undefined;
   const receipt = attached?.draft.approvalPending;
-  const strokes = attached?.draft.strokes;
+  const submittedDraft = attached?.draft;
   const device = attached?.device;
   const scene = attached?.scene;
   const waitForMarkupApproval = props.waitForMarkupApproval;
   useEffect(() => {
-    if (!subject || !receipt || !strokes || !device || !scene || !waitForMarkupApproval) return;
+    if (!subject || !receipt || !submittedDraft || !device || !scene || !waitForMarkupApproval) return;
     const controller = new AbortController();
     const observer = AbortSignal.any([signal, controller.signal]);
     const updateDrawing = (update: (current: AttachedDrawing) => AttachedDrawing | { error: string } | undefined) => {
@@ -169,7 +174,7 @@ export function DesignFeedbackSheet(props: Readonly<{
         && current.device === device && current.draft.approvalPending === receipt ? update(current) : current);
     };
     const reconcileDraft = async (draft: AttachedDrawing['draft'], approvalOutcome?: DesignHandoff, saveFailed?: boolean) => {
-      if (JSON.stringify(draft.strokes) !== JSON.stringify(strokes)) {
+      if (!sameDrawing(draft, submittedDraft)) {
         const loaded = await loadDrawing(subject, device, scene, draft).catch(drawingLoadFailure);
         updateDrawing(() => loaded);
         return;
@@ -196,7 +201,7 @@ export function DesignFeedbackSheet(props: Readonly<{
     void observe().catch(() => updateDrawing(current => ({ ...current,
       approvalOutcome: { delivered: false, outcome: designMarkupApprovalInbox() } })));
     return () => controller.abort();
-  }, [device, hostApi, receipt, scene, signal, strokes, subject, waitForMarkupApproval]);
+  }, [device, hostApi, receipt, scene, signal, submittedDraft, subject, waitForMarkupApproval]);
   const frame = subject?.work.frames[subject.frameId];
   const rootId = frame?.layerTree.roots[0];
   if (!subject || !frame || !rootId) return null;
@@ -219,8 +224,10 @@ export function DesignFeedbackSheet(props: Readonly<{
       try {
         latest = await readDesignMarkupDraft(drawing.device, drawing.scene);
       } catch (error) {
-        return { accepted: false, handoff: { delivered: false,
-          outcome: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) } };
+        const handoff = { delivered: false,
+          outcome: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) };
+        setDrawing({ ...drawing, approvalOutcome: handoff });
+        return { accepted: false, handoff };
       }
       if (latest.approvalPending) {
         setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: latest.approvalPending }, approvalOutcome: undefined });
@@ -231,11 +238,20 @@ export function DesignFeedbackSheet(props: Readonly<{
         note: [drawing.draft.note.trim(), note].filter(Boolean).join('\n\n'), strokes: drawing.draft.strokes, image: drawing.image,
         redesignSessionId: props.sessionId,
       }, signal, props.presentFailure);
-      if (handoff.approvalPending) {
-        const saved = await recordDesignMarkupHandoff(drawing.device, drawing.scene, handoff).catch(() => undefined);
-        setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: handoff.approvalPending },
-          approvalOutcome: undefined, saveFailed: saved?.status !== 'ready' });
+      const current = await readDesignMarkupDraft(drawing.device, drawing.scene).catch(() => undefined);
+      const matchesSubmitted = current && sameDrawing(current, drawing.draft);
+      if (current && !matchesSubmitted && !sameDrawing(current, latest)) {
+        const replacement = await loadDrawing(subject, drawing.device, drawing.scene, current).catch(drawingLoadFailure);
+        setDrawing(replacement);
+        return { accepted: false };
       }
+      // When Details already had another drawing at Send, the card shows the result for its
+      // attached drawing and Details keeps its own draft.
+      const saved = matchesSubmitted
+        ? await recordDesignMarkupHandoff(drawing.device, drawing.scene, handoff).catch(() => undefined) : undefined;
+      setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: handoff.approvalPending ?? null },
+        approvalOutcome: handoff.approvalPending ? undefined : handoff,
+        saveFailed: !current || Boolean(matchesSubmitted && saved?.status !== 'ready') });
       return { accepted: false, handoff };
     }
     if (!note) return { accepted: false };
@@ -327,7 +343,7 @@ export function DesignCommentComposer(props: DesignCommentComposerProps) {
     } catch (error) {
       setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'),
         props.presentFailure, signal, itemEncryptionMode ? 'pinnedCreate' : 'comment') });
-      return { accepted: false };
+      return { accepted: false, outcomeUnknown: isDesignCommentOutcomeUnknown(error) };
     }
   }
   return (

@@ -2912,11 +2912,13 @@ describe('Design Panel journeys from the mounted card', () => {
         { width: 1440, scenario: 'approval from the card' }, { width: 390, scenario: 'approval from the card' },
         { width: 1440, scenario: 'card-only approval accepted' }, { width: 390, scenario: 'card-only approval declined' },
         { width: 1440, scenario: 'Details already open' }, { width: 390, scenario: 'card already open' },
+        { width: 1440, scenario: 'cleared before the receipt' }, { width: 390, scenario: 'replaced before the receipt' },
         { width: 1440, scenario: 'cleared while waiting' }, { width: 390, scenario: 'approval read failed' },
         { width: 1440, scenario: 'Details settles first with approval' }, { width: 390, scenario: 'Details settles first with denial' },
         { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'Details draft read fails before send' },
         { width: 1440, scenario: 'receipt could not be saved' },
         { width: 1440, scenario: 'adopts receipt after redraw' }, { width: 390, scenario: 'matches receipt after redraw' },
+        { width: 1440, scenario: 'redraw before direct send' }, { width: 390, scenario: 'redraw before direct refusal' },
     ])('carries a drawing through card feedback at $width px ($scenario)', async ({ width, scenario }) => {
         const originalWidth = window.innerWidth;
         window.innerWidth = width;
@@ -2932,8 +2934,11 @@ describe('Design Panel journeys from the mounted card', () => {
         const openSurface = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['openSurface']>();
         const adoptsRedrawnReceipt = scenario === 'adopts receipt after redraw';
         const matchesRedrawnReceipt = scenario === 'matches receipt after redraw';
-        const redrawBeforeCardSend = adoptsRedrawnReceipt || matchesRedrawnReceipt;
-        const replacesDrawing = redrawBeforeCardSend || scenario === 'replaced while waiting';
+        const directAfterRedraw = scenario === 'redraw before direct send' || scenario === 'redraw before direct refusal';
+        const redrawBeforeCardSend = adoptsRedrawnReceipt || matchesRedrawnReceipt || directAfterRedraw;
+        const delaysReceipt = scenario === 'cleared before the receipt' || scenario === 'replaced before the receipt';
+        const replacesDrawing = redrawBeforeCardSend || scenario === 'replaced while waiting' || scenario === 'replaced before the receipt';
+        const initialReceipt = Promise.withResolvers<void>();
         const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
         const replacementPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==';
         const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
@@ -3005,8 +3010,9 @@ describe('Design Panel journeys from the mounted card', () => {
                     const request = SessionInputHandoffInputV1Schema.parse(input);
                     if (request.input.mediaSource) {
                         if (scenario !== 'unsent' && scenario !== 'Details draft read fails before send'
-                            && !(replacesDrawing && pendingRequests === 1)) {
+                            && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
                             pendingRequests += 1;
+                            if (delaysReceipt) await initialReceipt.promise;
                             return { kind: 'approval_request_created', artifactId: approvalId, actionId: id };
                         }
                         return runSessionInputHandoffV1(request, {
@@ -3067,7 +3073,7 @@ describe('Design Panel journeys from the mounted card', () => {
                 .toBe('Waiting for approval before it is sent.');
         }
         if (!detailsSettlesFirst && !redrawBeforeCardSend && scenario !== 'Details already open' && scenario !== 'card already open'
-            && scenario !== 'cleared while waiting' && scenario !== 'replaced while waiting') {
+            && scenario !== 'cleared while waiting' && scenario !== 'replaced while waiting' && !delaysReceipt) {
             await act(async () => details.close());
         }
         expect(staged).toEqual([]);
@@ -3139,12 +3145,45 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(pendingRequests).toBe(1);
             return;
         }
+        if (delaysReceipt) {
+            await card.click('Send');
+            expect(pendingRequests).toBe(1);
+            await details.click('Clear');
+            if (replacesDrawing) await draw(120, 110, 'Move the second label');
+            await act(async () => initialReceipt.resolve());
+            const reopened = await mountJourney(runId, hostApi, launch, surface);
+            expect(reopened.element.querySelector('.dce-markbar [role="status"]')).toBeNull();
+            expect([...values.values()]).toContainEqual(expect.objectContaining({
+                note: replacesDrawing ? 'Move the second label' : '',
+                approvalPending: null, failure: null,
+            }));
+            await act(async () => resolveApproval(false));
+            expect(preview()?.getAttribute('src') ?? null).toBe(replacesDrawing ? 'data:image/png;base64,' + replacementPngBase64 : null);
+            expect(card.element.textContent).not.toContain('Approval was declined.');
+            expect([...values.values()]).toContainEqual(expect.objectContaining({ approvalPending: null, failure: null }));
+            return;
+        }
         if (replacesDrawing) {
             const redraw = async () => {
                 await details.click('Clear');
                 await draw(120, 110, 'Move the second label');
             };
             if (redrawBeforeCardSend) await redraw();
+            if (directAfterRedraw) {
+                refused = scenario === 'redraw before direct refusal';
+                await card.click('Send');
+                expect(staged).toEqual(refused ? [] : [expect.objectContaining({ session: targetSession,
+                    content: expect.objectContaining({ text: expect.stringContaining('Give this more room') }),
+                })]);
+                const role = refused ? 'alert' : 'status';
+                expect(card.element.querySelector(`.dce-thread [role="${role}"]`)?.textContent ?? '')
+                    .toContain(refused ? 'Choose a writable Session.' : 'Ready in the composer');
+                expect(preview()?.getAttribute('src')).toBe('data:image/png;base64,' + pngBase64);
+                const reopened = await mountJourney(runId, hostApi, launch, surface);
+                expect(reopened.element.querySelector('.dce-markbar input')).toHaveProperty('value', 'Move the second label');
+                expect(reopened.element.querySelector('.dce-markbar [role="alert"], .dce-markbar [role="status"]')).toBeNull();
+                return;
+            }
             if (adoptsRedrawnReceipt) await details.click('Tell the agent');
             await card.click('Send');
             expectCardWaiting();
@@ -3205,6 +3244,10 @@ describe('Design Panel journeys from the mounted card', () => {
             return;
         }
 
+        const failureSource = await mountJourney(runId, hostApi, launch, surface);
+        await failureSource.click('Tell the agent');
+        expect(failureSource.element.querySelector('.dce-markbar [role="alert"]')?.textContent).toContain('Choose a writable Session.');
+        await act(async () => failureSource.close());
         await card.click('Comment on design');
         expect(preview()).toBeNull();
         await card.click('Tell the agent');
@@ -3213,6 +3256,8 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(card.element.querySelector('[role="alert"]')?.textContent).toContain('Choose a writable Session.');
         expect(preview()).toBeTruthy();
         expect(card.element.textContent).toContain('Give this more room');
+        const failedDetails = await mountJourney(runId, hostApi, launch, surface);
+        expect(failedDetails.element.querySelector('.dce-markbar [role="alert"]')?.textContent).toContain('Choose a writable Session.');
         refused = false;
         await card.click('Send');
         expect(staged).toEqual([expect.objectContaining({ session: targetSession,
@@ -3231,6 +3276,7 @@ describe('Design Panel journeys from the mounted card', () => {
         await card.click('Cancel');
         const reopened = await mountJourney(runId, hostApi, launch, surface);
         expect(reopened.element.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+        expect(reopened.element.querySelector('.dce-markbar [role="alert"]')).toBeNull();
 
         native.advance(source.ref.artifactId, work('New revision'));
         const revision = native.revisions.get(source.ref.artifactId)!;
@@ -3313,7 +3359,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(started).toEqual([]);
     });
 
-    it('shows a posted comment on the card it was written on, and again when the card opens later', async () => {
+    it.each(['replays the sticker', 'removes the refused sticker'] as const)('shows a posted comment on its card and %s', async stickerRecovery => {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);
         const source = pinned('destination');
@@ -3322,6 +3368,9 @@ describe('Design Panel journeys from the mounted card', () => {
         } } }];
         const discussions = publishedDiscussions(targetSession.serverId, 'account-1');
         let commentAttempt = 0;
+        let loseStickerAnswer = false;
+        const stickerAttempts: Array<ReturnType<typeof DiscussionCreateInputV1Schema.parse>> = [];
+        const savedStickerPosts = new Map<string, ReturnType<typeof discussions.create>>();
         let allowClear = false;
         let allowDraft = true;
         const drafts = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
@@ -3357,6 +3406,22 @@ describe('Design Panel journeys from the mounted card', () => {
                     if (commentAttempt++ === 0) throw new PluginError({ code: 'discussion_encryption_mode_mismatch', failureCause: {
                         phase: 'discussion.create', errorClass: 'Error', errorCode: 'discussion_encryption_mode_mismatch', httpStatus: 400,
                     } });
+                    if (loseStickerAnswer) {
+                        stickerAttempts.push(written);
+                        if (stickerRecovery === 'removes the refused sticker') {
+                            if (stickerAttempts.length === 1) throw new PluginError({ code: 'action_outcome_unknown' });
+                            throw new PluginError({ code: 'discussion_encryption_mode_mismatch', failureCause: {
+                                phase: 'discussion.create', errorClass: 'Error', errorCode: 'discussion_encryption_mode_mismatch', httpStatus: 400,
+                            } });
+                        }
+                        const postId = written.creationLocalId!;
+                        const existing = savedStickerPosts.get(postId);
+                        if (existing) return existing;
+                        const saved = discussions.create(written, null);
+                        savedStickerPosts.set(postId, saved);
+                        if (stickerAttempts.length === 1) throw new PluginError({ code: 'action_outcome_unknown' });
+                        return saved;
+                    }
                     return discussions.create(written, null);
                 }
                 return native.executeNative(id, input);
@@ -3428,7 +3493,49 @@ describe('Design Panel journeys from the mounted card', () => {
         await reopened.click('More');
         await reopened.click('Feedback');
         await reopened.click('Comment on design');
+        const companion = 'Keep this text for later';
+        await act(async () => {
+            const field = reopened.element.querySelector('textarea')!;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, companion);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        loseStickerAnswer = true;
         await reopened.click('Add expression');
+        expect(stickerAttempts).toHaveLength(1);
+        expect(reopened.element.querySelector('[role="alert"]')?.textContent).toContain('Posting wasn’t confirmed');
+        await reopened.click('Cancel');
+        await reopened.click('More');
+        await reopened.click('Feedback');
+        await reopened.click('Comment on design');
+        expect(reopened.element.querySelector('textarea')?.value).toBe(companion);
+        const stickerChip = () => reopened.element.querySelector<HTMLButtonElement>('[aria-label="Attached expressions"] button');
+        const reopenedStickerLabel = stickerChip()?.textContent ?? '';
+        await reopened.click('Post comment');
+        expect(stickerAttempts).toEqual([stickerAttempts[0], stickerAttempts[0]]);
+        if (stickerRecovery === 'removes the refused sticker') {
+            expect(reopened.element.querySelector('[role="alert"]')?.textContent).toContain('encryption changed');
+            expect(reopenedStickerLabel).toContain(sticker.label);
+            expect(stickerChip()?.textContent).toContain(sticker.label);
+            await act(async () => stickerChip()!.click());
+            expect(stickerChip()).toBeNull();
+            await reopened.click('Cancel');
+            await reopened.click('More');
+            await reopened.click('Feedback');
+            await reopened.click('Comment on design');
+            expect(stickerChip()).toBeNull();
+            expect(reopened.element.querySelector('textarea')?.value).toBe(companion);
+            loseStickerAnswer = false;
+            await reopened.click('Post comment');
+            expect(discussions.list(source.ref.artifactId).discussions[0]?.firstMessage?.content).toMatchObject({
+                kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'text', text: companion }] },
+            });
+            return;
+        }
+        expect(savedStickerPosts.size).toBe(1);
+        await reopened.click('More');
+        await reopened.click('Feedback');
+        await reopened.click('Comment on design');
+        expect(reopened.element.querySelector('textarea')?.value).toBe(companion);
         expect(discussions.list(source.ref.artifactId).discussions[0]?.firstMessage?.content).toMatchObject({
             kind: 'canvas_node_comment',
             content: { v: 1, parts: [{ t: 'expression', attachment: { value: sticker } }] },

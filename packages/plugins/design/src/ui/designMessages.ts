@@ -109,10 +109,14 @@ export async function refusalText(error: unknown, fallback: string) {
     return words ?? errorMessage(error, fallback);
 }
 
+export function isDesignCommentOutcomeUnknown(error: unknown) {
+    return isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code);
+}
+
 /** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
 export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined,
     signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply') {
-    if (itemComment && isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code)) {
+    if (itemComment && isDesignCommentOutcomeUnknown(error)) {
         return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
     }
     if (itemComment && isPluginError(error) && error.code === 'discussion_encryption_mode_mismatch'

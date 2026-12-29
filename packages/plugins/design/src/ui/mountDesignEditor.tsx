@@ -115,7 +115,7 @@ import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEdi
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignNetworkFailure, refusalText, presentDesignActionFailure, readDesignHandoff, type DesignHandoff } from './designMessages.js';
+import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
@@ -1248,17 +1248,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         preparedPosts.set(slot, prepared);
       }
       const result = await input.executeAction('artifact.public_link.comments.reply', await prepared.action, options);
-      if (!root || input.signal.aborted) return;
       if (isPluginActionApprovalRequestCreated(result)) {
-        input.onStatus(say('plugins.design.ui.approveTheRequestToPostThis', 'Approve the request to post this reply.'));
+        if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.approveTheRequestToPostThis', 'Approve the request to post this reply.'));
         return;
       }
+      if (!root || input.signal.aborted) return { accepted: true };
       if (preparedPosts.get(slot) === prepared) preparedPosts.delete(slot);
       input.onStatus('');
       refreshChangedLinkReview(parent);
       return { accepted: true };
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.theReplyWasNotPosted', 'The reply was not posted.'), 'comment');
+      return { accepted: false, outcomeUnknown: isDesignCommentOutcomeUnknown(error) };
     }
   }
   function moderateLinkComment(thread: DesignCommentThread, commentId: string, change: DesignCommentModeration) {
@@ -1402,14 +1403,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (discussions.get(action.input.discussionId)?.encryptionMode === 'plain') itemComment = 'plainReply';
       } else if (action.input.expectedItemEncryptionMode) itemComment = 'pinnedCreate';
       const posted = await postDesignComment(input.executeAction, action, parent, options);
-      if (!root || input.signal.aborted) return;
       if (posted.kind === 'approval') {
-        input.onStatus(say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
+        if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
         return;
       }
       const created = posted.kind === 'thread' ? posted.created : undefined;
+      if (created && created.serverId !== input.serverId) return;
+      if (!root || input.signal.aborted) return { accepted: true };
       if (created) {
-        if (created.serverId !== input.serverId) return;
         addDiscussion(created.firstMessage, false, created.discussion.capabilities, created.discussion.encryptionMode);
       } else if (posted.kind === 'reply') applyPostedMessage(posted.post);
       if (preparedPosts.get(slot) === prepared) preparedPosts.delete(slot);
@@ -1418,6 +1419,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { accepted: true, ...(created ? { threadId: created.discussion.id, messageRef: created.firstMessage.messageRef } : {}) };
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'), itemComment);
+      return { accepted: false, outcomeUnknown: isDesignCommentOutcomeUnknown(error) };
     }
   }
   const refinementRecord = {
