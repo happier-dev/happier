@@ -1,7 +1,19 @@
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol";
+import {
+    AccountPasswordMutationResponseV1Schema,
+    AccountSecurityRouteErrorV1Schema,
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
+} from "@happier-dev/protocol";
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
+
+import { registerAccountSecurityRoutes } from "./registerAccountSecurityRoutes";
+import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
+import { registerAccountProfileRoute } from "../account/registerAccountProfileRoute";
+import { enableAuthentication } from "../../utils/enableAuthentication";
+import { auth } from "@/app/auth/auth";
+
 
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
@@ -49,8 +61,13 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         return trackApp(app.withTypeProvider<ZodTypeProvider>() as unknown as Fastify);
     }
 
-    async function startHomeWithSavedGateway() {
+    async function startHomeWithSavedGateway(github = false) {
         harness.resetEnv({
+            ...(github ? {
+                GITHUB_CLIENT_ID: "test-client",
+                GITHUB_CLIENT_SECRET: "test-secret",
+                GITHUB_REDIRECT_URL: "https://gateway.example.test/v1/oauth/github/callback",
+            } : {}),
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
             HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
             HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
@@ -106,7 +123,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
             env: await readHomeConfigEnv(),
             patch: {
                 expectedRevision: 0,
-                authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "email_password", "mtls"], permittedAccountModes: ["e2ee", "plain"] },
+                authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "email_password", "mtls", ...(github ? ["github"] : [])], permittedAccountModes: ["e2ee", "plain"] },
                 confirmWidening: true,
             },
         })).toMatchObject({ status: "applied" });
@@ -315,6 +332,101 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         await expect(db.team.findUniqueOrThrow({ where: { id: other.id } })).resolves.toMatchObject({
             authenticationPolicy: { accepted: [{ kind: "home_method", methodId: remainingMethod }] },
         });
+    });
+
+    describe.each(["github", "email_password"] as const)("personal removal of %s", (method) => {
+        it.each(["withdrawal first", "restriction first", "Team accepts Device key"] as const)(
+            "protects enrolled Team sign-in (%s)", async (scenario) => {
+                const { restart, withdraw } = await startHomeWithSavedGateway(method === "github");
+                const password = "Team member password fixture";
+                const email = "team-member@example.test";
+                const provider = method === "github" ? "github" : "email";
+                const member = await db.account.create({ data: {
+                    encryptionMode: method === "github" ? "e2ee" : "plain",
+                    publicKey: "a1".repeat(32),
+                    AccountIdentity: { create: [
+                        { provider: "mtls", providerUserId: email, eligibilityStatus: "eligible" },
+                        { provider, providerUserId: method === "github" ? "github-subject" : email },
+                    ] },
+                } });
+                if (method === "email_password") {
+                    await db.accountPasswordCredential.create({ data: { accountId: member.id, credential: {
+                        v: 1, kind: "password_verifier",
+                        kdf: passwordSignInFixture(password).kdf,
+                        authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) },
+                    } } });
+                }
+                const team = await db.team.create({ data: { name: "Restricted Team" } });
+                await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "owner" } });
+                const restrictionFirst = scenario === "restriction first";
+                const requiresFallback = scenario === "withdrawal first";
+                if (!restrictionFirst) expect(await withdraw()).toMatchObject({ status: "applied" });
+                const acceptedMethods = ["mtls", method, ...(scenario === "Team accepts Device key" ? ["key_challenge"] : [])];
+                const restriction = await inTx(tx => setTeamPolicyInTx(tx, {
+                    teamId: team.id, actorAccountId: member.id, previousAuthenticationPolicy: null,
+                    authenticationPolicy: {
+                        v: 1, mode: "restricted",
+                        accepted: acceptedMethods.map(methodId => ({ kind: "home_method" as const, methodId })),
+                    },
+                    authentication: {
+                        authenticationAuthority: "present_user",
+                        authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }],
+                    },
+                }));
+                expect(restriction, JSON.stringify(restriction)).toMatchObject({ ok: true });
+
+                const app = createTestApp();
+                enableAuthentication(app);
+                registerAccountProfileRoute(app);
+                connectConnectExternalRoutes(app);
+                registerAccountSecurityRoutes(app);
+                const token = await auth.createToken(member.id, undefined, {
+                    signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+                    authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+                });
+                const headers = { authorization: `Bearer ${token}` };
+                const remove = () => method === "email_password"
+                    ? app.inject({
+                        method: "POST", url: "/v1/account/password/remove", headers,
+                        payload: {
+                            v: 1, kind: "plain", expectedCredentialRevision: 1,
+                            currentAuthKey: passwordSignInFixture(password).authKey,
+                        },
+                    })
+                    : app.inject({ method: "DELETE", url: "/v1/connect/external/github", headers });
+                const assertRefusal = async () => {
+                    const refused = await remove();
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    if (method === "email_password") {
+                        expect(AccountSecurityRouteErrorV1Schema.parse(refused.json())).toEqual({ error: "last_login_method" });
+                        await expect(db.accountPasswordCredential.findUniqueOrThrow({ where: { accountId: member.id } }))
+                            .resolves.toMatchObject({ revision: 1 });
+                    } else {
+                        expect(refused.json()).toEqual({ error: "identity-management-denied", reason: "required_by_team" });
+                    }
+                    await expect(db.accountIdentity.count({ where: { accountId: member.id, provider } })).resolves.toBe(1);
+                };
+                if (requiresFallback) {
+                    await assertRefusal();
+                    if (method === "github") {
+                        const profile = await app.inject({ url: "/v1/account/profile", headers });
+                        expect(profile.statusCode).toBe(200);
+                        expect(profile.json().linkedIdentityManagementV1).toEqual(expect.arrayContaining([
+                            expect.objectContaining({ providerId: "github", canDisconnect: false, disconnectReason: "required_by_team" }),
+                        ]));
+                    }
+                } else {
+                    const result = await remove();
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(method === "email_password" ? AccountPasswordMutationResponseV1Schema.parse(result.json()) : result.json())
+                        .toEqual(method === "email_password" ? { v: 1, status: "removed" } : { success: true });
+                    await expect(db.accountIdentity.count({ where: { accountId: member.id, provider } })).resolves.toBe(0);
+                }
+                if (restrictionFirst) expect(await withdraw()).toMatchObject({ status: "mtls_mapping_review" });
+                await restart();
+                if (requiresFallback) await assertRefusal();
+            },
+        );
     });
 
 });

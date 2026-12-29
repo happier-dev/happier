@@ -9,6 +9,7 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/eventRouter";
 import { consumeAccountPasswordEnrollmentExternalAuthProofInTx } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
 import { auth } from "@/app/auth/auth";
+import { captureAccountTeamSignInRemovalInTx } from "@/app/auth/entry/accountTeamSignInRemoval";
 import {
     requestNativeEmailVerification,
     sendAccountAuthenticationChangedNotice,
@@ -492,21 +493,43 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         const passwordMutation = mutation({ action: "remove", accountId: request.userId, revision: body.expectedCredentialRevision, email, credential: null });
         const outcome = await inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, request.userId, "exclusive");
-            const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, publicKey: true, homeRole: true } });
-            const identity = await tx.accountIdentity.findUnique({ where: { accountId_provider: { accountId: request.userId, provider: "email" } }, select: { id: true, providerUserId: true } });
-            const current = await tx.accountPasswordCredential.findUnique({ where: { accountId: request.userId }, select: { revision: true, credential: true } });
+            const account = await tx.account.findUnique({
+                where: { id: request.userId },
+                select: {
+                    status: true, encryptionMode: true, publicKey: true, homeRole: true,
+                    AccountIdentity: { select: { id: true, provider: true, providerUserId: true, profile: true, eligibilityStatus: true } },
+                    AccountPasswordCredential: { select: { revision: true, credential: true } },
+                },
+            });
+            const identity = account?.AccountIdentity.find(({ provider }) => provider === "email");
+            const current = account?.AccountPasswordCredential;
             if (!account || account.status !== "active" || account.encryptionMode !== body.kind || identity?.providerUserId !== email || identity?.id !== snapshot.AccountIdentity[0]?.id || !current || current.revision !== body.expectedCredentialRevision) return "conflict" as const;
             const parsedCurrent = parseAccountPasswordCredentialV1(account.encryptionMode, current.credential);
             if (!parsedCurrent.ok || (parsedCurrent.mode === "e2ee"
                 && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
                     accountId: request.userId, publicKey: account.publicKey, envelope: parsedCurrent.credential.envelope,
                 }))) return "inconsistent" as const;
-            const { loginDecisions } = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env: requestHomeEnv });
-            const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, { accountId: request.userId, env: requestHomeEnv, excludedProviderId: "email", identityEligibility: "current" });
-            if (loginDecisions === null || !facts) return "last_login_method" as const;
+            const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env: requestHomeEnv });
+            const { loginDecisions } = homeAvailability;
+            if (loginDecisions === null) return "last_login_method" as const;
+            const accountFactSource = {
+                status: account.status,
+                publicKey: account.publicKey,
+                encryptionMode: account.encryptionMode,
+                hasPasswordCredential: true,
+                identities: account.AccountIdentity,
+            };
+            const facts = buildAccountLoginViabilityFactsAfterProviderRemoval(accountFactSource, {
+                env: requestHomeEnv, excludedProviderId: "email", identityEligibility: "current",
+            });
             const otherActiveOwners = account.homeRole === "owner" ? await countActiveHomeOwnersInTx(tx, { excludeAccountId: request.userId }) : 0;
             const viability = checkAccountRetainsLoginRouteForDecisions(loginDecisions, { ...facts, hasPasswordCredential: false, isLastHomeAdministrator: account.homeRole === "owner" && otherActiveOwners === 0 }, { requireLastAdministratorProof: true });
             if (!viability.ok) return "last_login_method" as const;
+            const teamSignIn = await captureAccountTeamSignInRemovalInTx(tx, {
+                accountId: request.userId, account: accountFactSource, env: requestHomeEnv, homeAvailability,
+            });
+            const { requiredByTeams } = teamSignIn.evaluateRemoval("email");
+            if (requiredByTeams.length > 0) return "last_login_method" as const;
             if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: requestHomeEnv })) return "authentication" as const;
             const deleted = await tx.accountPasswordCredential.deleteMany({ where: { accountId: request.userId, revision: body.expectedCredentialRevision } });
             if (deleted.count !== 1) throw new CredentialMutationConflict();

@@ -216,6 +216,53 @@ describe("Account Security native password lifecycle", () => {
         }
     });
 
+    it("removes the password when the Team accepts only an unreadable connection", async () => {
+        const passphrase = "password beside a retained Device key";
+        const password = passwordSignInFixture(passphrase);
+        const signing = tweetnacl.sign.keyPair();
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain",
+            publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            AccountIdentity: { create: { provider: "email", providerUserId: "unreadable-team-connection@example.test" } },
+            AccountPasswordCredential: { create: { credential: {
+                v: 1, kind: "password_verifier", kdf: password.kdf,
+                authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(passphrase)) },
+            } } },
+        } });
+        const team = await db.team.create({ data: { name: "Team with an unreadable provider" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+        const provider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: team.id, kind: "oidc", displayName: "Team OIDC", enabled: true, config: {},
+        } });
+        const connection = await db.teamIdentityConnection.create({ data: {
+            teamId: team.id, providerInstanceId: provider.id, enabled: true,
+            externalReference: { v: 1, kind: "oidc" },
+            settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+        } });
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "team_connection", connectionId: connection.id }],
+        } } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+        });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        try {
+            const removed = await app.inject({
+                method: "POST", url: "/v1/account/password/remove", headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: password.authKey },
+            });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json()).toEqual({ v: 1, status: "removed" });
+            await expect(db.accountPasswordCredential.count({ where: { accountId: account.id } })).resolves.toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("shares the enrolled password mutation proof suite through authenticated preparation", async () => {
         const signing = tweetnacl.sign.keyPair();
         const account = await db.account.create({ data: {
@@ -697,6 +744,18 @@ describe("Account Security native password lifecycle", () => {
                 // this Account can still recover through its retained key.
                 data: { authenticationPolicy: { v: 1, enabledMethodIds: ["email_password", "key_challenge"] } },
             });
+            const requiredByTeam = await remove(1);
+            expect(requiredByTeam.statusCode, requiredByTeam.body).toBe(409);
+            expect(requiredByTeam.json()).toEqual({ error: "last_login_method" });
+            expect(await db.keyChallengeV2.findUniqueOrThrow({ where: { id: challenge.challengeId } })).toMatchObject({ consumedAt: null });
+
+            await db.team.update({
+                where: { id: team.id },
+                data: { authenticationPolicy: {
+                    v: 1, mode: "restricted",
+                    accepted: [...staleEvidence, { kind: "home_method", methodId: "key_challenge" }],
+                } },
+            });
             const removed = await remove(1);
             expect(removed.statusCode, removed.body).toBe(200);
             expect(await db.accountPasswordCredential.count({ where: { accountId: account.id } })).toBe(0);
@@ -709,7 +768,7 @@ describe("Account Security native password lifecycle", () => {
             expect(entryAfterRemoval.json()).toMatchObject({
                 state: "admission_required",
                 actions: expect.arrayContaining([
-                    expect.objectContaining({ methodId: "email_password", origin: "home" }),
+                    expect.objectContaining({ methodId: "key_challenge", origin: "home" }),
                 ]),
             });
             expect(await db.teamMembership.findUniqueOrThrow({
