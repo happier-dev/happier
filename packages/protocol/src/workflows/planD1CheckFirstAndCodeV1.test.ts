@@ -143,9 +143,10 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(findWorkflowBlockListRef(withBoth, finishBlock.id)).toEqual({ kind: 'root' });
   });
 
-  it('exports all 6 typed skipped reasons and accepts code/finish invocation block kinds', () => {
+  it('exports the typed skipped reasons and accepts code/finish invocation block kinds', () => {
     expect(WORKFLOW_SKIPPED_REASONS_V1).toEqual([
       'no_work',
+      'no_matching_tests',
       'unchanged',
       'overlap_coalesced',
       'stale',
@@ -169,8 +170,8 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       id: 'run-1',
       origin: { kind: 'direct' },
       state: 'skipped',
-      skippedReason: 'no_work',
-      skippedSummary: 'Nothing to do',
+      skippedReason: 'no_matching_tests',
+      skippedSummary: 'No matching tests',
       revision: 1,
       machineId: 'machine-1',
       workflowCustodyState: null,
@@ -187,7 +188,7 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       updatedAt: '2026-12-07T00:00:00.000Z',
       finishedAt: '2026-12-07T00:00:01.000Z',
     });
-    expect(summary.skippedReason).toBe('no_work');
+    expect(summary.skippedReason).toBe('no_matching_tests');
   });
 
   it('supports opt-in successExitCodes on machines.command.run and projects.script.run defaulting to [0]', () => {
