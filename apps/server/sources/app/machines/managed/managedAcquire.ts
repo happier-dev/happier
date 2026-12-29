@@ -51,6 +51,7 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
+import { AUTOMATION_RUN_RELEASED_STATES } from '@/app/automations/automationTypes';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readManagedAcquireRunStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -98,12 +99,24 @@ type ReusableManagedRequesterScope = Readonly<{
     requesterAccountId: string;
 }>;
 
-function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope): Prisma.ManagedMachineWhereInput {
-    return {
+function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope & Readonly<{ pressedWorkflow?: Prisma.AutomationRunWhereInput }>): Prisma.ManagedMachineWhereInput {
+    const criteria: Prisma.ManagedMachineWhereInput = {
         homeId: input.homeId, custodianAccountId: input.custodianAccountId,
         presetId: input.presetId, presetConfigurationRevision: input.presetConfigurationRevision,
-        allocation: 'bound', creationState: 'active', archivedAt: null, desired: 'start',
+        creationState: 'active', archivedAt: null, desired: 'start',
         birthSessions: { none: { archivedAt: null } },
+    };
+    if (input.pressedWorkflow) return {
+        ...criteria, allocation: { in: ['unsubmitted', 'may-exist', 'bound'] },
+        birthRuns: { none: input.pressedWorkflow },
+        AND: [{ admittedInput: jsonPathEquals(['computeInput', 'reuse'], true) },
+            { admittedInput: jsonPathEquals(['enrollmentAccountId'], input.requesterAccountId) }],
+        OR: [{ enrolledMachineId: null }, { enrolledMachine: { accountId: input.requesterAccountId,
+            accessClass: 'restricted', active: true, revokedAt: null, replacedByMachineId: null, managedActivityKind: 'idle',
+            automationClaimedRuns: { none: input.pressedWorkflow } } }],
+    };
+    return {
+        ...criteria, allocation: 'bound',
         OR: [{ lastSessionStartedAt: { not: null } },
             { birthSessions: { some: { archivedAt: { not: null } } } },
             { admittedInput: jsonPathEquals(['resourceBoundSessionEnded'], true) }],
@@ -116,7 +129,7 @@ function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope): Pr
 
 /** The shared-kept admission reuses the oldest requester-bound idle row on the exact installation. */
 export async function findReusableManagedRequesterTargetInTx(tx: Tx,
-    input: ReusableManagedRequesterScope & Readonly<{ controller: ManagedControllerV1 }>) {
+    input: ReusableManagedRequesterScope & Readonly<{ controller: ManagedControllerV1; pressedWorkflow?: Prisma.AutomationRunWhereInput }>) {
     return await tx.managedMachine.findFirst({
         where: { ...reusableManagedRequesterWhere(input),
             controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId },
@@ -436,8 +449,14 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 // A computer waits for this one, so one that nobody would make is refused instead of kept.
                 const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
                 if ((params.homeCreation?.required || runStart) && (!homeCreation || !isHomeManagedPreset(selected.preset))) throw new ManagedMachineError('controller_unavailable');
-                if (reuse) {
-                    // Only the Home's own computers are shared this way.
+                const restrictedTeamWorkflowPreset = reuse && !homeCreation && !homeFunding
+                    && !machinePoolId && !request.acquisitionMode && !request.continuationPresent && !scheduled
+                    && !selected.preset.controllerPoolId && selected.preset.owner.kind === 'team' && selected.delegated && controller
+                    && (await readManagedEnrollmentAccessInTx(tx, { kind: 'controllerPreset',
+                        custodianAccountId: selected.custodianAccountId, enrollmentAccountId: params.requesterAccountId,
+                    })).unattendedSignIn === 'restricted';
+                if (reuse && !restrictedTeamWorkflowPreset) {
+                    // The Home's own computers are shared by the hosted allocation owner.
                     if (!homeCreation) throw new ManagedMachineError('invalid_request');
                     const free = await findReusableHostedPresetMachineCandidateInTx(tx, { homeId: review.homeId,
                         requesterAccountId: params.requesterAccountId, presetId: preset.id, runId: request.requestId });
@@ -521,6 +540,20 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 }
                 if (request.presetPolicy && (!sameManagedInput(request.presetPolicy.retention, retention)
                     || request.presetPolicy.wakeOnAcceptedMessage !== wakeOnAcceptedMessage)) throw new ManagedMachineError('permission_denied');
+                if (restrictedTeamWorkflowPreset) {
+                    const activeRun = { state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] } };
+                    const idle = await findReusableManagedRequesterTargetInTx(tx, {
+                        homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
+                        controller, presetId: preset.id, presetConfigurationRevision: preset.configurationRevision,
+                        requesterAccountId: params.requesterAccountId, pressedWorkflow: activeRun,
+                    });
+                    if (idle) return { machine: { ...projectManagedMachineOpaque(idle), creationRequestId: idle.admittedActionRequestId },
+                        presetContent: readManagedOpaquePresetContent(idle), replayed: true };
+                    if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId,
+                        id: preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null })) {
+                        throw new ManagedMachineError('preset_limit_reached');
+                    }
+                }
                 if (request.reuseIdle) {
                     if (retention.kind !== 'until-delete' || request.input.creationScopeRetention) throw new ManagedMachineError('invalid_request');
                     // Selection is optimistic. Session birth locks this exact row and
@@ -599,7 +632,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                     await bindManagedCreationScopeRetentionInTx(tx, row, { kind: 'run', source: { kind: 'workflow_run', runId: request.requestId } });
                 }
                 // A pressed Home rental can belong to a Pool, but Restricted enrollment cannot take its later work.
-                if (!params.hostedPreset && (runStart || (reuse || (machinePoolId && !homeFunding && !scheduled)) && !request.continuationPresent && !plainHomeCreation?.agentStart)
+                if (!params.hostedPreset && (runStart || (reuse && !restrictedTeamWorkflowPreset || (machinePoolId && !homeFunding && !scheduled)) && !request.continuationPresent && !plainHomeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
                 if (homeStart) await reserveHomeComputerInTx(tx, row.id, homeStart);
                 if (escrowCopy) {

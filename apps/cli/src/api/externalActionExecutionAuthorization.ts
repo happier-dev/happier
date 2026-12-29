@@ -83,8 +83,13 @@ import axios from '@/api/client/credentialAxios';
 import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema, type MachineAgentIsolationPreviewInputV1, type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { MachineSetupApplyInputV1Schema, managedMachineActionEndpointPathV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, ManagedAcceptedV1Schema, managedMachineActionEndpointPathV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
+import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
+import { answerAdmittedManagedAcquireSignIn } from '@/machines/managed/installationResponse';
+import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { configuration } from '@/configuration';
 import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machines/managed';
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
@@ -104,8 +109,8 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1, type RequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
-import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
-import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 
@@ -1099,6 +1104,7 @@ type OriginalAccountActionInput = Readonly<{
   sessionMachineId?: string;
   /** Private result retained by the fresh preset origin, never read from Action input. */
   managedPresetOrigin?: Extract<ManagedPresetAcquireOriginV1, { kind: 'bound' }>;
+  requireOwnAcquiredWorkflowComputer?: true;
   credentials: StoredCredentials;
   readExecutorMachine?: ReadInstalledMachine;
   serverHttpBaseUrl: string;
@@ -1913,6 +1919,92 @@ async function prepareOriginalAccountAction(
     if (!workflowPlacement) return fail('managed_response_invalid');
     if (workflowPlacement.kind === 'refused') return { ...fail(workflowPlacement.code),
       ...('message' in workflowPlacement && workflowPlacement.message ? { error: workflowPlacement.message } : {}) };
+    if (!workflowPlacement.retainedRoot && accountEncryptionMode === 'e2ee'
+      && workflowPlacement.requestAtTeamPreset && workflowPlacement.controllerAccess
+      && workflowPlacement.controllerAccess.custodian.accountId !== accountId) {
+      if (!pressedWorkflow || authentication.data.kind !== 'account' || input.invocation?.caller.kind === 'plugin') {
+        return fail('admission_unavailable');
+      }
+      const start = WorkflowRunStartRequestV1Schema.parse(input.input);
+      const serverIdentityId = project.sessionPlacement.homeId;
+      const { project: authored, acquisition } = workflowPlacement.workflowPreparation;
+      const { selection, controller } = acquisition;
+      const bound = { ...workflowPlacement, input: { ...acquisition, reuse: true } };
+      const requestId = deriveWorkflowReplacementId(['workflow.run.computer', start.runId,
+        JSON.stringify(['preset', serverIdentityId, selection.id])]);
+      const origin = input;
+      return { deliver: async () => {
+        const signal = origin.signal ?? new AbortController().signal;
+        const scope = { credentials: origin.credentials, serverHttpBaseUrl: homeUrl, serverIdentityId, signal, isCurrent };
+        const target = { kind: 'machine' as const, machineId: controller.machineId };
+        const confirmation = origin.invocation?.presentUserConfirmation;
+        const reviewed = confirmation?.actionId === origin.actionId && confirmation.requestId === origin.requestId
+          && confirmation.accountId === accountId && confirmation.serverId === serverIdentityId
+          && externalActionTargetsEqualV1(confirmation.target, origin.target)
+          && confirmation.inputDigest === computeActionInputApprovalDigestV1(origin.actionId, origin.input);
+        const acquired = await dispatchOriginalAccountAction({ ...scope, actionId: MANAGED_ACQUIRE_ACTION_ID_V1,
+          input: bound.input, managedPresetOrigin: bound, requestId, target, authority: 'present_user',
+          readExecutorMachine: origin.readExecutorMachine,
+          invocation: { surface: 'cli', authority: 'present_user', caller: { kind: 'host' },
+            ...(reviewed ? { presentUserConfirmation: { actionId: MANAGED_ACQUIRE_ACTION_ID_V1, requestId, target,
+              accountId, serverId: serverIdentityId, inputDigest: computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, bound.input) } } : {}) } });
+        if (!acquired?.ok) return acquired ?? fail('admission_unavailable');
+        const accepted = ManagedAcceptedV1Schema.safeParse(acquired.result);
+        if (!accepted.success) return acquired;
+        const { managedId } = accepted.data;
+        const read = () => readManagedMachine({ credentials: scope.credentials, serverHttpBaseUrl: homeUrl, signal,
+          homeId: serverIdentityId, managedId });
+        const readOperation = (operation: RequesterOperationRequestV1) => executeOriginalAccountRequesterOperation({
+          ...scope, operation,
+          requestId: randomUUID(), authority: 'present_user', readExecutorMachine: origin.readExecutorMachine,
+        });
+        try {
+          let machine = await read();
+          if (!machine.enrolledMachineId) {
+            const address = { serverId: serverIdentityId, machineId: controller.machineId };
+            let operationId = accepted.data.operation?.operationId;
+            if (machine.creationRequestId && machine.creationRequestId !== requestId) {
+              // The reused computer can still be finishing the earlier acquire.
+              const listed = await readOperation({ actionId: ACTION_OPERATION_LIST_ACTION_ID_V1, input: { ...address,
+                requestIdentity: { actionId: MANAGED_ACQUIRE_ACTION_ID_V1, requestId: machine.creationRequestId } } });
+              if (!listed?.ok) return listed ?? fail('action_operation_result_unavailable');
+              const found = ActionOperationListV1ResponseSchema.safeParse(listed.result);
+              operationId = found.data?.items.find(operation => operation.domainRef?.kind === 'managedMachine'
+                && operation.domainRef.id === managedId && operation.scope.accountId === accountId
+                && operation.scope.machineId === controller.machineId)?.operationId;
+            }
+            if (!operationId) return fail(machine.startRefusal ?? 'action_operation_result_unavailable');
+            await answerAdmittedManagedAcquireSignIn({ ...scope, serverUrl: homeUrl, serverId: configuration.activeServerId,
+              admitted: { homeId: serverIdentityId, managedId, operationId }, readOperation });
+            const settled = await readOperation({ actionId: ACTION_OPERATION_GET_ACTION_ID_V1,
+              input: { ...address, operationId, waitForTerminal: true } });
+            if (!settled?.ok) return settled ?? fail('action_operation_result_unavailable');
+            const found = ActionOperationGetV1ResponseSchema.safeParse(settled.result);
+            const operation = found.data?.kind === 'found' ? found.data.operation : null;
+            if (operation?.operationId !== operationId || operation.scope.accountId !== accountId
+              || operation.scope.machineId !== controller.machineId || operation.domainRef?.kind !== 'managedMachine'
+              || operation.domainRef.id !== managedId) return fail('operation_scope_mismatch');
+            const terminal = readActionOperationTerminalResultV1(operation);
+            if (!terminal?.ok) return terminal ?? fail('action_operation_result_unavailable');
+            machine = await read();
+          }
+          if (!machine.enrolledMachineId) return fail(machine.startRefusal ?? 'managed_response_invalid');
+          const startOnGuest = bindManagedRunStartV1({ workflowRun: start, directory: authored.directory,
+            ...(authored.sessionPlacement?.kind === 'preset' ? {
+              projectFiles: authored.sessionPlacement.projectFiles, projectFilesSource: authored.sessionPlacement.projectFilesSource,
+            } : {}),
+          }, { homeId: serverIdentityId, managedId, machineId: machine.enrolledMachineId });
+          const targetOnGuest = { kind: 'machine' as const, machineId: machine.enrolledMachineId, project: startOnGuest.project };
+          return await dispatchOriginalAccountAction({ ...origin, target: targetOnGuest, input: startOnGuest.input,
+            requireOwnAcquiredWorkflowComputer: true,
+            ...(reviewed && origin.invocation ? { invocation: { ...origin.invocation,
+              presentUserConfirmation: { ...confirmation, target: targetOnGuest } } } : {}) }) ?? fail('admission_unavailable');
+        } catch (error) {
+          if (error instanceof ManagedMachineControllerError) return fail(error.code);
+          throw error;
+        }
+      } };
+    }
     const controller = workflowPlacement.workflowPreparation.acquisition.controller;
     const target = workflowPlacement.retainedRoot?.binding.target
       ?? projectExternalActionWorkflowPreparationTargetV1(workflowPlacement.workflowPreparation);
@@ -1955,6 +2047,8 @@ async function prepareOriginalAccountAction(
   const mode = modeRead.value;
   if ('ok' in mode) return mode;
   if (workflowBinding && mode.mode !== workflowBinding.accountEncryptionMode) return fail('content_unavailable');
+  if (input.requireOwnAcquiredWorkflowComputer && installedRead.status === 'fulfilled'
+    && installedRead.value?.access?.custodian.accountId !== accountId) return fail('admission_unavailable');
   // A Session already committed at Home can be recovered while the computer is still reconnecting.
   if (mode.mode === 'e2ee' && input.resumeActionRequest && sessionInput?.success && input.serverIdentityId && receiverMachineId) {
     const spawn = sessionInput.data;

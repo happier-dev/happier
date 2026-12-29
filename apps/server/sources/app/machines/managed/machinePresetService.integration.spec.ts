@@ -2138,6 +2138,50 @@ describe("Machine preset relational owner", () => {
         }
     });
 
+    it('takes the same unstarted computer when an encrypted member presses again on a Team Preset', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const owner = 'pressed-team-owner';
+        const member = 'pressed-team-member';
+        await db.account.createMany({ data: [owner, member].map(id => ({
+            id, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey),
+        })) });
+        const team = await db.team.create({ data: { name: 'Pressed Team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner, role: 'admin' },
+            { teamId: team.id, accountId: member, role: 'member' },
+        ] });
+        const controller = await seedCurrentProvisioner(owner, homeId);
+        const id = 'pressed-team-preset';
+        const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        await enrollPresetAccounts(owner, member);
+        const census = await readReadyPresetRecipientCensus(owner, target);
+        const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null, teamId: team.id,
+            content: { v: 1, name: 'Team computer', launch }, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+        const definition = { ...target, id, teamAcquireDelegated: true, simultaneousLimit: { maximum: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, contentEncryptionMode: 'e2ee', ...sealed };
+        expect((await requestPreset(owner, 'create', definition)).statusCode).toBe(200);
+        const input = ManagedAcquireInputV1Schema.parse({
+            selection: { kind: 'preset', homeId, id: definition.id, revision: 0 }, controller, reuse: true,
+        });
+        const presetPolicy = { retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
+        const press = (requestId: string) => admitManagedAcquire({
+            custodianAccountId: owner, requesterAccountId: member, managedAcquireDelegation: true,
+            requestEnvelopeDigest: requestId, input: { requestId, continuationPresent: false, input, presetPolicy,
+                originalActionEnvelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input }) },
+        });
+        const first = await press('first-team-press');
+        expect(first).toMatchObject({ replayed: false, machine: { id: expect.any(String) } });
+        expect(first.machine.enrolledMachineId).toBeUndefined();
+        const guestId = 'pressed-team-guest';
+        await db.machine.create({ data: { id: guestId, accountId: member, active: true, accessClass: 'restricted',
+            metadata: '{}', managedActivityKind: 'idle' } });
+        await db.managedMachine.update({ where: { id: first.machine.id }, data: { enrolledMachineId: guestId, allocation: 'bound' } });
+        expect(await press('second-team-press')).toMatchObject({ replayed: true,
+            machine: { id: first.machine.id, creationRequestId: 'first-team-press', enrolledMachineId: guestId } });
+        expect(await db.managedMachine.count({ where: { presetId: definition.id } })).toBe(1);
+        expect(await db.automationRun.count({ where: { accountId: member } })).toBe(0);
+    });
+
     it('uses current Team membership and controller ownership for delegation without creating a Machine grant', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = 'preset-team-owner';

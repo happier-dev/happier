@@ -179,10 +179,10 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     // The computer may have started the Run of the press before, so asking for the same again joins that one.
     const start = computer.run && sameRunExceptId(computer.run, asked) ? computer.run : asked;
     const handed = homeStarts && !managedId ? start : computer.run;
-    const keep = (made: Pick<ManagedMachineAcquisitionDraft, 'managedId' | 'operation'>) => run.computers.set(key,
-        { requestId, managedId: made.managedId, operation: made.operation,
+    const keep = (made: Pick<ManagedMachineAcquisitionDraft, 'requestId' | 'managedId' | 'operation'>) => run.computers.set(key,
+        { requestId: made.requestId, managedId: made.managedId, operation: made.operation,
             ...(handed ? { run: handed } : {}) });
-    keep({ managedId, operation });
+    keep({ requestId, managedId, operation });
     const name = preset?.name ?? readManagedLaunchName(admitted);
     run.onRequest({ requestId, ...(!homeStarts && name ? { keepOpenFor: name } : {}) });
     const made = await withRunSignal(lifetime, async signal => {

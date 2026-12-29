@@ -213,10 +213,10 @@ type ManagedPresetPreparation = Readonly<{
     }>;
 }>;
 
-async function withManagedPresetPolicy(input: ManagedMachineAcquisitionDriverInput,
+async function withManagedPresetPolicy<Result>(input: ManagedMachineAcquisitionDriverInput,
     acquisition: Extract<ManagedAcquireInputV1, { selection: { kind: 'preset' } }>,
     hydrator: ManagedPresetHydrator, delegated: boolean, accept: (policy: Omit<ReturnType<typeof resolveMachineRetentionPolicyV1>, 'category'>,
-        preparation: ManagedPresetPreparation) => Promise<ManagedMachineFullV1>,
+        preparation: ManagedPresetPreparation) => Promise<Result>,
     options: ManagedMachineExecutionOptions) {
     const admittedRoot = options.context?.externalActionExecutionAuthorization?.binding;
     const preparedPlacement = options.sessionPresetPlacement;
@@ -2160,6 +2160,10 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const admit = async (presetPolicy?: Omit<ReturnType<typeof resolveMachineRetentionPolicyV1>, 'category'>,
                     preparation?: ManagedPresetPreparation) => {
                     const admission = await requestAdmission(presetPolicy);
+                    if (delegated && isManagedPresetAcquireInputV1(acquisition) && acquisition.reuse && admission.replayed
+                        && admission.machine.creationRequestId && admission.machine.creationRequestId !== options.requestId) {
+                        return { reusedManagedId: admission.machine.id };
+                    }
                     return await openManagedPresetAdmissionWithHydrator({ input, acquisition, admission,
                         hydrator, signal: options.signal, ...(preparation ? { preparation } : {}),
                         requireAccountAuthorship: options.context?.authority === 'account_automation' });
@@ -2167,6 +2171,12 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const machine = needsPresetPolicy && isManagedPresetAcquireInputV1(acquisition)
                     ? await withManagedPresetPolicy(input, acquisition, hydrator, delegated, admit, options)
                     : await admit();
+                if ('reusedManagedId' in machine) {
+                    const accepted: ManagedAcceptedV1 = { managedId: machine.reusedManagedId };
+                    options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: accepted.managedId } });
+                    options.context?.operationAcceptance?.accept(accepted);
+                    return accepted;
+                }
                 if (hasAttendedEnrollmentRequirement(machine.enrollmentIdentity)) {
                     throw new ManagedMachineControllerError('enrollment_attendance_required');
                 }

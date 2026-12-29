@@ -152,7 +152,10 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         account.assertCurrent();
         if (poolFailure) return poolFailure;
         if (bound.kind === 'refused') return failure(bound.code);
-        acquireInput = bound.input;
+        acquireInput = context.workflowComputerStart && isManagedPresetAcquireInputV1(bound.input) && !bound.input.selection.poolId
+            && bound.requestAtTeamPreset && bound.controllerAccess && bound.controllerAccess.custodian.accountId !== account.accountId
+            && await account.resolveAccountMode(params.signal) === 'e2ee' ? { ...bound.input, reuse: true } : bound.input;
+        account.assertCurrent();
         input = acquireInput;
         review = resolveManagedAcquireReviewV1(acquireInput);
         scopedControllerAccess = bound.controllerAccess;

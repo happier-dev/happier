@@ -266,7 +266,7 @@ export type ManagedMachinePresetAcquireRoutingResultV1 = z.infer<typeof ManagedM
 
 /** Structural selection retained by the initiating host until controller/Pool binding. */
 export type ManagedMachinePresetAcquireOriginV1 = Pick<ManagedMachinePresetV1,
-  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage'> & Readonly<{
+  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'teamAcquireDelegated'> & Readonly<{
     /** The Home creates from this Preset itself; the device that asks makes nothing. */
     homeCreates?: true;
   }>;

@@ -703,9 +703,17 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
     if (!current()) return fail('continuation_retired');
     // Pool selection binds the controller at admission. Continue from that exact
     // admitted row rather than selecting again or requiring a controller grant.
-    const scopedMachine = alreadyAdmitted ?? (acquisition.operation && acquisition.selection.kind === 'preset' ? await read() : null);
+    const readAcceptedPreset = acquisition.selection.kind === 'preset' && (acquisition.operation || input.workflowComputerStart);
+    const scopedMachine = alreadyAdmitted ?? (readAcceptedPreset ? await read() : null);
     if (!current()) return fail('continuation_retired');
-    if (acquisition.operation && acquisition.selection.kind === 'preset' && !scopedMachine) return unread(readFailureCode, readFailure);
+    if (readAcceptedPreset && !scopedMachine) return unread(readFailureCode, readFailure);
+    if (input.workflowComputerStart && !alreadyAdmitted && scopedMachine?.controller
+        && scopedMachine.creationRequestId && scopedMachine.creationRequestId !== acquisition.requestId) {
+        const reused = { ...acquisition, requestId: scopedMachine.creationRequestId, managedId: scopedMachine.id, operation: undefined };
+        input.onAcquisitionChange(reused);
+        return await continueManagedMachineCreation({ ...input, acquisition: reused,
+            retryInstallation: canRetryManagedInstallation(scopedMachine) || undefined });
+    }
     controller ??= scopedMachine?.controller;
     let machine: ManagedMachineReadSnapshotV1 | null = null;
     let stopped = false;

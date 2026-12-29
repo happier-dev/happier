@@ -7340,7 +7340,8 @@ function deferActionPort<T>(create: () => T): () => T {
     return session?.active !== false && !(sessionId && usageLimitRecoveryOptions(actionId, sessionId, context.serverId).machineOnly);
   };
 
-  const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
+  const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown,
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>):
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
@@ -7357,9 +7358,11 @@ function deferActionPort<T>(create: () => T): () => T {
         const { movesServiceFromDevice } = await import('./moveServiceFromDevice');
         if (move.success && await movesServiceFromDevice(accountContext, move.data, context)) return null;
       }
-      // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
-      // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
       if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return context;
+      // The encrypted acquire's transport checks the exact installation's custody before sealing.
+      if (context.acquiredWorkflowComputer && accountContext
+        && await accountContext.resolveAccountMode(context.signal) === 'e2ee') return context;
+      // The core review carries the requester disclosure for a start on another person's Machine.
       const disposition = await readRequesterWorkflowStartDisposition(context);
       // Only the person's own press can answer that review, including a Board button they press; automation keeps the Home's typed refusal.
       if (disposition === 'requester') return context.surface === 'ui' && isPresentUserHostInvocation(context)
