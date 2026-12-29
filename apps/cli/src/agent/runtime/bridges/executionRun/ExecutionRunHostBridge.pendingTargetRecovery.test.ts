@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTes
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -13,7 +13,15 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/index';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { waitForSessionMessageReplySettled } from '@/session/services/sessionMessageReply';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import fastify from 'fastify';
 import { tmpdir } from 'node:os';
@@ -42,7 +50,7 @@ import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBindin
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema, readBackendTargetRefV2,
+import { FeaturesResponseSchema, ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema, readBackendTargetRefV2,
   type SessionInputAdmissionResultV1, type ScmActionExecute } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { readMessageDisplayText } from '@happier-dev/session-core/messages';
@@ -268,7 +276,8 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     runtimeAccountId?: string;
     parentModelId?: string | null;
     readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
-  }, reviewComments?: ReturnType<typeof createReviewRunCommentService>, runtimeAccountId = resolution?.runtimeAccountId) {
+  }, reviewComments?: ReturnType<typeof createReviewRunCommentService>, runtimeAccountId = resolution?.runtimeAccountId,
+  resolveComposerAttachmentForDispatch?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['resolveComposerAttachmentForDispatch']) {
   const reviewer = reviewerRole ? resolveExecutionRunRoleV1({ roleId: 'reviewer',
     accountRoleOverrides: { status: 'ready', overrides: {} } }) : undefined;
   if (reviewerRole && !reviewer) throw new Error('Expected the reviewer role');
@@ -315,6 +324,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
       readParentToolNormalizationSource: () => null,
     }) : sendAcp,
     ...(!detached ? { sessionInteractionHost: {
+      resolveComposerAttachmentForDispatch,
       // Parent Agent configuration is an external runtime observation; child selection stays real.
       readAppliedChildSelection: async () => ({ status: 'applied' as const, backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' },
         modelId: resolution?.parentModelId === undefined ? getAgentStaticModels('claude', { catalogOnly: true })[0]!.id : resolution.parentModelId,
@@ -487,7 +497,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.manager.getPublic('run-1')).toMatchObject({ status: 'failed', error: { code: 'agent_isolation_unavailable' } });
   });
 
-  it('accepts a new bounded recovery message after refusing restricted input or a Session upload', async () => {
+  it('accepts a new bounded recovery message after refusing restricted input', async () => {
     const harness = createHarness();
     const runId = 'run-1';
     harness.runs.set(runId, runState({
@@ -519,13 +529,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const queueRecovery = async (
       localId: string,
       inputAdmissionReceipt: ExecutionRunAdmittedPendingInputV1['inputAdmissionReceipt'],
-      meta?: ExecutionRunAdmittedPendingInputV1['meta'],
     ) => {
       harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValue([
         { localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction },
       ]);
       harness.pendingInputs.push({ role: 'user', content: { type: 'text', text: 'Continue the work' }, localId,
-        authorAccountId: 'account-1', inputAdmissionReceipt, pendingProviderAction: 'send', pendingRequestedAction: requestedAction, meta });
+        authorAccountId: 'account-1', inputAdmissionReceipt, pendingProviderAction: 'send', pendingRequestedAction: requestedAction });
       await harness.notifyPendingTarget(runId);
     };
     expect(harness.manager.getPublic(runId)).toMatchObject({ lifecycle: { state: 'recoverable_with_input' } });
@@ -539,19 +548,6 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       localId: 'refused-input', kind: 'rejected_before_effect', diagnostic: { code: 'permission_mode_not_granted', severity: 'error' },
     })));
     expect(nativeOpen).not.toHaveBeenCalled();
-    await queueRecovery('uploaded-input', null, buildAttachmentMessageMeta([buildUploadedAttachment({
-      name: 'notes.txt', path: '.happier/uploads/messages/notes.txt', mimeType: 'text/plain', sizeBytes: 19,
-    })]));
-    await vi.waitFor(() => expect(harness.inputOutcomes).toContainEqual(expect.objectContaining({
-      localId: 'uploaded-input', kind: 'rejected_before_effect',
-      diagnostic: { code: 'session_structured_input_resolution_unavailable', severity: 'error', message: expect.any(String) },
-    })));
-    await vi.waitFor(() => expect(harness.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
-      expect.any(String),
-      { type: 'message', sidechainId: 'sidechain-1', message: expect.stringMatching(/without the attachment/i) },
-      expect.anything(),
-    ));
-    expect(nativeOpen).not.toHaveBeenCalled();
     await queueRecovery('accepted-input', null);
     await vi.waitFor(() => expect(harness.inputOutcomes).toContainEqual(expect.objectContaining({
       localId: 'accepted-input', kind: 'accepted',
@@ -563,9 +559,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
 
   it.each([
     'service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry', 'encrypted_idle_exit',
-    'attached_bounded_recovery', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure',
+    'attached_bounded_recovery', 'attached_bounded_finished', 'attached_bounded_stopped', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure',
     'attached_bounded_undecodable', 'attached_bounded_no_transcript', 'attached_bounded_streamed',
   ] as const)('settles a fresh input after Ensure through real materialization via %s', async entryPoint => {
+    const stoppedBeforeRead = entryPoint === 'attached_bounded_stopped';
+    const initiallyFinished = entryPoint === 'attached_bounded_finished' || stoppedBeforeRead;
+    const authoredRecovery = initiallyFinished || entryPoint === 'attached_bounded_recovery';
     const launchFailure = entryPoint === 'attached_bounded_launch_failure';
     const turnFailure = entryPoint === 'attached_bounded_turn_failure';
     const undecodable = entryPoint === 'attached_bounded_undecodable';
@@ -583,7 +582,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let requesterCurrent = true;
     const sessionId = 'c123456789012345678901234';
     const origin = 'http://waiter-home.test';
-    const serverIdentityId = cliEntry ? 'srv_waiter' : 'waiter-home';
+    const serverIdentityId = cliEntry || authoredRecovery ? 'srv_waiter' : 'waiter-home';
     if (cliEntry) {
       vi.stubEnv('HAPPIER_SERVER_URL', origin);
       reloadConfiguration();
@@ -595,14 +594,24 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let sidechainId = 'sidechain-1';
     let initialOccurrence = 'pre-ensure';
     const localId = 'fresh-after-ensure';
-    const recoveryImage = { kind: 'image', id: 'recovery-image', mimeType: 'image/png',
-      url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2YAAAAASUVORK5CYII=' };
-    let recoveryStructuredInput: unknown;
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQazwCAAI8AWyGmJYeAAAAAElFTkSuQmCC', 'base64');
+    const capture = `.happier/uploads/artifacts/${sessionId}/capture`;
+    const pictureHash = createHash('sha256').update(pixel).digest('hex');
+    const recoveryMessage = authoredRecovery ? '@Release plan check this' : 'Fresh input';
+    const authorAccountId = entryPoint === 'attached_bounded_recovery' ? 'account-2' : 'account-1';
+    const quote = 'The quoted review detail';
+    const reviewAttachment = ComposerAttachmentInputV1Schema.parse({
+      v: 1, instanceId: 'review-quote', attachment: { pluginId: 'happier.review', localId: 'comment' },
+      key: 'quote', value: { comment: quote }, presentation: { label: 'Review', typeLabel: 'Comment' },
+    });
+    const resolveQuote = async () => ({ attachments: [{ instanceId: 'review-quote', status: 'ready' as const, context: quote }] });
+    let recoveryProviderInput: unknown;
+    let stoppedDuringPreparation = false;
     // Home's network response follows buildSessionInputAdmissionReceipt:
     // Machine-authored protected attribution retains its Machine issuer.
     const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1,
       ...(external ? { issuer: 'authenticatedMachine' }
-        : { issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner' }),
+        : { issuer: 'authenticatedAccount', actorAccountId: authorAccountId, sessionRelationship: 'owner' }),
       // A collaborator restarts the Run within what sharing lets them choose.
       ...(entryPoint === 'attached_bounded_recovery'
         ? { sessionRelationship: 'sharedEditor', callerInputConstraints: { models: null, permissionModes: ['read-only'] } } : {}),
@@ -614,7 +623,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       token: `${jwt({ alg: 'none' })}.${jwt({ sub: 'account-1', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`,
       encryption: { type: 'legacy', secret: legacySecret }, credentialProvenance: 'stored_session',
     } : credentials;
-    type Row = { id: string; seq: number; localId: string | null; sidechainId?: string;
+    type Row = { id: string; seq: number; localId: string | null; sidechainId?: string; authorAccountId?: string | null;
       content: SessionMessageContent; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number };
     const rows: Row[] = [];
     let nativeSequence = 0;
@@ -642,7 +651,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const notify = () => observers.forEach(socket => socket.trigger('ephemeral', {
       type: 'activity', id: sessionId, active: true, activeAt: Date.now(), thinking: false,
     }));
-    const pendingHome = createRetainedPendingHome({ sessionId, authorAccountId: external ? null : 'account-1',
+    const pendingHome = createRetainedPendingHome({ sessionId, authorAccountId: external ? null : authorAccountId,
       inputAdmissionReceipt,
       onMaterialize: request => expect(request).toMatchObject({ recipient, sidechainId }),
       onRejected: code => boundaryFailures.push({ decision: 'reject', code }),
@@ -651,7 +660,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           pendingCount: 1, pendingBlockedCount: 0, pendingVersion } }),
       commit: input => {
         const message = { id: `committed-${input.localId}`, seq: rows.length + 1, localId: input.localId,
-          content: input.content, ...(input.deliveryResolution ? { deliveryResolution: input.deliveryResolution } : {}), createdAt: 1, updatedAt: 1 };
+          content: input.content, authorAccountId: input.authorAccountId, ...(input.deliveryResolution ? { deliveryResolution: input.deliveryResolution } : {}), createdAt: 1, updatedAt: 1 };
         rows.push({ ...message, sidechainId: input.sidechainId });
         return message;
       },
@@ -737,7 +746,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
     app.get(`/v2/sessions/${sessionId}/execution-runs/:runId/pending`, async () => ({ recipient,
-      pending: encryptedIdleExit ? pendingHome.readRows(recipient.runId)
+      pending: encryptedIdleExit || authoredRecovery ? pendingHome.readRows(recipient.runId)
         : boundedRecovery && pendingHome.readPending(recipient.runId)
           ? [{ ...pendingHome.readPending(recipient.runId), status: 'queued', deliveryStatus: { status: 'queued' } }] : [] }));
     app.get(`/v1/sessions/${sessionId}/messages`, async (request, reply) => {
@@ -780,14 +789,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         sessionId: request.sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence }); return { dispose() { emit = undefined; } }; },
       async send(input) {
         nativeInputs.push([...input.inputIds]);
-        if (input.inputIds.includes(localId)) recoveryStructuredInput = input.input.structuredInput;
+        if (input.inputIds.includes(localId)) recoveryProviderInput = input.input;
         nativeTurnIds.push(input.delivery.turnId);
         const base = () => ({ sessionId: request.sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence });
         emit?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
         emit?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
         const structuredAnswer = JSON.stringify({ summary: 'Recovered reply', deliverables: [] });
         // What the first turn already showed before its Agent died stays visible, so it needs its own words.
-        const answer = boundedRecovery && nativeTurnIds.length === 1 ? 'Interrupted reply'
+        const answer = boundedRecovery && !initiallyFinished && nativeTurnIds.length === 1 ? 'Interrupted reply'
           : undecodable ? 'Provider returned non-structured text'
           : streamed ? `Recovered reply\n\n${structuredAnswer}`
           : noTranscript ? 'Private memory hint' : boundedRecovery ? structuredAnswer : 'Recovered reply';
@@ -817,7 +826,19 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       session = new ApiSessionClient(runtimeCredentials.token, encrypted ? { ...nativeSession,
         encryptionMode: 'e2ee', encryptionKey: legacySecret, encryptionVariant: 'legacy',
       } : nativeSession, {
-        ...(boundedRecovery ? { localMachineId: 'machine-1' } : {}),
+        ...(authoredRecovery ? {
+          workingDirectory: directory,
+          // The mounted review contribution owns preparation; Session admission still validates its result.
+          transformSessionInputBeforeCommit: async payload => ({
+            ...payload, preparedComposerAttachments: [reviewAttachment],
+          }),
+          getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }) }),
+          startAttachmentRequester: { sessionId, homeServerIdentityId: serverIdentityId,
+            identity: { kind: 'isolated', separationRequired: false, presentPerson: true,
+              requester: { serverId: serverIdentityId, accountId: authorAccountId, machineId: 'machine-1', installationId: 'waiter-installation' } },
+          },
+        } : {}),
         metadataAuthority: { kind: 'owner', credentials: runtimeCredentials }, localMachineId: 'machine-1',
         durableMutationDeliveryInitiallyActive: false,
         transport: { serverId: 'waiter-home', serverUrl: origin,
@@ -864,7 +885,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         // publisher and sessionUpdateHandler's schema-validated Run hint.
         const update = EphemeralUpdateSchema.parse({ type: 'execution-run-updated', sessionId, run: projectExecutionRunSessionUpdateState(run) });
         observers.forEach(observer => observer.trigger('ephemeral', update));
-      }, parentPermissionHandler);
+      }, parentPermissionHandler, undefined, undefined, undefined, authoredRecovery ? async () => {
+        if (stoppedBeforeRead) {
+          expect(await manager!.stop(recipient.runId)).toMatchObject({ ok: true });
+          stoppedDuringPreparation = true;
+        }
+        return resolveQuote();
+      } : undefined);
       manager = harness.manager;
       if (boundedRecovery) {
         // Same public composition as registerSessionClientRuntimeHandlers:
@@ -899,15 +926,22 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         // checkpoint classification are production logic, not seeded state.
         // Native process adapters fail the active turn before ending the runtime
         // (Codex appServer/runtime.ts attachClientHandlers is one producer).
-        replayInitialFailure = failNativeTurn;
-        failNativeTurn!();
-        if (!turnFailure) {
-          emit!({ kind: 'runtime-ended', sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence,
-            cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
+        if (initiallyFinished) {
+          finishNativeTurn!();
+        } else {
+          replayInitialFailure = failNativeTurn;
+          failNativeTurn!();
+          if (!turnFailure) {
+            emit!({ kind: 'runtime-ended', sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence,
+              cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
+          }
         }
         recoveryPhase = 'native_exit_settlement';
         await manager.waitForTerminal(recipient.runId);
         await vi.waitFor(() => expect(harness.controllers.has(recipient.runId)).toBe(false));
+        expect(manager.getPublic(recipient.runId)).toMatchObject({
+          status: initiallyFinished ? 'succeeded' : 'failed', lifecycle: { state: 'recoverable_with_input' },
+        });
         if (launchFailure || turnFailure) {
           const reports = await manager.prepareWorkerUpdates(sessionId, { signal: new AbortController().signal });
           expect(reports).toHaveLength(1);
@@ -1065,12 +1099,60 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           return response.prepared.response;
         };
       }
+      let recoveryUpload: ReturnType<typeof SessionAttachmentHandleV1Schema.parse> | undefined;
+      let preparedRecoveryMeta: Record<string, unknown> | undefined;
+      if (authoredRecovery) {
+        mkdirSync(join(directory, capture), { recursive: true });
+        writeFileSync(join(directory, capture, 'screen.png'), pixel);
+        const callSessionRpc = (method: string, params: unknown) => new Promise<unknown>(resolve => {
+          socket.trigger(SOCKET_RPC_EVENTS.REQUEST, { method: `${sessionId}:${method}`, params, callerAuthority: 'present_user',
+            machineAdmission: { actorAccountId: authorAccountId, custodianAccountId: 'account-1', machineId: 'machine-1',
+              installationId: 'waiter-installation', role: 'use', encryptionMode: 'plain' } }, resolve);
+        });
+        const payload = Buffer.from('Release notes');
+        const uploaded = await callSessionRpc(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { t: 'session_attachment_upload_v1', sessionId,
+            messageLocalId: localId, fileName: 'release-notes.txt', sizeBytes: payload.length, uploadLocation: 'workspace',
+            workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false });
+        expect(uploaded).toMatchObject({ success: true });
+        const init = z.object({ uploadId: z.string() }).parse(uploaded);
+        expect(await callSessionRpc(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0,
+          contentBase64: payload.toString('base64') })).toMatchObject({ success: true });
+        recoveryUpload = z.object({ success: z.literal(true), attachmentHandle: SessionAttachmentHandleV1Schema }).parse(
+          await callSessionRpc(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId })).attachmentHandle;
+        // Exercise the same full Composer preparation RPC as the App, keeping the
+        // actual upload descriptor together with the other prepared input.
+        const prepared = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse(
+          await callSessionRpc(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1, {
+            localId, text: recoveryMessage,
+            structuredInput: { v: 1, sessionAttachments: [recoveryUpload],
+              mentions: [{ kind: MENTION_KIND_V1.session, ref: buildMentionRefForKindV1(MENTION_KIND_V1.session, 'release-session'),
+                token: '@Release plan', start: 0, end: 13 }],
+              composerAttachments: [reviewAttachment],
+              browserContext: { contexts: [{ v: 1, contextId: 'screenshot', sourceViewId: 'browser', sourceAdapterKind: 'chromiumSidecar',
+                fidelity: 'cdp', capturedAtMs: 1, navigationGeneration: 2, lifecycleState: 'available', redactionLevel: 'metadataOnly',
+                kind: 'browserScreenshot', media: { mediaId: 'capture', mediaKind: 'image', width: 1, height: 1, sizeBytes: pixel.length,
+                  file: { sessionId, storage: 'session', path: `${capture}/screen.png`,
+                    sha256: pictureHash, mimeType: 'image/png' } } }],
+                attachments: [{ v: 1, attachmentId: 'browser-attachment', contextId: 'screenshot', sourceViewId: 'browser',
+                  capturedNavigationGeneration: 2, currentNavigationGeneration: 2, state: 'available' }] },
+            }
+          }),
+        );
+        if (!prepared.ok) throw new Error(prepared.error);
+        expect(prepared.text).toBe(recoveryMessage);
+        expect(prepared.sessionAttachmentMetadata).toBeDefined();
+        preparedRecoveryMeta = {
+          [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepared.structuredInput,
+          ...(prepared.sessionAttachmentMetadata
+            ? { [prepared.sessionAttachmentMetadata.key]: prepared.sessionAttachmentMetadata.envelope } : {}),
+        };
+      }
       const sendingCredentials = external ? { ...credentials, token: randomUUID() } : credentials;
       const result = await runWithServerHttpBaseUrl<unknown>(origin, async () => {
         if (boundedRecovery) {
           recoveryPhase = 'recovery_action';
           const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
-            serverId: 'waiter-home', serverIdentityId: 'waiter-home', serverHttpBaseUrl: origin,
+            serverId: 'waiter-home', serverIdentityId, serverHttpBaseUrl: origin,
             resolveServerFeaturesSnapshot: () => undefined,
             invokeBoundSessionRpc: async (method, input, signal) => {
               expect(method).toBe(SESSION_RPC_METHODS.EXECUTION_RUN_GET);
@@ -1078,10 +1160,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
               return readExecutionRun({ sessionId, runId: recipient.runId, signal });
             },
           });
-          const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSendMessage: deps.sessionSendMessage });
-          return executor.execute('session.message.send', { sessionId, recipient, localId, message: 'Fresh input',
-            ...(entryPoint === 'attached_bounded_recovery' ? { structuredInput: { v: 1, imageInputs: [recoveryImage] } } : {}),
-            reply: 'wait', timeoutSeconds: 1, requestedAction: { v: 2, kind: 'recover_execution_run' } },
+          const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            sessionSendMessage: args => deps.sessionSendMessage!({
+              ...args, ...(preparedRecoveryMeta ? { messageMeta: preparedRecoveryMeta } : {}),
+            }),
+          });
+          return executor.execute('session.message.send', { sessionId, recipient, localId, message: recoveryMessage,
+            reply: stoppedBeforeRead ? 'none' : 'wait', timeoutSeconds: authoredRecovery ? 10 : 1, requestedAction: { v: 2, kind: 'recover_execution_run' } },
           { surface: 'cli', authority: 'present_user' });
         }
         if (cliEntry) {
@@ -1126,6 +1212,19 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           replyEvents: socket.emitWithAck.mock.calls.filter(([event]) => event.includes('delivery-accepted') || event.includes('reply-mutate')) } : {}),
         claimCount: pendingHome.readClaimCount(recipient.runId), pending: Boolean(pendingHome.readPending(recipient.runId)), claimed: Boolean(pendingHome.readClaimed(recipient.runId)), boundaryFailures, observedRuns, observedPaths, homePaths, homeStatuses,
         socketEvents: socket.emitWithAck.mock.calls.map(([event]) => event), rows: rows.map(row => ({ seq: row.seq, localId: row.localId })) });
+      if (stoppedBeforeRead) {
+        expect(result, diagnostic).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(pendingHome.readRows(recipient.runId)).toContainEqual(
+          expect.objectContaining({ localId, deliveryStatus: expect.objectContaining({
+            status: 'blocked', reason: 'host_retired_before_dispatch',
+            runtimeIssueV1: expect.objectContaining({ code: 'session_input_cancelled' }),
+          }) })), { timeout: 10_000 });
+        expect(stoppedDuringPreparation).toBe(true);
+        expect(pendingHome.readClaimCount(recipient.runId)).toBe(1);
+        expect(nativeInputs).toEqual([['initial-input']]);
+        expect(rows.filter(row => row.localId === localId)).toEqual([]);
+        return;
+      }
       if (turnFailure) {
         expect(nativeInputs, diagnostic).toEqual([['initial-input'], [localId]]);
         expect(rows.filter(row => row.localId === localId)).toHaveLength(1);
@@ -1179,7 +1278,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       }
       expect(boundaryFailures, diagnostic).toEqual([]);
       // The recovery itself; a Run that takes messages also connects at its start and again once recovered.
-      if (boundedRecovery) expect(recoveryBindings).toHaveBeenCalledTimes(noTranscript ? 1 : 3);
+      if (boundedRecovery) expect(recoveryBindings, diagnostic).toHaveBeenCalledTimes(noTranscript ? 1 : 3);
       if (undecodable || noTranscript) {
         expect(result, diagnostic).toMatchObject({ ok: true, result: undecodable
           ? { status: 'failed', localId, code: 'session_input_turn_failed' }
@@ -1221,7 +1320,6 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       if (boundedRecovery) {
         expect(manager.getPublic(recipient.runId)).toMatchObject({ status: 'succeeded' });
         if (entryPoint === 'attached_bounded_recovery') {
-          expect(recoveryStructuredInput).toMatchObject({ v: 1, imageInputs: [recoveryImage] });
           expect((await readRetainedExecutionRunRecords()).find(record => record.state.runId === recipient.runId)?.state.launch?.workPermissionAuthority)
             .toEqual({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' });
         }
@@ -1242,6 +1340,38 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject(boundedRecovery
         ? [{ kind: 'create' }, { kind: 'resume', providerSessionId: 'provider-session-1' }]
         : [{ kind: 'resume', providerSessionId: 'provider-session-1' }]);
+      if (authoredRecovery) {
+        expect(recoveryProviderInput).toMatchObject({ structuredInput: { v: 1,
+          imageInputs: [expect.objectContaining({ id: 'browser-media:capture', kind: 'localImage',
+            path: `${capture}/screen.png`, mimeType: 'image/png', sha256: pictureHash })] } });
+        const providerInput = JSON.stringify(recoveryProviderInput);
+        for (const context of ['release-session', quote, 'release-notes.txt']) {
+          expect(providerInput).toContain(context);
+        }
+        if (initiallyFinished) {
+          const replay = await runWithServerHttpBaseUrl(origin,
+            () => waitForSessionMessageReplySettled({ credentials, sessionId, localId }));
+          expect(replay).toMatchObject({ settled: 'reply', reply: { status: 'available',
+            progress: { acceptedTurnId: nativeTurnIds[1], outcome: { kind: 'answer' } } } });
+        }
+        const reopened = await app.inject(`/v1/sessions/${sessionId}/messages?scope=sidechain&sidechainId=${sidechainId}`);
+        expect(reopened.statusCode).toBe(200);
+        const authoredRows = reopened.json<{ messages: Row[] }>().messages.filter(row => row.localId === localId);
+        expect(authoredRows).toEqual([
+          expect.objectContaining({ authorAccountId, content: { t: 'plain', v: expect.objectContaining({
+            role: 'user', content: { type: 'text', text: recoveryMessage },
+            meta: expect.objectContaining({
+              happierStructuredInputV1: expect.objectContaining({ mentions: expect.any(Array), browserContext: expect.any(Object) }),
+            }),
+          }) } }),
+        ]);
+        const reopenedContent = authoredRows[0]!.content;
+        if (reopenedContent.t !== 'plain') throw new Error('Expected the plain Session response');
+        expect(readSessionAttachmentDescriptorsV1(UserMessageSchema.parse(reopenedContent.v).meta))
+          .toEqual([expect.objectContaining({ name: 'release-notes.txt', attachmentHandle: recoveryUpload })]);
+        expect(nativeInputs).toEqual([['initial-input'], [localId]]);
+        expect(pendingHome.readClaimCount(recipient.runId)).toBe(1);
+      }
     } finally {
       parentNotificationAbort.abort();
       retireWorkerPublication?.();

@@ -119,7 +119,7 @@ export async function ensureExecutionRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_input_required',
       error: run.sessionId === null
         ? 'Use execution.run.send with sessionId=null, resume=true, a fresh localInputId and a message to resume this bounded Run'
-        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this failed bounded Run',
+        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this bounded Run',
       resumeFailureKind: 'permanent' };
   }
   if (lifecycle.projection.state === 'unavailable' && !args.params.continuationAfterRestart) {

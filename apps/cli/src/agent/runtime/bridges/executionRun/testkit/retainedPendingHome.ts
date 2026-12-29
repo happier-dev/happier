@@ -53,7 +53,7 @@ export function createRetainedPendingHome(options: Readonly<{
   authorAccountId: string | null;
   inputAdmissionReceipt: SessionInputAdmissionReceiptV1;
   onEnqueued(runId: string, pendingVersion: number): void;
-  commit(input: PendingInput & { sidechainId: string; deliveryResolution?: SessionMessageDeliveryResolutionV1 }): CommittedInput;
+  commit(input: PendingInput & { sidechainId: string; authorAccountId: string | null; deliveryResolution?: SessionMessageDeliveryResolutionV1 }): CommittedInput;
   onAccepted?(): void;
   onReplySettled?(requestLocalId: string): void;
   onMaterialize?(request: SessionPendingExecutionRunMaterializeNextRequestV2): void;
@@ -175,6 +175,7 @@ export function createRetainedPendingHome(options: Readonly<{
         // Mirror pendingMessageService's committed provider acceptance. The real
         // durable reader must see the host's facts on the stored transcript row.
         const message = options.commit({ ...state.claimed, localId: request.localId, sidechainId: request.sidechainId,
+          authorAccountId: options.authorAccountId,
           ...(request.acceptedDelivery === undefined ? {} : { deliveryResolution: {
             v: 1, kind: 'provider_accepted', content: request.acceptedDelivery,
           } }) });

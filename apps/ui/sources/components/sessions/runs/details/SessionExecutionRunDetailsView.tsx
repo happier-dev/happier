@@ -1204,9 +1204,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         props.runId, props.sessionId, resumeNeedsInput, runAddressKey]);
     const busyRun = targetRunTurnInFlight === true;
     const requestedRunAction = executionRunRecipientState.executionRunRequestedAction.kind;
+    const recoveringAttachedBoundedRun = props.sessionId !== null && composingResumeInput
+        && state.status === 'loaded' && state.run.runClass === 'bounded';
     const sendWithResume = promotedSideQuestion || composingResumeInput;
+    const submitDirectlyToRun = props.sessionId === null || (sendWithResume && !recoveringAttachedBoundedRun);
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
-        if (props.sessionId === null ? !props.workspace : !sendWithResume) throw new Error(t('common.unavailable'));
+        if (!submitDirectlyToRun || (props.sessionId === null && !props.workspace)) throw new Error(t('common.unavailable'));
         if ((props.sessionId === null || !composingResumeInput) && hasRawSessionAttachmentSelectionV1(submission.metaOverrides)) {
             throw new Error(EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1.error);
         }
@@ -1233,7 +1236,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         submission.onOutboundHandoff();
         if (props.sessionId !== null) void load();
-    }, [actionScopeIsCurrent, composingResumeInput, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
+    }, [actionScopeIsCurrent, composingResumeInput, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction, submitDirectlyToRun]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);
@@ -1261,7 +1264,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     }, [actionScopeIsCurrent, browserContextRuntime?.composerContext.state, executeAction, load, pendingOutboxScope, props.runId, props.sessionId, props.workspace?.machineId, state, structuredMeta]);
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
-        ? submitScmConversationMessage : props.sessionId === null || sendWithResume ? submitRunConversationMessage : undefined;
+        ? submitScmConversationMessage : submitDirectlyToRun ? submitRunConversationMessage : undefined;
     const expressionAttachmentDelivery = submitRunMessage ? 'unavailable' as const : undefined;
     const lastIdleTurn = state.status === 'loaded' ? readExecutionRunIdleInputTurn(state.run) : undefined;
     const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
@@ -1382,7 +1385,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     submitPreparedMessage={props.sessionId === null || runRecipientSelected ? submitRunMessage : undefined}
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                     initialText={props.initialText}
-                    executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
+                    executionRunRequestedAction={recoveringAttachedBoundedRun
+                        ? { v: 2, kind: 'recover_execution_run' }
+                        : executionRunRecipientState.executionRunRequestedAction}
                     onExecutionRunRequestedActionSent={executionRunRecipientState.clearSentExecutionRunRequestedAction}
                     onExecutionRunRequestedActionRestored={executionRunRecipientState.restoreSentExecutionRunRequestedAction}
                     onDraftRetentionChange={props.sessionId === null ? onDetachedDraftRetentionChange : undefined}

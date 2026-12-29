@@ -56,7 +56,7 @@ export type ExecutionRunRuntimeDeliveryOutcome =
     | Readonly<{ status: 'outcome_unknown'; issue: string }>;
 
 export type ExecutionRunPendingInputDelivery = Readonly<{
-    deliver: (input: ExecutionRunAdmittedPendingInputV1) => Promise<ExecutionRunRuntimeDeliveryOutcome>;
+    deliver: (input: ExecutionRunAdmittedPendingInputV1, signal: AbortSignal) => Promise<ExecutionRunRuntimeDeliveryOutcome>;
     subscribeProviderInputOutcomes?: (handler: (outcome: SessionProviderInputOutcome) => void) => () => void;
 }>;
 
@@ -325,7 +325,7 @@ export function createExecutionRunPendingInputConsumer(
         }
         let outcome: ExecutionRunRuntimeDeliveryOutcome;
         try {
-            outcome = await options.delivery.deliver(input);
+            outcome = await options.delivery.deliver(input, abortController.signal);
         } catch (error) {
             // An unobserved delivery failure cannot be reported as a refusal:
             // the provider effect may already have occurred.

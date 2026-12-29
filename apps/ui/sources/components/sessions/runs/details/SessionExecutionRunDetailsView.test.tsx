@@ -3588,29 +3588,28 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)[0]![1]).toEqual({ runId: 'run_1', resume: true });
         await act(async () => settle({ ok: true }));
     });
-    it('uses the person’s message to resume an attached Run that needs input', async () => {
-        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
+    it.each(['succeeded', 'failed'] as const)('admits the person’s follow-up to a %s attached Run through Pending', async status => {
+        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status,
             finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
-        publishMarker('succeeded');
+        publishMarker(status);
         await mount(); await loaded();
         await screen.pressByTestIdAsync('session-run-details-resume');
 
         const prompt = 'Continue the same Run';
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt }));
-        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
-        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]).toMatchObject({
-            runId: runState.runId, message: prompt, resume: true, delivery: 'prompt',
-        });
+        await vi.waitFor(() => expect(sentMessages).toEqual([
+            expect.objectContaining({ sessionId: 's1', message: prompt, localId: expect.any(String),
+                recipient: { kind: 'execution_run', runId: runState.runId },
+                requestedAction: { v: 2, kind: 'recover_execution_run' } }),
+        ]));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(0);
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)).toHaveLength(0);
     });
-    it('sends the issued attachment handle and keeps the Run draft if the upload is unavailable', async () => {
+    it('keeps the Run draft when Pending admission refuses an issued attachment handle', async () => {
         runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
             finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
         publishMarker('succeeded');
-        sendReply = async () => ({
-            ok: false, errorCode: 'session_structured_input_resolution_unavailable',
-            error: 'Send the recovery message without the attachment.',
-        });
+        admitSentMessage = async () => ({ status: 'rejected', code: 'session_attachment_upload_checkpoint_stale' });
         await mount(); await loaded();
         await screen.pressByTestIdAsync('session-run-details-resume');
         const draft = 'Review the upload';
@@ -3624,11 +3623,10 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             inputTextOverride: draft,
             structuredInputMetaOverrides: buildSessionAttachmentIngressMeta([{ attachmentHandle: handle }]),
         }));
-        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toEqual([
-            expect.arrayContaining([expect.objectContaining({ message: draft, resume: true,
-                structuredInput: { v: 1, sessionAttachments: [handle] } })]),
-        ]);
-        expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'Send the recovery message without the attachment.');
+        expect(sentMessages).toEqual([expect.objectContaining({ message: draft,
+            requestedAction: { v: 2, kind: 'recover_execution_run' },
+            structuredInput: { v: 1, sessionAttachments: [handle] } })]);
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(0);
         expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
     });
     it('says the retained host loss once, with the localized reason above the Run result', async () => {

@@ -24,7 +24,6 @@ import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import { applyExecutionRunListRequest } from '@/session/services/applyExecutionRunListRequest';
-import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
@@ -577,6 +576,7 @@ type ExecutionRunTurnInput = Readonly<{
   projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
   /** Session Pending custody, installed before the recovered bounded turn can emit output. */
   pendingInput?: Readonly<{
+    input: ExecutionRunAdmittedPendingInputV1;
     acceptance: Promise<DurableProviderInputAcceptanceV1>;
     observe: (outcome: SessionProviderInputOutcome) => void;
     senderLimits?: ExecutionRunNativeInputContext['senderLimits'];
@@ -4926,10 +4926,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
     const accountSnapshotResolver = this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
-    if (params.pendingInput && (run.sessionId === null || run.runClass !== 'bounded'
-      || run.status !== 'failed' || params.resume !== true)) {
-      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit recovery requires a failed Session-owned bounded Run' };
-    }
     if (run.sessionId === null) {
       const authority = resolveExecutionRunInputAuthority({ permissionMode: run.permissionMode,
         ...(Object.hasOwn(params, 'causalPermissionAuthority') ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
@@ -4978,21 +4974,23 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         let prompt = params.message;
         let structuredInput = params.structuredInput;
         const host = this.sessionInteractionHost;
-        const authoredMeta = structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {};
-        if (run.sessionId !== null && structuredInput) {
-          if (structuredInput.imageInputs?.some(image => image.kind === 'localImage' && image.provenance?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND)) {
+        const pending = params.pendingInput?.input;
+        if (run.sessionId !== null && (pending || structuredInput)) {
+          if (!pending && structuredInput?.imageInputs?.some(image => image.kind === 'localImage' && image.provenance?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND)) {
             return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
           }
           if (!host || !localInputId) return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
           const signal = params.signal ? AbortSignal.any([params.signal, this.homeRefused.signal]) : this.homeRefused.signal;
-          const requesterAccountId = requester ? requester.requester?.accountId : resolveExecutionRunRequesterAccountId(run);
+          const requesterAccountId = pending?.authorAccountId
+            ?? (requester ? requester.requester?.accountId : resolveExecutionRunRequesterAccountId(run));
           const referenceAuthorization = readRunRequesterAuthorization(params.projectLaunchContext?.ingress) ?? run.executionAuthorization;
           const { composerAttachments, ...context } = this.bindRunStructuredInputContext(
             host, signal, requesterAccountId, referenceAuthorization,
           );
           try {
-            let attachments: ReturnType<typeof readSessionAttachmentDescriptorsV1> = [];
-            if (hasRawSessionAttachmentSelectionV1(authoredMeta)) {
+            let attachments = readSessionAttachmentDescriptorsV1(pending?.meta);
+            const authoredMeta = structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {};
+            if (!pending && hasRawSessionAttachmentSelectionV1(authoredMeta)) {
               const resolveSessionAttachment = host.resolveSessionAttachment;
               if (!resolveSessionAttachment) return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
               const projected = projectRawIngressSessionAttachmentsV1({
@@ -5004,10 +5002,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               structuredInput = admitted.structuredInput ?? undefined;
               attachments = readSessionAttachmentDescriptorsV1(admitted.meta);
             }
+            const media = pending && structuredInput
+              ? readAdmittedSessionMediaInputForDispatchV1({ meta: pending.meta, structuredInput })
+              : undefined;
+            if (media?.status === 'invalid') {
+              return { ok: false, errorCode: 'session_structured_input_invalid', error: 'Invalid structured input' };
+            }
             const resolved = await resolveStructuredInputProviderDispatchContext({
               ...context,
               structuredInput,
               attachments,
+              ...(media?.status === 'admitted' ? { sessionMedia: media.media } : {}),
               uploadWorkspace: host.session.getMetadataSnapshot()?.path ?? this.cwd,
               signal,
               ...(composerAttachments ? { composerAttachments: { ...composerAttachments, localId: localInputId } } : {}),
@@ -5024,7 +5029,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) };
             }
           }
-          if (signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+          if (signal.aborted) {
+            return { ok: false, errorCode: pending ? 'session_input_cancelled' : 'cancelled', error: 'Execution run send cancelled' };
+          }
         }
         const ensured = await this.ensure(runId, {
           resume: true,
@@ -5157,6 +5164,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
     }
 
+    if (params.pendingInput) {
+      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable' };
+    }
     if (run.runClass === 'bounded') {
       const ctrl = this.controllers.get(runId) ?? null;
       if (!ctrl || ctrl.kind !== 'backend' || !ctrl.runtimeId) {
@@ -5468,9 +5478,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (pendingRun?.sessionId === host.sessionId && pendingRun.runClass === 'bounded') {
       const recovery = statuses.find(entry => entry.status === 'queued'
         && entry.requestedAction?.kind === 'recover_execution_run');
-      // Ordinary input waits only for a working Run. This explicit failed-checkpoint
-      // operation binds the existing Pending claim owner to start it again.
-      if (recovery && pendingRun.status === 'failed'
+      // Explicit recovery can deliver to a retained checkpoint through the Pending claim owner.
+      if (recovery
         && resolveExecutionRunLifecycle(pendingRun, this.controllers.get(runId) ?? null).projection.state === 'recoverable_with_input') {
         for (const entry of statuses) {
           if (entry.status === 'queued' && entry.requestedAction?.kind !== 'recover_execution_run') {
@@ -5575,7 +5584,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       },
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
-        deliver: async input => {
+        deliver: async (input, signal) => {
           if (input.localId !== localId || input.pendingRequestedAction?.kind !== 'recover_execution_run') {
             return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
               diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
@@ -5586,31 +5595,20 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               diagnostic: { code: 'session_structured_input_invalid', severity: 'error' }, retryable: false };
           }
           const structuredInput = admitted.status === 'admitted' ? admitted.structuredInput : undefined;
-          if (readSessionAttachmentDescriptorsV1(input.meta).length
-            || structuredInput?.imageInputs?.some(image => image.kind === 'localImage')
-            || (structuredInput && readAdmittedSessionMediaInputForDispatchV1({ meta: input.meta, structuredInput }).status !== 'absent')) {
-            const { error: message, errorCode } = EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
-            // Pending status carries the code. The Run transcript carries the explanation.
-            void session.enqueueAgentMessageCommitted(this.parentProvider, { type: 'message', message, sidechainId }, {
-              localId: runtimeFailureDiagnosticLocalId(input.localId),
-              provenance: { kind: 'non_dependent', source: 'background' },
-            }).catch(() => logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId }));
-            return { status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
-              diagnostic: { code: errorCode, severity: 'error', message }, retryable: false };
-          }
           const acceptance = consumer.awaitAcceptedUserAnchor(localId);
           // Begin observation only after this input is claimed. A queued row
           // correctly reads not_accepted and must not retire its binding early.
           void acceptance.then(retireRecoveryInput);
           const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-          const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true,
+          const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true, signal,
             ...(structuredInput ? { structuredInput } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             requestedBy: input.actionRequestAttributionV1 ?? 'not_named',
-            pendingInput: { acceptance, observe: outcome => observe(outcome),
+            pendingInput: { input, acceptance, observe: outcome => observe(outcome),
               senderLimits: input.inputAdmissionReceipt?.callerInputConstraints },
           });
-          if (!result.ok) return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
+          if (!result.ok) return { status: 'rejected_before_effect',
+            reason: result.errorCode === 'session_input_cancelled' ? 'host_retired_before_dispatch' : 'provider_unavailable_before_acceptance',
             diagnostic: { code: result.errorCode ?? 'execution_run_failed', message: result.error, severity: 'error' }, retryable: false };
           return { status: 'admitted' };
         },
