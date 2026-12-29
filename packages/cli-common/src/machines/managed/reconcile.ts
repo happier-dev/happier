@@ -195,6 +195,8 @@ export type ManagedMachineReconciliation = Readonly<{
     waitForObservation(): Promise<unknown>;
     onResource?(machine: ManagedMachineFullV1): void;
     onReportFailure?(error: unknown): void;
+    /** The scheduled host settles only definite refusals against the retained creation. */
+    reportCreationRefusal?(machine: ManagedMachineFullV1, phase: 'acquire' | 'enrollment', refusal: unknown): Promise<void>;
     /** Foreground acquisition may acknowledge the retained creation; its row still records bootstrap failure. */
     settleBootstrapFailure?(machine: ManagedMachineFullV1): ManagedMachineFullV1;
     onProgress?(progress: ActionOperationProgressV1): void;
@@ -530,7 +532,14 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         return machine;
     }
-    const native = input.createNative(() => machine, () => credentialRevision);
+    let native: ManagedReconciliationNative;
+    try {
+        native = input.createNative(() => machine, () => credentialRevision);
+    } catch (error) {
+        if (machine.allocation === 'unsubmitted') await input.reportCreationRefusal?.(machine, 'acquire', error);
+        else if (machine.allocation === 'bound' && !machine.enrolledMachineId) await input.reportCreationRefusal?.(machine, 'enrollment', error);
+        throw error;
+    }
     const invoke = native.invoke;
     const reportBootstrapCompletion = async (resource: NonNullable<ManagedMachineFullV1['resource']>) => {
         let observation: ProviderObservationV1;
@@ -573,8 +582,11 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (!submit || !reportIssuedAcquireFact || !native.prepareRoles || !input.bootstrap.preflight)
             throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         const reportRefusal = async (result: Extract<AcquireResultV1, { kind: 'rejected' }>, refusal: unknown): Promise<never> => {
-            try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
-            catch (error) { input.onReportFailure?.(error); }
+            if (input.reportCreationRefusal) await input.reportCreationRefusal(machine, 'acquire', refusal);
+            else {
+                try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
+                catch (error) { input.onReportFailure?.(error); }
+            }
             throw refusal;
         };
         let configuration: Awaited<ReturnType<typeof captureManagedAcquireConfiguration>>;
@@ -598,6 +610,10 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                 credentialRevision = prepared.credentialRevision;
             }
         } catch (error) {
+            if (input.reportCreationRefusal) {
+                await input.reportCreationRefusal(machine, 'acquire', error);
+                throw error;
+            }
             if (input.signal?.aborted
                 || !(error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)) throw error;
             // A typed refusal is definite: none of this preparation can have submitted native acquisition.
@@ -774,10 +790,14 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         }
     } catch (error) {
         if (input.acquisitionMode === 'resource-bound') throw error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+        const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+        if (input.reportCreationRefusal && !machine.enrolledMachineId) {
+            if (!input.signal?.aborted) await input.reportCreationRefusal(machine, 'enrollment', refusal);
+            throw refusal;
+        }
         // The readiness owner already saved its exact native observation, including confirmed absence.
         if (error instanceof ManagedMachineControllerError && error.code === 'native_resource_unavailable') throw error;
         const retained = await reportBootstrapFailure(error);
-        const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
         if (input.settleBootstrapFailure && retained.creationState === 'active' && retained.allocation === 'bound'
             && !input.signal?.aborted) return input.settleBootstrapFailure(retained);
         throw refusal;

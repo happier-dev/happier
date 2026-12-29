@@ -4846,31 +4846,72 @@ export async function getAutomation(params: {
     }, { transactionClass: "automation-definition-get" });
 }
 
-/** Validates the scope and assignment of the one existing trigger-set owner. */
-async function requireWorkflowPresetTermsForSetupTx(tx: Tx, params: Readonly<{
+async function assertWorkflowPresetSetupTx(tx: Tx, params: Readonly<{
     accountId: string;
+    accountFence: ReadyAccountEncryptionTransitionFence;
+    authentication?: DeploymentAuthentication;
     recipe: ReturnType<typeof parseAutomationStoredWorkflowDefinitionRecipeV2>;
+    enabled: boolean;
+    checkTerms?: boolean;
     previousTemplateCiphertext?: string;
     enablesPreset?: boolean;
 }>): Promise<void> {
-    if (params.recipe.kind !== 'available' || !params.recipe.recipe.presetTarget || !requiresHappierCloudTerms(process.env)) return;
+    if (params.recipe.kind !== 'available' || !params.recipe.recipe.presetTarget) return;
     const target = params.recipe.recipe.presetTarget;
-    if (params.previousTemplateCiphertext !== undefined && !params.enablesPreset) {
-        const previous = parseAutomationStoredWorkflowDefinitionRecipeV2(params.previousTemplateCiphertext);
-        const previousTarget = previous.kind === 'available' ? previous.recipe.presetTarget : undefined;
-        if (previousTarget?.homeId === target.homeId && previousTarget.presetId === target.presetId) return;
-    }
+    const previous = params.previousTemplateCiphertext === undefined ? undefined
+        : parseAutomationStoredWorkflowDefinitionRecipeV2(params.previousTemplateCiphertext);
+    const previousTarget = previous?.kind === 'available' ? previous.recipe.presetTarget : undefined;
+    const needsTerms = params.checkTerms !== false && requiresHappierCloudTerms(process.env)
+        && (params.enablesPreset || previousTarget?.homeId !== target.homeId || previousTarget?.presetId !== target.presetId);
+    if (!params.enabled && !needsTerms) return;
     if (await readCurrentServerIdentityId(process.env, tx) !== target.homeId) return;
-    const { getMachinePresetInTx, requirePlainHostedPresetTermsInTx } = await import('@/app/machines/managed/machinePresetService');
-    const found = await getMachinePresetInTx(tx, { accountId: params.accountId, includeLastUsedAt: false,
+
+    const { getMachinePresetInTx, requirePlainHostedPresetTermsInTx, resolveMachinePresetForAcquireInTx } =
+        await import('@/app/machines/managed/machinePresetService');
+    const caller = { accountId: params.accountId, authentication: params.authentication };
+    const found = await getMachinePresetInTx(tx, { ...caller, includeLastUsedAt: false,
         input: { homeId: target.homeId, id: target.presetId } });
-    if (found.kind === 'found') {
+    if (found.kind === 'refused') {
+        if (params.enabled) throw new AutomationValidationError(found.code);
+        return;
+    }
+    if (params.enabled) {
+        if (found.preset.archivedAt !== undefined) throw new AutomationValidationError('preset_archived');
+        if ((await readPresetsManagedByOtherMembersInTx(tx, { accountId: params.accountId, presetIds: [target.presetId] })).size > 0) {
+            if (params.accountFence.account.currentness.encryptionMode !== 'plain') {
+                throw new AutomationValidationError(PRESET_MANAGED_BY_OTHER_MEMBER);
+            }
+            const { ManagedMachineError } = await import('@/app/machines/managed/managedRows');
+            try {
+                const { preset } = found;
+                // Setup needs the Preset's permission but does not choose the Run's controller.
+                const { readManagedPresetPoolCandidatesInTx } = await import('@/app/machines/managed/machinePresetPool');
+                const pool = preset.controllerPoolId ? await readManagedPresetPoolCandidatesInTx(tx, caller, preset) : undefined;
+                const eligible = await resolveMachinePresetForAcquireInTx(tx, {
+                    accountId: params.accountId, authentication: { authenticationAuthority: 'account_automation' },
+                    homeId: target.homeId, id: target.presetId, checkCapacity: false,
+                    boundController: pool?.candidates[0]?.controller });
+                if (eligible.kind !== 'ready') {
+                    throw new AutomationValidationError(eligible.kind === 'refused' ? eligible.accessError ?? eligible.code : 'request_conflict');
+                }
+                const { assertScheduledManagedPresetSetupInTx } = await import('@/app/machines/managed/managedAcquire');
+                await assertScheduledManagedPresetSetupInTx(tx, { selected: eligible, accountId: params.accountId });
+            } catch (error) {
+                if (error instanceof ManagedMachineError) throw new AutomationValidationError(error.code);
+                throw error;
+            }
+        }
+    }
+    if (needsTerms) {
         await requirePlainHostedPresetTermsInTx(tx, { accountId: params.accountId, preset: found.preset, env: process.env });
     }
 }
 
+/** Validates the scope and assignment of the one existing trigger-set owner. */
 async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     accountId: string;
+    accountFence: ReadyAccountEncryptionTransitionFence;
+    authentication?: DeploymentAuthentication;
     targetType: AutomationTargetType | null;
     workflowDefinitionId: string | null;
     scopeSessionId: string | null;
@@ -4913,13 +4954,9 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         }
         return;
     }
-    // Saved now, it could only fail later, with nobody there to read why.
-    const presetId = params.enabled && !params.consentOnly && recipe.kind === "available" ? recipe.recipe.presetTarget?.presetId : undefined;
-    if (presetId && (await readPresetsManagedByOtherMembersInTx(tx, { accountId: params.accountId, presetIds: [presetId] })).size > 0) {
-        throw new AutomationValidationError(PRESET_MANAGED_BY_OTHER_MEMBER);
-    }
     if (!params.consentOnly) {
-        await requireWorkflowPresetTermsForSetupTx(tx, { accountId: params.accountId, recipe,
+        await assertWorkflowPresetSetupTx(tx, { accountId: params.accountId, accountFence: params.accountFence,
+            authentication: params.authentication, recipe, enabled: params.enabled,
             previousTemplateCiphertext: params.previousTemplateCiphertext, enablesPreset: params.enablesPreset });
     }
     // New authoring remains single-project. Drafts and managed presets can
@@ -5227,7 +5264,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         }
     }
     await assertWorkflowTriggerContextTx(tx, {
-        accountId: params.accountId, targetType: definition.targetType,
+        accountId: params.accountId, accountFence, authentication: params.authentication, targetType: definition.targetType,
         workflowDefinitionId: params.input.workflowDefinitionId ?? null,
         scopeSessionId: params.input.scopeSessionId ?? null,
         enabled: params.input.enabled,
@@ -5811,7 +5848,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             throw new AutomationValidationError("Pull-request trigger session scope cannot be changed independently");
         }
         await assertWorkflowTriggerContextTx(tx, {
-            accountId: params.accountId, targetType: effectiveTargetType,
+            accountId: params.accountId, accountFence, authentication: params.authentication, targetType: effectiveTargetType,
             workflowDefinitionId: effectiveWorkflowDefinitionId, scopeSessionId: effectiveScopeSessionId,
             enabled: effectiveEnabled,
             enablesPreset: !existing.enabled && effectiveEnabled,
@@ -6312,7 +6349,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         const effectiveExistingSessionId = currentDefinition?.strictExistingSessionId
             ?? readAutomationExistingSessionTargetId(effectiveAutomation);
         await assertWorkflowTriggerContextTx(tx, {
-            accountId: params.accountId, targetType: effectiveAutomation.targetType,
+            accountId: params.accountId, accountFence, authentication: params.authentication, targetType: effectiveAutomation.targetType,
             workflowDefinitionId: params.input.workflowDefinitionId === undefined
                 ? existing.workflowDefinitionId : params.input.workflowDefinitionId,
             scopeSessionId: params.input.scopeSessionId === undefined
@@ -6713,9 +6750,11 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
         if (hasSavedCloudExecutionTarget(automation)) {
             throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
-        if (params.trigger.kind === 'schedule' && params.trigger.enabled) {
-            await requireWorkflowPresetTermsForSetupTx(tx, { accountId: params.accountId,
-                recipe: parseAutomationStoredWorkflowDefinitionRecipeV2(automation.templateCiphertext) });
+        if (params.trigger.enabled) {
+            await assertWorkflowPresetSetupTx(tx, { accountId: params.accountId, accountFence: preflight.accountFence,
+                authentication: params.authentication, enabled: automation.enabled,
+                recipe: parseAutomationStoredWorkflowDefinitionRecipeV2(automation.templateCiphertext),
+                checkTerms: params.trigger.kind === 'schedule' });
         }
 
         const now = new Date();
@@ -6886,9 +6925,12 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             await validateRetainedSessionLifecycleTriggerTargetTx(tx, automation, existing, serverIdentityId);
             return receipt ?? automation;
         }
-        if (!existing.enabled && nextEnabled && (params.trigger?.kind ?? existing.kind) === 'schedule') {
-            await requireWorkflowPresetTermsForSetupTx(tx, { accountId: automationAccountId,
-                recipe: parseAutomationStoredWorkflowDefinitionRecipeV2(automation.templateCiphertext) });
+        const nextTriggerKind = params.trigger?.kind ?? existing.kind;
+        if (nextEnabled && (!existing.enabled || nextTriggerKind !== existing.kind)) {
+            await assertWorkflowPresetSetupTx(tx, { accountId: automationAccountId, accountFence,
+                authentication: params.authentication, enabled: automation.enabled,
+                recipe: parseAutomationStoredWorkflowDefinitionRecipeV2(automation.templateCiphertext),
+                checkTerms: !existing.enabled && nextTriggerKind === 'schedule' });
         }
         const nextRevision = existing.revision + 1;
         let data: Prisma.AutomationTriggerUncheckedUpdateInput;

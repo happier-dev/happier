@@ -40,7 +40,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient, openManagedPresetAdmission } from './acquire';
 import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
-import type { ManagedMachineControllerError } from './acquire';
+import { ManagedMachineControllerError } from './acquire';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
 import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
@@ -3395,6 +3395,130 @@ describe('opaque managed preset admission', () => {
         expect(native.effects()).toBe(0);
     });
 });
+describe('scheduled managed acquisition refusals', () => {
+    it.each(['unsubmitted', 'bound'] as const)('reports an unavailable provider for a %s scheduled creation', async (allocation) => {
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, allocation,
+            ...(allocation === 'bound' ? { resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} } } : {}) });
+        const reports: unknown[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/context')) return { status: 200, data: { requestId: 'scheduled-run', machine: retained } };
+            if (url.endsWith('/report')) {
+                reports.push(parseFullControllerReport(body));
+                return { status: 200, data: { machine: retained } };
+            }
+            throw new Error(`Unexpected Home request ${url}`);
+        });
+        const acquisition = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
+            runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
+            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            ...accountInputs });
+        await expect(acquisition.acquirePendingCreation({ managedId: retained.id, homeId: retained.homeId,
+            expectedIntentRevision: retained.intentRevision, controller }, new AbortController().signal))
+            .rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(reports).toEqual([{ homeId: 'home', managedId: retained.id, requestId: 'scheduled-run', controller, expectedIntentRevision: 0,
+            result: { kind: 'rejected', code: 'provider_unavailable' },
+            ...(allocation === 'bound' ? { observation: { observedAt: expect.any(Number), availability: 'unavailable', reason: 'bootstrap.provider_unavailable' } } : {}),
+        }]);
+    });
+
+    it('can report that a scheduled opaque Preset could not be opened', async () => {
+        const { machine: opaque, presetContent, presetContentOverride } = plainOpaqueSetupReplayFixture().admission;
+        const retained = ManagedOpaquePresetMachineV1Schema.parse({ ...opaque, allocation: 'unsubmitted',
+            enrolledMachineId: undefined, machineSetup: undefined });
+        const reports: unknown[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/context')) return { status: 200, data: { requestId: 'scheduled-run', machine: retained,
+                presetContent, presetContentOverride } };
+            if (url.endsWith('/report')) {
+                reports.push(parseFullControllerReport(body));
+                return { status: 200, data: { machine: retained } };
+            }
+            throw new Error(`Unexpected Home request ${url}`);
+        });
+        const acquisition = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
+            runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
+            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            ...accountInputs });
+        await expect(acquisition.acquirePendingCreation({ managedId: retained.id, homeId: retained.homeId,
+            expectedIntentRevision: retained.intentRevision, controller }, new AbortController().signal))
+            .rejects.toMatchObject({ code: 'credential_unavailable' });
+        expect(reports).toEqual([{ homeId: 'home', managedId: retained.id, requestId: 'scheduled-run', controller, expectedIntentRevision: 0,
+            result: { kind: 'rejected', code: 'credential_unavailable' } }]);
+    });
+
+    it('leaves a bound scheduled creation waiting when the guest loses the connection to Home', async () => {
+        const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('A lost connection should not report a terminal refusal'));
+        const client = createManagedMachineControllerClient({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
+            runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
+            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            ...accountInputs }, { requestId: 'scheduled-run', scheduledCreation: true }, 'machines.managed.acquire');
+        await client.reportScheduledCreationRefusal(machine, 'enrollment', new ManagedMachineControllerError('home_not_guest_reachable'));
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it('reports the withdrawn exact payer before opening an opaque scheduled acquisition with preparation', async () => {
+        const retained = ManagedOpaquePresetMachineV1Schema.parse({ ...plainOpaqueSetupReplayFixture().admission.machine,
+            allocation: 'unsubmitted', enrolledMachineId: undefined, machineSetup: undefined });
+        const account = { service: { pluginId: 'acme.accounts', localId: 'cloud' }, accountId: 'withdrawn-payer' };
+        const launch = { ...input.selection.launch,
+            credentials: [{ purpose: { consumer: input.selection.launch.provider, purpose: 'upstream' }, account }] };
+        const presetContent = sealManagedMachinePresetContentV1({ presetId: retained.preset.id, mode: 'plain',
+            content: { v: 1, name: 'Scheduled payer', launch, preparation: { enabled: true } } });
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        const reads: unknown[] = [];
+        const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+            credentials, reloadController: pluginReloadController, getAccountEncryptionMode: async () => 'plain',
+            readCredential: async request => { reads.push(request.ref); return null; }, readConfiguration: unavailableTransport,
+            configuration: { read: async () => null, secrets: { admit: async () => undefined, has: async () => false, read: async () => null } },
+        });
+        const payer = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unavailableTransport, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unavailableTransport, resolveTarget: unavailableTransport, materializeAccount: unavailableTransport,
+            projectTargetAccounts: unavailableTransport, assertTargetAccountMaterializable: unavailableTransport,
+            resolveCredentialConfigurationRevision: (account, signal) => established.readCredentialConfigurationRevision({ account, signal }),
+        });
+        const reports: unknown[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/context')) return { status: 200, data: { requestId: 'scheduled-run', machine: retained, presetContent } };
+            if (url.endsWith('/report')) {
+                reports.push(parseFullControllerReport(body));
+                return { status: 200, data: { machine: retained } };
+            }
+            throw new Error(`Unexpected Home request ${url}`);
+        });
+        const native = nativeFixture({ privateNative: true, credentialOwner: payer,
+            referenceManifests: [nativeAccountReferenceManifest(['cloud'])] });
+        const acquisition = createManagedMachineAcquisitionDriver({ ...accountInputs, credentials, token,
+            serverUrl: 'https://home.example', homeId: 'home', controller, runtimeRegistry: native.runtimeRegistry,
+            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            readCredentialConfigurationRevision: payer.readCredentialConfigurationRevision,
+        });
+        const refusal = await acquisition.acquirePendingCreation({ managedId: retained.id, homeId: retained.homeId,
+            expectedIntentRevision: retained.intentRevision, controller }, new AbortController().signal).catch((error: unknown) => error);
+        expect(refusal, refusal instanceof Error ? refusal.stack : undefined).toMatchObject({ code: 'credential_snapshot_unavailable' });
+        expect(reads).toEqual([account]);
+        expect(reports).toEqual([{ homeId: 'home', managedId: retained.id, requestId: 'scheduled-run', controller, expectedIntentRevision: 0,
+            result: { kind: 'rejected', code: 'credential_snapshot_unavailable' } }]);
+        expect(native.effects()).toBe(0);
+    });
+
+    it.each([false, true])('reports only a definite purpose binding refusal (retryable: %s)', async retryable => {
+        const reports: unknown[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+            reports.push(parseFullControllerReport(body));
+            return { status: 200, data: { machine } };
+        });
+        const client = createManagedMachineControllerClient({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
+            runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
+            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            ...accountInputs }, { requestId: 'scheduled-run', scheduledCreation: true }, 'machines.managed.acquire');
+        await client.reportScheduledCreationRefusal(machine, 'acquire', new PluginError({ code: 'plugin_connected_account_binding_unavailable', retryable }));
+        expect(reports).toEqual(retryable ? [] : [{ homeId: 'home', managedId: machine.id, requestId: 'scheduled-run', controller,
+            expectedIntentRevision: 0, result: { kind: 'rejected', code: 'plugin_connected_account_binding_unavailable' } }]);
+    });
+});
+
 describe('managed acquisition durable custody', () => {
     async function durableCredentialCryptoFixture(homeId: string, mode: 'plain' | 'e2ee') {
         const machineKey = new Uint8Array(32).fill(7);

@@ -6,13 +6,13 @@ import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperatio
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
-import { readManagedCreationBirthInTx } from './managedCreationBirth';
+import { readManagedCreationBirthInTx, readScheduledManagedCreationRunInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
     projectManagedMachineForActorInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
 import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { formatManagedBootstrapReasonV1, ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { ManagedOpaquePresetObservationV1Schema, ProviderObservationV1Schema, type ManagedResourceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -38,7 +38,9 @@ import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { NEVER_REPORTED_MACHINE, readQueuedUnassignedHostedRunIds } from './hostedPresetController';
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
-import { admitManagedWakeOriginInTx } from './managedWake';
+import { admitManagedWakeOriginInTx, bindPresetAcquiredMachineToAutomationRunInTx } from './managedWake';
+import { retireScheduledEnrollmentInTx } from './managedScheduledEnrollment';
+import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { canTakeManagedWakeInTx } from './managedWakeTakeover';
 import { doesManagedNativeObservationSettleIntent } from './managedNativeObservation';
 import {
@@ -1308,12 +1310,43 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
     cleanupReconciliation?: boolean;
     expectedPresetContentDigest?: string;
     homeProviderResource?: ManagedResourceV1;
+    scheduledCreation?: boolean;
 }> = {}) {
+    const scheduledRefusal = options.scheduledCreation && !('presetContent' in canonical) && canonical.result.kind === 'rejected'
+        ? canonical.result : undefined;
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const requestAuthority = options.requestAuthority ?? 'creation';
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority,
             allowCanceledResourceReport: (canonical.result.kind === "bound" || canonical.result.kind === "pending") && requestAuthority === 'creation',
             allowInactiveCurrentIntent: requestAuthority === 'intent' });
+        if (scheduledRefusal) {
+            const run = row.enrolledMachineId === null && await readScheduledManagedCreationRunInTx(tx, row);
+            if (!run) throw new ManagedMachineError('intent_changed');
+            if (row.allocation === 'bound') {
+                // A definite setup failure keeps the native target for Delete. A late
+                // pre-bind rejection cannot settle an allocation that has since bound.
+                if (canonical.observation?.availability !== 'unavailable'
+                    || !('reason' in canonical.observation)
+                    || canonical.observation.reason !== formatManagedBootstrapReasonV1(scheduledRefusal.code)) {
+                    throw new ManagedMachineError('intent_changed');
+                }
+            } else {
+                if (canonical.observation || (row.allocation !== 'unsubmitted' && row.allocation !== 'may-exist')) {
+                    throw new ManagedMachineError('intent_changed');
+                }
+                const databaseNull = getActivePrismaRuntime().DbNull;
+                const changed = await tx.managedMachine.updateMany({
+                    where: { id: row.id, intentRevision: row.intentRevision, creationState: 'active',
+                        enrolledMachineId: null, allocation: row.allocation },
+                    data: { allocation: 'confirmed-absent', resource: databaseNull, nativeOperationRef: databaseNull,
+                        recovery: databaseNull, cleanup: databaseNull },
+                });
+                if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+            }
+            await retireScheduledEnrollmentInTx(tx, row, run, scheduledRefusal.code);
+            const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+            return { machine: projectManagedMachine(current) };
+        }
         if (options.cleanupReconciliation && row.allocation !== 'may-exist') throw new ManagedMachineError('intent_changed');
         const refusedBeforeSubmit = requestAuthority === 'creation' && canonical.result.kind === 'rejected' && row.allocation === 'unsubmitted';
         if (canonical.result.kind !== 'bound' && row.allocation !== 'may-exist' && !refusedBeforeSubmit) {
@@ -1474,7 +1507,12 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
         const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, updated);
         return { machine: projectManagedMachine(updated) };
-    });
+    }, scheduledRefusal ? {
+        intent: 'content',
+        readAdditionalAccountIdsInTx: async (tx, row) => (await getWorkflowPublicationAudienceInTx(tx, {
+            accountId: readManagedEnrollmentAccountId(row), runIds: [canonical.requestId],
+        })).accountIds,
+    } : undefined);
 }
 
 /** Creates the private key at SavedSecret's owner and retains only its reference atomically. */
@@ -1605,5 +1643,15 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
     const updated = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision, creationState: "active", enrolledMachineId: row.enrolledMachineId,
         admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data: { enrolledMachineId: machineId, ...(replacementEnrollment ? { admittedInput: retainedAdmission } : {}) } });
     if (updated.count !== 1) throw new ManagedMachineError("enrollment_retired");
+    if (pairing && row.custodianAccountId !== accountId && !row.enrolledMachineId) {
+        const run = await readScheduledManagedCreationRunInTx(tx, row);
+        const controller = readManagedController(row);
+        if (!run || !controller) throw new ManagedMachineError('enrollment_retired');
+        const result = await bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+            homeId: row.homeId, runId: run.id, custodianAccountId: row.custodianAccountId, controller,
+            managedId: row.id, enrolledMachineId: machineId,
+        });
+        if (!result.bound) throw new ManagedMachineError('enrollment_retired');
+    }
     await invalidateManagedMachineInTx(tx, row);
 }

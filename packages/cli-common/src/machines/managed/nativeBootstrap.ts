@@ -105,7 +105,8 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
         }, request));
         if ('kind' in result) {
             if (!request.processConfig) throw new SystemTaskExecutionError('provider_unavailable',
-                'Native guest command failed (process configured without completion).');
+                'Native guest command failed (process configured without completion).',
+                { cause: new ManagedMachineControllerError('native_boot_unconfirmed') });
             return { status: 0, stdout: '', stderr: '' };
         }
         if (request.processConfig) throw new ManagedMachineControllerError('native_boot_unconfirmed');
@@ -120,7 +121,8 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
                 const code = readUnexpectedActionErrorDiagnosticV1({ code: observed.diagnostic.code }).errorCode;
                 if (code !== null) facts.push(`code ${code}`);
             }
-            throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`);
+            throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`,
+                { cause: new ManagedMachineControllerError('native_boot_unconfirmed') });
         }
         return { status: result.termination.observed.exitCode,
             stdout: utf8Decoder.decode(decodeBase64(result.stdoutBase64)),
@@ -143,7 +145,8 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
                 resource: correlation.resource.value, guestPath: request.path, bytesBase64: encodeBase64(request.bytes),
             }, request));
             if (result.kind !== 'confirmed') throw new ManagedMachineControllerError(result.code ?? 'provider_unavailable', undefined,
-                result.nativeCause ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined);
+                result.nativeCause ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined,
+                undefined, result.kind === 'unknown' ? new ManagedMachineControllerError('native_boot_unconfirmed') : undefined);
         },
     };
 }

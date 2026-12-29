@@ -9,6 +9,7 @@ import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollmen
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { MachineInstallationBindingV2Schema, MachineInstallationBindingV3Schema, MachineInstallationKeySelfBindingV1Schema, MachineInstallationPublicFactsV1Schema } from './identity/machineInstallationBindingV1.js';
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
+import { TerminalConnectPairingContextV3Schema } from '../auth/terminalConnectLinkV4.js';
 import { MANAGED_GUEST_MACHINE_ID_PREFIX } from './machineDisplayNames.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
@@ -134,12 +135,24 @@ export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.
 ]));
 export const ManagedRestrictedEnrollmentCredentialV1Schema = lazyZodSchema(() => z.strictObject({ token: id() }));
 
+const terminalPairingIdentity = () => ({ publicKey: z.string(), machineId: id(), installationId: id() });
+
+/** The selected controller relays the guest's ordinary pairing transcript to Home. */
+export const ManagedScheduledPairingApprovalPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+  ...terminalPairingIdentity(),
+  pairing: z.strictObject({
+    secretB64Url: TerminalConnectPairingContextV3Schema.shape.secretB64Url,
+    createdAtMs: TerminalConnectPairingContextV3Schema.shape.createdAtMs,
+    expiresAtMs: TerminalConnectPairingContextV3Schema.shape.expiresAtMs,
+  }),
+}));
+
 /** Full controller pairing stays bound to one admitted guest enrollment. */
 export const ManagedPairingApprovalActionV1Schema = lazyZodSchema(() => {
-  const operation = { pairingApproval: z.strictObject({
-    publicKey: z.string(), machineId: id(), installationId: id(), response: z.string(),
+  const operation = { pairingApproval: z.union([z.strictObject({
+    ...terminalPairingIdentity(), response: z.string(),
     responseKind: z.enum(['tokenOnly', 'dataKey', 'rotatedContent']), installationBinding: z.optional(z.unknown()),
-  }) };
+  }), ManagedScheduledPairingApprovalPayloadV1Schema]) };
   return z.union([
     z.strictObject({ ...ManagedEnrollmentFullCorrelationV1Schema.shape, ...operation }),
     z.strictObject({ ...z.omit(ManagedEnrollmentFullCorrelationV1Schema, { resource: true }).shape, ...operation }),

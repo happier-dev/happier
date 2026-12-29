@@ -1,3 +1,27 @@
+import { AutomationTriggerIdSchema, AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { signPluginInstallationPublisherHeader } from '../../../../../cli/src/plugins/installations/publisherProof';
+import { createConnectedAccountPurposeBindingOwner } from '../../../../../cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential,
+    readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { createAutomation } from '@/app/automations/automationCrudService';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import {
+    WORKFLOW_RUN_STORAGE_HTTP_PATH, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { createManagedPolicyCensusProofV1, MANAGED_PENDING_ACQUISITIONS_HEADER_V1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { claimTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -35,7 +59,17 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema,
     MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { formatManagedBootstrapReasonV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { machinePresetOccupiedSlotsWhere } from './machinePresetService';
 import { storeOpaquePresetLaunch } from './managedRows';
+
+const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: unknown[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
+    async getPushNotificationReceiptsAsync() { return {}; }
+} }));
 
 // P03 ORCH 10:07 UTC / SECURITY-BATCH-PQC-1210 10:55 UTC: atomic approval and all route controls.
 // The ordinary present-user pairing gate must remain intact. No internal services are mocked.
@@ -52,7 +86,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             observeSqliteStatement?.(sql);
         }, tempDirPrefix: 'happier-managed-pairing-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: homeId, AUTH_REQUIRED_LOGIN_PROVIDERS: '',
-                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -127,6 +162,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             isTerminalAuthExpired: created => Date.now() >= created.getTime() + terminalAuthPolicy.ttlMs });
         // machinesRoutes includes registerManagedMachineRoutes; avoid duplicate registration.
         machinesRoutes(app);
+        registerAutomationV3Routes(app);
+        registerWorkflowRunStorageRoutes(app);
         registerAccountProfileRoute(app);
         onTestFinished(() => app.close());
         const signed = (url: string, payload: Record<string, unknown>, authorization = root,
@@ -161,7 +198,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             const xwing = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
             const publicKey = encodeBase64(pair.publicKey);
             const secret = randomBytes(32);
-            const claimSecret = secret.toString('base64url');
+            const claimBytes = randomBytes(32);
+            const claimSecret = claimBytes.toString('base64url');
             const installationBindingCandidate = tagMachineInstallationPairingCandidateV1({
                 candidate: { v: 1, machineId, installationId,
                     installationEd25519Pk: encodeProtocolBase64(keys.publicKey, 'base64url'),
@@ -169,7 +207,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 pairingSecret: secret, terminalPublicKey: pair.publicKey,
             });
             const requested = await app.inject({ method: 'POST', url: '/v1/auth/request', payload: {
-                publicKey, supportsV2: true, claimSecretHash: createHash('sha256').update(secret).digest('base64url'),
+                publicKey, supportsV2: true, claimSecretHash: createHash('sha256').update(claimBytes).digest('base64url'),
                 installationBindingCandidate } });
             expect(requested.statusCode, requested.body).toBe(200);
             const answer = { terminalEphemeralPublicKey: pair.publicKey,
@@ -179,7 +217,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 ? sealTerminalProvisioningV3Payload({ ...answer, contentPrivateKey: content.secretKey, contentRoot: tweetnacl.randomBytes(32) })
                 : sealTerminalProvisioningV3TokenOnlyPayload(answer));
             return { publicKey, publicKeyHex: encodeHex(pair.publicKey), response, responseKind: content ? 'dataKey' as const : 'tokenOnly' as const,
-                claimSecret, machineId, installationId, keys };
+                claimSecret, machineId, installationId, keys, pair,
+                pairing: { secretB64Url: secret.toString('base64url'), createdAtMs: answer.createdAtMs, expiresAtMs: answer.expiresAtMs } };
         }
         const approve = (candidate: Awaited<ReturnType<typeof guest>>, extra: Record<string, unknown> = {}) => signed(path,
             { ...correlation, pairingApproval: { publicKey: candidate.publicKey, machineId: candidate.machineId, installationId: candidate.installationId, response: candidate.response,
@@ -218,7 +257,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         };
         const approveViaRetry = async (candidate: Awaited<ReturnType<typeof guest>>) => (await prepareRetry(candidate))();
         return { app, account, contentBinding, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, approveViaRebuild, prepareRetry, pending,
-            launch: input.selection.launch, observedAuth, afterAuthentication };
+            launch: input.selection.launch, observedAuth, afterAuthentication, installationKeys: keys };
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>;
     type Guest = Awaited<ReturnType<Fixture['guest']>>;
@@ -241,7 +280,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         return token;
     }
     function register(f: Fixture, guest: Guest, token: string, overrides: {
-        id?: string; installationId?: string; invalidProof?: boolean; managedEnrollment?: Fixture['correlation'] | null;
+        id?: string; installationId?: string; invalidProof?: boolean; managedEnrollment?: ManagedEnrollmentCorrelationV1 | null;
     } = {}) {
         const id = overrides.id ?? guest.machineId;
         const installationId = overrides.installationId ?? guest.installationId;
@@ -273,6 +312,353 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const after = await f.app.inject({ method: 'GET', url: '/v1/machines', headers: headers(token) });
         expect(after.statusCode, after.body).toBe(200);
     }
+
+    function publisherPost(f: Fixture, url: string, payload: object, signer: {
+        token: string; machineId: string; installationId: string; privateKey: Uint8Array;
+    } = { token: f.hostToken, ...f.correlation.controller, privateKey: f.installationKeys.secretKey }) {
+        return f.app.inject({ method: 'POST', url, payload, headers: {
+            ...headers(signer.token),
+            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
+                identity: { installationId: signer.installationId, privateKey: signer.privateKey },
+                machineId: signer.machineId, path: url, body: payload,
+            }),
+        } });
+    }
+
+    async function saveScheduledFixture(payerMode?: 'plain' | 'e2ee') {
+        const mode = payerMode ?? 'plain';
+        const f = await fixture(false, 'terminal', false, mode === 'e2ee');
+        if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: f.account.id });
+        const payer = { accountId: f.account.id, ref: { service: { pluginId: 'fixture.compute', localId: 'billing' }, accountId: 'payer' } };
+        const purpose = { consumer: f.launch.provider, purpose: 'payer' };
+        const savedPayer = payerMode ? await mutateQualifiedConnectedServiceCredential({
+            ...payer, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+            content: mode === 'plain' ? { t: 'plain', v: { token: 'fixture-only' } }
+                : { t: 'encrypted', c: Buffer.alloc(64, 13).toString('base64') },
+            metadata: { kind: 'token', scopes: [] },
+        }) : undefined;
+        if (savedPayer && savedPayer.status !== 'written') throw new Error(`Payer fixture write failed: ${savedPayer.status}`);
+        const starter = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Scheduled computers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: presetOwner.id, role: 'owner' },
+            { teamId: team.id, accountId: f.account.id, role: 'admin' },
+            { teamId: team.id, accountId: starter.id, role: 'member' },
+        ] });
+        const token = await auth.createToken(f.account.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const presetId = randomUUID();
+        const target = { homeId, owner: { kind: 'team', teamId: team.id }, controller: f.correlation.controller } as const;
+        const definition = { v: 1 as const, name: 'Scheduled computer', launch: { ...f.launch,
+            ...(savedPayer ? { credentials: [{ purpose, account: payer.ref }] } : {}) } };
+        const sealed = mode === 'plain' ? await sealManagedMachinePresetContentV1({ presetId, mode, content: definition }) : await (async () => {
+            const response = await f.app.inject({ method: 'POST', url: '/v1/machines/presets/recipient-census', headers: headers(token), payload: target });
+            expect(response.statusCode, response.body).toBe(200);
+            const census = ManagedMachinePresetRecipientCensusResultV1Schema.parse(response.json());
+            if (census.kind !== 'ready') throw new Error(`Unexpected refusal ${census.code}`);
+            return await sealManagedMachinePresetContentV1({ presetId, mode, homeId, actor: null, teamId: team.id,
+                content: definition, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+        })();
+        const preset = await f.app.inject({ method: 'POST', url: '/v1/machines/presets/create', headers: headers(token), payload: {
+            ...target, id: presetId, contentEncryptionMode: mode, teamAcquireDelegated: true, retention: { kind: 'until-delete' },
+            wakeOnAcceptedMessage: false, ...sealed,
+        } });
+        expect(preset.statusCode, preset.body).toBe(200);
+        expect(preset.json()).toMatchObject({ kind: 'saved' });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '~', prompt: 'private starter prompt' });
+        const { id } = await createAutomation({ accountId: starter.id, input: {
+            automationId: randomUUID(), name: 'Scheduled', enabled: true, assignments: [],
+            executionRecipe: { ...recipe, presetTarget: { homeId, presetId } },
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }],
+        } });
+        await db.machine.update({ where: { id: f.host.id }, data: { active: false } });
+        const savedTrigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: id } });
+        const dueAt = new Date();
+        const trigger = await db.automationTrigger.update({ where: { id: savedTrigger.id }, data: { nextRunAt: dueAt } });
+        const runAtDue = () => runAutomationScheduleWorkerPass({ now: dueAt, io: { in: () => ({ fetchSockets: async () => [] }) } });
+        return { f, starter, outsider, presetId, team, id, trigger, recipe, content: sealed.content, runAtDue, payer, purpose, savedPayer };
+    }
+
+    async function scheduledFixture() {
+        const { f, starter, outsider, presetId, team, id, trigger, recipe, content, runAtDue } = await saveScheduledFixture();
+        await Promise.all([runAtDue(), runAtDue()]);
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: id } });
+        expect(run).toMatchObject({ state: 'queued', managedCreationId: expect.any(String) });
+        const allocation = await db.managedMachine.findUniqueOrThrow({ where: { id: run.managedCreationId! } });
+        expect(await db.managedMachine.count({ where: { presetId } })).toBe(1);
+        expect(allocation.allocation).toBe('unsubmitted');
+        const listFor = async (accountId: string) => {
+            const token = await auth.createToken(accountId, undefined,
+                { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const inventory = await f.app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.list'),
+                headers: headers(token), payload: { homeId } });
+            expect(inventory.statusCode, inventory.body).toBe(200);
+            return ManagedListOutputV1Schema.parse(inventory.json()).machines.map((row) => 'machine' in row ? row.machine : row);
+        };
+        expect((await listFor(starter.id)).find((machine) => machine.id === allocation.id)).toMatchObject({
+            creationRequestId: run.id, controller: f.correlation.controller,
+        });
+        expect((await listFor(f.account.id)).find((machine) => machine.id === allocation.id)?.creationRequestId).toBeUndefined();
+        expect((await listFor(outsider.id)).some((machine) => machine.id === allocation.id)).toBe(false);
+        await db.machine.update({ where: { id: f.host.id }, data: { active: true } });
+        const { controller } = f.correlation;
+        const correlation = { homeId, controller, managedId: allocation.id, requestId: run.id, expectedIntentRevision: allocation.intentRevision };
+        const census = () => f.app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+            headers: { ...headers(f.hostToken), [MANAGED_PENDING_ACQUISITIONS_HEADER_V1]: '1' },
+            payload: { homeId, controller, proof: createManagedPolicyCensusProofV1({
+                homeId, controller, custodianAccountId: f.account.id, privateKey: f.installationKeys.secretKey,
+            }) } });
+        const { requestId: _runId, ...wake } = correlation;
+        const wakes = await Promise.all([census(), census()]);
+        for (const response of wakes) {
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ pendingAcquisitions: [wake] });
+            expect(response.json().presetAcquisitions).toBeUndefined();
+            expect(response.body).not.toContain('private starter prompt');
+            expect(response.body).not.toMatch(/workflowAccepted|recipeEnvelope|admittedPresetPlacement|signIn|token/i);
+        }
+        const submitted = await publisherPost(f, '/v1/machines/managed/controller/submit', correlation);
+        expect(submitted.statusCode, submitted.body).toBe(200);
+        const reported = await publisherPost(f, '/v1/machines/managed/controller/report', {
+            ...correlation, result: { kind: 'bound' }, presetContent: content,
+        });
+        expect(reported.statusCode, reported.body).toBe(200);
+        return { f, starter, outsider, presetId, team, run, trigger, correlation, recipe };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('ends a scheduled %s creation when the payer connection is withdrawn before due time', async mode => {
+        const { f, starter, id, runAtDue, payer, purpose, savedPayer } = await saveScheduledFixture(mode);
+        if (!savedPayer) throw new Error('Missing fixture payer');
+        const unavailable = () => { throw new Error('This fixture only reads an explicit payer binding'); };
+        const owner = createConnectedAccountPurposeBindingOwner({
+            credentialOwnerAccountId: payer.accountId,
+            store: { read: unavailable, update: unavailable, subscribe: unavailable },
+            selectTarget: unavailable, materializeAccount: unavailable,
+            resolveTarget: async target => {
+                if (target.kind !== 'account') throw new Error('Expected the preset’s exact payer');
+                const read = await readQualifiedConnectedServiceCredential({ accountId: payer.accountId, ref: target.account });
+                return read.status === 'resolved' ? { account: target.account, displayName: target.account.accountId } : null;
+            },
+        });
+        const operationId = randomUUID();
+        const lease = owner.activatePurposeBindings({
+            subject: { kind: 'managed_provider_operation', operationId, pluginId: purpose.consumer.pluginId,
+                providerLocalId: purpose.consumer.localId, isCurrent: () => true },
+            purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account: payer.ref } }],
+        });
+        onTestFinished(() => lease.dispose());
+        const readPayer = () => owner.getBinding({ purpose, serviceRefs: [payer.ref.service], exactPurposeBindingSubjectId: lease.subjectId,
+            requireSelected: true, signal: new AbortController().signal });
+        await expect(readPayer()).resolves.not.toBeNull();
+        expect(await deleteQualifiedConnectedServiceCredential({ ...payer,
+            expectedCredentialRevision: savedPayer.credentialRevision, cleanupGroupReferences: false })).toEqual({ status: 'deleted' });
+        await db.accountPushToken.create({ data: { accountId: starter.id, token: `ExponentPushToken[${randomUUID()}]` } });
+
+        await runAtDue();
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: id } });
+        expect(run).toMatchObject({ state: 'queued', managedCreationId: expect.any(String) });
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: run.managedCreationId! } });
+        const { controller } = f.correlation;
+        const wake = { homeId, controller, managedId: row.id, expectedIntentRevision: row.intentRevision };
+        await db.machine.update({ where: { id: f.host.id }, data: { active: true } });
+        const census = () => f.app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+            headers: { ...headers(f.hostToken), [MANAGED_PENDING_ACQUISITIONS_HEADER_V1]: '1' },
+            payload: { homeId, controller, proof: createManagedPolicyCensusProofV1({
+                homeId, controller, custodianAccountId: f.account.id, privateKey: f.installationKeys.secretKey,
+            }) } });
+        const offered = await census();
+        expect(offered.statusCode, offered.body).toBe(200);
+        expect(offered.json().pendingAcquisitions).toEqual([wake]);
+        const correlation = { ...wake, requestId: run.id };
+        const submitted = await publisherPost(f, '/v1/machines/managed/controller/submit', correlation);
+        expect(submitted.statusCode, submitted.body).toBe(200);
+
+        const refusal = await readPayer().catch((error: unknown) => error);
+        if (!(refusal instanceof PluginError)) throw new Error('Expected the connected-account owner’s typed refusal');
+        expect(refusal.code).toBe('plugin_connected_account_binding_unavailable');
+        const report = () => publisherPost(f, '/v1/machines/managed/controller/report', {
+            ...correlation, result: { kind: 'rejected', code: refusal.code },
+        });
+        const reported = await report();
+        expect(reported.statusCode, reported.body).toBe(200);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+            .toMatchObject({ state: 'failed', errorCode: refusal.code });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
+            .toMatchObject({ allocation: 'confirmed-absent', enrolledMachineId: null });
+
+        await report();
+        const next = await census();
+        expect(next.statusCode, next.body).toBe(200);
+        expect(next.json().pendingAcquisitions ?? []).toEqual([]);
+        const notice = { topic: 'workflow_run_update', runId: run.id, updateKind: 'failed', accountId: starter.id };
+        const notices = () => sendPush.mock.calls.flatMap(([batch]) => batch)
+            .filter(message => message && typeof message === 'object' && 'data' in message
+                && message.data && typeof message.data === 'object' && 'runId' in message.data && message.data.runId === run.id);
+        await vi.waitFor(() => expect(notices()).toEqual([expect.objectContaining({ data: notice })]));
+    });
+
+    const approvalBody = (correlation: ManagedEnrollmentCorrelationV1, guest: Guest) => ({
+        ...correlation, pairingApproval: { publicKey: guest.publicKey, machineId: guest.machineId, installationId: guest.installationId, pairing: guest.pairing },
+    });
+
+    it('retires a scheduled allocation when a signed report confirms a bound setup failure', async () => {
+        const { f, run, correlation } = await scheduledFixture();
+        const reportUrl = '/v1/machines/managed/controller/report';
+        const code = 'bootstrap_install_failed';
+        const result = { kind: 'rejected', code };
+        const before = await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } });
+        const delayedRejection = await publisherPost(f, reportUrl, { ...correlation, result });
+        expect(delayedRejection.statusCode, delayedRejection.body).toBe(409);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'queued' });
+
+        const report = await publisherPost(f, reportUrl, {
+            ...correlation, result, observation: {
+                observedAt: Date.now(), availability: 'unavailable', reason: formatManagedBootstrapReasonV1(code),
+            },
+        });
+        expect(report.statusCode, report.body).toBe(200);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'failed', errorCode: code });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } })).toMatchObject({
+            creationState: 'canceled', allocation: 'bound', desired: 'delete', cleanup: { disposition: 'pending' }, launch: before.launch,
+        });
+    });
+
+    it.each(['offline', 'bound'] as const)('stops the waiting scheduled Run and retires its %s computer', async stage => {
+        const { f, starter, presetId, run } = stage === 'bound' ? await scheduledFixture() : await (async () => {
+            const saved = await saveScheduledFixture();
+            await saved.runAtDue();
+            return { ...saved, run: await db.automationRun.findFirstOrThrow({ where: { automationId: saved.id } }) };
+        })();
+        const where = { id: run.managedCreationId! };
+        const before = await db.managedMachine.findUniqueOrThrow({ where });
+        expect(before.allocation).toBe(stage === 'bound' ? 'bound' : 'unsubmitted');
+        const occupied = () => db.managedMachine.count({ where: machinePresetOccupiedSlotsWhere({ homeId, presetId }) });
+        expect(await occupied()).toBe(1);
+        const token = await auth.createToken(starter.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const stopped = await f.app.inject({ method: 'POST', url: `/v3/automations/runs/${run.id}/cancel`, headers: headers(token) });
+        expect(stopped.statusCode, stopped.body).toBe(200);
+        expect(stopped.json().run.state).toBe('cancelled');
+        expect(await db.managedMachine.findUniqueOrThrow({ where })).toMatchObject(stage === 'bound'
+            ? { creationState: 'canceled', allocation: 'bound', desired: 'delete', cleanup: { disposition: 'pending' }, launch: before.launch }
+            : { creationState: 'canceled', allocation: 'confirmed-absent', desired: 'delete', cleanup: null });
+        expect(await occupied()).toBe(stage === 'bound' ? 1 : 0);
+    });
+
+    it('pairs a plain scheduled starter through the exact allocation, then registers, claims and starts normally', async () => {
+        const { f, starter, outsider, run, correlation, recipe } = await scheduledFixture();
+        const guest = await f.guest();
+        const body = approvalBody(correlation, guest);
+        const wrongInstallation = await publisherPost(f, path, body, { token: f.hostToken,
+            machineId: f.host.id, installationId: randomUUID(), privateKey: f.installationKeys.secretKey });
+        expect(wrongInstallation.statusCode, wrongInstallation.body).toBe(403);
+        const wrongRun = await publisherPost(f, path, { ...body, requestId: randomUUID() });
+        expect(wrongRun.statusCode, wrongRun.body).toBeGreaterThanOrEqual(400);
+        const otherToken = await auth.createToken(outsider.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const other = await publisherPost(f, path, body, { token: otherToken,
+            ...f.correlation.controller, privateKey: f.installationKeys.secretKey });
+        expect(other.statusCode, other.body).toBe(403);
+        const pressed = await publisherPost(f, path, approvalBody(f.correlation, guest));
+        expect(pressed.statusCode, pressed.body).toBe(403);
+        await f.pending(guest);
+
+        for (let replay = 0; replay < 2; replay++) {
+            const approved = await publisherPost(f, path, body);
+            expect(approved.statusCode, approved.body).toBe(200);
+            expect(approved.json()).toEqual({ success: true });
+        }
+        const claimed = await claim(f, guest);
+        expect(claimed.statusCode, claimed.body).toBe(200);
+        const answer = claimed.json();
+        expect(answer).toMatchObject({ state: 'authorized', token: expect.any(String) });
+        expect(claimTerminalProvisioningV3Response({
+            terminalEphemeralPublicKey: guest.pair.publicKey, recipientSecretKey: guest.pair.secretKey,
+            pairingSecret: Buffer.from(guest.pairing.secretB64Url, 'base64url'),
+            createdAtMs: guest.pairing.createdAtMs, expiresAtMs: guest.pairing.expiresAtMs,
+            nowMs: Date.now(), payload: decodeBase64(answer.response),
+        })).toMatchObject({ ok: true, material: { type: 'tokenOnly' } });
+        expect(await auth.verifyToken(answer.token)).toMatchObject({ userId: starter.id, authTokenKind: 'terminal' });
+        const registered = await register({ ...f, account: starter }, guest, answer.token, { managedEnrollment: correlation });
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(await db.automationRunAssignment.findFirstOrThrow({ where: { runId: run.id } })).toMatchObject({ machineId: guest.machineId });
+        const signer = { token: answer.token, machineId: guest.machineId, installationId: guest.installationId, privateKey: guest.keys.secretKey };
+        const picked = await publisherPost(f, '/v3/automations/runs/claim', { machineId: guest.machineId, leaseDurationMs: 30_000, scope: 'workflow' }, signer);
+        expect(picked.statusCode, picked.body).toBe(200);
+        const claimResponse = AutomationV3WorkerClaimResponseSchema.parse(picked.json());
+        expect(claimResponse.run?.id).toBe(run.id);
+        expect(claimResponse.restrictedRunGrant).toBeUndefined();
+        if (!claimResponse.run?.automationId || !claimResponse.run.executionInputEnvelope || !claimResponse.accountCurrentness) throw new Error('Expected Workflow claim');
+        const { automationId, revision, attempt, executionInputEnvelope } = claimResponse.run;
+        if (recipe.workflow.t !== 'plain' || !recipe.workflow.v.inlineDefinition) throw new Error('Expected inline Plain definition');
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: recipe.workflow.v.inlineDefinition,
+            context: { source: { kind: 'automation', automationId }, machineId: guest.machineId, inputs: {},
+                executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+                workspaceTarget: { project: { machineId: guest.machineId, directory: '/repo', checkoutRootPath: '/repo' } } },
+        });
+        const binding = { v: 1 as const, accountId: starter.id, runId: run.id };
+        const worker = { publisherMachineId: guest.machineId, runId: run.id, accountCurrentness: claimResponse.accountCurrentness };
+        const resolved = await publisherPost(f, WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+            ...worker, operation: 'accepted-snapshot.resolve', automationId, expectedRevision: revision, expectedAttempt: attempt,
+            definitionEnvelope: executionInputEnvelope,
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot,
+            })),
+        }, signer);
+        expect(resolved.statusCode, resolved.body).toBe(200);
+        const rootId = randomUUID();
+        const started = await publisherPost(f, WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+            ...worker, operation: 'initialize', parentAttempt: attempt, expectedRevision: resolved.json().run.revision,
+            rootLifecycle: 'running',
+            checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'checkpoint' },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '1',
+                    frontier: { nextBlockOrdinal: 0, paused: false } },
+            })),
+            rootInvocation: { id: rootId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'invocation_progress', recordId: rootId, sequence: '0',
+                    parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                    blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+            })) },
+        }, signer);
+        expect(started.statusCode, started.body).toBe(200);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+            select: { state: true, claimedByMachineId: true, startedAt: true } })).toEqual({
+            state: 'running', claimedByMachineId: guest.machineId, startedAt: expect.any(Date),
+        });
+    });
+
+    it('ends a due Run without making a computer when the starter loses Preset Use after saving', async () => {
+        const { starter, presetId, team, id, runAtDue } = await saveScheduledFixture();
+        await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: starter.id } } });
+        await runAtDue();
+        expect(await db.automationRun.findFirstOrThrow({ where: { automationId: id } })).toMatchObject({
+            state: 'failed', errorCode: 'preset_not_found', managedCreationId: null,
+        });
+        expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+    });
+
+    it.each(['use', 'archive', 'disable', 'encrypt'] as const)('settles the due Run if %s changes before pairing', async change => {
+        const { f, starter, run, trigger, correlation, presetId, team } = await scheduledFixture();
+        if (change === 'use') await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: starter.id } } });
+        if (change === 'archive') await db.managedMachinePreset.update({ where: { id: presetId }, data: { archivedAt: new Date() } });
+        if (change === 'disable') await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
+        if (change === 'encrypt') await db.account.update({ where: { id: starter.id }, data: { encryptionMode: 'e2ee' } });
+        const guest = await f.guest();
+        const denied = await publisherPost(f, path, approvalBody(correlation, guest));
+        expect(denied.statusCode, denied.body).toBeGreaterThanOrEqual(400);
+        await f.pending(guest);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+            state: 'failed', errorCode: { use: 'preset_not_found', archive: 'preset_archived', disable: 'automation_disabled', encrypt: 'automation_rearm_required' }[change],
+        });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } })).toMatchObject({
+            creationState: 'canceled', desired: 'delete', cleanup: { disposition: 'pending', reason: 'creation_canceled' },
+        });
+    });
 
     it('keeps direct /v1/auth/response forbidden with present_user_required', async () => {
         const f = await fixture();

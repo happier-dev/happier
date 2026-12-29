@@ -5566,6 +5566,7 @@ export async function startDaemon(
                 managedIds?.length === 1 ? { managedId: managedIds[0] } : { managedIds }),
               executePolicy: managedMachinePolicyAdapter.executePolicy,
               acquirePresetForRun: managedMachinePolicyAdapter.acquirePresetForRun,
+              acquirePendingCreation: managedMachinePolicyAdapter.acquirePendingCreation,
               onUnavailable: error => logger.debug('[DAEMON RUN] Managed policy execution unavailable', error),
               reconcileObservation: managedMachinePolicyAdapter.reconcileObservation,
               reconcileNativeCredentials: managedMachinePolicyAdapter.reconcileNativeCredentials,

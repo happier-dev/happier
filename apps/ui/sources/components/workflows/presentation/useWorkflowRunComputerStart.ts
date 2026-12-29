@@ -38,6 +38,9 @@ export function describeComputerStart(machine: ManagedMachineReadSnapshotV1): st
     if (!progress) return null;
     const name = readManagedLaunchName(machine) ?? t('common.machine');
     if (machine.desired === 'stop') return t('workflows.run.waitsForMachineOnline', { machine: name });
+    if (progress.kind === 'acquiring' && machine.controller && !machine.submittedNativeEffect) {
+        return t('managedMachines.controller.requiredUnnamed');
+    }
     if (isManagedMachineAsleep(machine)) return t('managedWake.starting', { machine: name });
     const start = presentManagedCreationRun(name, progress);
     return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running' && step.id !== 'create')?.label) : null;

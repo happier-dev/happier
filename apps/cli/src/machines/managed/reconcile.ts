@@ -30,6 +30,7 @@ import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/ma
 import {
     deriveManagedRestrictedMachineIdV1,
     ManagedRestrictedEnrollmentContextV1Schema,
+    ManagedScheduledPairingApprovalPayloadV1Schema,
     ManagedRestrictedEnrollmentCredentialV1Schema,
     type ManagedRestrictedEnrollmentRegistrationV1,
     type ManagedHostedPlainEnrollmentRegistrationV1,
@@ -349,8 +350,9 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
     };
     const admittedRunSandbox = params.action === MANAGED_ACQUIRE_ACTION_ID_V1
         && machine.acquisitionMode === 'resource-bound' && params.options.workflowRequesterToken !== undefined;
+    const admittedScheduledCreation = params.action === MANAGED_ACQUIRE_ACTION_ID_V1 && params.options.scheduledCreation === true;
     if (params.action !== 'machines.managed.inspect' && (!target.descriptor
-        || !params.nativePolicyAdmission && !admittedRestore && !targetAuthority && !admittedRunSandbox
+        || !params.nativePolicyAdmission && !admittedRestore && !targetAuthority && !admittedRunSandbox && !admittedScheduledCreation
             && !params.options.context?.operationOwnerUpdate)) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
@@ -587,7 +589,14 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
                         ? new ManagedMachineNativeEffectGuardRefusal(refusal.code, refusal.status, refusal.details, refusal.failureCause, refusal.cause) : refusal;
                 }
                 throw error;
-            } finally { rowCurrent = false; await activation.cleanup(); }
+            } finally {
+                rowCurrent = false;
+                if (params.options.scheduledCreation) {
+                    await activation.cleanup().catch(error => {
+                        logger.warn('[MANAGED MACHINE] Native operation cleanup failed', projectActionFailureCauseV1(error, params.action));
+                    });
+                } else await activation.cleanup();
+            }
         } catch (error) {
             // Preparation cannot call plugin/native IO. After dispatch, only
             // the dispatcher's explicit notStarted/guard evidence is definite.
@@ -648,19 +657,25 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
     if (params.action !== 'machines.managed.inspect' && params.machine.allocation === 'unsubmitted'
         && params.hydrator?.isOpaque(params.machine) && retainedProvisioner
         && preparationEnabled) {
-        const descriptor = retainedProvisioner.definition;
-        const roleHost = await resolveManagedRoleRuntime(params.input, params.machine.launch.provider.pluginId, descriptor.actions.acquire);
-        const authorizations = await resolveManagedRoleCredentialAuthorizations(roleHost, params.machine.launch.provider,
-            descriptor.actions.acquire, params.machine.launch.credentials, { descriptor, launch: params.machine.launch.choices });
-        credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({ authorizations,
-            readCredentialConfigurationRevision: (account, signal) => {
-                if (!roleHost.readCredentialConfigurationRevision) throw new ManagedMachineControllerError('credential_unavailable');
-                return roleHost.readCredentialConfigurationRevision(account, signal);
-            }, signal: params.options.signal ?? new AbortController().signal });
+        try {
+            const descriptor = retainedProvisioner.definition;
+            const roleHost = await resolveManagedRoleRuntime(params.input, params.machine.launch.provider.pluginId, descriptor.actions.acquire);
+            const authorizations = await resolveManagedRoleCredentialAuthorizations(roleHost, params.machine.launch.provider,
+                descriptor.actions.acquire, params.machine.launch.credentials, { descriptor, launch: params.machine.launch.choices });
+            credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({ authorizations,
+                readCredentialConfigurationRevision: (account, signal) => {
+                    if (!roleHost.readCredentialConfigurationRevision) throw new ManagedMachineControllerError('credential_unavailable');
+                    return roleHost.readCredentialConfigurationRevision(account, signal);
+                }, signal: params.options.signal ?? new AbortController().signal });
+        } catch (error) {
+            if (params.options.scheduledCreation) await params.client.reportScheduledCreationRefusal(params.machine, 'acquire', error);
+            throw error;
+        }
     }
     let native: ReturnType<typeof createManagedNativeInvocation>;
     const machine = await reconcileManagedMachineShared({ machine: params.machine, action: params.action,
         requestId: params.options.requestId, signal: params.options.signal, home: params.client,
+        ...(params.options.scheduledCreation ? { reportCreationRefusal: params.client.reportScheduledCreationRefusal } : {}),
         ...(params.signInAgain ? { signInAgain: true as const } : {}),
         acquisitionMode: params.machine.acquisitionMode ?? params.options.acquisitionMode,
         replacementGuestCli: params.guestCli,
@@ -971,6 +986,16 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
             }
         }
         const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal, bootstrapRegistration,
+            ...(params.options.scheduledCreation ? {
+                approveAdmittedEnrollmentRequest: async (request: Parameters<NonNullable<EnrollmentInput['approveAdmittedEnrollmentRequest']>>[0]) => {
+                    if (!request.supportsTokenOnly) throw new ManagedMachineControllerError('admission_unavailable');
+                    const pairingApproval = ManagedScheduledPairingApprovalPayloadV1Schema.parse({
+                        publicKey: request.publicKey, machineId: request.machineId, installationId: request.installationId, pairing: request.pairing,
+                    });
+                    return await params.client.post('/v1/machines/managed/controller/enrollment-context',
+                        { ...homeCorrelation, pairingApproval }, TerminalApprovalSuccessSchema, request.signal);
+                },
+            } : {}),
             ...(authorization && authorization.binding.accountId === machine.custodianAccountId
                 && isManagedPairingApprovalActionIdV1(authorization.binding.actionId)
                 && isManagedPairingApprovalActionIdV1(params.action)

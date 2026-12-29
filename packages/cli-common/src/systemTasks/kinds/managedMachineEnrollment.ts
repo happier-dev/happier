@@ -187,10 +187,11 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   const assertCurrent = async () => { input.signal?.throwIfAborted(); };
   const enrollmentAccountId = readManagedMachineRequesterEnrollmentAccountIdV1(row);
   const requesterEnrollment = enrollmentAccountId !== undefined;
-  const deliverAuthApproval = input.bootstrapRegistration ? undefined : requesterEnrollment
+  const deliverAuthApproval = input.bootstrapRegistration || deps.approveAdmittedEnrollmentRequest ? undefined : requesterEnrollment
     ? deps.createPairingDelivery?.(enrollmentAccountId) ?? deps.deliverAuthApproval
     : deps.deliverAuthApproval;
-  if (!input.bootstrapRegistration && requesterEnrollment && (!row.enrolledMachineId || input.signInAgain) && !deliverAuthApproval) {
+  if (!input.bootstrapRegistration && requesterEnrollment && (!row.enrolledMachineId || input.signInAgain)
+    && !deliverAuthApproval && !deps.approveAdmittedEnrollmentRequest) {
     throw new SystemTaskExecutionError('admission_unavailable', 'Requester enrollment requires its owning Account pairing delivery.');
   }
   const dedicatedIdentity = row.enrollmentIdentity?.kind === 'dedicatedDaemonUser' ? row.enrollmentIdentity : undefined;

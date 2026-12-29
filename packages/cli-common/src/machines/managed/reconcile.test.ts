@@ -222,6 +222,29 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
 }
 
 describe('portable managed reconciliation', () => {
+    it.each([false, true])('handles setup failure after binding (aborted: %s)', async aborted => {
+        const run = boundary();
+        const lifetime = new AbortController();
+        const failure = new SystemTaskExecutionError(aborted ? 'cancelled' : 'guest_architecture_unsupported', 'Guest setup stopped.');
+        const scheduled = { ...run.input, signal: lifetime.signal,
+            bootstrap: { ...run.input.bootstrap, enroll: async () => {
+                if (aborted) lifetime.abort();
+                throw failure;
+            } },
+            reportCreationRefusal: async (row: ManagedMachineFullV1, phase: string, refusal: unknown) => {
+                expect(row.allocation).toBe('bound');
+                expect(row.resource).toEqual(resource);
+                expect(row.enrolledMachineId).toBeUndefined();
+                expect(phase).toBe('enrollment');
+                expect(refusal).toBe(failure);
+                run.events.push('terminal-setup-refusal');
+            },
+        };
+        await expect(reconcileManagedMachine(scheduled)).rejects.toBe(failure);
+        expect(run.events.slice(run.events.indexOf('enrollment-context')))
+            .toEqual(aborted ? ['enrollment-context'] : ['enrollment-context', 'terminal-setup-refusal']);
+    });
+
     it('reports an unavailable observation for passive SSH sign-in refusal and surfaces it on Check now', async () => {
         const enrolled = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'bound', resource, enrolledMachineId: 'guest',
             observation: { observedAt: 1, availability: 'present', power: 'running' } });

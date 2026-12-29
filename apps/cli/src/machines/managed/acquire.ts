@@ -8,14 +8,15 @@ import { managedMachineSetupHasWorkV1, prepareManagedOpaquePresetAcquireV1 } fro
 import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { projectManagedMachineRolePurposeBindingsV1 } from '@happier-dev/cli-common/machines/managed';
-import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
+import { QualifiedConnectedAccountMaterialError, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { isMachineProvisionerWorkspaceAttachmentV1, MachineProvisionerSnapshotResultV1Schema, readMachineProvisionerSessionPlacementV1, type MachineProvisionerSnapshotResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isExternalActionManagedWakeRootV1, readExternalActionManagedRetryGuestCliV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { redactManagedMachineCredentialReferences, ManagedMachineFullV1Schema, ManagedMachineV1Schema,
+import { formatManagedBootstrapReasonV1, redactManagedMachineCredentialReferences, ManagedMachineFullV1Schema, ManagedMachineV1Schema,
     isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineFullV1,
     type ManagedMachineV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ import { ManagedPendingActivationFailureRequestV1Schema, PendingActivationFailur
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { executeManagedProvisionerDiscovery, qualifyManagedOpaquePresetProvisionerV1,
     readMachineProvisionerHostAvailability, readManagedOpaquePresetProvisionerV1, resolveRetainedMachineProvisioner, type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
-import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedErrorV1Schema, ManagedGetOutputV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1, type ManagedAcceptedV1, type ManagedAcquireInputV1, type ManagedAdmissionOutputV1, type ManagedControllerCurrentnessV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, type ManagedControllerReportV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedErrorV1Schema, ManagedGetOutputV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1, type ManagedAcceptedV1, type ManagedAcquireInputV1, type ManagedAdmissionOutputV1, type ManagedControllerCurrentnessV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readItemShares } from '@/api/client/readShareRecord';
 import { readManagedMachineFull } from './readManagedMachine';
 import { ManagedAdmissionInputV1Schema, isManagedPresetAcquireInputV1, managedWorkspaceAttachmentIdV1, ManagedControlAdmissionInputV1Schema, MANAGED_CONTROL_ACTION_IDS_V1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -42,7 +43,7 @@ import { projectActionExecuteFailure, readActionFailureCauseV1, projectUnexpecte
 import { invalidActionOutputFailure, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { core, type z } from 'zod/mini';
 import { MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, encodeManagedPolicyProofV1, isManagedCreationCleanupV1,
-    ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1,
+    ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1,
     type ManagedPolicyProofPurposeV1, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationOutputV1Schema,
     MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -78,7 +79,7 @@ import { readManagedGuestDiagnostics, createManagedNativeBootstrapIO, ensureMana
 import { openManagedNativeChannel } from '@happier-dev/cli-common/machines/managed/nativeChannel';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
-import { buildDedicatedDaemonInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME, readManagedGuestCliIdentity, resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { SystemTaskExecutionError, buildDedicatedDaemonInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME, readManagedGuestCliIdentity, resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalPayloadRoot } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { runBoundSessionSetup } from './boundSessionSetup';
@@ -104,7 +105,7 @@ import { posix } from 'node:path';
 import type { MachineSetupReportInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { holdManagedDeleteStop, trackManagedDelete, type ManagedDeleteStop } from './runningDeletes';
-import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeObservationFailure, isUncertainManagedControllerRequest, isUnansweredManagedControllerRequest } from './controllerErrors';
+import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal, ManagedMachineNativeRefusal, ManagedMachineNativeObservationFailure, isUncertainManagedControllerRequest, isUnansweredManagedControllerRequest } from './controllerErrors';
 import { createManagedPresetHydrator, openManagedPresetCarrier, withManagedOpaquePresetReview,
     type ManagedPresetContentCarrier, type ManagedPresetDefinitionOpener, type ManagedPresetHydrator } from './presetHydration';
 export { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors';
@@ -322,6 +323,7 @@ export type ManagedMachineExecutionOptions = Readonly<{
     /** Receiving-daemon placement stops at native resource binding. */
     acquisitionMode?: 'enrolled' | 'resource-bound';
     workflowRequesterToken?: string;
+    scheduledCreation?: true;
     /** This acquisition was admitted for a Fresh Session sandbox. */
     freshSession?: boolean;
     /** Local shared policy may choose an idle kept guest at admission. */
@@ -410,6 +412,47 @@ function declaredIssuePathLength(schema: core.$ZodType, path: readonly (string |
         case 'lazy': return declaredIssuePathLength((schema as core.$ZodLazy)._zod.innerType, path, offset);
         case 'union': return def.options.reduce((length, option) => Math.max(length, declaredIssuePathLength(option, path, offset)), offset);
         default: return offset;
+    }
+}
+
+function readScheduledCreationRefusal(error: unknown, nativeResourceAbsent: boolean): string | undefined {
+    if (classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) return;
+    // Native preparation can carry its original refusal inside the pre-dispatch guard.
+    const ownerRefusal = error instanceof ManagedMachineNativeEffectGuardRefusal ? error.cause : error;
+    if (ownerRefusal instanceof QualifiedConnectedAccountMaterialError) {
+        return ownerRefusal.code === 'credential_snapshot_unavailable' ? ownerRefusal.code : undefined;
+    }
+    if (isPluginError(ownerRefusal)) {
+        return !ownerRefusal.retryable && ownerRefusal.code === 'plugin_connected_account_binding_unavailable' ? ownerRefusal.code : undefined;
+    }
+    if (!(error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
+        || isUncertainManagedControllerRequest(error)
+        || (error.cause instanceof ManagedMachineControllerError && error.cause.code === 'native_boot_unconfirmed')) return;
+    switch (error.code) {
+        case 'cancelled':
+        case 'intent_changed':
+        case 'enrollment_retired':
+        case 'action_outcome_unknown':
+        case 'native_acquisition_unconfirmed':
+        case 'native_boot_unconfirmed':
+        case 'native_intent_unconfirmed':
+        case 'machine_registration_unconfirmed':
+        case 'controller_unavailable':
+        case 'home_unreachable':
+        case 'home_not_guest_reachable':
+        case 'managed_controller_request_failed':
+        case 'auth_enrollment_timeout':
+        case 'auth_request_expired':
+        case 'ssh_invalid_response':
+        case 'remote_command_failed':
+            return;
+        case 'native_resource_unavailable':
+            return nativeResourceAbsent ? error.code : undefined;
+        case 'ssh_command_failed':
+            // OpenSSH uses this code for both a failed command and a lost connection.
+            return error.details?.kind === 'managedService' && error.details.cause ? error.code : undefined;
+        default:
+            return error.code;
     }
 }
 
@@ -546,12 +589,12 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
     async function postOnce<T>(path: string, body: unknown, schema: ManagedResponseSchema<T>, signal: AbortSignal | null | undefined,
         effectOverride?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1, claimHeaders?: Readonly<Record<typeof MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, '1'>>): Promise<T> {
         try {
-            if (options.workflowRequesterToken) {
+            if (options.workflowRequesterToken || options.scheduledCreation) {
                 if (!input.installationIdentity) throw new ManagedMachineControllerError('admission_unavailable');
                 const proof = signPluginInstallationPublisherHeader({
                     identity: input.installationIdentity, machineId: input.controller.machineId, path, body,
                 });
-                return await request(path, body, { Authorization: `Bearer ${options.workflowRequesterToken}`,
+                return await request(path, body, { Authorization: `Bearer ${options.workflowRequesterToken ?? input.token}`,
                     [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof }, schema, signal);
             }
             // A preparatory row read belongs to the admitted root. Home checks
@@ -736,6 +779,22 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
     }
     return {
         post, row, correlation, projectEnrollmentCorrelation: hydrator.projectEnrollmentCorrelation, readCurrent, isCurrent, isOriginCurrent, assertConnection,
+        async reportScheduledCreationRefusal(machine: Pick<ManagedMachineV1, 'id' | 'intentRevision' | 'observation'>,
+            phase: 'acquire' | 'enrollment', refusal: unknown): Promise<void> {
+            if (!options.scheduledCreation || options.signal?.aborted) return;
+            const code = readScheduledCreationRefusal(refusal, phase === 'enrollment' && machine.observation?.availability === 'absent');
+            if (!code) return;
+            const body = { ...correlation(machine), result: { kind: 'rejected', code },
+                ...(phase === 'enrollment' ? { observation: { observedAt: Date.now(), availability: 'unavailable',
+                    reason: formatManagedBootstrapReasonV1(code) } } : {}),
+            } satisfies z.infer<typeof ManagedControllerReportV1Schema>;
+            try {
+                // The exact scheduled row accepts this code-only report even if the opaque snapshot cannot be opened.
+                await postOnce('/v1/machines/managed/controller/report', body, ManagedControllerMachineOutputV1Schema, options.signal);
+            } catch {
+                logger.warn('[MANAGED MACHINE] Scheduled creation refusal report failed', { managedId: machine.id, requestId: options.requestId, code });
+            }
+        },
         async reportBoundSessionSetup(machine: ManagedMachineFullV1, report: Extract<MachineSetupReportInputV1, { target: unknown }>): Promise<ManagedMachineFullV1> {
             const prepared = await hydrator.prepareBoundSetupReport(machine, report, options.signal);
             const result = await postOnce('/v1/machines/setup/report', prepared, ManagedControllerMachineOutputV1Schema,
@@ -1252,6 +1311,32 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
     return {
         /** Existing custody admits transport only; every guest shares the row's custodian Account. */
         openSessionTarget: (request: ManagedSessionTargetRequest) => openTarget(request),
+        async acquirePendingCreation(wake: ManagedPendingAcquisitionWakeV1, signal: AbortSignal): Promise<void> {
+            signal.throwIfAborted();
+            if (wake.homeId !== input.homeId || wake.controller.machineId !== input.controller.machineId
+                || wake.controller.installationId !== input.controller.installationId) {
+                throw new ManagedMachineControllerError('admission_unavailable');
+            }
+            const action = MANAGED_ACQUIRE_ACTION_ID_V1;
+            const hydrator = createManagedPresetHydrator(input);
+            const contextClient = createManagedMachineControllerClient(input,
+                { requestId: wake.managedId, scheduledCreation: true, signal }, action, hydrator);
+            const retained = await contextClient.post('/v1/machines/managed/controller/context', wake, ManagedControllerContextOutputV1Schema);
+            if (retained.machine.id !== wake.managedId || retained.machine.homeId !== wake.homeId
+                || retained.machine.intentRevision !== wake.expectedIntentRevision
+                || !isDeepStrictEqual(retained.machine.controller, wake.controller)) throw new ManagedMachineControllerError('intent_changed');
+            const options = { requestId: retained.requestId, scheduledCreation: true as const, signal };
+            const client = createManagedMachineControllerClient(input, options, action, hydrator);
+            const opened = await normalizeManagedPresetCarrier(retained, hydrator, signal).catch(async error => {
+                if (retained.machine.allocation === 'unsubmitted') {
+                    await client.reportScheduledCreationRefusal(retained.machine, 'acquire', error);
+                } else if (retained.machine.allocation === 'bound' && !retained.machine.enrolledMachineId) {
+                    await client.reportScheduledCreationRefusal(retained.machine, 'enrollment', error);
+                }
+                throw error;
+            });
+            await reconcileOnce({ input, options, client, machine: opened.machine, action, hydrator });
+        },
         async recoverRunSandbox(managedId: string, options: ManagedMachineExecutionOptions): Promise<void> {
             const hydrator = createManagedPresetHydrator(input);
             const machine = await readManagedMachine({ credentials: input.credentials, serverHttpBaseUrl: input.serverUrl,

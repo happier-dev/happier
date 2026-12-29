@@ -320,7 +320,8 @@ type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAcce
 /** A computer the Home makes names the request, and the Run, it is made for, to the person who made that request and nobody else.
  * The list leaves it out of a computer made without a preset: no Run makes one. */
 function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManagedMachine, machine: Machine, creator: boolean): Machine {
-    if (!creator || row.controllerMachineId !== null) return machine;
+    if (!creator) return machine;
+    if (row.controllerMachineId !== null) return { ...machine, creationRequestId: row.admittedActionRequestId };
     const runStart = readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart);
     const source = runStart?.workflowRun.source;
     const title = runStart?.workflowRun.metadata?.title;
@@ -487,7 +488,7 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
             }
             const machine = projectManagedMachine(row);
             const projected = role(row) === 'manage' ? machine : redactManagedMachineCredentialReferences(machine);
-            return projectManagedMachineReadForActor(row, projected, params.actorAccountId);
+            return projectManagedMachineReadForActor(row, withCreationRequest(row, projected, isManagedMachineCreator(row, params.actorAccountId)), params.actorAccountId);
         }) };
     });
 }
@@ -503,7 +504,7 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
     });
 }
 
-async function cancelManagedCreationInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, expectedIntentRevision: number,
+export async function cancelManagedCreationInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, expectedIntentRevision: number,
     options: Readonly<{ onlyIfUnsubmitted?: boolean; admittedCreationRecovery?: true }>,
     stoppedAdmission?: ReturnType<typeof readManagedAdmissionState>): Promise<ManagedMachineV1> {
     // A refused dispatch can retire only work which never crossed submit.

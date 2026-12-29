@@ -20,7 +20,7 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/crea
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ManagedMachineFullV1, ManagedMachineV1, ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedPolicyPurposeV1Schema, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyPurposeV1Schema, type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { readTriggerPresetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { randomUUID } from 'node:crypto';
@@ -868,6 +868,9 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 return qualification ? observePolicy({ driver, qualification })
                     : { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
             });
+        },
+        acquirePendingCreation: async (wake: ManagedPendingAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
+            await withBoundDriver(params, signal, driver => driver.acquirePendingCreation(wake, signal));
         },
         acquirePresetForRun: async (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
             signal.throwIfAborted();

@@ -642,7 +642,7 @@ describe("Automation schedule trigger firing (integration)", () => {
                     schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
         } });
         const allowed = await make(requester.id);
-        const denied = await make(outsider.id);
+        await expect(make(outsider.id)).rejects.toMatchObject({ message: 'preset_not_found' });
         const io = { in: () => ({ fetchSockets: async () => [{ data: {
             clientType: 'machine-scoped', userId: requester.id, machineId: controller.id,
         } }] }) };
@@ -651,7 +651,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(run).toMatchObject({ state: 'queued', accountId: requester.id,
             admittedPresetPlacement: { kind: 'controller', homeId, presetId: preset.id,
                 controllerMachineId: controller.id, controllerInstallationId: controller.installationId } });
-        expect(await db.automationRun.count({ where: { automationId: denied.id, state: 'queued' } })).toBe(0);
+        expect(await db.automation.count({ where: { accountId: outsider.id } })).toBe(0);
         const source = await db.automationRun.create({ data: { accountId: requester.id, linkedAccountId: requester.id, originKind: 'direct',
             causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });

@@ -35,30 +35,33 @@ export async function installationRequiresRestrictedHomeComputerEnrollmentInTx(t
 }
 
 /** Resolve enrollment custody once for both controller preparation and pairing. `unattendedSignIn` is what may answer with nobody present. */
-export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
-    const admission = readManagedAdmissionState(row.admittedInput);
+export async function readManagedEnrollmentAccessInTx(tx: Tx, origin: StoredManagedMachine | Readonly<{
+    kind: 'controllerPreset'; custodianAccountId: string; enrollmentAccountId: string;
+}>) {
+    const row = 'kind' in origin ? null : origin;
+    const admission = row ? readManagedAdmissionState(row.admittedInput) : undefined;
     const restrictedHome = { accessClass: 'restricted' as const, controllerPairingAllowed: false, unattendedSignIn: null };
-    if (admission.homeFunding) return restrictedHome;
+    if (admission?.homeFunding) return restrictedHome;
     // A computer somebody else manages signs in as the member who asked for it: that person's own choice counts, not the managing person's.
-    const enrollmentAccountId = readManagedEnrollmentAccountId(row);
+    const enrollmentAccountId = 'kind' in origin ? origin.enrollmentAccountId : readManagedEnrollmentAccountId(origin);
     const enrollmentAccount = await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId },
         select: { cloudMachineDefaultAccess: true, encryptionMode: true } });
-    if (requiresRestrictedHomeComputerEnrollment(row, enrollmentAccount.encryptionMode)) return restrictedHome;
-    const member = enrollmentAccountId === row.custodianAccountId ? null : enrollmentAccount;
+    if (row && requiresRestrictedHomeComputerEnrollment(row, enrollmentAccount.encryptionMode)) return restrictedHome;
+    const member = enrollmentAccountId === origin.custodianAccountId ? null : enrollmentAccount;
     // An encrypted member's key goes there only when they press "Give full access" for that computer.
     if (member?.encryptionMode === 'e2ee') return { accessClass: 'restricted' as const, controllerPairingAllowed: false, unattendedSignIn: 'restricted' as const };
     const memberSignIn = !member || member.cloudMachineDefaultAccess === 'full' ? 'full' as const : null;
-    const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-    const identity = admission.computeInput?.enrollmentIdentity;
+    const declaration = row ? await resolveManagedRowDeclarationInTx(tx, row) : null;
+    const identity = admission?.computeInput?.enrollmentIdentity;
     if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true, unattendedSignIn: memberSignIn };
-    const account = member ? await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId },
+    const account = member ? await tx.account.findUniqueOrThrow({ where: { id: origin.custodianAccountId },
         select: { cloudMachineDefaultAccess: true } }) : enrollmentAccount;
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
     const unattendedSignIn = !member && accessClass !== 'full' ? null : memberSignIn;
     // Full custody pairs through the admitted controller for known local provisioning and for an
     // opaque preset, whose declaration Home cannot read. Cloud and unknown billing keep the present user.
     return { accessClass, unattendedSignIn, controllerPairingAllowed: accessClass === 'full'
-        && (declaration?.billing.location === 'local' || isStoredOpaquePresetMachine(row)) };
+        && (declaration?.billing.location === 'local' || !row || isStoredOpaquePresetMachine(row)) };
 }
 
 /** This private lookup follows the already authenticated and validated controller enrollment origin. */

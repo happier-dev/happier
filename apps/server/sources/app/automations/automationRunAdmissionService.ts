@@ -25,6 +25,8 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 import { readManagedWakeTargetBindingsInTx, type readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { admitScheduledManagedPresetInTx, type ResolvedManagedAcquirePreset } from '@/app/machines/managed/managedAcquire';
+import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
@@ -410,6 +412,7 @@ type PreparedAutomationRunAdmission = Readonly<{
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
+    scheduledPreset?: ResolvedManagedAcquirePreset;
     admittedWakeBindings?: ManagedWakeBindings;
     /** The Machine Pool the preset's new computer is made for. */
     presetPoolId?: string;
@@ -624,7 +627,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     manualAssignmentAccessDenied: boolean;
     pausedBotSessionIds: ReadonlySet<string>;
     parsedTemplate?: ParsedAutomationTemplate;
-    presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget }
+    presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget; scheduledPreset?: ResolvedManagedAcquirePreset }
         | { kind: "unavailable"; reason: AutomationRunAdmissionIneligibleReason }>;
     /** The Machine Pool that chooses this Run's computer. Its refusal is a Run the person can see. */
     poolId?: string;
@@ -746,7 +749,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
         : null;
     const onTimeAssignments = presenceAtDue?.filter(item => item.presence === "present").map(item => item.assignment)
         ?? availableAssignments;
-    const admittedPreset = params.presetPlacement?.kind === "admitted" ? params.presetPlacement.target : undefined;
+    const placement = params.presetPlacement;
+    const scheduledPreset = placement?.kind === 'admitted' ? placement.scheduledPreset : undefined;
+    const refusesScheduledPreset = scheduledPreset !== undefined && (cause.kind === 'manual' || !cause.triggerId);
+    const admittedPreset = placement?.kind === 'admitted' && !refusesScheduledPreset ? placement.target : undefined;
     const missedReason = !cloud && once && onTimeAssignments.length === 0 && admittedPreset === undefined
         ? presenceAtDue?.some(item => item.presence === "unavailable")
             ? "machine_presence_at_due_unavailable" : "machine_offline"
@@ -759,7 +765,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
     // Nobody waits for a schedule or trigger, so its Run says what the Pool did, or that this Preset never starts one.
     // A person's own start is refused at once.
     const neverStarts = usePresetTarget && params.presetPlacement?.kind === "unavailable"
-        && params.presetPlacement.reason === PRESET_MANAGED_BY_OTHER_MEMBER;
+        && (params.presetPlacement.reason === PRESET_MANAGED_BY_OTHER_MEMBER
+            || params.presetPlacement.reason === "preset_not_found"
+            || params.presetPlacement.reason === "preset_archived"
+            || params.presetPlacement.reason === "permission_denied");
     const placementRefusal = cause.kind === "manual" || params.poolId === undefined && !neverStarts ? null
         : params.presetPlacement?.kind === "unavailable" ? params.presetPlacement.reason
         : !usePresetTarget && targetAssignments.length === 0 ? "pool_no_available_machine" as const : null;
@@ -779,8 +788,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     if (!cloud && !botPaused && !terminalSkippedReason && placementRefusal === null && admissionAutomation.assignments.length === 0) {
         if (usePresetTarget) {
             if (admittedPreset === undefined) {
-                return { kind: "ineligible", reason: params.presetPlacement?.kind === 'unavailable'
-                    ? params.presetPlacement.reason : 'target_unavailable' };
+                return { kind: "ineligible", reason: placement?.kind === 'unavailable' ? placement.reason
+                    : refusesScheduledPreset ? PRESET_MANAGED_BY_OTHER_MEMBER : 'target_unavailable' };
             }
         } else {
             if (cause.kind === "manual" && params.manualAssignmentAccessDenied) {
@@ -837,7 +846,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
             ...(once && params.request.runTargetMachineId === undefined ? { admittedWakeBindings: params.oneTimeWakeBindings } : {}),
-            ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset,
+            ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset, scheduledPreset,
                 ...(params.poolId ? { presetPoolId: params.poolId } : {}) } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
                 : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
@@ -862,7 +871,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     admission: PreparedAutomationRunAdmission;
     batchCache?: AutomationRunBatchAdmissionCache;
 }>): Promise<AutomationRunAdmissionResult> {
-    const { request, cause, workflowDefinitionEnvelope, automation, presetTarget } = params.admission;
+    const { request, cause, workflowDefinitionEnvelope, automation, presetTarget, scheduledPreset } = params.admission;
     let { terminal } = params.admission;
     if (terminal === null && automation.cloudJobKind === 'workflow_template') {
         // New Cloud Learning occurrences in this Account batch share the plan decision.
@@ -912,7 +921,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const dueAt = scheduledFor === undefined ? request.now : new Date(scheduledFor);
     const causeFields = encodeAutomationRunCause(cause);
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
-    const runId = pinnedRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
+    const scheduledRunId = !terminal && scheduledPreset ? pinnedRunId ?? randomUUID() : null;
+    const runId = pinnedRunId ?? scheduledRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
     let workflowCustodyState: WorkflowRunCustodyState | null = workflowDefinitionEnvelope !== null
         ? (terminal ? "settled" : "pending")
@@ -973,7 +983,18 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     ? 'planConfigUnavailable' : 'hostedEventLimitReached' };
         }
     }
-    const invalidatedReviewSessionIds = supersededTriggerId === undefined ? new Set<string>() : await supersedeQueuedAutomationRunsTx({
+    let managedCreationId: string | undefined;
+    if (scheduledRunId && scheduledPreset) {
+        try {
+            managedCreationId = await admitScheduledManagedPresetInTx(params.tx, { accountId: params.accountId,
+                runId: scheduledRunId, selected: scheduledPreset, poolId: params.admission.presetPoolId });
+        } catch (error) {
+            if (!(error instanceof ManagedMachineError)) throw error;
+            terminal = { state: 'failed', errorCode: error.code };
+            if (workflowCustodyState !== null) workflowCustodyState = 'settled';
+        }
+    }
+    const invalidatedReviewSessionIds = scheduledRunId && !managedCreationId || supersededTriggerId === undefined ? new Set<string>() : await supersedeQueuedAutomationRunsTx({
         tx: params.tx,
         accountId: params.accountId,
         triggerId: supersededTriggerId,
@@ -991,6 +1012,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const inserted = await params.tx.automationRun.create({
         data: {
             ...(runId !== null ? { id: runId } : {}),
+            ...(managedCreationId ? { managedCreationId } : {}),
             automationId: request.automationId,
             cloudSiteId: automation.cloudSiteId,
             cloudJobKind: automation.cloudJobKind,
@@ -1028,7 +1050,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
             admittedPresetPlacement: withAdmittedTriggerDefinition(
-                presetTarget
+                presetTarget && (!scheduledPreset || managedCreationId)
                     ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
                         ...(privateProvisionPress ? { privateProvisionPress } : {}) }
                     : { kind: 'none' },
@@ -1087,7 +1109,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         payload: { errorCode: terminal.errorCode },
     } });
     if (!terminal && automation.cloudJobKind === null) {
-        if (presetTarget) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget, run.id);
+        if (presetTarget && !managedCreationId) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget, run.id);
         else if (automation.assignments.some((assignment) => (
             !("managedResource" in assignment.machine) || assignment.machine.managedResource !== null
         ))) {
@@ -1529,30 +1551,34 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const chosen = params.presetPoolSelections?.get(automationId);
         const pool = recipe.poolTarget && readAutomationMachinePoolSelection(chosen, recipe.poolTarget);
         const target = pool?.kind === 'pool_start' ? { homeId: pool.homeId, presetId: pool.presetId } : recipe.presetTarget;
-        return target ? [{ automationId, chosen, pool, target }] : [];
-    });
-    const managedByOthers = await readPresetsManagedByOtherMembersInTx(params.tx, { accountId: params.accountId,
-        presetIds: presetTargets.map(({ target }) => target.presetId) });
-    for (const { automationId, chosen, pool, target } of presetTargets) {
-        if (!managedPresetOwner) continue;
-        if (managedByOthers.has(target.presetId)) {
-            presetPlacements.set(automationId, { kind: 'unavailable', reason: PRESET_MANAGED_BY_OTHER_MEMBER });
-            continue;
-        }
         const selection = pool?.kind === 'pool_start' ? pool.controller
             : chosen?.kind === 'resolved' || chosen?.kind === 'unavailable' ? chosen : undefined;
-        if (selection?.kind === 'unavailable' && selection.homeId === target.homeId
-            && selection.presetId === target.presetId) {
-            presetPlacements.set(automationId, { kind: 'unavailable', reason: selection.code });
+        return target ? [{ automationId, target, selection: selection?.homeId === target.homeId
+            && selection.presetId === target.presetId ? selection : undefined }] : [];
+    });
+    const unavailablePresetIds = presetTargets.flatMap(({ target, selection }) => selection?.kind === 'unavailable' ? [target.presetId] : []);
+    let presetAccountFence = params.accountFence;
+    if (unavailablePresetIds.length > 0) {
+        const fence = presetAccountFence ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, 'content');
+        if (fence.status === 'ready') presetAccountFence = fence;
+    }
+    const unavailableManagedByOthers = presetAccountFence?.account.currentness.encryptionMode === 'e2ee'
+        ? await readPresetsManagedByOtherMembersInTx(params.tx, { accountId: params.accountId, presetIds: unavailablePresetIds })
+        : new Set<string>();
+    for (const { automationId, target, selection } of presetTargets) {
+        if (!managedPresetOwner) continue;
+        if (selection?.kind === 'unavailable') {
+            presetPlacements.set(automationId, { kind: 'unavailable', reason: unavailableManagedByOthers.has(target.presetId)
+                ? PRESET_MANAGED_BY_OTHER_MEMBER : selection.code });
             continue;
         }
         try {
-            const boundController = selection?.kind === 'resolved' && selection.homeId === target.homeId
-                && selection.presetId === target.presetId
+            const boundController = selection
                 ? { machineId: selection.controllerMachineId, installationId: selection.controllerInstallationId }
                 : undefined;
             const result = await managedPresetOwner.resolveMachinePresetForAcquireInTx(params.tx, {
                 accountId: params.accountId, homeId: target.homeId, id: target.presetId,
+                authentication: { authenticationAuthority: 'account_automation' },
                 checkCapacity: false,
                 ...(boundController && selection?.kind === 'resolved' ? { revision: selection.presetRevision } : {}),
                 ...(boundController ? { boundController } : {}),
@@ -1563,7 +1589,18 @@ export async function admitAutomationRunsTx(params: Readonly<{
                 continue;
             }
             const controller = result.preset.controller;
-            presetPlacements.set(automationId, { kind: 'admitted', target: controller
+            const scheduledPreset = controller && !canManagedControllerAcquirePresetForRequesterV1(params.accountId, result.custodianAccountId)
+                ? result : undefined;
+            if (scheduledPreset) {
+                const fence = presetAccountFence ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, 'content');
+                if (fence.status !== 'ready') throw new WorkflowRunServiceError('content_unavailable');
+                presetAccountFence = fence;
+                if (fence.account.currentness.encryptionMode !== 'plain') {
+                    presetPlacements.set(automationId, { kind: 'unavailable', reason: PRESET_MANAGED_BY_OTHER_MEMBER });
+                    continue;
+                }
+            }
+            presetPlacements.set(automationId, { kind: 'admitted', scheduledPreset, target: controller
                 ? { homeId: target.homeId, presetId: target.presetId, controller: {
                     ...controller, custodianAccountId: result.custodianAccountId,
                 } }
@@ -1621,11 +1658,11 @@ export async function admitAutomationRunsTx(params: Readonly<{
         });
     });
 
-    if (params.accountFence) {
-        params.accountFence.assertOwner(params.tx, params.accountId);
+    if (presetAccountFence) {
+        presetAccountFence.assertOwner(params.tx, params.accountId);
     }
     const batchCache: AutomationRunBatchAdmissionCache = {
-        ...(params.accountFence ? { accountFence: params.accountFence } : {}),
+        ...(presetAccountFence ? { accountFence: presetAccountFence } : {}),
         homeEffectiveEnv,
     };
     for (const [index, result] of prepared.entries()) {

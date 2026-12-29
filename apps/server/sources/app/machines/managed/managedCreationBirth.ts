@@ -4,7 +4,8 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
+import type { Prisma } from '@prisma/client';
+import { admitsManagedTargetInTx, cancelManagedCreationInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
 import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
@@ -189,6 +190,34 @@ export async function hasOwnBrokerComputerInTx(tx: Tx, run: Readonly<{ id: strin
     return row?.admittedActionRequestId === run.id && readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined;
 }
 
+const scheduledManagedCreationRunOriginWhere = {
+    originKind: 'automation',
+    triggerId: { not: null },
+} as const satisfies Prisma.AutomationRunWhereInput;
+
+export const scheduledManagedCreationRunWhere = {
+    ...scheduledManagedCreationRunOriginWhere,
+    state: 'queued',
+    claimedByMachineId: null,
+    assignments: { none: {} },
+} as const satisfies Prisma.AutomationRunWhereInput;
+
+/** Follow the existing allocation link. This read never opens the starter's Workflow. */
+export function readScheduledManagedCreationRunInTx(tx: Pick<Tx, 'automationRun'>, row: StoredManagedMachine,
+    options?: Readonly<{ afterEnrollment?: true } | { ended: true }>) {
+    return tx.automationRun.findFirst({
+        where: {
+            ...(options && 'ended' in options ? { ...scheduledManagedCreationRunOriginWhere, finishedAt: { not: null } }
+                : options?.afterEnrollment && row.enrolledMachineId ? scheduledManagedCreationRunOriginWhere
+                : scheduledManagedCreationRunWhere),
+            id: row.admittedActionRequestId,
+            managedCreationId: row.id,
+            accountId: readManagedEnrollmentAccountId(row),
+        },
+        select: { id: true, accountId: true, automationId: true, triggerId: true, workflowCustodyState: true },
+    });
+}
+
 /** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */
 export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;
@@ -204,6 +233,14 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
         await requireVacantManagedSessionTargetInTx(tx, row.id, input.source.sessionId);
     }
     if (admission.enrollmentAccountId !== input.accountId) return;
+    if (input.endedAt !== null && input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
+        && input.source.source.runId === row.admittedActionRequestId && row.enrolledMachineId === null
+        && row.controllerMachineId !== null && row.custodianAccountId !== input.accountId
+        && admission.acquisitionMode !== 'resource-bound'
+        && await readScheduledManagedCreationRunInTx(tx, row, { ended: true })) {
+        await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
+        return;
+    }
     // A Broker's computer goes when the Run it was made for has ended.
     if (admission.privateProvisionBroker && input.source.kind === 'run' && row.enrolledMachineId !== null) {
         const machineId = row.enrolledMachineId;

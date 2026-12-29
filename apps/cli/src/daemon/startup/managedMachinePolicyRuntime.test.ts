@@ -990,6 +990,63 @@ describe('daemon managed policy census transport', () => {
             runId: 'run-1', managedId: 'managed-1', enrolledMachineId: 'guest-1',
         })).resolves.toEqual({ bound: true });
     });
+    it('recovers parked creations through the ordinary selected census and retires a withdrawn creation', async () => {
+        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const parked = { homeId: 'home', controller, managedId: 'creation-1', expectedIntentRevision: 1 };
+        const registered = ManagedMachineV1Schema.parse({
+            id: parked.managedId, homeId: parked.homeId, custodianAccountId: 'operator', controller, enrolledMachineId: 'guest',
+            creationState: 'active', allocation: 'bound', desired: 'start', desiredWhen: 'now', intentRevision: parked.expectedIntentRevision,
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        let pendingAcquisitions: typeof parked[] = [];
+        let machines: typeof registered[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (_url, request) => {
+            const ids = ManagedPolicyCensusInputV1Schema.parse(request).managedIds;
+            return { status: 200, data: { machines: machines.filter(machine => ids === undefined || ids.includes(machine.id)), targets: [],
+                pendingAcquisitions: pendingAcquisitions.filter(item => ids === undefined || ids.includes(item.managedId)) } };
+        });
+        const started: string[] = [];
+        const stopped: string[] = [];
+        const unavailable: unknown[] = [];
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: (signal, managedIds) => readManagedMachinePolicyCensus({
+                homeId: 'home', controller, custodianAccountId: 'operator',
+                privateKey: key.secretKey, token: 'operator-token', serverUrl: 'https://home.example', signal, managedIds,
+            }),
+            executePolicy: async () => { throw new Error('No row policy expected'); },
+            acquirePendingCreation: async (wake: typeof parked, signal: AbortSignal) => {
+                started.push(wake.managedId);
+                await new Promise<void>(resolve => signal.addEventListener('abort', () => {
+                    stopped.push(wake.managedId);
+                    resolve();
+                }, { once: true }));
+            },
+            onUnavailable: error => unavailable.push(error),
+        });
+        try {
+            await runtime.notifyChanged();
+            expect(started).toEqual([]);
+            pendingAcquisitions = [parked];
+            await runtime.notifyChanged(false, [parked.managedId]);
+            await runtime.notifyChanged();
+            expect(started).toEqual([parked.managedId]);
+            expect(unavailable).toEqual([]);
+            await runtime.notifyChanged(false, ['another-creation']);
+            expect(stopped).toEqual([]);
+            pendingAcquisitions = [];
+            machines = [registered];
+            await runtime.notifyChanged(false, [parked.managedId]);
+            expect(stopped).toEqual([]);
+            machines = [];
+            await runtime.notifyChanged(false, [parked.managedId]);
+            expect(stopped).toEqual([parked.managedId]);
+        } finally {
+            await runtime.stop();
+        }
+    });
     it('schedules distinct admitted Runs once each and aborts a withdrawn Run and outstanding work on stop', async () => {
         const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
         const controller = { machineId: 'controller', installationId: 'installation' };

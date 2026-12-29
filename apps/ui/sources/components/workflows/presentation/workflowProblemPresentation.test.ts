@@ -219,6 +219,14 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
     });
 
+    it.each(['plugin_connected_account_binding_unavailable', 'credential_snapshot_unavailable'])(
+        'uses the credential sentence on a Run whose Preset payer was withdrawn (%s)', errorCode => {
+            expect(resolveWorkflowRunProblemPresentation({
+                state: 'failed', errorCode,
+            })?.message).toBe('session.startFailure.cause.credential_unavailable');
+        },
+    );
+
     it('preserves the missing Home sign-in address on an immediate refusal and a failed Run', () => {
         const code = 'home_sign_in_address_missing';
         const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(

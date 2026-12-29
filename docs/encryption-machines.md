@@ -1302,11 +1302,32 @@ its installation keys. The signed Workflow arm stays current until disarm or
 a change to the Automation revision, requester binding, or a scoped
 credential revision. The Home checks those bindings when admitting a Run.
 The captured Account client arms only an installation of the same Account,
-which yields personal device custody, including for a Team-owned Workflow. A
-Team Preset that another member's computer manages can't start a trigger: the
-Home decides that once with `canManagedControllerAcquirePresetForRequesterV1`,
-refuses the save, and ends a due Run with
-`placement_preset_managed_by_other_member`. Pressed starts are not affected.
+which yields personal device custody, including for a Team-owned Workflow.
+An encrypted starter still needs a device of their own to arm a trigger. The
+Home refuses a trigger using another Account's controller for that starter.
+
+A plain starter with current use access can save an eligible Team Preset
+that another member's controller manages. The enabled Workflow must be able
+to read an unarchived Preset on its Home. The Home uses the pressed acquisition
+admission at fire time and attaches the allocation to the queued Run. The
+selected controller's ordinary census lists the creation and its installation.
+Workflow input stays with the starter's Run.
+
+The guest opens the ordinary terminal pairing request. The Home can approve
+that request only for the exact queued, unassigned Run of the enabled saved
+trigger, on the selected installation, while the starter is plain and still
+has access. The answer is sealed to the guest. The controller receives the
+approval receipt, and the guest claims the Run as the starter through ordinary
+Machine registration and Workflow claim. If access or eligibility changes
+before pairing, the Run receives the existing refusal and the allocation is
+canceled through the managed creation lifecycle.
+
+If the signed controller reports a definite provisioning or pre-enrollment
+setup failure, the Home ends the exact waiting Run with the reported reason
+and sends the ordinary failure notice. Loss of contact leaves the Run waiting.
+Stopping the Run or settling that failure releases an unused allocation. If
+the controller already bound a computer, the existing deletion policy keeps
+its native target until cleanup settles.
 
 A supported Action step in an own-controller encrypted Run can ask its owner
 to approve the exact invocation. The approved step uses a derived child
