@@ -1,6 +1,5 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { segmentSentencesForSynthesis } from '@happier-dev/protocol/voice/speechText';
 import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
@@ -38,7 +37,7 @@ import type { VoiceToolResultRedactionPrefs } from '@/voice/context/redactVoiceT
 import { buildToolResultsFollowUpPrompt, projectVoiceToolResultsForDelivery, projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveVoiceToolExecutionFailure } from '@/voice/tools/voiceToolExecutionFailure';
-import { executeVoiceToolSequence } from '@/voice/tools/executeVoiceToolSequence';
+import { executeVoiceToolSequence, fingerprintVoiceToolCall, matchRetainedVoiceToolCall } from '@/voice/tools/executeVoiceToolSequence';
 
 type VoiceToolAction = Readonly<{ t?: unknown; args?: unknown }>;
 
@@ -90,28 +89,6 @@ function parseToolResult(value: string): unknown {
   } catch {
     return trimmed;
   }
-}
-
-function stableEffectValue(value: unknown): string {
-  if (value === null) return 'null';
-  if (value === undefined) return 'undefined';
-  if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((entry) => stableEffectValue(entry)).join(',')}]`;
-  }
-  if (typeof value === 'object') {
-    return `{${Object.keys(value as Record<string, unknown>)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableEffectValue((value as Record<string, unknown>)[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(String(value));
-}
-
-function localEffectFingerprint(toolName: string, args: unknown): string {
-  return `${JSON.stringify(toolName)}:${stableEffectValue(args)}`;
 }
 
 function createLocalToolErrorResult(
@@ -248,6 +225,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
   const runRetainedEffect = async (input: Readonly<{
     effectId: string;
+    fingerprint: string;
+    priorOutcome?: RetainedLocalVoiceEffectOutcome;
     toolName: string;
     args: unknown;
     handler: VoiceToolHandler;
@@ -259,18 +238,16 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     permitsNextEffect: boolean;
     completedOrReused: boolean;
   }>> => {
-    const fingerprint = localEffectFingerprint(input.toolName, input.args);
-    const existing = retainedEffectOutcomes.get(input.effectId);
-    if (existing) {
-      if (existing.fingerprint !== fingerprint) {
-        return {
-          result: createLocalToolErrorResult(input.toolName, input.args, 'tool_call_identity_conflict'),
-          permitsNextEffect: false,
-          completedOrReused: false,
-        };
-      }
-      return { ...await existing.outcome, completedOrReused: true };
+    // An earlier step or overlapping turn may have retained this ID since preparation.
+    const existing = input.priorOutcome ?? matchRetainedVoiceToolCall(retainedEffectOutcomes.get(input.effectId), input.fingerprint);
+    if (existing === 'conflict') {
+      return {
+        result: createLocalToolErrorResult(input.toolName, input.args, 'tool_call_identity_conflict'),
+        permitsNextEffect: false,
+        completedOrReused: false,
+      };
     }
+    if (existing) return { ...await existing.outcome, completedOrReused: true };
 
     const outcome: RetainedLocalVoiceEffectOutcome['outcome'] = (async () => {
       try {
@@ -286,7 +263,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           result: resolveVoiceToolExecutionFailure(error, true) }), permitsNextEffect: false };
       }
     })();
-    retainedEffectOutcomes.set(input.effectId, { fingerprint, outcome });
+    retainedEffectOutcomes.set(input.effectId, { fingerprint: input.fingerprint, outcome });
     return { ...await outcome, completedOrReused: true };
   };
 
@@ -305,24 +282,25 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     });
     let interruptedAfterRetainedOutcome = false;
     const results = await executeVoiceToolSequence<typeof calls[number], LocalVoiceAgentToolResultEntry>(
-      calls, ({ toolName, args: rawArgs, effectId }) => {
+      calls, ({ toolName: requestedName, args: rawArgs, effectId }) => {
+        const decoded = decodeVoiceToolInput(requestedName, rawArgs);
+        if (!decoded.ok) return { refusal: { t: requestedName, args: rawArgs, result: { ...decoded, errorCode: 'invalid_tool_call' } } };
+        const { toolName, arguments: args } = decoded;
+        const actionId = resolveVoiceExecutionSpec(toolName, args)?.id;
         const handler = (getTools() as Record<string, VoiceToolHandler>)[toolName];
         if (typeof handler !== 'function') return { refusal: createLocalToolErrorResult(toolName, rawArgs, 'tool_not_supported') };
-        const actionId = resolveVoiceExecutionSpec(toolName, rawArgs)?.id;
-        let args = rawArgs;
-        if (actionId && isBrowserVoiceActionIdV1(actionId)) {
-          const decoded = decodeVoiceToolInput(toolName, rawArgs);
-          if (!decoded.ok) return { refusal: { t: toolName, args: rawArgs, result: { ...decoded, errorCode: 'invalid_tool_call' } } };
-          args = decoded.arguments;
-        }
         const readOnly = resolveVoiceToolEffectClass(toolName, args) === 'read_only';
         if (!readOnly && !effectId) return { refusal: createLocalToolErrorResult(toolName, args, 'tool_call_identity_required') };
+        const fingerprint = effectId ? fingerprintVoiceToolCall(requestedName, rawArgs) : null;
+        const priorOutcome = effectId && fingerprint
+          ? matchRetainedVoiceToolCall(retainedEffectOutcomes.get(effectId), fingerprint) : undefined;
+        if (priorOutcome === 'conflict') return { refusal: createLocalToolErrorResult(toolName, args, 'tool_call_identity_conflict') };
         return {
           actionId,
           readOnly,
           async run(endInReply, onSessionReplyAwaited) {
-            if (!readOnly && effectId) {
-              const retained = await runRetainedEffect({ effectId, toolName, args, handler, turnOrigin, endInReply, onSessionReplyAwaited });
+            if (!readOnly && effectId && fingerprint) {
+              const retained = await runRetainedEffect({ effectId, fingerprint, priorOutcome, toolName, args, handler, turnOrigin, endInReply, onSessionReplyAwaited });
               interruptedAfterRetainedOutcome = retained.completedOrReused && isAbortRequested(params.signal);
               return retained;
             }

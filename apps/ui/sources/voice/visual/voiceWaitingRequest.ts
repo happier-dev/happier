@@ -15,6 +15,7 @@ import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readVoiceActionNestedFailure } from '@/voice/tools/voiceActionResult';
 
 type LocalDecision = 'approve' | 'reject' | 'cancel';
 
@@ -205,7 +206,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
                 const settle = async (result: ActionExecuteResult) => {
                     if (!answered) return resolve(result);
                     if (host.signal.aborted || (!result.ok && TAKEN_BACK.has(result.errorCode))) return;
-                    const end = { actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore };
+                    const outcome = result.ok ? readVoiceActionNestedFailure(actionId, result.result) ?? result : result;
+                    const end = { actionId, input, result: outcome, continues: () => outcome.ok && !withdrawn && stops === stopsBefore };
                     if (onEnd) onEnd(end);
                     else if (!await decided) host.tell(end);
                 };

@@ -50,6 +50,7 @@ const { VoiceBrowserWorkCard, resolveVoiceBrowserWorkAnnouncement } = await impo
 const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -225,11 +226,11 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         return { ...settled.result, ...settled };
     };
     /** The model's own side: a tool call by name, answered with exactly what is delivered to its provider. */
-    const tools = async (actions: readonly { t: string; args: unknown }[]) => {
+    const tools = async (actions: readonly { t: string; args: unknown; callId?: string }[]) => {
         const responseId = `response-${++effect}`;
         const { results } = await barrier.run({ responseId, turnOrigin: 'person', personTurnSeq: turn,
-            calls: actions.map(({ t, args }, order) => ({
-                v: 1, responseId, callId: order === 0 ? responseId : `${responseId}-${order}`, toolName: t, order, arguments: args,
+            calls: actions.map(({ t, args, callId }, order) => ({
+                v: 1, responseId, callId: callId ?? (order === 0 ? responseId : `${responseId}-${order}`), toolName: t, order, arguments: args,
             })) });
         return results;
     };
@@ -1816,7 +1817,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             local = undefined;
         });
 
-        async function answer(...actions: { t: string; args: Record<string, unknown> }[]) {
+        async function answer(...actions: { t: string; args: Record<string, unknown>; callId?: string }[]) {
             if (engine === 'realtime') {
                 const results = await draft.tools(actions);
                 providerAnswer = draft.modelDelivery();
@@ -1826,7 +1827,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             const id = `draft-answer-${++answerNumber}`;
             const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
             sendTurn.mockResolvedValueOnce({ assistantText: '', actions: actions.map((call, index) =>
-                attachVoiceAgentActionEffectId(call, `${id}-${index}`)) }).mockResolvedValue({ assistantText: '' });
+                attachVoiceAgentActionEffectId(call, call.callId ?? `${id}-${index}`)) }).mockResolvedValue({ assistantText: '' });
             const result = await runVoiceAgentTurnWithTools({
                 sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Work in this draft', durableLocalId: id,
                 voiceAgentSessions: { sendTurn },
@@ -1893,6 +1894,57 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             }
         });
 
+        it.each(['approve', 'decline'] as const)('leaves a following write unstarted when the person must %s the read', async decision => {
+            await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
+            const query = action('browser.automation.queryElements', { locator: '#to' });
+            const edit = fill('#subject', 'Follow-up');
+            const results = await answer(query, edit);
+            expect(value('#subject')).toBe('');
+            expect(setValueReachedTheMachine()).toBe(false);
+            expect(results).toMatchObject([
+                { ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } },
+                { ok: false, errorCode: 'tool_cancelled' },
+            ]);
+            const { artifactId } = (results?.[0] as { result: { artifactId: string } }).result;
+            const settled = await createFrontDoorActionExecute()('approval.request.decide', {
+                artifactId, decision: decision === 'approve' ? 'approve' : 'reject',
+            }, { surface: 'ui', authority: 'present_user', serverId: draft.serverId });
+            expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+            expect(value('#subject')).toBe('');
+            expect(setValueReachedTheMachine()).toBe(false);
+            expect(machineEffect.mock.calls.filter(([input]) =>
+                BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'queryElements'))
+                .toHaveLength(decision === 'approve' ? 1 : 0);
+            if (decision === 'approve') {
+                expect(await answer(edit)).toMatchObject([{ ok: true }]);
+                expect(value('#subject')).toBe('Follow-up');
+            }
+        });
+
+        it('refuses a group with changed operands on a retained call before a fresh write starts', async () => {
+            const callId = 'original-edit';
+            expect(await answer({ ...fill('#to', 'first@example.test'), callId })).toMatchObject([{ ok: true }]);
+            expect(await answer({ ...fill('#to', 'changed@example.test'), callId }))
+                .toMatchObject([{ ok: false, errorCode: 'tool_call_identity_conflict' }]);
+            expect(await answer(fill('#subject', 'Must stay empty'), { ...fill('#to', 'changed@example.test'), callId }))
+                .toMatchObject([
+                    { ok: false, errorCode: 'tool_cancelled' },
+                    { ok: false, errorCode: 'tool_call_identity_conflict' },
+                ]);
+            expect([value('#to'), value('#subject')]).toEqual(['first@example.test', '']);
+            expect(draft.machine.getTimeline(draft.page).entries.filter(entry => entry.actionKind === 'setValue')).toHaveLength(1);
+        });
+
+        it('refuses an unknown wrapped Action before touching the page', async () => {
+            expect(await answer(fill('#to', 'not-applied@example.test'), action('unknown.action')))
+                .toMatchObject([
+                    { ok: false, errorCode: 'tool_cancelled' },
+                    { ok: false, errorCode: 'invalid_tool_call' },
+                ]);
+            expect(value('#to')).toBe('');
+            expect(setValueReachedTheMachine()).toBe(false);
+        });
+
         it('returns the look at the new page and leaves its edits for the next answer', async () => {
             commitOnNavigate();
             const result = await answer(open, look, fill('#to', 'wrong@example.test'));
@@ -1934,13 +1986,24 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         it('reports an ambiguous second field and keeps only the completed prefix', async () => {
             document.querySelector('form')!.insertAdjacentHTML('beforeend', `
                 <label>City <input id="city-a"></label><label>City <input id="city-b"></label>`);
-            expect(await answer(fill('#to', 'a@example.test'), fill('role=textbox[name="City"]', 'Oslo'),
-                fill('#subject', 'Hello'))).toMatchObject([
+            const group = [fill('#to', 'a@example.test'), fill('role=textbox[name="City"]', 'Oslo'),
+                fill('#subject', 'Hello')].map((call, index) => ({ ...call, callId: `partly-executed-${index}` }));
+            const results = await answer(...group);
+            expect(results).toMatchObject([
                 { ok: true }, { ok: false, errorCode: 'selector_ambiguous' }, { ok: false, errorCode: 'tool_cancelled' },
             ]);
             expect(providerAnswer).toContain('selector_ambiguous');
             expect(providerAnswer).toContain('tool_cancelled');
             expect(['#to', '#city-a', '#city-b', '#subject'].map(value)).toEqual(['a@example.test', '', '', '']);
+
+            // Make the failed selector resolvable. Redelivery must still report the original outcome.
+            document.querySelector('#city-b')!.closest('label')!.remove();
+            expect(await answer(...group)).toMatchObject([
+                { ok: true }, { ok: false, errorCode: 'selector_ambiguous' }, { ok: false, errorCode: 'tool_cancelled' },
+            ]);
+            expect(['#to', '#city-a', '#subject'].map(value)).toEqual(['a@example.test', '', '']);
+            expect(machineEffect.mock.calls.filter(([input]) =>
+                BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'setValue')).toHaveLength(2);
         });
 
         it('reads the rebuilt form before choosing a dependent field', async () => {

@@ -1,8 +1,8 @@
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { VOICE_REALTIME_AWAITING_SESSION_REPLY, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
+import { VOICE_REALTIME_AWAITING_SESSION_REPLY, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec } from './voiceActionExecution';
-import { executeVoiceToolSequence } from './executeVoiceToolSequence';
+import { executeVoiceToolSequence, fingerprintVoiceToolCall, matchRetainedVoiceToolCall } from './executeVoiceToolSequence';
 import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -116,16 +116,6 @@ type EffectOutcomeRecord = {
 const PERSON_NEEDED_CODES: ReadonlySet<string | undefined> = new Set(['spoken_decision_required', 'present_user_required', 'human_interrupted']);
 const SAFE_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
 
-function isJsonArray(value: VoiceRealtimeJsonValue): value is readonly VoiceRealtimeJsonValue[] {
-  return Array.isArray(value);
-}
-
-function stableJson(value: VoiceRealtimeJsonValue): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (isJsonArray(value)) return `[${value.map((entry) => stableJson(entry)).join(',')}]`;
-  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key]!)}`).join(',')}}`;
-}
-
 function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeToolCallV1[] {
   return [...calls].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId));
 }
@@ -153,10 +143,7 @@ function readHostText(
 }
 
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {
-  return stableJson({
-    toolName: call.toolName,
-    arguments: call.arguments,
-  });
+  return fingerprintVoiceToolCall(call.toolName, call.arguments);
 }
 
 function projectResultToCall(
@@ -343,6 +330,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     call: VoiceRealtimeToolCallV1,
     admittedCall: VoiceRealtimeToolCallV1,
     effectClass: RealtimeToolEffectClass,
+    fingerprint: string,
+    priorOutcome: EffectOutcomeRecord | undefined,
     responseSignal: AbortSignal,
     turnOrigin: SpokenActionTurnOrigin,
     personTurnSeq?: number,
@@ -367,9 +356,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
             }
             const result = projectSuccess(admittedCall, rawResult);
-            if (!allowsEffects) return { ...result, permitsNextEffect: false };
-            return effectClass !== 'read_only' && isVoiceActionApprovalPending(rawResult)
-              ? { ...result, awaitingApproval: true } : result;
+            const settled = isVoiceActionApprovalPending(rawResult) ? { ...result, awaitingApproval: true as const } : result;
+            return allowsEffects ? settled : { ...settled, permitsNextEffect: false };
           } catch {
             return terminalResult(call, 'error', 'redaction_failed');
           }
@@ -384,32 +372,28 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
 
       let execution: Promise<RetainedToolResult>;
       let effectOutcome: EffectOutcomeRecord | null = null;
-      if (effectClass === 'read_only') {
+      // Another response may have retained this ID while this one waited for an earlier step.
+      const existingOutcome = priorOutcome ?? matchRetainedVoiceToolCall(effectOutcomes.get(call.callId), fingerprint);
+      if (existingOutcome === 'conflict') return terminalResult(call, 'error', 'tool_call_identity_conflict');
+      if (existingOutcome) {
+        effectOutcome = existingOutcome;
+        execution = existingOutcome.promise.then(result => ({ ...result, fresh: false }));
+      } else if (effectClass === 'read_only') {
         execution = executeAndRedact();
       } else {
-        const fingerprint = effectFingerprint(call);
-        const existingOutcome = effectOutcomes.get(call.callId);
-        if (existingOutcome) {
-          if (existingOutcome.fingerprint !== fingerprint) {
-            return terminalResult(call, 'error', 'tool_call_identity_conflict');
-          }
-          effectOutcome = existingOutcome;
-          execution = effectOutcome.promise.then(result => ({ ...result, fresh: false }));
-        } else {
-          const initialExecution = executeAndRedact();
-          const record: EffectOutcomeRecord = {
-            fingerprint,
-            promise: initialExecution,
-            result: null,
-          };
-          record.promise = initialExecution.then((result) => {
-            record.result = result;
-            return result;
-          });
-          effectOutcome = record;
-          effectOutcomes.set(call.callId, record);
-          execution = record.promise;
-        }
+        const initialExecution = executeAndRedact();
+        const record: EffectOutcomeRecord = {
+          fingerprint,
+          promise: initialExecution,
+          result: null,
+        };
+        record.promise = initialExecution.then((result) => {
+          record.result = result;
+          return result;
+        });
+        effectOutcome = record;
+        effectOutcomes.set(call.callId, record);
+        execution = record.promise;
       }
 
       try {
@@ -444,8 +428,10 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     const controller = record.controller;
     const cancelledResults = (): readonly RetainedToolResult[] => Object.freeze(
       calls.map((call) => {
-        const outcome = effectOutcomes.get(call.callId);
-        if (!outcome?.result || outcome.fingerprint !== effectFingerprint(call)) return cancelUnstarted(call);
+        const retained = effectOutcomes.get(call.callId);
+        if (!retained?.result) return cancelUnstarted(call);
+        const outcome = matchRetainedVoiceToolCall(retained, effectFingerprint(call));
+        if (!outcome || outcome === 'conflict' || !outcome.result) return cancelUnstarted(call);
         return projectResultToCall(outcome.result, call);
       }),
     );
@@ -457,6 +443,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     const completedResults = await executeVoiceToolSequence(calls, call => {
       const prepared = prepareCall(call);
       if ('refusal' in prepared) return prepared;
+      const fingerprint = effectFingerprint(call);
+      const priorOutcome = matchRetainedVoiceToolCall(effectOutcomes.get(call.callId), fingerprint);
+      if (priorOutcome === 'conflict') return { refusal: terminalResult(call, 'error', 'tool_call_identity_conflict') };
       const actionId = resolveVoiceExecutionSpec(prepared.admittedCall.toolName, prepared.admittedCall.arguments)?.id;
       // Tool batches still return their results together and in the original order.
       const canDefer = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && calls.length === 1 && deps.queueSessionReply !== undefined;
@@ -474,7 +463,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
               resolve(null);
             };
           }) : undefined;
-          const execution = executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin, record.personTurnSeq,
+          const execution = executeOne(call, prepared.admittedCall, prepared.effectClass, fingerprint, priorOutcome, controller.signal, record.turnOrigin, record.personTurnSeq,
             images && ((image, sourceSignal, isCurrent) => {
               if (!controller.signal.aborted) images.set(call.callId, { image, sourceSignal, isCurrent });
             }), record.stopSignal, endInReply, markAwaited ?? onSessionReplyAwaited).then(settled => {

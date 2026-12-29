@@ -12,6 +12,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -184,6 +185,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     }
 
     const told: string[] = [];
+    const continuingReports: string[] = [];
     const readBacks: string[] = [];
     const modelSpeech: string[] = [];
     let speaksExactWords = false;
@@ -204,7 +206,10 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     });
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: Parameters<typeof readVoiceHostText>[0], _context?: string, admit?: () => boolean) {
-            if (admit?.() !== false) told.push(readVoiceHostText(message).text);
+            if (admit?.() === false) return;
+            const { text, continuesPersonTurn } = readVoiceHostText(message);
+            told.push(text);
+            if (continuesPersonTurn) continuingReports.push(text);
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
     const feature = await preparation.visualFeature;
@@ -249,7 +254,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const artifacts = home.artifacts(serverId);
     const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
     return {
-        serverId, told, readBacks, modelSpeech, requests, sentMessages,
+        serverId, told, continuingReports, readBacks, modelSpeech, requests, sentMessages,
         pauseDecisionRead: (beforeRead: () => Promise<void>) => { beforeDecisionRead = beforeRead; },
         decisionSignal: () => decisionSignal,
         stopWork: () => feature.controlSharedWork('stop'),
@@ -391,6 +396,48 @@ describe('What Voice asks aloud before it does something', () => {
             await vi.waitFor(() => expect(screen.inputResult()).toMatchObject({ ok: true, value: { status: 'dispatched' } }));
         }
         expect(call.waiting()).toEqual([]);
+    });
+
+    describe('Computer takeover during approved input', () => {
+        type Interruption = Extract<ComputerActionResultV1, { status: 'interrupted' }>;
+        const settlements = [
+            { name: 'before the first step', completion: 'known', inputResult: null },
+            { name: 'after dispatch', completion: 'known', inputResult: { status: 'dispatched' } },
+            { name: 'after verification', completion: 'known', inputResult: { status: 'verified', property: 'address' } },
+            { name: 'after a refusal', completion: 'known', inputResult: { status: 'failed', code: 'stale_capture' } },
+            { name: 'with a known interruption and no receipt', completion: 'known' },
+            { name: 'with unknown delivery', completion: 'unknown' },
+        ] satisfies readonly (Pick<Interruption, 'completion' | 'inputResult'> & { name: string })[];
+
+        it.each(settlements)('reports the input result $name and leaves the rest stopped', async ({ name: _name, ...settlement }) => {
+            const actionId = 'computer.input';
+            call = await startCall({}, null, { asksFirst: actionId });
+            await call.sharesScreen();
+            const toolInput = { actionId, input: { captureId: 'picture', operation: { kind: 'click', x: 0, y: 0 } } };
+            const interrupted = { ...SCREEN, status: 'interrupted', code: 'human_interrupted', ...settlement } satisfies Interruption;
+            call.computerInput.mockReturnValueOnce(interrupted);
+
+            const answer = await call.calls('action_execute', toolInput);
+            const { artifactId } = answer.output.result;
+            expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
+            expect(call.computerInput).not.toHaveBeenCalled();
+            call.pauseDecisionRead(async () => {});
+            const decision = await call.tap(artifactId);
+            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+            publishHomeAccountChange(call.serverId, [artifactId]);
+            await vi.waitFor(() => expect(call.told).toHaveLength(1));
+            const report = call.told[0]!.split('\n')[0]!;
+            const { result } = JSON.parse(report.slice(report.indexOf('{'))) as { result: unknown };
+            const errorCode = settlement.completion === 'unknown' ? 'outcome_unknown' : 'human_interrupted';
+            expect(result).toMatchObject({ ok: false, errorCode });
+            if ('inputResult' in settlement) {
+                expect(result).toHaveProperty('details.inputResult', settlement.inputResult);
+            } else {
+                expect(result).not.toHaveProperty('details.inputResult');
+            }
+            expect(call.computerInput).toHaveBeenCalledOnce();
+            expect(call.continuingReports).toEqual([]);
+        });
     });
 
     it.each(['same connection', 'after reconnect'] as const)('Hosted keeps the question the person heard after refusing an unseen request (%s)', async connection => {

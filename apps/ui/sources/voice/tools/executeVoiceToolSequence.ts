@@ -1,6 +1,19 @@
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+
+export function fingerprintVoiceToolCall(toolName: string, args: unknown): string {
+  return stableJsonStringify([toolName, args]);
+}
+
+export function matchRetainedVoiceToolCall<Outcome extends Readonly<{ fingerprint: string }>>(
+  outcome: Outcome | undefined,
+  fingerprint: string,
+): Outcome | 'conflict' | undefined {
+  return outcome && outcome.fingerprint !== fingerprint ? 'conflict' : outcome;
+}
+
 type VoiceToolSettlement<Result> = Readonly<{
   result: Result;
   permitsNextEffect: boolean;

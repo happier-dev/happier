@@ -63,7 +63,7 @@ export function buildToolResultsFollowUpPrompt(
   const hasErrors = projected.some(({ result }) => result !== null && typeof result === 'object'
     && !isHeldApprovalToolResult(result)
     && (('ok' in result && result.ok === false) || ('errorCode' in result && typeof result.errorCode === 'string')));
-  const failure = 'At least one action failed. Do not claim success, do not repeat a requested success token, and explain the failure plainly.';
+  const failure = 'Report what happened, including any completed steps. For a failed action, explain the failure plainly. Do not claim completion or repeat a requested success token for unfinished work. Do not retry interrupted work.';
   const report = 'Report the actual outcome, including pending, unknown or approval-required outcomes. Confirm completion only when the result establishes it.';
   const instruction = afterReadout
     ? [VOICE_FINISH_AFTER_READOUT_INSTRUCTION, ...(hasErrors ? [failure] : [])].join(' ')
