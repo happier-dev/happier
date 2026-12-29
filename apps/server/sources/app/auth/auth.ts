@@ -91,7 +91,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/acti
 import { computeActionInputApprovalDigestV1, DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isApiTokenStatementCurrentV2, readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1, type AccountApiTokensReapplyProfileHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
