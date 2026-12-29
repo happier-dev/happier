@@ -121,7 +121,8 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
     readObservedActiveTurnId?(): string | null;
-    onUnavailable?(): void;
+    /** Nobody can answer the request; `toolName` is the tool it asked about. */
+    onUnavailable?(toolName?: string): void;
 }>;
 
 export type NativeAgentExecutionRunInteractionParams = Omit<
@@ -130,6 +131,10 @@ export type NativeAgentExecutionRunInteractionParams = Omit<
 > & Readonly<{
     executionRunId: string;
 }>;
+
+function isExecutionRunInteractionUnavailable(code: unknown): boolean {
+    return code === 'execution_run_interaction_unavailable';
+}
 
 type PluginGenerationState = 'current' | 'retired' | 'unverifiable';
 
@@ -419,7 +424,10 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
             ...(options?.signal ? { signal: options.signal } : {}),
             presentationContext,
         }) as InteractionResult;
-        if (result.status === 'unavailable') this.params.onUnavailable?.();
+        if (result.status === 'unavailable'
+            || (result.kind === 'approval' && result.status === 'declined' && isExecutionRunInteractionUnavailable(result.reasonCode))) {
+            this.params.onUnavailable?.(request.kind === 'approval' ? request.subject.name : undefined);
+        }
         if (result.kind === 'approval' && result.status === 'declined' && personRefused) {
             return Object.freeze({ ...result, personRefused: true });
         }
@@ -474,10 +482,12 @@ export function createNativeAgentExecutionRunPermissions(
                     buildNativeChoices: options?.buildNativeChoices,
                 });
                 assertCurrent();
+                // The Agent hears its own denial; the Run still has nobody to ask.
+                if (isExecutionRunInteractionUnavailable(result.reasonCode)) params.onUnavailable?.(request.toolName);
                 return result;
             } catch (error) {
                 if (error !== null && typeof error === 'object' && 'code' in error
-                    && error.code === 'execution_run_interaction_unavailable') params.onUnavailable?.();
+                    && isExecutionRunInteractionUnavailable(error.code)) params.onUnavailable?.(request.toolName);
                 throw error;
             }
         },

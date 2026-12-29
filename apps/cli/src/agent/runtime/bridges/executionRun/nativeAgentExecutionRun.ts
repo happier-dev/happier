@@ -120,7 +120,7 @@ import { logger } from '@/ui/logger';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { createRefusedToolTurnEndReader } from './refusedToolTurnEnd';
 import { publishSkillLaunchNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunRefusedTool, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, createExecutionRunInteractionUnavailableError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunRefusedTool, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { projectResolvedMcpServers } from '@/mcp/runtime/projectResolvedMcpServers';
@@ -182,7 +182,7 @@ function withSessionRunAgentEnvironment<Request extends AgentSessionOpenRequest>
 export type NativeAgentSessionContextLeaseFactory = ((params: Readonly<{
     services: PluginServices;
     signal: AbortSignal;
-    onInteractionUnavailable?(): void;
+    onInteractionUnavailable?(toolName?: string): void;
     readSessionRuntime(): AgentSessionRuntime | null;
     readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -220,7 +220,7 @@ type NativeAgentExecutionRunContextLease = Readonly<{
 export type NativeAgentExecutionRunContextLeaseFactory = ((params: Readonly<{
     services: PluginServices;
     signal: AbortSignal;
-    onInteractionUnavailable?(): void;
+    onInteractionUnavailable?(toolName?: string): void;
     readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>) => Promise<NativeAgentExecutionRunContextLease> | NativeAgentExecutionRunContextLease) & Pick<
@@ -425,7 +425,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     }: Readonly<{
         services: PluginServices;
         signal: AbortSignal;
-        onInteractionUnavailable?: () => void;
+        onInteractionUnavailable?: (toolName?: string) => void;
         readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
         actionRequestAttributionV1?: ActionRequestAttributionV1;
     }>): Promise<Readonly<{
@@ -1909,8 +1909,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             const sessionLease = !params.createExecutionRunContext && params.createSessionContext
                 ? await params.createSessionContext({ services: fallbackServices, signal,
                     readSessionRuntime: () => null,
-                    onInteractionUnavailable: () => failRuntime(
-                        'Execution-run permission interaction target is unavailable', 'execution_run_interaction_unavailable'),
+                    onInteractionUnavailable: toolName => failRuntime(createExecutionRunInteractionUnavailableError(toolName)),
                     ...(initialActionAttribution ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),
                 }) : null;
             if (bounded) {
@@ -1930,10 +1929,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 ? (executionRunContextLease = await params.createExecutionRunContext({
                     services: fallbackServices,
                     signal,
-                    ...(!usesSharedConversation || bounded ? { onInteractionUnavailable: () => failRuntime(
-                        'Execution-run permission interaction target is unavailable',
-                        'execution_run_interaction_unavailable',
-                    ) } : {}),
+                    ...(!usesSharedConversation || bounded ? { onInteractionUnavailable: (toolName?: string) =>
+                        failRuntime(createExecutionRunInteractionUnavailableError(toolName)) } : {}),
                     ...(usesSharedConversation ? { readActiveTurnAdmissionWitness } : {}),
                     ...(!usesSharedConversation && initialActionAttribution
                         ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),

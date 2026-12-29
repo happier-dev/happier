@@ -407,6 +407,7 @@ it('fails a finite helper requiring human interaction instead of approving it or
     await host.provisionRuntime({ initialPrompt: 'Run the captured approval-requiring operation.' });
     await expect(host.waitForTurnCompletion?.()).rejects.toMatchObject({
       executionRunErrorCode: 'execution_run_interaction_unavailable',
+      refusedTool: { name: expect.any(String), reasonCode: 'execution_run_interaction_unavailable' },
     });
     expect(messages.filter(message => message.type === 'status' && message.status === 'error')).toHaveLength(1);
     await close();

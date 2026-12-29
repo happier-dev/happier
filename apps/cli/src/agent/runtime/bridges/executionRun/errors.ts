@@ -105,6 +105,16 @@ export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRu
   };
 }
 
+/** Nobody can answer this Run's request, so it ends here and names the tool when the request was for one. */
+export function createExecutionRunInteractionUnavailableError(toolName?: string): Error {
+  const code = 'execution_run_interaction_unavailable';
+  if (!toolName) return createExecutionRunCodedError(code, 'Execution-run permission interaction target is unavailable');
+  return Object.assign(
+    createExecutionRunCodedError(code, `${toolName} was refused. ${describeToolPermissionRefusalV1(code)}`),
+    { refusedTool: { name: toolName, readOnly: false, reasonCode: code } satisfies ExecutionRunRefusedTool },
+  );
+}
+
 export function readExecutionRunRefusedTool(error: unknown): ExecutionRunRefusedTool | undefined {
   return ExecutionRunRefusedToolSchema.safeParse(
     error && typeof error === 'object' && 'refusedTool' in error ? error.refusedTool : undefined).data;
