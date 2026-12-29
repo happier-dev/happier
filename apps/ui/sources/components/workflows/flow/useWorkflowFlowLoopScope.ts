@@ -44,8 +44,9 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
         return undefined;
     }, [enabled, runStates, selectedInvocationId]);
 
+    const following = selectedState !== undefined && followedInvocationId !== selectedState.invocationId;
     let picks = storedPicks;
-    if (selectedState !== undefined && followedInvocationId !== selectedState.invocationId) {
+    if (following) {
         setFollowedInvocationId(selectedState.invocationId);
         const followed = new Map(picks);
         for (const repetition of selectedState.repetitions ?? []) followed.set(repetition.loopNodeId, repetition.index);
@@ -56,10 +57,17 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
     const scope = React.useMemo(() => {
         if (!enabled || runStates === undefined) return { runStates, loops: NO_LOOPS };
         return resolveWorkflowFlowLoopScope({
-            projection, runStates, picks, filters,
+            projection, runStates, picks, filters, following: following ? selectedState.repetitions : undefined,
             classify: (state, node) => classifyOccurrence(state, node, invocationStatusContext),
         });
-    }, [enabled, filters, invocationStatusContext, picks, projection, runStates]);
+    }, [enabled, filters, following, invocationStatusContext, picks, projection, runStates, selectedState]);
+    if (following) {
+        const adjusted = new Map(filters);
+        for (const { loopNodeId } of selectedState.repetitions ?? []) {
+            if (scope.loops.get(loopNodeId)?.filter === 'all') adjusted.delete(loopNodeId);
+        }
+        if (adjusted.size !== filters.size) setFilters(adjusted);
+    }
 
     const retained = retainWorkflowFlowLoopPicks(picks, scope.loops);
     if (retained !== picks) setPicks(retained);

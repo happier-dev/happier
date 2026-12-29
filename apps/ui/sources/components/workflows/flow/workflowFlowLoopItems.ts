@@ -55,6 +55,8 @@ export function resolveWorkflowFlowLoopScope(params: Readonly<{
     /** The view's chosen item per loop node; the first most-pressing item otherwise. */
     picks: ReadonlyMap<string, number>;
     filters: ReadonlyMap<string, WorkflowFlowLoopItemFilter>;
+    /** A newly opened occurrence must be visible even when the previous item filter excludes it. */
+    following?: WorkflowFlowNodeRunState['repetitions'];
     classify: (state: WorkflowFlowNodeRunState, node: WorkflowFlowNode) => WorkflowFlowLoopItemStatus;
 }>): Readonly<{
     runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
@@ -92,6 +94,7 @@ export function resolveWorkflowFlowLoopScope(params: Readonly<{
             projection: params.projection,
             pick: params.picks.get(node.nodeId),
             filter: params.filters.get(node.nodeId) ?? 'all',
+            followsOccurrence: params.following?.some(repetition => repetition.loopNodeId === node.nodeId) === true,
             classify: params.classify,
         });
         if (view === null) continue;
@@ -148,6 +151,7 @@ function resolveLoopView(params: Readonly<{
     projection: WorkflowFlowProjection;
     pick: number | undefined;
     filter: WorkflowFlowLoopItemFilter;
+    followsOccurrence: boolean;
     classify: (state: WorkflowFlowNodeRunState, node: WorkflowFlowNode) => WorkflowFlowLoopItemStatus;
 }>): WorkflowFlowLoopView | null {
     // A retried step keeps its earlier attempts; only the latest says how the item is doing.
@@ -190,7 +194,9 @@ function resolveLoopView(params: Readonly<{
     items.sort((left, right) => left.index - right.index);
     const counts = { needsYou: 0, failed: 0, running: 0 };
     for (const item of items) if (item.status !== null) counts[item.status] += 1;
-    const filter = params.filter !== 'all' && counts[params.filter] === 0 ? 'all' : params.filter;
+    const followedItem = params.followsOccurrence ? items.find(item => item.index === params.pick) : undefined;
+    const filter = params.filter !== 'all' && (counts[params.filter] === 0
+        || (followedItem !== undefined && followedItem.status !== params.filter)) ? 'all' : params.filter;
     const visibleItems = filter === 'all' ? items : items.filter(item => item.status === filter);
     const pickVisible = visibleItems.some(item => item.index === params.pick);
     const selectedIndex = pickVisible ? params.pick! : visibleItems.reduce((best, item) =>

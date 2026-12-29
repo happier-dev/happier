@@ -436,6 +436,22 @@ describe('WorkflowFlowView loop item selector (07 S14)', () => {
         expect(onSelectOccurrence.mock.calls[0]?.[0]).toBe('fix-1');
     });
 
+    it('follows a held occurrence opened while filtering to running items', async () => {
+        const runStates = statesFor(['fix', 'note']);
+        const props = { ...baseProps, runStates, onSelectOccurrence: vi.fn() };
+        const screen = await renderScreen(<WorkflowFlowView {...props} />);
+        const selector = 'flow-node-issues-item-selector';
+        const selectedItem = () => screen.findByTestId(`${selector}-open`)?.props.accessibilityLabel;
+        await screen.pressByTestIdAsync(`${selector}-filter`);
+        await screen.pressByTestIdAsync(`${selector}-filter:running`);
+        expect(selectedItem()).toContain('Issue 3');
+
+        await screen.update(<WorkflowFlowView {...props} selectedNodeId="fix" selectedInvocationId="fix-1" />);
+        expect(selectedItem()).toContain('Issue 2');
+        expect(screen.findAllByType(WorkflowLifecycleStatus).find(node => node.props.testID === 'flow-node-fix-state')?.props.lifecycle)
+            .toBe('waiting_for_review');
+    });
+
     it('keeps every occurrence on a compact map and shows no selector', async () => {
         const screen = await renderScreen(React.createElement(WorkflowFlowView, {
             ...baseProps,
