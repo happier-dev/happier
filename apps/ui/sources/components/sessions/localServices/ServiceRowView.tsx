@@ -268,7 +268,7 @@ function ServiceRowTitle(props: Readonly<{
  * controls of its own. Lab `s-services`: `localhost:3005 · [project.json] on devbox`.
  */
 function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByName: string | null,
-    unavailableMachineName: string | null): Readonly<{
+    unavailableMachineName: string | null, sessionTitle: string | null): Readonly<{
     lead: readonly string[];
     tail: readonly string[];
     /** The tail is the reason the row cannot act (lab `db`: "Docker isn't available on devbox"). */
@@ -314,7 +314,7 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
     const what = row.serviceLabel ?? row.processLabel;
     return {
         lead: [address].filter((part): part is string => Boolean(part)),
-        tail: [what !== row.title ? what : null, row.distinguishingWorkspaceLabel, where, age].filter((part): part is string => Boolean(part)),
+        tail: [sessionTitle, what !== row.title ? what : null, row.distinguishingWorkspaceLabel, where, age].filter((part): part is string => Boolean(part)),
         tailReason: null,
         reason,
     };
@@ -337,11 +337,12 @@ function ServiceRowFacts(props: Readonly<{
     machineName: string | null;
     startedByName: string | null;
     unavailableMachineName: string | null;
+    sessionTitle: string | null;
     testID: string;
 }>): React.ReactElement {
     const styles = stylesheet;
     const { row } = props;
-    const facts = resolveRowFacts(row, props.machineName, props.startedByName, props.unavailableMachineName);
+    const facts = resolveRowFacts(row, props.machineName, props.startedByName, props.unavailableMachineName, props.sessionTitle);
     const badge = row.sourceBadge ?? null;
     const lead = facts.lead.join(' · ');
     const tail = facts.tail.join(' · ');
@@ -459,6 +460,7 @@ export function ServiceRowView(props: Readonly<{
     /** The occurrence's actual Machine, independent of the pane's Source. */
     machineName?: string | null;
     unavailableMachineName?: string | null;
+    sessionTitle?: string | null;
     /** The machine is unreachable: every fact on the row is last known. */
     offline?: boolean;
     /**
@@ -792,7 +794,7 @@ export function ServiceRowView(props: Readonly<{
     const machineName = props.machineName ?? null;
     const title = <ServiceRowTitle row={row} operationText={operationText} offline={offline} machineName={machineName} animationEnabled={props.animationEnabled} testID={props.testID} />;
     const subtitle = <ServiceRowFacts row={row} machineName={machineName} startedByName={props.startedByName ?? null}
-        unavailableMachineName={props.unavailableMachineName ?? null} testID={props.testID} />;
+        unavailableMachineName={props.unavailableMachineName ?? null} sessionTitle={props.sessionTitle ?? null} testID={props.testID} />;
     const identity = <ServiceMark row={row} testID={`${props.testID}-identity`} />;
     // One tap: a running row's signature action sits on the row itself, like ▶ on a row that can be
     // started (services lab O, H-UX F-8). Pressing the row still grows it into what you do less often.

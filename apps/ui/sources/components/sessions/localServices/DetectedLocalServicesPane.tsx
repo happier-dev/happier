@@ -570,10 +570,19 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const unlistedPrograms = occurrences.unmatched;
     const sessionAddresses = React.useMemo(() => {
         const serverId = props.serverId;
-        if (!serverId) return [];
-        return unlistedPrograms.map(program => ({ sessionId: program.sessionId, serverId }));
-    }, [props.serverId, unlistedPrograms]);
+        if (!serverId || scope !== 'machine' || !backgroundPrograms) return [];
+        const sessionIds = new Set(backgroundPrograms.map(program => program.sessionId));
+        return [...sessionIds].map(sessionId => ({ sessionId, serverId }));
+    }, [backgroundPrograms, props.serverId, scope]);
     const sessionTitles = useSessionDisplayNameProjections(sessionAddresses, readableSessionDisplayTitle);
+    const sessionTitlesById = React.useMemo(
+        () => new Map(sessionAddresses.map(({ sessionId }, index) => [sessionId, sessionTitles[index]])),
+        [sessionAddresses, sessionTitles],
+    );
+    const programSessionTitleForRow = React.useCallback((row: ServiceRow) => {
+        const matched = occurrences.byRowId.get(row.id);
+        return matched ? sessionTitlesById.get(matched.program.sessionId) : undefined;
+    }, [occurrences.byRowId, sessionTitlesById]);
     const { onRestartBackgroundProgram, onTerminateDetectedService } = props;
     const programActionsForRow = React.useCallback((row: ServiceRow): React.ComponentProps<typeof ServiceRowView>['backgroundProgramActions'] => {
         const matched = occurrences.byRowId.get(row.id);
@@ -722,6 +731,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             onStopManagedService={props.onStopManagedService}
             onRestartManagedService={props.onRestartManagedService}
             backgroundProgramActions={programActionsForRow(row)}
+            sessionTitle={programSessionTitleForRow(row)}
             onCopyServiceUrl={props.onCopyServiceUrl}
             onShowServiceTerminal={props.onShowServiceTerminal}
             onShowServiceLogs={props.onShowServiceLogs}
@@ -751,6 +761,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         openRowDetail,
         preferredLanguage,
         programActionsForRow,
+        programSessionTitleForRow,
         props.sourceMachineId,
         props.serverId,
         props.machine,
@@ -814,6 +825,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             onStopManagedService={props.onStopManagedService}
             onRestartManagedService={props.onRestartManagedService}
             backgroundProgramActions={programActionsForRow(detailRow)}
+            sessionTitle={programSessionTitleForRow(detailRow)}
             onCopyServiceUrl={props.onCopyServiceUrl}
             onShowServiceTerminal={props.onShowServiceTerminal}
             onShowServiceLogs={props.onShowServiceLogs}
@@ -837,7 +849,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         props.onForgetDetectedService, props.onStopManagedService, props.onRestartManagedService,
         props.onCopyServiceUrl, props.onShowServiceTerminal, props.onShowServiceLogs, props.sourceMachineId, props.serverId, props.machine,
         props.publicPreviewEnabled, props.publicPreviewStatusClient, props.renderServicePlacement,
-        props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons, programActionsForRow]);
+        props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons, programActionsForRow, programSessionTitleForRow]);
 
     const page = props.presentation === 'page';
     const canShare = props.publicPreviewEnabled === true && props.publicPreviewActions !== undefined;
@@ -1024,7 +1036,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                             return (
                                 <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
                                     program={toBackgroundProgramItem(program)}
-                                    sessionTitle={sessionTitles[index]}
+                                    sessionTitle={sessionTitlesById.get(program.sessionId)}
                                     onRestart={restartTarget && props.onRestartBackgroundProgram
                                         ? () => props.onRestartBackgroundProgram?.(restartTarget) : undefined}
                                     onStop={onTerminateDetectedService ? () => onTerminateDetectedService(backgroundProgramStopTarget(program)) : undefined} />
