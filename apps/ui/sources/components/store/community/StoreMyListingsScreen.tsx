@@ -237,6 +237,7 @@ export function StoreMyListingsScreen(
   const showCommunityOutage = communityRefusal === 'unreachable'
     && (requested.length === 0 || (props.slug === null && props.destinationId === undefined));
 
+  const hasListings = (mine.listings?.length ?? 0) > 0;
   let body: React.ReactNode;
   if (requested.length === 0 && !loading)
     body = showCommunityOutage ? null : (
@@ -247,7 +248,7 @@ export function StoreMyListingsScreen(
         title={t(communityRefusal === 'notOpen' ? 'capabilities.store.startHere.publishNotOpen' : 'capabilities.store.community.publish.errors.not_found')}
       />
     );
-  else if (mine.listings === null && mine.failure)
+  else if (mine.failure && (mine.listings === null || (props.slug === null && !hasListings)))
     body = (
       <SurfaceStateCard
         testID="store.mine.failed"
@@ -364,7 +365,7 @@ export function StoreMyListingsScreen(
               <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
             </View>
           ) : null}
-          {mine.listings !== null && mine.failure ? (
+          {hasListings && mine.failure ? (
             <View style={styles.inset}>
               <SurfaceStateCard
                 testID="store.mine.refreshFailed"

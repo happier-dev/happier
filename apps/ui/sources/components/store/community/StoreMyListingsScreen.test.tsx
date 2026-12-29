@@ -237,6 +237,21 @@ describe('Store → My listings', () => {
     expect(screen.findByTestId('store.mine.empty')).toBeNull();
   });
 
+  it('offers Retry when one destination fails and the other lists nothing', async () => {
+    let unavailable = true;
+    const { screen } = await open(null, true, undefined, [], async request => {
+      if (request.home === 'community' && unavailable) return new Response(null, { status: 503 });
+      return Response.json({ listings: [] });
+    }, undefined, undefined, true);
+    await vi.waitFor(() => expect(screen.findByTestId('store.mine.failed') ?? screen.findByTestId('store.mine.refreshFailed')).not.toBeNull(), { timeout: 5000 });
+    expect(screen.findByTestId('store.mine.empty')).toBeNull();
+
+    unavailable = false;
+    await screen.pressByTestIdAsync('store.mine.retry');
+    await vi.waitFor(() => expect(screen.findByTestId('store.mine.empty')).not.toBeNull(), { timeout: 5000 });
+    expect(screen.findByTestId('store.mine.failed')).toBeNull();
+  });
+
   it.each(['designTemplate', 'designSystem'] as const)('shows repository guidance only when a %s can come from a checkout', async kind => {
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const { storePublishArtifactKindsForRegistryKindV1 } = await import('@happier-dev/protocol/artifacts/artifactSharingV1');
