@@ -132,7 +132,11 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     // The family probe can use the host's admitted body. The target Action
     // lifecycle owner re-reads the subject for CAS. Consent readback runs only after a failed write.
     try { existing = await deps.read(artifactId, initialRead); }
-    catch (error) { return withActionFailureCauseDiagnostic(failure('approval_context_unavailable'), error, 'target_action.approval.read'); }
+    catch (error) {
+      return withActionFailureCauseDiagnostic({
+        ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false,
+      }, error, 'target_action.approval.read');
+    }
     // Ordinary approval Artifacts remain with the generic Action owner.
     if (!existing) return null;
     const savedDataRefused = isSavedDataApprovalRefusal(existing);

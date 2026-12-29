@@ -3,6 +3,7 @@ import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/upda
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
@@ -382,6 +383,7 @@ it.each([
     { title: 'executes an encrypted Session proposal once while stopped', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching' },
     { title: 'executes an encrypted Session proposal once while running', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching' },
     { title: 'changes the title of a running encrypted Session once', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching', input: 'title' },
+    { title: 'keeps a running encrypted Session title Ask open after an artifact read failure', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching', input: 'title', readUnavailable: true },
     { title: 'changes the title of a stopped encrypted Session once', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching', input: 'title' },
     { title: 'refuses a title proposal without Home approval admission', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching', input: 'title', unadmitted: true },
     { title: 'refuses a stopped encrypted Session proposal without key evidence', proposal: true, accountMode: 'e2ee', running: false, evidence: 'missing' },
@@ -518,6 +520,7 @@ it.each([
     const replies: unknown[] = [];
     const receipts: string[] = [];
     const writes: string[] = [];
+    let failArtifactRead = 'readUnavailable' in row && row.readUnavailable === true;
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId, serverIdentityId });
     const titleDeps = titleSession ? createCliActionDeps({
@@ -546,7 +549,19 @@ it.each([
         daemonWorkSignal: new AbortController().signal,
     });
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-        ...(titleDeps ? { sessionStateFieldSet: titleDeps.sessionStateFieldSet } : {}),
+        ...(titleDeps ? {
+            sessionStateFieldSet: titleDeps.sessionStateFieldSet,
+            targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+                credentials,
+                targetActionApprovals: {
+                    targetActionApprovalsGet: async () => {
+                        if (failArtifactRead) throw Object.assign(new Error('Artifact connection closed'), { code: 'ECONNRESET' });
+                        return null; // This fixture contains a built-in Ask, so the target-Action probe leaves it to that owner.
+                    },
+                    targetActionApprovalsUpdate: async () => { throw new Error('Unexpected target-Action write'); },
+                },
+            }),
+        } : {}),
         prepareApprovalExecutionAuthorization,
         actionAutomations: createActionAutomationPortV1({ accountId: 'custodian', seed: async () => ({ v: 1, rows: [] }),
             settle: async () => undefined }),
@@ -649,6 +664,16 @@ it.each([
         if ('unadmitted' in row) return response;
         return await socketRpcCodec.decodeResult(content, projectSocketRpcTargetAcknowledgementV1(response), callId);
     };
+    if (failArtifactRead) {
+        expect(await decide('74'.repeat(16))).toMatchObject({
+            ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false,
+        });
+        expect(readStored()).toEqual(open);
+        expect(writes).toEqual([]);
+        expect(titleWriteTokens).toEqual([]);
+        expect(receipts).toEqual([]);
+        failArtifactRead = false;
+    }
     const result = await decide('75'.repeat(16));
     if ('unadmitted' in row) {
         expect(result).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });

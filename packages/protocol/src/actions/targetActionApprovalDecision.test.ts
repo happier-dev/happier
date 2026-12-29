@@ -394,7 +394,9 @@ describe('target Action approval decision custody', () => {
       read: async () => { throw Object.assign(new Error('read failed with private-approval-body'), { code: 'ECONNRESET' }); },
       update: async () => ({ ok: true }) });
     const result = await decide({ artifactId: 'unreadable', decision: 'approve' });
-    expect(JSON.parse(JSON.stringify(result))).toEqual({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
+    expect(JSON.parse(JSON.stringify(result))).toEqual({
+      ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false,
+    });
     expect(readActionOutputDiagnostic(result)).toMatchObject({ phase: 'target_action.approval.read',
       failureCause: { errorClass: 'Error', errorCode: 'ECONNRESET' } });
     expect(JSON.stringify(readActionOutputDiagnostic(result))).not.toContain('private-approval-body');
