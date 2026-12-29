@@ -5,6 +5,7 @@ import { HappierField, HappierFieldRow, HappierTextField } from '@happier-dev/pl
 import { parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
 
 import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
+import { openMachineAdminAccess } from '@/components/machines/security/MachineAdminAccessDialog';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -19,7 +20,7 @@ import { useMachineField } from '@/sync/store/hooks';
 import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { t } from '@/text';
 
-import { machineRepairRefusalLine } from './machineRepairPresentation';
+import { MACHINE_ADMINISTRATOR_ACCESS_OFF, machineRepairRefusalLine } from './machineRepairPresentation';
 import { useMachineRepairSetup, type MachineRepairSetupPhase } from './useMachineRepairSetup';
 
 export type MachineRepairSheetMode = 'install' | 'remove';
@@ -67,7 +68,8 @@ function MachineRepairSheet(props: Props & CustomModalInjectedProps) {
     const { phase, install, remove } = useMachineRepairSetup({ serverId, machineId, online: props.online, onChanged, onDone: onClose });
     return (
         <MachineRepairSheetView {...props} phase={phase} address={address ?? known.address} port={port ?? known.port}
-            onAddress={setAddress} onPort={setPort} onInstall={install} onRemove={remove} />
+            onAddress={setAddress} onPort={setPort} onInstall={install} onRemove={remove}
+            onAdminAccess={() => openMachineAdminAccess({ serverId, machineId, machineName: props.machineName, onClosed: () => undefined })} />
     );
 }
 
@@ -90,6 +92,8 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     onPort: (port: string) => void;
     onInstall: (address: string, port: number) => void;
     onRemove: () => void;
+    /** Opens the server's administrator access, for a setup that was refused because it is off. */
+    onAdminAccess: () => void;
 }>) {
     const { mode, phase, homeName, machineName, online, address, onClose, setChrome } = props;
     const { theme } = useUnistyles();
@@ -172,6 +176,12 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
                 {refusal && !leftover ? (
                     <Text testID={`${TEST_ID}.refusal`} variant="body" style={styles.error} accessibilityRole="alert">{refusal}</Text>
                 ) : null}
+                {phase.kind === 'form' && phase.refusal === MACHINE_ADMINISTRATOR_ACCESS_OFF ? (
+                    <View style={styles.actions}>
+                        <RoundButton testID={`${TEST_ID}.adminAccess`} size="small" display="secondary" onPress={props.onAdminAccess}
+                            title={t('machineDetailPage.security.grade.recoverAdminAccess')} />
+                    </View>
+                ) : null}
             </View>
         </CorePluginUiPresentationScope>
     );
@@ -180,6 +190,7 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
 const styles = StyleSheet.create(theme => ({
     body: { gap: theme.space.s16, paddingBottom: theme.space.s16 },
     command: { gap: theme.space.s10 },
+    actions: { flexDirection: 'row' },
     question: { borderRadius: theme.borderRadius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.surface, overflow: 'hidden' },
     quiet: { color: theme.colors.text.secondary },
     error: { color: theme.colors.state.danger.textForeground },

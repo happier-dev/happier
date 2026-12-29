@@ -355,6 +355,23 @@ describe('Repair over SSH on a server the Home looks after', () => {
     expect(view.text(`${ROW}.result`)).toContain(t(`${row}.unclear`));
   });
 
+  it('leads from a setup that needs administrator access to the place where it is set', async () => {
+    const view = await mount({ body: { state: 'off' } });
+    view.answerSetup({ state: 'failed', error: { errorCode: 'mode_none', error: 'mode_none' } });
+    await view.settle(() => expect(view.text(ROW)).toContain(t(`${row}.setUp`)));
+    await view.screen.pressByTestIdAsync(ROW);
+    await view.settle(() => expect(view.has('machine-repair.address')).toBe(true));
+    const address = view.screen.root.findAll(node => node.props.testID === 'machine-repair.address' && typeof node.props.onChangeText === 'function')[0]!;
+    await act(async () => address.props.onChangeText('203.0.113.7'));
+    expect(view.has('machine-repair.adminAccess')).toBe(false);
+    await view.screen.pressByTestIdAsync('machine-repair.submit');
+    await view.settle(() => expect(view.text('machine-repair.refusal'))
+      .toContain(t('projects.deployments.review.domainSetup.administratorOff', { machine: 'hetzner-vps' })));
+    const show = vi.spyOn(Modal, 'show');
+    await view.screen.pressByTestIdAsync('machine-repair.adminAccess');
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ serverId: view.serverId, machineId: 'vps' }) }));
+  });
+
   it('keeps the typed address and says why the server refused the setup', async () => {
     const view = await mount({ body: { state: 'off' } });
     view.answerSetup({ state: 'failed', error: { errorCode: 'repair_access_conflict', error: 'repair_access_conflict' } });

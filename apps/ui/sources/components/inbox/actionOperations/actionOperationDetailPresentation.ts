@@ -21,12 +21,14 @@ import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/ma
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { t } from '@/text';
 import { describeMachineSetupFailureCause, describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
+import { machineRepairSetupRefusalLine } from '@/components/machines/repair/machineRepairPresentation';
+import { readSettledMachineName } from '@/components/settings/machines/managed/managedProvisionerKind';
 import type { PlanChecklistExecutionState, PlanChecklistItem, PlanChecklistItemStatus } from '@/components/systemTasks/planChecklist';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { describeMachineNetworkResultWarning } from '@/components/machines/security/network/networkSurface';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MachineReachabilityConfigureResultV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
-import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBackupRunReceiptSchema, type DeploymentBackupSourceV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentFailureRecoveryNextActionV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -260,6 +262,10 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     // A start refused with only a code reads the words the composer gave for it.
     const startRefusal = error === errorCode && snapshot.actionId === 'session.spawn_new'
         ? resolveActionExecutionFailureMessage({ ok: false, ...failure }, '') || null : null;
+    // Repair over SSH refused with only a code says what its own sheet says.
+    const repairRefusal = error === errorCode && snapshot.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
+        ? machineRepairSetupRefusalLine(errorCode, { home: t('settingsAccount.thisHomeTitle'),
+            machine: (snapshot.scope.machineId ? readSettledMachineName(snapshot.scope.machineId) : null) ?? t('machine.thisMachineInSentence') }) : null;
     const sentence = own ? own.reason : observedStepExit !== null
         ? t('localServices.actions.failure.exitCode', { code: String(observedStepExit) })
         : scope || recoveryCommand ? genericReason : runFailure?.message ?? startRefusal ?? systemSentence ?? error;
@@ -285,7 +291,7 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
             : openRefusal ? [openRefusal.title, openRefusal.description].filter(Boolean).join('\n')
-            : describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
+            : repairRefusal ?? describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
         technicalLines: own?.original
             ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]
             : launchCode ? [...presented.technicalDetails, { key: 'launch-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: launchCode }]

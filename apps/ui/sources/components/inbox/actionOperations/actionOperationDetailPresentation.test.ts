@@ -49,6 +49,17 @@ describe('action operation detail presentation', () => {
         expect(failure?.reason).toBe(t('errors.machineChangeInProgress'));
     });
 
+    it.each([
+        ['unsupported_sshd_configuration', 'alwaysOnLookAfter.repair.refusals.sshSettings'],
+        ['mode_none', 'projects.deployments.review.domainSetup.administratorOff'],
+    ] as const)('says why the server refused repair over SSH (%s), in the words of its own sheet', (code, key) => {
+        const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+            actionId: 'machines.setup.apply', state: 'failed', settledAt: 2_000, error: { errorCode: code, error: code },
+        })));
+        expect(failure?.reason).toBe(t(key, { machine: t('machine.thisMachineInSentence') }));
+        expect(failure?.technicalLines).toContainEqual(expect.objectContaining({ key: 'failure-code', value: code }));
+    });
+
     it('says why a Project could not be opened, in the words of the Open dialog', () => {
         const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
             actionId: 'projects.open', state: 'failed', settledAt: 2_000,

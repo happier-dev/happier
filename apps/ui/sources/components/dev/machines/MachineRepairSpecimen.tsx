@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
+import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { MachineResponseRow } from '@/components/machines/page/MachineResponseRow';
 import { MachineRepairRowView } from '@/components/machines/repair/MachineRepairRow';
 import { MachineRepairSheetView, type MachineRepairSheetMode } from '@/components/machines/repair/MachineRepairSheet';
@@ -44,6 +45,16 @@ const ROWS: Readonly<Record<string, () => RowState>> = {
     'Home unreachable': () => ({ read: { kind: 'refused', code: 'network_error' } }),
 };
 
+/** The same refusal as the Inbox shows it to whoever approved the setup there. */
+const refusedOperation = (errorCode: string): QualifiedActionOperation => ({
+    serverId: 'specimen',
+    snapshot: {
+        version: 1, operationId: `machine-repair-specimen-${errorCode}`, revision: 1, actionId: 'machines.setup.apply', state: 'failed',
+        scope: { accountId: 'specimen', machineId: 'specimen' }, title: 'Setup', createdAt: Date.now(), startedAt: Date.now(), settledAt: Date.now(),
+        cancellation: 'unsupported', error: { errorCode, error: errorCode },
+    } as unknown as ActionOperationSnapshotV1,
+} as QualifiedActionOperation);
+
 const passwordQuestion = (): QualifiedActionOperation => ({
     serverId: 'specimen',
     snapshot: {
@@ -64,11 +75,13 @@ const SHEETS: Readonly<Record<string, SheetState>> = {
     running: { mode: 'install', phase: running(() => null) },
     password: { mode: 'install', phase: running(passwordQuestion) },
     refused: { mode: 'install', phase: form('unsupported_sshd_configuration') },
+    'admin-off': { mode: 'install', phase: form('mode_none') },
     'turn-off': { mode: 'remove', phase: form(null) },
     'turn-off-offline': { mode: 'remove', phase: form(null), online: false },
     leftover: { mode: 'remove', phase: () => ({ kind: 'leftover', refusal: null }), online: false },
 };
-export const MACHINE_REPAIR_SPECIMEN_SHEETS = Object.keys(SHEETS);
+const INBOX_REFUSED = 'inbox-refused';
+export const MACHINE_REPAIR_SPECIMEN_SHEETS = [...Object.keys(SHEETS), INBOX_REFUSED];
 
 function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ sheet: string }>) {
     const { mode, phase, online = true, replacesAccess = false } = SHEETS[props.sheet]!;
@@ -76,7 +89,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ sheet: strin
     const [port, setPort] = React.useState('22');
     const fixed = React.useMemo(phase, [phase]);
     return <MachineRepairSheetView {...NAMES} mode={mode} phase={fixed} online={online} replacesAccess={replacesAccess} address={address} port={port}
-        onAddress={setAddress} onPort={setPort} onInstall={nothing} onRemove={nothing} onClose={props.onClose} setChrome={props.setChrome} />;
+        onAddress={setAddress} onPort={setPort} onInstall={nothing} onRemove={nothing} onAdminAccess={nothing} onClose={props.onClose} setChrome={props.setChrome} />;
 }
 
 /**
@@ -87,6 +100,7 @@ export function MachineRepairSpecimen(props: Readonly<{ sheet: string | null }>)
     const { sheet } = props;
     React.useEffect(() => {
         if (sheet === null) return;
+        if (sheet === INBOX_REFUSED) return openActionOperationDetail(refusedOperation('unsupported_sshd_configuration'));
         const id = Modal.show({ component: SpecimenSheet, props: { sheet }, webPlacement: 'top', closeOnBackdrop: false });
         return () => Modal.hide(id);
     }, [sheet]);
