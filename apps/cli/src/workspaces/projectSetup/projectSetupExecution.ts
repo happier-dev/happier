@@ -407,9 +407,7 @@ export function projectBaseEnvironment(_input: Pick<ProjectSetupExecutionInput, 
 async function assertPreparedProjectInputsCurrent(plan: PreparedProjectSetupPlan, command?: PreparedProjectSetupCommand): Promise<void> {
     const root = plan.workspace.rootPath;
     const expected = [...(plan.toolchainInputFiles ?? []), ...plan.reviewedEffect.setupInputs,
-        ...(command?.inputFiles ?? []),
-        ...(command?.kind === 'pluginNativeReference' ? command.reviewInputs.map(fact => ({ file: fact.file,
-            digest: createHash('sha256').update(fact.content).digest('hex') })) : [])]
+        ...(command?.inputFiles ?? [])]
         .map(fact => ({ ...fact, file: relative(root, resolve(root, fact.file.replaceAll('\\', '/'))).replaceAll('\\', '/') }));
     const current = command?.kind === 'literal'
         ? await readLiteralCommandExecutedFiles(root, command.cwd, command.source.command, { files: expected.map(fact => fact.file) })

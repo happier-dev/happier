@@ -338,12 +338,17 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
         const toolchainReviewInputs: ProjectNativeFileFact[] = selectedToolchain.file !== undefined && selectedToolchain.content !== undefined
             ? [{ file: selectedToolchain.file, content: selectedToolchain.content }] : [];
         const files = new Map<string, string>();
+        const normalizeFile = (file: string) => relative(root, resolve(root, file.replaceAll('\\', '/'))).replaceAll('\\', '/');
+        function admittedInputFile(file: string): LiteralCommandFileFactV1 {
+            const normalized = normalizeFile(file);
+            return { file: normalized, digest: files.get(normalized)! };
+        }
         async function addFile(file: string, expectedContent?: string): Promise<ProjectSetupPreparationRefusal | null> {
             const result = await readProjectDefinitionFileBytes(root, file);
             if (result.kind === 'absent') return refuse('setup_input_missing');
             if (result.kind === 'refused') return refuse(result.code);
             if (expectedContent !== undefined && result.bytes.toString('utf8') !== expectedContent) return refuse('project_setup_effect_changed');
-            const normalized = relative(root, resolve(root, file.replaceAll('\\', '/'))).replaceAll('\\', '/');
+            const normalized = normalizeFile(file);
             const value = hash(result.bytes);
             const prior = files.get(normalized);
             if (prior !== undefined && prior !== value) return refuse('project_setup_effect_changed');
@@ -458,7 +463,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
                     ...(executed.files.length ? { files: executed.files } : {}) });
                 continue;
             }
-            const provenance = { ...source, file: relative(root, resolve(root, source.file.replaceAll('\\', '/'))).replaceAll('\\', '/') };
+            const provenance = { ...source, file: normalizeFile(source.file) };
             if (source.kind === 'pluginNative') {
                 if (!input.plugins) return refuse('native_adapter_unavailable');
                 const selected = await input.plugins.resolveProjectNativeAdapter(source.adapter, 'resolveCommand');
@@ -469,7 +474,8 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
                 const fact = { file: provenance.file, content: read.content };
                 const result = await addFile(fact.file, fact.content);
                 if (result) return result;
-                commands.push({ kind: 'pluginNativeReference', source, reviewInputs: [fact], lease: selected.lease });
+                commands.push({ kind: 'pluginNativeReference', source, reviewInputs: [fact], lease: selected.lease,
+                    inputFiles: [admittedInputFile(fact.file)] });
                 reviewedCommands.push({ source: provenance, adapterVersion: selected.lease.pluginVersion });
                 continue;
             }
@@ -491,10 +497,9 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
                     if (result) return result;
                 }
                 commands.push({ kind: 'native', source, resolution: resolved, inputFiles: [
-                    ...resolved.reviewInputs.map(fact => ({ file: fact.file, digest: hash(fact.content) })),
+                    ...resolved.reviewInputs.map(fact => admittedInputFile(fact.file)),
                     ...(resolved.executedFiles ?? []),
-                    ...(projectExecutable !== resolved.command ? [{ file: relative(root, resolved.command).replaceAll('\\', '/'),
-                        digest: files.get(relative(root, resolved.command).replaceAll('\\', '/'))! }] : []),
+                    ...(projectExecutable !== resolved.command ? [admittedInputFile(relative(root, resolved.command))] : []),
                 ] });
                 // Installed tool identity/version are provenance; its target-local installation path is not the effect.
                 reviewedCommands.push({ source: provenance, ...(projectExecutable !== resolved.command ? { executable: projectExecutable } : {}), args: resolved.reviewInvocation.args.map(arg => reviewPath(root, arg)),
@@ -512,8 +517,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
         for (const file of includeSetupEffects ? manifest?.workspace?.setupInputs ?? [] : []) {
             const result = await addFile(file);
             if (result) return result;
-            const normalized = relative(root, resolve(root, file.replaceAll('\\', '/'))).replaceAll('\\', '/');
-            setupInputs.push({ file: normalized, digest: files.get(normalized)! });
+            setupInputs.push(admittedInputFile(file));
         }
         if (input.signal?.aborted) return refuse('project_setup_cancelled');
         const reviewedAutostart = autostart.filter(service => service.reviewedCommands.length > 0)
@@ -538,7 +542,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
             environmentBindingReferences: bindings.map(binding => createCanonicalJsonSigningInput(binding)) };
         return { kind: 'reviewed', plan: { workspace: input.workspace, project: input.projectAssociation.project, purpose: input.purpose, manifest,
             fileBasis: snapshot.basis, commands, toolchain, toolchainReviewInputs,
-            toolchainInputFiles: [...toolchainReviewInputs.map(fact => ({ file: fact.file, digest: hash(fact.content) })),
+            toolchainInputFiles: [...toolchainReviewInputs.map(fact => admittedInputFile(fact.file)),
                 ...(selectedToolchain.executedFiles ?? [])], ...(toolchainAdapterLease ? { toolchainAdapterLease } : {}),
             privateConfigEnvironment, preparedLaunchInput: privateLaunch.launchInput, dotenvPreparation,
             ...(input.runtimeEnvironment ? { runtimeEnvironment: input.runtimeEnvironment } : {}),

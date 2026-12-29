@@ -596,6 +596,33 @@ describe('finite Project setup execution', () => {
         expect(await run.execution).not.toHaveProperty('setupSettlement');
     });
 
+    it('launches an unchanged Latin-1 Makefile and refuses a later byte change', async () => {
+        const f = await fixture([]);
+        const makefile = join(f.root, 'Makefile');
+        const definition = '# café\nprepare:\n\tprintf prepare\nsetup:\n\tprintf setup\n';
+        await writeFile(makefile, Buffer.from(definition, 'latin1'));
+        await writeFile(join(f.root, '.happier/project.json'), JSON.stringify({ version: 1, workspace: { setup: [
+            { kind: 'native', tool: 'make', file: 'Makefile', target: 'prepare' },
+            { kind: 'native', tool: 'make', file: 'Makefile', target: 'setup' },
+        ] } }));
+        const nativeIo = { resolveTool: async () => ({ executablePath: '/managed/make', version: '1' }) };
+        const review = await reviewProjectSetupEffect({ ...f.preparation, nativeIo });
+        if (review.kind !== 'reviewed') throw new Error(review.code);
+        f.trust(review.plan.reviewedEffectDigest);
+
+        const run = f.start({ nativeIo });
+        let result: Awaited<typeof run.completion> | undefined;
+        void run.completion.then(outcome => { result = outcome; });
+        await expect.poll(() => result ?? f.spawned[0]?.launch.args)
+            .toEqual(['-f', makefile, 'prepare']);
+
+        // Both comment bytes decode to the same replacement character in UTF-8.
+        await writeFile(makefile, Buffer.from(definition.replace('é', 'è'), 'latin1'));
+        f.spawned[0]!.pty.exit(0);
+        await expect(run.completion).resolves.toMatchObject({ ok: false, errorCode: 'project_setup_effect_changed' });
+        expect(f.spawned).toHaveLength(1);
+    });
+
     it('launches native resolver tuples directly and retries only the unconfirmed suffix', async () => {
         const f = await fixture([]);
         const makefile = join(f.root, 'Makefile');
