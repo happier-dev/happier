@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
@@ -71,7 +72,8 @@ const SessionReadFailureV1Schema: z.ZodMiniType<SessionReadFailureV1> = lazyZodS
   status: z.union([z.literal(400), z.literal(401), z.literal(403), z.literal(404),
     z.literal(409), z.literal(426), z.literal(429), z.literal(500), z.literal(503)]),
   body: z.union([
-    z.strictObject({ error: z.string(), code: z.optional(z.string()), signInTeamId: z.optional(z.string()) }),
+    // Exact: without its other fields, a route's own 404 would read as an absent Session.
+    exactAnswerPart(z.strictObject({ error: z.string(), code: z.optional(z.string()), signInTeamId: z.optional(z.string()) })),
     AnyClientUpgradeRequiredV1Schema,
     OperationUpdateRequiredV1Schema,
   ]),
