@@ -5600,7 +5600,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         turnId: 'host-turn-interrupted',
       },
     ).then(
-      () => { steerOutcome = 'admitted'; },
+      (result: unknown) => { steerOutcome = result; },
       (error: unknown) => { steerOutcome = error; },
     );
     await waitForRequestCount('turn/steer', 1);
@@ -5614,9 +5614,9 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       await expect(cancellation).resolves.toEqual({ status: 'cancelled' });
 
       await vi.waitFor(() => {
-        expect(steerOutcome).toEqual(new Error(
-          'Codex provider turn ended before correlated user-message acceptance was observed',
-        ));
+        expect(steerOutcome).toMatchObject({
+          status: 'unavailable', diagnosticCode: 'input_stopped_delivery_uncertain', retryable: false,
+        });
       });
     } finally {
       clientState.resolveDeferredSteer();

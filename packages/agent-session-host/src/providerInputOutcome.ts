@@ -1,3 +1,4 @@
+import { INPUT_STOPPED_DELIVERY_UNCERTAIN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -184,6 +185,12 @@ export function projectSessionProviderInputRuntimeIssue(
     if (outcome.kind === 'effect_may_have_occurred' && isRecord(outcome.issue.details)
         && outcome.issue.details.firstConversationMayStillBeRunning === true) {
         return describeCloudInitialReceiptUnknown(occurredAt);
+    }
+    if (outcome.kind === 'effect_may_have_occurred' && outcome.issue.code === INPUT_STOPPED_DELIVERY_UNCERTAIN) {
+        return projectSessionRuntimeIssueMetadataV1({
+            v: 1, scope: 'primary_session', status: 'failed', occurredAt,
+            code: INPUT_STOPPED_DELIVERY_UNCERTAIN, source: 'agent_session_error',
+        });
     }
     if (outcome.kind !== 'rejected_before_effect' || !outcome.diagnostic) return undefined;
     const { diagnostic } = outcome;

@@ -852,7 +852,9 @@ function createCodexNativeAppServerConversationRuntime(
         return { status: 'admitted' };
       }
       const failure = toNativeSendFailure(result.status, result.diagnostic, result);
-      publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit);
+      publishAgentSessionInputCustody(request, result.diagnosticCode === 'input_stopped_delivery_uncertain'
+        ? { kind: 'unknown', diagnostic: failure.diagnostic }
+        : { kind: 'rejected', ...failure }, emit);
       return failure;
     },
     async cancel(request) {

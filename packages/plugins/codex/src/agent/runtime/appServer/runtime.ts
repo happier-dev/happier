@@ -346,6 +346,12 @@ type PendingTurn = {
   reject: (error: Error) => void;
 };
 
+class CodexStoppedSteerError extends Error {
+  constructor(readonly code: 'input_stopped_before_read' | 'input_stopped_delivery_uncertain') {
+    super(code);
+  }
+}
+
 type PendingProviderAcceptance = {
   promise: Promise<void>;
   settled: boolean;
@@ -2149,10 +2155,62 @@ export function createCodexAppServerRuntime(
 
   type LengthStop = Extract<CodexAppServerEventInput, { kind: 'turn-complete' }>['lengthStop'];
 
+  const settleStoppedSteers = (
+    activeTurn: PendingTurn,
+    agentTurnId: string | null,
+    reportedTurn: ReturnType<typeof readRecord>,
+    historyAlreadyRead: boolean,
+  ): void => {
+    const steers = [...pendingProviderPrompts].filter(prompt =>
+      prompt.hostTurnId === activeTurn.sessionTurnId && prompt.providerAcceptance && !prompt.providerAcceptance.settled);
+    if (!steers.length) return;
+    for (const steer of steers) clearPendingProviderPrompt(steer);
+
+    const readUserItems = (turn: ReturnType<typeof readRecord>) =>
+      agentTurnId && turn?.id === agentTurnId && turn.status === 'interrupted' && Array.isArray(turn.items)
+        ? turn.items.filter(item => readNormalizedProviderEventItemType({ item }) === 'usermessage')
+        : [];
+    const readRetainedTurn = async () => {
+      if (!client || !agentTurnId || historyAlreadyRead || reportedTurn?.itemsView === 'full') return reportedTurn;
+      try {
+        const response = await client.request('thread/read', { threadId: activeTurn.threadId, includeTurns: true });
+        const thread = readRecord(readRecord(response)?.thread);
+        if (thread?.id === activeTurn.threadId && Array.isArray(thread.turns)) {
+          return thread.turns.map(readRecord).find(turn => turn?.id === agentTurnId) ?? reportedTurn;
+        }
+      } catch {
+        // With no retained view, only a positively correlated item can settle delivery.
+      }
+      return reportedTurn;
+    };
+    void readRetainedTurn().then(turn => {
+      const retainedClientIds = new Set(readUserItems(turn).map(item => readProviderUserMessageClientId({ item })));
+      const reportedClientIds = new Set(readUserItems(reportedTurn).map(item => readProviderUserMessageClientId({ item })));
+      const originalClientId = activeTurn.providerPrompt?.localInputIds[0];
+      // Full history with a known echo establishes that this peer retained client IDs.
+      // An uncorrelated user item can be an input whose client ID was not recorded.
+      const provesAbsence = turn?.itemsView === 'full' && originalClientId !== undefined
+        && retainedClientIds.has(originalClientId) && !retainedClientIds.has(null);
+      for (const steer of steers) {
+        const acceptance = steer.providerAcceptance;
+        if (!acceptance || acceptance.settled) continue;
+        const clientId = steer.localInputIds[0];
+        if (clientId && (retainedClientIds.has(clientId) || reportedClientIds.has(clientId))) {
+          acceptance.settled = true;
+          acceptance.resolve();
+        } else {
+          rejectProviderAcceptance(acceptance, new CodexStoppedSteerError(provesAbsence
+            ? 'input_stopped_before_read' : 'input_stopped_delivery_uncertain'));
+        }
+      }
+    });
+  };
+
   const finishPendingTurn = (
     status: 'completed' | 'interrupted',
     notificationParams: unknown,
     lengthStop?: LengthStop,
+    historyAlreadyRead = false,
   ): void => {
     const activeTurn = pendingTurn;
     if (!activeTurn) return;
@@ -2189,6 +2247,9 @@ export function createCodexAppServerRuntime(
         ? 'abort'
         : 'turn-end',
     );
+    if (status === 'interrupted' && activeTurn.interruptionReason === 'user') {
+      settleStoppedSteers(activeTurn, agentTurnId ?? null, readRecord(readRecord(notificationParams)?.turn), historyAlreadyRead);
+    }
     rejectPendingProviderAcceptancesForHostTurn(
       activeTurn.sessionTurnId,
       new Error('Codex provider turn ended before correlated user-message acceptance was observed'),
@@ -2321,6 +2382,7 @@ export function createCodexAppServerRuntime(
     status: 'completed' | 'interrupted',
     notificationParams: unknown,
     lengthStop?: LengthStop,
+    historyAlreadyRead = false,
   ): void => {
     if (!pendingTurn) return;
     if (!canSettleTerminalPendingTurn(notificationParams)) return;
@@ -2343,7 +2405,7 @@ export function createCodexAppServerRuntime(
       return;
     }
     // Exact late tool results retain their original correlation independently.
-    finishPendingTurn(status, notificationParams, lengthStop);
+    finishPendingTurn(status, notificationParams, lengthStop, historyAlreadyRead);
   };
 
   const failPendingTurn = (
@@ -2409,7 +2471,7 @@ export function createCodexAppServerRuntime(
     }
   };
 
-  const handleTurnCompletedNotification = (notificationParams: unknown): void => {
+  const handleTurnCompletedNotification = (notificationParams: unknown, historyAlreadyRead = false): void => {
     const outcome = readCodexTerminalOutcome('turn/completed', notificationParams);
     const evidence = pendingTurn?.failureEvidence;
     if ((outcome === 'completed' || outcome === 'failed') && evidence?.kind === 'promptHook') {
@@ -2453,7 +2515,7 @@ export function createCodexAppServerRuntime(
         ? typedFailure : failure);
       return;
     }
-    completePendingTurn(outcome === 'interrupted' ? 'interrupted' : 'completed', notificationParams);
+    completePendingTurn(outcome === 'interrupted' ? 'interrupted' : 'completed', notificationParams, undefined, historyAlreadyRead);
   };
 
   const handleTurnInterruptedNotification = (notificationParams: unknown): void => {
@@ -3893,11 +3955,11 @@ export function createCodexAppServerRuntime(
           ? thread.turns.map(readRecord).find(candidate => candidate?.id === agentTurnId)
           : undefined;
         if (turn?.status === 'completed' || turn?.status === 'interrupted' || turn?.status === 'failed') {
-          handleTurnCompletedNotification({ threadId: activeTurn.threadId, turn });
+          handleTurnCompletedNotification({ threadId: activeTurn.threadId, turn }, true);
           return true;
         }
         if (readRecord(thread.status)?.type !== 'idle') return false;
-        completePendingTurn('interrupted', { threadId: activeTurn.threadId, turnId: agentTurnId });
+        completePendingTurn('interrupted', { threadId: activeTurn.threadId, turnId: agentTurnId }, undefined, true);
         return true;
       },
     });
@@ -4391,6 +4453,15 @@ export function createCodexAppServerRuntime(
       if (options?.deliverAs === 'steer') {
         try { await steerInFlightTurn(turnInput, options); }
         catch (error) {
+          if (error instanceof CodexStoppedSteerError) {
+            const unread = error.code === 'input_stopped_before_read';
+            return {
+              status: unread ? 'rejected' : 'unavailable',
+              diagnosticCode: error.code,
+              diagnostic: unread ? 'Codex stopped before reading this message.' : 'Codex stopped without confirming receipt.',
+              retryable: false,
+            };
+          }
           const refusal = resolveStructuredInputRefusal(error, 'turn/steer');
           if (!refusal) throw error;
           return refusal;

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { INPUT_STOPPED_BEFORE_READ, isPendingTerminalTeamRefusal, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, isPendingTerminalTeamRefusal, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     normalizePendingRequestedActionV1,
     resolvePendingPriorityInvocation,
@@ -72,7 +72,7 @@ function isRunInputRefusedBeforeDispatch(row: Readonly<{
 }
 
 /**
- * A stopped unread input and blocked background input stay visible without fencing later input.
+ * A stopped input and blocked background input stay visible without fencing later input.
  * Other blocked messages hold the queue until the person resends or dismisses them.
  * A check-in hold has its own release in `selectFifoCandidate`.
  */
@@ -90,9 +90,9 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
     if (row.deliveryBlockedReason === 'author_must_resend') return true;
     if (row.deliveryBlockedReason === 'autonomous_check_in') return false;
     const failure = row.deliveryFailure;
-    if (row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
-        && typeof failure === 'object' && failure !== null && 'code' in failure
-        && failure.code === INPUT_STOPPED_BEFORE_READ) return true;
+    if (typeof failure === 'object' && failure !== null && 'code' in failure
+        && ((row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE && failure.code === INPUT_STOPPED_BEFORE_READ)
+            || (row.deliveryBlockedReason === 'delivery_outcome_uncertain' && failure.code === INPUT_STOPPED_DELIVERY_UNCERTAIN))) return true;
     return row.autonomousExchangeCause !== null
         || readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1 !== undefined;
 }

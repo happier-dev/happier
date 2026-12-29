@@ -66,7 +66,7 @@ import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePr
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
@@ -2601,6 +2601,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
                 throw error;
             }
+            // The exact outcome already reached Pending. Returning here also leaves the
+            // original steer with Pending's manual recovery instead of requeueing its text.
+            if (result.status === 'unavailable' && result.diagnostic.code === INPUT_STOPPED_DELIVERY_UNCERTAIN
+                && uncertainInputIds.has(correlation.inputId)) return;
             if (result.status !== 'admitted') {
                 if (result.status === 'rejected' && result.diagnostic.code === STEER_REQUIRES_OWN_TURN) {
                     inputCorrelations.delete(correlation.inputId);

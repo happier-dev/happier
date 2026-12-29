@@ -13,8 +13,12 @@ its queued or blocked custody until its ordinary acceptance, discard, or recover
 transition; unarchiving alone does not prove delivery.
 When a foreground Stop settles a message as `input_stopped_before_read`, the
 main Session queue retains that blocked message for manual recovery and lets
-later input proceed. The same predecessor policy applies when offering and
-settling a later claim.
+later input proceed. For a stopped Codex steer, an exact user-message client ID
+from an item receipt or the retained turn proves delivery. Full retained history
+can prove the steer never reached the Agent. If the receipt stays uncertain after
+the person presses Stop, Pending keeps the uncertainty and releases later input
+without retrying the steer. The same predecessor policy applies when offering
+and settling a later claim.
 A Stop on the Processes page writes no hold into the Session, and the owner of
 the computer may not write into a guest's Session at all. The daemon therefore
 gives up a start that was asked for before that Stop: its message says that the

@@ -511,6 +511,7 @@
     "src/agent/runtime/session/follow/sessionFollowSourceHydrator.test.ts",
     "src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver.test.ts",
     "src/agent/runtime/session/follow/workerUpdateSessionProducer.runtimeCatalog.integration.test.ts",
+    "src/agent/runtime/session/input/codexStoppedSteer.composed.test.ts",
     "src/agent/runtime/session/input/pendingQueueDrainPolicy.test.ts",
     "src/agent/runtime/session/input/providerInputGenerationAdmission.test.ts",
     "src/agent/runtime/session/input/providerInputOutcome.test.ts",

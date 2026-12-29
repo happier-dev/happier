@@ -1,4 +1,4 @@
-import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
@@ -371,6 +371,49 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             expect(await block('typed-after-stop')).toMatchObject({ ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1 });
         },
     );
+
+    it.each([false, true])('only releases a successor past uncertain steer custody after the person stopped it (%s)', async stopped => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const actor = { actorUserId: owner.id, sessionId: session.id };
+        const queue = (localId: string, kind: 'enqueue' | 'steer_now' = 'enqueue') => enqueuePendingMessage({ ...actor, localId, authentication,
+            messageRole: 'user', requestedAction: { v: 1, kind },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } } });
+        const claim = (foregroundState: 'active_steerable' | 'ready' = 'ready') => materializeNextPendingMessage({ ...actor, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState, publisherAuthority });
+        await queue('second', 'steer_now');
+        expect(await claim('active_steerable')).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'second' } });
+        expect(await blockPendingDelivery({ ...actor, localId: 'second', publisherAuthority, reason: 'delivery_outcome_uncertain',
+            ...(stopped ? { runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                source: 'agent_session_error', code: INPUT_STOPPED_DELIVERY_UNCERTAIN, occurredAt: Date.now() } } : {}),
+        })).toMatchObject({ ok: true, didUpdate: true });
+        await queue('third');
+        const next = await claim();
+        expect(next).toMatchObject(stopped
+            ? { ok: true, didMaterialize: true, message: { localId: 'third' } }
+            : { ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+        if (stopped) {
+            const successor = { ...actor, publisherAuthority, localId: 'third' };
+            expect(await settlePendingInputAdmission({ ...successor, decision: { kind: 'admit',
+                finalContent: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'third' } } } } }))
+                .toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery(successor)).toMatchObject({ ok: true, didResolve: true });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+        }
+        expect(await listPendingMessages({ ...actor, authentication })).toMatchObject({ ok: true, pending: expect.arrayContaining([
+            expect.objectContaining({
+                localId: 'second', status: 'queued',
+                deliveryStatus: expect.objectContaining({
+                    status: 'blocked', reason: 'delivery_outcome_uncertain',
+                    ...(stopped ? { runtimeIssueV1: expect.objectContaining({ code: INPUT_STOPPED_DELIVERY_UNCERTAIN }) } : {}),
+                }),
+            }),
+        ]) });
+    });
 
     it.each(['accepted', 'refused before acceptance'] as const)(
         'offers the waiting person’s input when quota clears without a continuation (%s)', async failure => {
