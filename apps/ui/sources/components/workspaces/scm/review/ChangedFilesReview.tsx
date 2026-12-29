@@ -758,7 +758,9 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         } satisfies ChangedFilesReviewRow));
     }, [reviewFileEntries]);
 
+    const diffDemandActive = props.activeReviewFile?.presented !== false;
     const prefetch = useChangedFilesReviewPrefetch({
+        active: diffDemandActive,
         sessionId,
         snapshotSignature,
         diffArea,
@@ -1036,6 +1038,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     }), [findOpen, allKeys, expandedKeys, prefetch.requestedPaths]);
 
     const { diffStateSource, retryDiff } = useChangedFilesReviewDiffLoading({
+        active: diffDemandActive,
         sessionId,
         reviewScopeKey,
         isRepo: Boolean(snapshot?.repo.isRepo),
