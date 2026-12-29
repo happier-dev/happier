@@ -613,6 +613,24 @@ describe('pendingQueueV2 error handling', () => {
             .toEqual({ status: 'refused', reason: refusedByStatus[status].code });
     });
 
+    it('keeps a confirmed reorder applied when refreshing a loaded queue fails', async () => {
+        const sessionId = 's_test_reorder_refresh_failure';
+        const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 8 });
+        insertEditablePendingMessage(sessionId);
+        storage.getState().applyPendingLoaded(sessionId);
+
+        await expect(reorderPendingMessagesV2({
+            sessionId, orderedLocalIds: ['p1'], encryption,
+            request: async (_path, init) => {
+                if (init?.method === 'POST') return Response.json({ ok: true });
+                throw new Error('Home disconnected during refresh');
+            },
+        })).resolves.toBeUndefined();
+        expect(storage.getState().sessionPending[sessionId]).toMatchObject({
+            isLoaded: true, readState: 'error', messages: [{ localId: 'p1' }],
+        });
+    });
+
     it.each([400, 404] as const)('distinguishes acknowledged reorder rejection %s from an unknown transport outcome', async status => {
         const sessionId = 's_test_reorder_rejected';
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 8 });

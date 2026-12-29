@@ -4205,8 +4205,13 @@ export async function reorderPendingMessagesV2(params: {
         await assertPendingResponseOk(response, 'Failed to reorder pending messages');
     }
     invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
-    await fetchAndApplyPendingMessagesV2({
-        sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
-        isOutboxScopeCurrent: params.isOutboxScopeCurrent,
-    });
+    try {
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
+            isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+        });
+    } catch {
+        // The Home already accepted the order. The reader reports its own failure.
+        log.log('Pending reorder refresh failed after acknowledgement');
+    }
 }

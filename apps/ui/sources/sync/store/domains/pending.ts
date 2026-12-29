@@ -16,7 +16,7 @@ export type SessionPending = {
     isLoaded: boolean;
     /** Revision of the applied Main rows, including discarded history, for this Account. */
     mainSnapshot?: Readonly<{ scope: ServerAccountScope; version: number }>;
-    /** Initial main-queue read; settlement never fabricates a loaded or empty snapshot. */
+    /** Main-queue read state; a failed refresh can coexist with a retained snapshot. */
     readState?: 'loading' | 'error';
 };
 
@@ -354,7 +354,7 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
         sessionPending: {},
         setPendingReadState: (sessionId, readState) => set(state => {
             const existing = state.sessionPending[sessionId];
-            if (existing?.isLoaded || existing?.readState === readState) return state;
+            if (existing?.readState === readState || (existing?.isLoaded && readState === 'loading')) return state;
             return {
                 ...state,
                 sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
