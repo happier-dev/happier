@@ -383,6 +383,21 @@ describe('CLI declared Account settings', () => {
     expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['neighbor'], tabBarGitBadgeMode: 'off' } });
   });
 
+  it('reads legacy Machine terminal preferences before any settings write', async () => {
+    const key = 'machine-a';
+    const anchor = 'machines.terminal.host';
+    content = { t: 'plain', v: {
+      sessionTerminalHostByMachineId: { [key]: 'zellij' },
+      sessionTmuxByMachineId: { [key]: { useTmux: false, sessionName: 'saved-work', isolated: true, tmpDir: null } },
+    } };
+
+    const response = await executor().execute('settings.get', { anchor, key }, user);
+    expect(response).toMatchObject({ ok: true });
+    const result = SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(response.ok ? response.result : null);
+    expect(result).toEqual({ anchor, value: { host: 'zellij', tmux: { sessionName: 'saved-work', isolated: true } } });
+    expect(result).not.toHaveProperty('value.tmux.tmpDir');
+  });
+
   it('rebases a keyed terminal-host change over another Machine without replacing Account settings', async () => {
     concurrentContent = { t: 'plain', v: {
       favoriteMachines: ['concurrent'], futureSetting: 'preserved',
