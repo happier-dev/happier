@@ -147,7 +147,7 @@ async function liveTeamDeploymentFixture(otherRole: 'owner' | 'member', contentO
     const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, author.id, {
         ...content, serverId, projectSourceId: source.id, protection: 'nonProduction', purpose: 'standard',
         requestKey: randomUUID(), deployerMode: 'managers', controllerMachineId: machine.id,
-        firstTargetLink: { ...targetContent, targetId: 'own-server', role: 'runtime',
+        firstTargetLink: { ...targetContent,
             machines: [{ machineId: machine.id, installationId: machine.installationId! }] },
     }));
     if (!created.ok || !created.runtimeTargetLinkId) throw new Error(JSON.stringify(created));
