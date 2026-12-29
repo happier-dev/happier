@@ -95,7 +95,10 @@ function classifiedItemVerdict(item: StorageCleanupItem, classification: Storage
         : item.verdict === 'check' ? 'check' : classification.tier === 'caution' ? 'caution' : item.verdict;
     const itemLosses = item.loses ?? (classification.inUse && verdict === 'keep' && item.verdict === 'caution'
         ? [item.reason] : undefined);
-    return { verdict, reason: classification.tier === verdict ? classification.reason! : item.reason,
+    const reason = classification.tier === verdict ? classification.reason! : item.reason;
+    const sessionId = reason.code === 'in_use' && !reason.detail?.sessionId && item.reason.code === 'in_use'
+        ? item.reason.detail?.sessionId : undefined;
+    return { verdict, reason: sessionId ? { ...reason, detail: { ...reason.detail, sessionId } } : reason,
         collectable: item.collectable && verdict !== 'forbidden',
         ...(classification.loses === undefined && itemLosses === undefined ? {}
             // Protection refines category losses with paths/Session holders. Drop the

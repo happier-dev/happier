@@ -170,3 +170,50 @@ it.skipIf(process.platform !== 'linux')('keeps a recently stopped managed Git Se
     }
   });
 });
+
+it.skipIf(process.platform !== 'linux')('offers Stop in Storage review when a live cwd has no census Session binding', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'active-managed-storage-' }, async ({ homeDir }) => {
+    const sessionId = 'running-session';
+    const machineId = 'fixture-machine';
+    const activeServerDir = join(homeDir, 'server');
+    const allocations = createManagedSessionDirectories({ activeServerDir });
+    const { allocationId, directory } = await allocations.materializeForFreshSpawn({ sessionCreationTag: 'managed-active' });
+    await allocations.bind({ allocationId, sessionId });
+    const { createStorageService } = await import('@/storage/storageService');
+    const { createStoragePolicyFixture } = await import('@/storage/storagePolicy.testkit');
+    const { buildStorageReview, selectStorageReviewApply, selectStorageReviewApplyAfterStop } =
+      await import('../../../../ui/sources/components/machines/storage/storageReviewModel');
+    const actor = { accountId: 'fixture-owner', kind: 'person' as const, custodianAccountId: 'fixture-owner',
+      assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+    let running = true;
+    const service = createStorageService({
+      machineId, homeDir, resourcesPolicy: await createStoragePolicyFixture(), readVolumes: () => [],
+      activityLog: await createActivityLog({ activeServerDir, resourceSummary: { reportAutomaticAction() {} } }),
+      catalog: {
+        happyHomeDir: homeDir, activeServerDir, managedSessionDirectories: allocations, tempRoot: join(homeDir, 'absent-tmp'),
+        readProjects: () => ({ status: 'ready', projects: [] }),
+        readInUsePaths: () => ({ reliable: true, paths: [], cwdPaths: running ? [homeDir, directory] : [homeDir] }),
+        readTrackedSessions: () => [{ sessionId, cwd: directory, running, ...(running ? {} : { stoppedAt: Date.now() }) }],
+      },
+    });
+    try {
+      await service.refresh();
+      const list = await service.categoryList('sessionFolders', { actor });
+      const row = list.items.find(item => item.path === directory);
+      if (!row) throw new Error('Managed directory is missing from measured Session folders');
+      const ref = { itemId: row.itemId, path: directory };
+      await service.pileSet({ machineId, add: [ref] }, { actor });
+      const checked = await service.itemsCheck([ref], { actor });
+      const review = buildStorageReview(checked, []);
+      const selected = new Set([ref.itemId]);
+      expect(selectStorageReviewApply(review, new Set(), 'trash').count).toBe(0);
+      expect(selectStorageReviewApply(review, selected, 'trash').holders).toEqual([sessionId]);
+      expect(checked.items[0]?.reason).toMatchObject({ code: 'in_use', detail: { sessionId } });
+      running = false;
+      const afterStop = buildStorageReview(await service.itemsCheck([ref], { actor }), []);
+      expect(selectStorageReviewApplyAfterStop(review, selected, afterStop, 'trash')).toMatchObject({ count: 1, holders: [] });
+    } finally {
+      service.dispose();
+    }
+  });
+});

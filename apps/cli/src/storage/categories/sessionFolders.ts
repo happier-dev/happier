@@ -60,9 +60,15 @@ async function allocationAdapter(data: JsonValue, deps: StorageCategoryCatalogDe
 function sessionFolderCanGoForSession(
     session: StorageCategoryContext['sessions'][number] | undefined,
     context: StorageCategoryContext,
+    allocation?: string,
 ): StorageCategoryVerdict {
     if (!session) return check;
-    if (session.running) return { ...inUse, loses: [{ code: 'in_use' }, { code: 'recent' }], categoryGroup: { id: 'recent' } };
+    if (session.running) {
+        const holdsAllocation = allocation && (context.inUseIndex.cwds.hasDescendant(allocation)
+            || context.inUseIndex.paths.hasDescendant(allocation));
+        const reason = holdsAllocation ? { code: 'in_use' as const, detail: { sessionId: session.sessionId } } : inUse.reason;
+        return { ...inUse, reason, loses: [reason, { code: 'recent' }], categoryGroup: { id: 'recent' } };
+    }
     if (session.stoppedAt === undefined) return check;
     if (session.stoppedAt > context.unusedBefore) return { verdict: 'keep', reason: { code: 'recent' }, collectable: true, categoryGroup: { id: 'recent' } };
     return { verdict: 'caution', reason: { code: 'attachments_go' }, collectable: true, loses: [{ code: 'attachments_go' }],
@@ -156,7 +162,7 @@ export const sessionFolders: StorageCategoryDefinition = {
         const uploadItems = uploadItemsByRoot.flat();
         await loadStopped(uploadItems.map(path => basename(path)));
         const result = [...allocationItems].map(([path, record]) => ({
-            ...item('sessionFolders', path, sessionFolderCanGoForSession(record?.sessionId ? sessionById.get(record.sessionId) : undefined, context),
+            ...item('sessionFolders', path, sessionFolderCanGoForSession(record?.sessionId ? sessionById.get(record.sessionId) : undefined, context, path),
                 { title: opaqueItemTitle(path, 'Session folder'), evidence: record ? [MANAGED_DIRECTORY_RECORD_EVIDENCE] : ['managed_session_directory_record_unavailable'] }),
             ...(record?.sessionId ? { sessionId: record.sessionId, allocationPlacement: record.payloadPlacement } : {}),
         }));
