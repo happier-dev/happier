@@ -444,6 +444,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';
                     const input = request.op === 'list' ? { kind: request.kind, sourceIds: [request.sourceId],
                         ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+                        ...(request.categoryId === undefined ? {} : { categoryId: request.categoryId }),
                         ...(request.contributionFamily === undefined ? {} : { contributionFamily: request.contributionFamily }) }
                         : { kind: request.kind, sourceId: request.sourceId, itemId: request.itemId,
                             ...(request.version === undefined ? {} : { version: request.version }),

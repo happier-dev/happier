@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { chromeWebStoreRegistryAdapterV1, parseChromeWebStoreResultV1, parseChromeWebStoreSsrListingsV1 } from './chromeWebStore.js';
 import { createRegistryHostV1 } from '../registryHostV1.js';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registryActionsV1.js';
 import { RegistryItemV1Schema } from '../registryItemsV1.js';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '../registrySourcesV1.js';
 import type { RegistryHttpV1 } from './registryFormatAdapterV1.js';
@@ -71,6 +72,8 @@ describe('Chrome Web Store registry adapter', () => {
   it('projects home, collection and category membership from recorded listing pages', async () => {
     const paths = { '/': 'home', '/collection/by_google': 'by_google', '/category/extensions': 'extensions' };
     const pages = Object.fromEntries(Object.entries(paths).map(([path, name]) => [path, readFileSync(new URL('./fixtures/' + name + '.html', import.meta.url), 'utf8')]));
+    // The optional navigation callback can change independently of the listing.
+    pages['/category/extensions'] = pages['/category/extensions']!.replace(/(key: 'ds:0', hash: '1', data:)\[.*\](?=\}\);)/u, '$1[malformed]');
     const recorded = listingHttp(pages);
     const launched: string[] = [];
     const home = Promise.withResolvers<void>();
@@ -90,6 +93,77 @@ describe('Chrome Web Store registry adapter', () => {
     for (const category of page.discovery!.categories) expect(category.items.length).toBeGreaterThan(1);
     expect(page.discovery!.categories[0]!.items).not.toEqual(page.discovery!.categories[1]!.items);
   });
+  describe('deferred Store categories through registry Action and Machine RPC', () => {
+    const fixture = (name: string) => readFileSync(new URL('./fixtures/' + name + '.html', import.meta.url), 'utf8');
+    const shoppingPath = '/category/extensions/lifestyle/shopping';
+    const collectionPath = '/collection/dark_mode';
+    const setup = (shopping = fixture('chromeWebStoreCategoryShopping')) => {
+      const builtIn = BUILT_IN_REGISTRY_SOURCES_V1.find(item => item.format === 'chrome-web-store')!;
+      const sources = [...BUILT_IN_REGISTRY_SOURCES_V1];
+      const recorded = listingHttp({
+        '/': fixture('home') + fixture('chromeWebStoreDiscoverHome'),
+        '/category/extensions': fixture('extensions') + fixture('chromeWebStoreDiscoverExtensions'),
+        '/collection/by_google': fixture('by_google'),
+        [shoppingPath]: shopping,
+        [collectionPath]: fixture('chromeWebStoreCollectionDarkMode'),
+      });
+      const requests: string[] = [];
+      const daemon = createRegistryHostV1({ host: 'node', readSources: async () => sources, http: {
+        ...recorded,
+        getText(url, options) {
+          requests.push(new URL(url).pathname);
+          return recorded.getText(url, options);
+        },
+      } });
+      const unexpected = async (): Promise<never> => { throw new Error('Chrome listing should use the daemon'); };
+      const host = createRegistryHostV1({ host: 'web', readSources: async () => sources,
+        http: { getText: unexpected, getJson: unexpected, getBytes: unexpected },
+        daemonFetch: request => daemon.fetchRequest(request),
+      });
+      const list = async (categoryId?: string) => REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', {
+        kind: 'browserExtension', sourceIds: [builtIn.id], ...(categoryId ? { categoryId } : {}),
+      })).pages[0]!;
+      return { list, requests, daemon };
+    };
+
+    it('announces Store names without opening their pages and lists the opened category', async () => {
+      const { list, requests } = setup();
+      const discovery = (await list()).discovery!;
+      expect(requests).toEqual(['/', '/collection/by_google', '/category/extensions']);
+      const categories = discovery.categories.filter(category => 'deferred' in category);
+      expect(categories.map(category => category.title)).toEqual([
+        'Shopping', 'Art & Design', 'Darken your browser', 'Weather & outdoor',
+        'Workflow & Planning', 'Developer Tools', 'Well-being', 'Functionality & UI', 'Privacy & Security',
+      ]);
+      const shopping = categories.find(category => category.title === 'Shopping')!;
+      expect(shopping).toMatchObject({ deferred: true, items: [] });
+      const page = await list(shopping.id);
+      expect(page.status.state).toBe('ok');
+      expect(page.items.map(item => item.title)).toEqual(['Keepa - Amazon Price Tracker']);
+      expect(requests.filter(path => path === shoppingPath || path === collectionPath)).toEqual([shoppingPath]);
+    });
+
+    it('isolates malformed pages and keeps a sibling collection available', async () => {
+      const { list } = setup('<html>changed layout</html>');
+      const categories = (await list()).discovery!.categories;
+      const shopping = categories.find(category => category.title === 'Shopping')!;
+      const collection = categories.find(category => category.title === 'Darken your browser')!;
+      expect((await list(shopping.id)).status).toEqual({ state: 'invalid_source' });
+      expect((await list(collection.id)).items.length).toBeGreaterThan(0);
+      expect((await list()).discovery?.categories).toEqual(categories);
+    });
+
+    it('refuses unannounced Chrome category IDs and category requests to other formats', async () => {
+      const { list, requests, daemon } = setup();
+      expect((await list('category-lifestyle.unannounced')).status).toEqual({ state: 'invalid_source' });
+      expect((await list('https://example.test/collection/foreign')).status).toEqual({ state: 'invalid_source' });
+      expect(requests.every(path => ['/', '/category/extensions'].includes(path))).toBe(true);
+      const other = BUILT_IN_REGISTRY_SOURCES_V1.find(item => item.format === 'mcp-registry')!;
+      expect(await daemon.fetchRequest({ op: 'list', sourceId: other.id, kind: 'mcpServer', categoryId: 'collection-dark_mode' }))
+        .toEqual({ op: 'error', status: { state: 'invalid_source' } });
+    });
+  });
+
   it('surfaces a failed browse page instead of presenting an empty successful catalog', async () => {
     const page = await chromeWebStoreRegistryAdapterV1.list({ http: listingHttp({}) }, { source, kind: 'browserExtension' });
     expect(page.status.state).toBe('unreachable');

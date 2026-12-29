@@ -331,6 +331,10 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         && (request.kind !== 'plugin' || 'packageContent' in source || !adapterFor(source).supportsContributionFamily)) {
         throw new RegistryFetchErrorV1({ state: 'newer_format', found: `${source.format}:contributionFamily` });
       }
+      if (request.op === 'list' && request.categoryId !== undefined
+        && ('packageContent' in source || !adapterFor(source).supportsCategory)) {
+        throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      }
       const admittedCtx = await admitSource(source, operationCtx);
       const appTemplateHints = request.op === 'read' && request.kind === 'app' && !('packageContent' in source)
         ? readBuiltInRegistryAppTemplateHintsV1(source, request.itemId) : undefined;
@@ -727,7 +731,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         const sources = (await deps.readSources()).filter(source => source.enabled && registrySourceSupportsKindV1(source, args.kind)
           && (!args.sourceIds || args.sourceIds.includes(source.id)));
         const pages = await Promise.all(sources.map(async (source): Promise<RegistryListPageV1> => {
-          const response = await fetchRequest({ op: 'list', sourceId: source.id, kind: args.kind, contributionFamily: args.contributionFamily, query: args.query, cursor: args.cursor }, source);
+          const response = await fetchRequest({ op: 'list', sourceId: source.id, kind: args.kind, contributionFamily: args.contributionFamily, categoryId: args.categoryId, query: args.query, cursor: args.cursor }, source);
           return response.op === 'list' ? response.page : {
             sourceId: source.id, status: response.op === 'error' ? response.status : { state: 'invalid_source' },
             items: [], nextCursor: null,

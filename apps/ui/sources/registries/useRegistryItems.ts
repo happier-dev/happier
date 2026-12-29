@@ -50,7 +50,7 @@ const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], prev
 };
 const EMPTY_PAGES: readonly DisplayPage[] = [];
 const EMPTY_CURATION: readonly CurationPage[] = [];
-export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: readonly string[]; query?: string;
+export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: readonly string[]; query?: string; categoryId?: string;
     contributionFamily?: RegistryContributionFamilyV1 }, enabled = true, scope?: ServerAccountScope, interactiveSearch?: true) {
     const selection = useRegistryListSourceSelection(request.kind, enabled, request.sourceIds, scope);
     const input = { ...request, sourceIds: selection.sourceIds };
@@ -174,7 +174,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
         } finally {
             if (paging.current === active) paging.current = null;
         }
-    }, [input.kind, sourceKey, input.query, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
+    }, [input.kind, sourceKey, input.query, input.categoryId, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
     const nextPage = React.useCallback(() => loadContinuation(), [loadContinuation]);
     const curation = read.value?.curation ?? EMPTY_CURATION;
     return React.useMemo(() => ({ items, pages, curation, hasValue: read.value !== null, loading: read.loading, stale: read.stale,

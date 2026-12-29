@@ -278,7 +278,7 @@ export const MarketplaceCatalogDiscoveryV1Schema = lazyZodSchema(() => z.strictO
   items: z.array(z.strictObject({ id: NonEmptyText, reference: MarketplaceCatalogReferenceV1Schema,
     title: NonEmptyText, description: z.optional(z.string()) })),
   featured: z.optional(z.strictObject({ item: NonEmptyText, reason: NonEmptyText })),
-  categories: z.array(z.strictObject({ id: Identifier, title: NonEmptyText, description: z.optional(z.string()), items: z.array(NonEmptyText) })),
+  categories: z.array(z.strictObject({ id: Identifier, title: NonEmptyText, description: z.optional(z.string()), items: z.array(NonEmptyText), deferred: z.optional(z.literal(true)) })),
   jobs: z.array(z.strictObject({ id: Identifier, title: NonEmptyText, description: NonEmptyText, glyph: NonEmptyText,
     groups: z.array(z.strictObject({ title: NonEmptyText, description: z.optional(z.string()), items: z.array(NonEmptyText) })) })),
   suggestions: z.optional(z.array(z.strictObject({ item: NonEmptyText, because: MarketplaceCatalogMatchV1Schema }))),

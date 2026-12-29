@@ -25,6 +25,7 @@ export function localizeStoreCuration(pages: readonly CurationPage[]): readonly 
                 reason: read(`items.${keyPart(discovery.featured.item)}.reason`, discovery.featured.reason) } } : {}),
             items: discovery.items.map(item => ({ ...item, ...withDescription(`items.${keyPart(item.id)}`, item) })),
             categories: discovery.categories.map(category => {
+                if (category.deferred) return category;
                 const key = `categories.${keyPart(category.id)}`;
                 return { ...category, title: read(`${key}.title`, category.title), ...withDescription(key, category) };
             }),

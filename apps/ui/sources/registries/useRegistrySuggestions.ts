@@ -16,7 +16,7 @@ const EMPTY_CURATION: ReturnType<typeof useRegistryItems>['curation'] = [];
 const EMPTY_FAILURES: ReturnType<typeof useRegistryItems>['sourceFailures'] = [];
 
 /** One presented surface acquires its admitted catalog; shelves only project held choices. */
-export function useRegistryCuration(input: Readonly<{ sourceIds?: readonly string[]; scope?: ServerAccountScope }> = {}, presented = true) {
+export function useRegistryCuration(input: Readonly<{ sourceIds?: readonly string[]; categoryId?: string; scope?: ServerAccountScope }> = {}, presented = true) {
     const sources = useRegistrySources(undefined, presented, input.scope);
     const requested = input.sourceIds;
     const selectedSources = React.useMemo(() => sources.sources.filter(source => source.enabled
@@ -25,7 +25,7 @@ export function useRegistryCuration(input: Readonly<{ sourceIds?: readonly strin
     const kind = requested !== undefined && selectedSources.length === 1 && !registrySourceSupportsKindV1(selectedSources[0]!, 'plugin')
         ? selectedSources[0]!.kinds[0]! : 'plugin';
     const sourceIds = React.useMemo(() => selectedSources.filter(source => registrySourceSupportsKindV1(source, kind)).map(source => source.id), [selectedSources, kind]);
-    const catalog = useRegistryItems({ kind, sourceIds }, presented && sources.hasValue && sourceIds.length > 0, input.scope);
+    const catalog = useRegistryItems({ kind, sourceIds, categoryId: input.categoryId }, presented && sources.hasValue && sourceIds.length > 0, input.scope);
     // Presentation owns acquisition, not the admitted facts already held by a retained page.
     const admitted = sourceIds.length > 0 && !catalog.stale;
     const pages = React.useMemo(() => admitted ? catalog.pages : [], [admitted, catalog.pages]);

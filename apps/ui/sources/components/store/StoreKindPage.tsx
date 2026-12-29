@@ -30,6 +30,9 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { storeEditorialGroupKey } from './catalog/storeEditorialIdentity';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -839,19 +842,36 @@ function RegistryDirectory(
     return category ? { label: t('capabilities.store.search.allOf', { count: category.total }), kind: 'link',
       onPress: () => openCategory(category.categoryId, category.catalogSourceId) } : preview.groupAction?.(groupKey) ?? null;
   }, [props.query, groups, openCategory, preview.groupAction]);
+  const deferredCategories = React.useMemo(() => props.query.trim() ? [] : props.list.curation.flatMap(page =>
+    page.discovery.categories.flatMap(category => category.deferred ? [{ sourceId: page.sourceId, ...category }] : [])),
+  [props.query, props.list.curation]);
   return (
-    <Directory
-      kind={props.kind}
-      mostUsed={props.mostUsed}
-      {...(props.addLabel ? { addLabel: props.addLabel } : {})}
-      rows={preview.rows}
-      groups={groups}
-      list={preview.list}
-      query={props.query}
-      sourceTitle={sourceTitle}
-      showEmptyState={props.showEmptyState}
-      groupAction={groupAction}
-    />
+    <>
+      <Directory
+        kind={props.kind}
+        mostUsed={props.mostUsed}
+        {...(props.addLabel ? { addLabel: props.addLabel } : {})}
+        rows={preview.rows}
+        groups={groups}
+        list={preview.list}
+        query={props.query}
+        sourceTitle={sourceTitle}
+        showEmptyState={deferredCategories.length ? false : props.showEmptyState}
+        groupAction={groupAction}
+      />
+      {deferredCategories.length ? (
+        <ItemGroup surface="none">
+          {deferredCategories.map(category => (
+            <Item key={storeEditorialGroupKey(category.sourceId, category.id)}
+              testID={`store.kind.${props.kind}.category.${category.id}`}
+              title={category.title}
+              rowRole="catalogRow"
+              onPress={() => openCategory(category.id, category.sourceId)}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
+    </>
   );
 }
 

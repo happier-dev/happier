@@ -55,6 +55,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 });
 
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
+    chromeCategoryFailures: undefined as number | undefined,
     petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillList: undefined as undefined | readonly unknown[], skillRead: undefined as unknown, themeRead: undefined as unknown }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -77,12 +78,25 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
                 ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, fetchedAt: 1,
         } };
         if (input.op !== 'list') throw new Error('Fixture serves registry lists');
+        if (input.sourceId === 'builtin:chrome-web-store' && input.categoryId === 'category-lifestyle.shopping') {
+            if (transport.chromeCategoryFailures) {
+                transport.chromeCategoryFailures--;
+                return { op: 'error', status: { state: 'invalid_source' } };
+            }
+            return { op: 'list', page: {
+                sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null,
+                items: [{ sourceId: input.sourceId, kind: 'browserExtension', itemId: 'neebplgakaahbhdphmkckjjcegoiijjo', title: 'Keepa' }],
+            } };
+        }
         if (input.sourceId === 'builtin:chrome-web-store') return { op: 'list', page: {
             sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null,
             items: [{ sourceId: input.sourceId, kind: 'browserExtension', itemId: 'eimadpbcbfnmbkopoojfekhnkhdbieeh', title: 'Dark Reader' }],
             discovery: { items: [{ id: 'dark', title: 'Dark Reader', reference: { type: 'registryItem', kind: 'browserExtension',
                 sourceId: input.sourceId, itemId: 'eimadpbcbfnmbkopoojfekhnkhdbieeh' } }],
-                categories: [{ id: 'featured', title: 'Featured', items: ['dark'] }], jobs: [] },
+                categories: [{ id: 'featured', title: 'Featured', items: ['dark'] },
+                    ...(transport.chromeCategoryFailures === undefined ? [] : [
+                        { id: 'category-lifestyle.shopping', title: 'Shopping', items: [], deferred: true },
+                    ])], jobs: [] },
         } };
 
         if (transport.unreachableList) return { op: 'error', status: { state: 'unreachable' } };
@@ -2356,6 +2370,10 @@ it('opens a native catalog category with the only online Store Machine and one c
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const machine = createMachineFixture({ id: 'category-machine', activeAt: Date.now(), presenceProtocolVersion: 1, ...heldBy(account.accountId) });
     transport.calls.length = 0;
+    transport.chromeCategoryFailures = 1;
+    onTestFinished(() => { transport.chromeCategoryFailures = undefined; });
+    const categoryCalls = () => transport.calls.filter(call => call.payload.op === 'list'
+        && call.payload.categoryId === 'category-lifestyle.shopping');
     const alternative = createMachineFixture({ id: 'another-category-machine', activeAt: Date.now(), presenceProtocolVersion: 1 });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine, alternative]);
     const { Directory } = await import('@/components/store/StoreKindPage');
@@ -2390,6 +2408,13 @@ it('opens a native catalog category with the only online Store Machine and one c
     expect(destination.searchParams.get('catalogSource')).toBe('builtin:chrome-web-store');
     expect(destination.searchParams.get('browserProfile')).toBe('selected-profile');
     expect(JSON.parse(destination.searchParams.get('machine')!)).toEqual({ serverId: 'srv_registry_native_category', machineId: 'category-machine' });
+    const deferredRow = 'store.kind.browserExtension.category.category-lifestyle.shopping';
+    expect(kindPage.findHostByTestId(deferredRow)).not.toBeNull();
+    expect(categoryCalls()).toHaveLength(0);
+    await kindPage.pressByTestIdAsync(deferredRow);
+    const deferredDestination = new URL(navigate.mock.calls.at(-1)![0], 'https://app.test');
+    expect(deferredDestination.searchParams.get('category')).toBe('category-lifestyle.shopping');
+    expect(deferredDestination.searchParams.get('catalogSource')).toBe('builtin:chrome-web-store');
     await kindPage.unmount();
     const { CollectionConditionTokens } = await import('@happier-dev/plugin-ui/components');
     const filteredPage = await renderScreen(<DestinationInstanceHost tabId="native-category-filter" ref={{ kind: 'plugins',
@@ -2406,4 +2431,17 @@ it('opens a native catalog category with the only online Store Machine and one c
     const screen = await renderScreen(<AppPaneProvider><StoreCategoryPage categoryId="featured" catalogSourceId="builtin:chrome-web-store" /></AppPaneProvider>);
     await waitForHomeGovernance(() => expect(screen.findAllByType(StoreDirectory).flatMap(node => node.props.sections as readonly StoreDirectorySectionInput[])
         .flatMap(section => section.items).map(item => item.title)).toEqual(['Dark Reader']));
+    await screen.unmount();
+    const opened = await renderScreen(<AppPaneProvider><StoreCategoryPage
+        categoryId={deferredDestination.searchParams.get('category')!}
+        catalogSourceId={deferredDestination.searchParams.get('catalogSource')} /></AppPaneProvider>);
+    const retry = 'store.category.unavailable.retry';
+    await waitForHomeGovernance(() => expect(opened.findHostByTestId(retry)).not.toBeNull());
+    expect(opened.getTextContent()).toContain('Shopping');
+    expect(categoryCalls()).toHaveLength(1);
+    expect(opened.findHostByTestId('store.category.missing')).toBeNull();
+    await opened.pressByTestIdAsync(retry);
+    await waitForHomeGovernance(() => expect(opened.findAllByType(StoreDirectory).flatMap(node => node.props.sections as readonly StoreDirectorySectionInput[])
+        .flatMap(section => section.items).map(item => item.title)).toEqual(['Keepa']));
+    expect(categoryCalls().map(call => call.machineId)).toEqual(['category-machine', 'category-machine']);
 });
