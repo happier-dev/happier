@@ -120,14 +120,13 @@ export const WorkspaceRouteBody = React.memo(() => {
     const nameChanged = profileDraft !== null && profileDraft.name.trim() !== profileDraft.initial.name.trim();
     const usernameChanged = canSetUsername && profileDraft !== null && profileDraft.username.trim() !== profileDraft.initial.username.trim();
     // The service's answer is advisory; a service that cannot answer still decides on Save.
-    const checkUsername = async (raw: string): Promise<AccountUsernameCheck | null> => {
-        if (!auth.credentials || !raw) return null;
+    const checkUsername = async (raw: string): Promise<void> => {
+        if (!auth.credentials || !raw) return;
         try {
             const answer = { raw, result: await checkAccountUsername(auth.credentials, raw, accountExecution) };
             setUsernameCheck(answer);
-            return answer;
         } catch {
-            return null;
+            // Availability still gets decided by Save.
         }
     };
     const checkDraftUsername = () => {
@@ -153,10 +152,8 @@ export const WorkspaceRouteBody = React.memo(() => {
         if (usernameChanged) {
             setUsernameError(null);
             const raw = profileDraft.username.trim();
-            const answer = usernameCheck?.raw === raw ? usernameCheck : await checkUsername(raw);
-            if (answer && answer.result.availability !== 'available') return;
             try {
-                await setAccountUsername(auth.credentials, answer?.result.username ?? raw, accountExecution);
+                await setAccountUsername(auth.credentials, raw, accountExecution);
             } catch (e) {
                 if (!(e instanceof HappyError)) throw e;
                 setUsernameError(

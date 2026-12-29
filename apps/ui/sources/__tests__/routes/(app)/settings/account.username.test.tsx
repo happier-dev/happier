@@ -58,7 +58,7 @@ async function restoreAccount() {
     storage.setState({ isDataReady: true, profileScope: account.scope });
 }
 
-async function restoreAccountWithoutUsername() {
+async function restoreAccountWithoutUsername(isTaken = () => false) {
     await restoreAccount();
     storage.getState().applyProfile({ ...profileDefaults, id: account!.scope.accountId, linkedProviders: [], username: null });
 
@@ -71,7 +71,11 @@ async function restoreAccountWithoutUsername() {
         if (isFeaturesRequest(url)) {
             return Response.json(createAccountFeaturesResponse());
         }
+        if (url.endsWith('/v1/account/username/check')) {
+            return Response.json({ username: 'alice', availability: isTaken() ? 'unavailable' : 'available', suggestions: [] });
+        }
         if (isUsernameRequest(url)) {
+            if (isTaken()) return Response.json({ error: 'username-taken' }, { status: 409 });
             const body: unknown = JSON.parse(String(init?.body));
             if (!body || typeof body !== 'object' || typeof Reflect.get(body, 'username') !== 'string') throw new Error('Invalid username request');
             usernameOnHome = String(Reflect.get(body, 'username'));
@@ -137,6 +141,23 @@ describe('Settings → Account (username)', () => {
         // Opened here, so the person stays here.
         expect(routerMockRef.current.spies.back).not.toHaveBeenCalled();
         expect(routerMockRef.current.spies.replace).not.toHaveBeenCalled();
+    }, 40_000);
+
+    it('claims a username released after the blur check', async () => {
+        let taken = true;
+        const { usernameOnHome } = await restoreAccountWithoutUsername(() => taken);
+        const screen = await renderAccount();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-edit-profile')).not.toBeNull());
+        await screen.pressByTestIdAsync('settings-account-edit-profile');
+        const field = () => screen.findByTestId('settings-account-username-field')!;
+        await act(async () => { field().props.onChangeText('alice'); });
+        await act(async () => { field().props.onBlur(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('publicIdentity.handle.taken'));
+
+        taken = false;
+        await screen.pressByTestIdAsync('settings-account-profile-save');
+        expect(usernameOnHome()).toBe('alice');
+        expect(storage.getState().profile.username).toBe('alice');
     }, 40_000);
 
     it('opens on the username when another page asks for one', async () => {
