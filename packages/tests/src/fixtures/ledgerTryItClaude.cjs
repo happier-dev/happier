@@ -46,14 +46,22 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
   if (recording.status !== 'started') throw new Error('Ledger recording did not start');
   async function automate(kind, payload) {
     const automationRequestId = randomUUID();
-    const result = await action(`browser.automation.${kind}`, {
-      v: 1, automationRequestId, ...view, navigationGeneration: generation,
+    const run = id => action(`browser.automation.${kind}`, {
+      v: 1, automationRequestId: id, ...view, navigationGeneration: generation,
       requestedBy: 'agent', requesterRef: { kind: 'session', id: sessionId },
       actionKind: kind, payload, timeoutMs: 15_000,
     });
-    if (result.status !== 'succeeded') throw new Error(`${kind}: ${result.errorCode ?? result.status}`);
+    let id = automationRequestId;
+    let result = await run(id);
+    // The document can commit after the navigation Action responds. Reobserve the reported generation.
+    if (kind === 'waitFor' && result.errorCode === 'stale_navigation' && result.navigationGenerationAfter !== generation) {
+      generation = result.navigationGenerationAfter;
+      id = randomUUID();
+      result = await run(id);
+    }
+    if (result.status !== 'succeeded') throw new Error(`${kind}: ${result.errorCode ?? result.status} (${generation} to ${result.navigationGenerationAfter})`);
     generation = result.navigationGenerationAfter;
-    return { automationRequestId, result };
+    return { automationRequestId: id, result };
   }
   const ready = await automate('waitFor', { locator: '#filter-summary' });
   const snapshot = await automate('semanticSnapshot', {});

@@ -1,17 +1,35 @@
-import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '../../discussions/actions.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
-import { captureWorkflowDiscussionV1, WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
+import { captureWorkflowDiscussionV1, WorkflowCaptureActionRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema, WorkflowReviewCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
+import { captureWorkflowReviewV1 } from '../../workflows/workflowReviewCaptureV1.js';
 import { WorkflowRunGetResultV1Schema } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readDiscussionAttachmentPayloadsV1 } from '../../discussions/content.js';
+import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
 
-/** Definition capture composes the existing authorized Discussion and Workflow read owners. */
+/** Definition capture composes the existing authorized source readers. */
 export async function captureWorkflowDefinitionV1(input: unknown, context: ActionExecutorContext,
-  deps: Pick<ActionExecutorDeps, 'discussionAction' | 'workflowAction' | 'resolveServerProfileScopeId'>): Promise<unknown> {
-  const request = WorkflowDefinitionCaptureRequestV1Schema.parse(input);
+  deps: Pick<ActionExecutorDeps, 'discussionAction' | 'workflowAction' | 'resolveServerProfileScopeId' | 'reviewRecords'>,
+  readReview: (reviewId: string, context: ActionExecutorContext) => Promise<ActionExecuteResult>): Promise<unknown> {
+  const request = WorkflowCaptureActionRequestV1Schema.parse(input);
   const unavailable = () => ({ ok: false, errorCode: 'content_unavailable', error: 'capture_source_unavailable' } as const);
+  if ('kind' in request) {
+    // A borrowed requester keeps the same Session restriction as review.get.
+    if (readAccountChangeRefusalV1(context)) {
+      const access = await readReview(request.reviewId, context);
+      if (!access.ok) return access;
+    }
+    const review = await deps.reviewRecords?.(context).read(request.reviewId, context.signal);
+    const round = review?.rounds.find(item => item.ordinal === request.roundOrdinal);
+    const report = round?.reviewerOutcomes?.find(item => item.reviewerId === request.reviewerId)?.tryIt;
+    if (!report || round?.state === 'running') return unavailable();
+    context.signal?.throwIfAborted();
+    const captured = captureWorkflowReviewV1(request, report);
+    if (captured.drafts.some(draft => draft.definition && !validateWorkflowDefinition(draft.definition).valid)) return unavailable();
+    return WorkflowReviewCaptureResultV1Schema.parse(captured);
+  }
   if (!deps.discussionAction || !deps.workflowAction) return unavailable();
   const sameHome = (left: string, right: string) => areServerProfileIdentifiersEquivalent(left, right,
     id => id === context.serverId && context.serverIdentityId ? context.serverIdentityId : deps.resolveServerProfileScopeId?.(id));

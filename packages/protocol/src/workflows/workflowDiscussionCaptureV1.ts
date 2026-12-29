@@ -47,6 +47,41 @@ export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.str
   'Only a resolved capture has an executable draft')));
 export type WorkflowDefinitionCaptureResultV1 = z.infer<typeof WorkflowDefinitionCaptureResultV1Schema>;
 
+const reviewCaptureId = () => z.string().check(z.minLength(1));
+const reviewCaptureOrdinal = () => z.number().check(z.int(), z.minimum(1));
+const reviewCaptureScenario = () => z.strictObject({
+  scenarioId: reviewCaptureId(), targetId: reviewCaptureId(),
+  row: z.optional(reviewCaptureId()), attempt: reviewCaptureOrdinal(),
+});
+export const WorkflowReviewCaptureRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('review'), reviewId: reviewCaptureId(),
+  roundOrdinal: reviewCaptureOrdinal(), reviewerId: reviewCaptureId(),
+  scenarios: z.array(reviewCaptureScenario()).check(z.minLength(1)),
+}));
+export type WorkflowReviewCaptureRequestV1 = z.infer<typeof WorkflowReviewCaptureRequestV1Schema>;
+export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('review'),
+  drafts: z.array(z.strictObject({
+    scenario: reviewCaptureScenario(),
+    name: z.string(),
+    definition: z.nullable(WorkflowDefinitionV1Schema),
+    unresolved: z.array(z.strictObject({
+      stepId: z.optional(reviewCaptureId()), occurrence: z.optional(reviewCaptureOrdinal()),
+      name: z.string(),
+      reason: z.enum(['unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret']),
+      suggestedInput: z.optional(z.string()),
+    })),
+  })),
+}));
+export type WorkflowReviewCaptureResultV1 = z.infer<typeof WorkflowReviewCaptureResultV1Schema>;
+
+export const WorkflowCaptureActionRequestV1Schema = lazyZodSchema(() => z.union([
+  WorkflowDefinitionCaptureRequestV1Schema, WorkflowReviewCaptureRequestV1Schema,
+]));
+export const WorkflowCaptureActionResultV1Schema = lazyZodSchema(() => z.union([
+  WorkflowDefinitionCaptureResultV1Schema, WorkflowReviewCaptureResultV1Schema,
+]));
+
 /** One draft graph producer for UI, Agents and plugins. Answer prose is review data, never a prompt. */
 export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRequestV1,
   messages: readonly DiscussionOpenedMessageV1[]): WorkflowDefinitionCaptureResultV1 {

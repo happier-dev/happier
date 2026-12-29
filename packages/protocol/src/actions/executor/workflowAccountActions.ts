@@ -333,7 +333,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         if (!rawArgs.captureDefinition) return { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
         const captured = await rawArgs.captureDefinition(rawArgs.context);
         const failure = readActionFailureEnvelope(captured);
-        if (failure) return normalizeWorkflowActionThrownError(failure, undefined, true);
+        if (failure) return 'kind' in rawArgs.input ? failure : normalizeWorkflowActionThrownError(failure, undefined, true);
         return WorkflowActionOutputSchemasV1[rawArgs.actionId].parse(captured);
       }
       if (actionId === 'workflow.validate') {

@@ -13,7 +13,9 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { WorkflowDefinitionExportResultV1Schema, type WorkflowDefinitionExportResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema,
-    type WorkflowDefinitionCaptureRequestV1, type WorkflowDefinitionCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+    WorkflowReviewCaptureRequestV1Schema, WorkflowReviewCaptureResultV1Schema,
+    type WorkflowDefinitionCaptureRequestV1, type WorkflowDefinitionCaptureResultV1,
+    type WorkflowReviewCaptureRequestV1, type WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
 /** Read/transform only; persistence and start remain their existing Actions. */
 export async function captureWorkflowDefinition(params: WorkflowDefinitionCaptureRequestV1 & Readonly<{
@@ -23,6 +25,12 @@ export async function captureWorkflowDefinition(params: WorkflowDefinitionCaptur
     return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowDefinitionCaptureRequestV1Schema.parse(input),
         parseResult: value => WorkflowDefinitionCaptureResultV1Schema.parse(value), ...signalOption(signal),
         ...(accountLifetime === undefined ? {} : { accountLifetime }) });
+}
+
+export async function captureReviewWorkflowDefinitions(input: WorkflowReviewCaptureRequestV1,
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<WorkflowReviewCaptureResultV1> {
+    return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowReviewCaptureRequestV1Schema.parse(input),
+        parseResult: value => WorkflowReviewCaptureResultV1Schema.parse(value), accountLifetime, ...signalOption(signal) });
 }
 
 /** Export reads the saved Artifact once at the canonical document owner. The platform owns delivery. */

@@ -7793,7 +7793,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             case 'workflow.definition.capture':
               return workflowAction({ actionId: workflowId,
                 input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common,
-                captureDefinition: resolvedContext => captureWorkflowDefinitionV1(parsed.data, resolvedContext, deps) });
+                captureDefinition: resolvedContext => captureWorkflowDefinitionV1(parsed.data, resolvedContext, deps,
+                  (reviewId, reviewContext) => executeHostChild('review.get', { reviewId }, reviewContext)) });
             case 'workflow.validate':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.start':

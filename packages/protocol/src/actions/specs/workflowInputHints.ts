@@ -111,9 +111,14 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
     { path: 'format', title: 'Additional export format', widget: 'select', options: [{ value: 'yaml', label: 'YAML' }],
       description: 'Include YAML for a repository copy. The response includes JSON by default.' }],
   'workflow.definition.capture': [
-    { path: 'discussion', title: 'Source Discussion address', widget: 'json', required: true, description: 'The qualified Home and Discussion containing the selected authorized messages.' },
-    { path: 'messageIds', title: 'Selected message ids', widget: 'json', required: true, description: 'Select exact messages from this Discussion. Capture creates an editable draft with source provenance; it does not save or run.' },
+    { path: 'discussion', title: 'Source Discussion address', widget: 'json', description: 'For Discussion capture, supply the qualified Home and Discussion containing the selected messages.' },
+    { path: 'messageIds', title: 'Selected message ids', widget: 'json', description: 'For Discussion capture, select exact messages from this Discussion.' },
     { path: 'choices', title: 'Reviewed capture choices', widget: 'json', description: 'Resolve needs_review using the existing per-message input, step or exclude choices, dependencies, instructions and fixed/per-run participants.' },
+    { path: 'kind', title: 'Review source', widget: 'select', options: [{ value: 'review', label: 'Review evidence' }] },
+    { path: 'reviewId', title: 'Review id', widget: 'text', description: 'For Review capture, select the authorized Review in this Home.' },
+    { path: 'roundOrdinal', title: 'Review round', widget: 'number' },
+    { path: 'reviewerId', title: 'Reviewer id', widget: 'text' },
+    { path: 'scenarios', title: 'Selected scenarios', widget: 'json', description: 'For Review capture, supply scenarioId, targetId, attempt and row when present.' },
   ],
   'workflow.trigger.remove': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.' },

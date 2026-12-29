@@ -8,6 +8,7 @@ import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewAr
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { WorkflowReviewCaptureResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -113,5 +114,15 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
         scenarioId: 'saved-filters', stepId: 'reload', targetId: 'ledger', occurrence: 1, attempt: 1 }],
       ),
     })]));
+    const { drafts } = WorkflowReviewCaptureResultV1Schema.parse(await act('workflow.definition.capture', {
+      kind: 'review', reviewId, roundOrdinal, reviewerId: 'step-1-reviewer-1',
+      scenarios: [{ scenarioId: 'saved-filters', targetId: 'ledger', attempt: 1 }],
+    }));
+    expect(drafts).toHaveLength(1);
+    const [draft] = drafts;
+    expect(draft.definition?.purpose).toBe('test');
+    expect(draft.definition?.blocks.map(block => block.id)).toEqual(['open_app']);
+    expect(draft.definition?.alwaysAtEnd?.[0]).toMatchObject({ actionId: 'browser.view.close' });
+    expect([...new Set(draft.unresolved.map(step => step.stepId))]).toEqual(['save', 'reload']);
   });
 });

@@ -7,6 +7,8 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '../../discussions/query.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { validateHostInputTypeValue } from '../../inputs/inputTypeRuntime.js';
 import { WorkflowDefinitionCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
+import { ReviewTryItReportV1Schema } from '../../reviews/reviewTryItV1.js';
+import { createInMemoryReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.testkit.js';
 
 const discussion = { serverId: 'home', discussionId: 'discussion' };
 const message = (id: string, seq: number, text: string, sessionId?: string, parent?: string) => DiscussionOpenedMessageV1Schema.parse({
@@ -22,7 +24,7 @@ const review = message('review', 3, 'A review result', 'reviewer', 'answer');
 
 function harness(messages = [question, answer, review], responseHome = discussion.serverId,
   currentMessageSeq = (_readNumber: number) => Math.max(20, ...messages.map(message => message.seq)),
-  featureEnabled = true) {
+  featureEnabled = true, reviewRecords?: ActionExecutorDeps['reviewRecords']) {
   const unused = (): never => { throw new Error('capture_must_not_write_or_run'); };
   const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unused, list: unused,
     create: unused, update: unused, delete: unused }, encodeListCursor: unused, assertDefinitionWriteAllowed: unused });
@@ -45,11 +47,79 @@ function harness(messages = [question, answer, review], responseHome = discussio
     return { v: 1, serverId: responseHome, discussionId: discussion.discussionId, messages: selected,
       hasMoreOlder: read.messageId === undefined && selected.length < eligible.length, messageSeq, incomplete: false };
   };
-  const executor = createActionExecutor({ workflowAction, discussionAction } as unknown as ActionExecutorDeps);
-  return Object.assign((input: unknown, surface: 'ui' | 'mcp' | 'agent' = 'ui') => executor.execute('workflow.definition.capture', input,
-    { surface, serverId: 'home', runtimeAccountId: 'account', ...(surface === 'agent' ? { actionCaller: { kind: 'plugin', pluginId: 'example.patterns' } } : {}) }),
+  const executor = createActionExecutor({ workflowAction, discussionAction, reviewRecords } as unknown as ActionExecutorDeps);
+  return Object.assign((input: unknown, surface: 'ui' | 'mcp' | 'agent' = 'ui', runtimeAccountId = 'account') => executor.execute('workflow.definition.capture', input,
+    { surface, serverId: 'home', runtimeAccountId, ...(surface === 'agent' ? { actionCaller: { kind: 'plugin', pluginId: 'example.patterns' } } : {}) }),
     { reads, costs: () => ({ featureReads, ingressReads }) });
 }
+
+describe('capturing a Review test through the Action owner', () => {
+  it('reads the authorized round once for either 2 or 20 exact scenarios', async () => {
+    const scenarios = Array.from({ length: 20 }, (_, index) => ({ scenarioId: `scenario-${index}`, targetId: 'target', row: 'row', attempt: 2 }));
+    const recordedAddress = { v: 1, automationRequestId: 'prior-request', browserSessionId: 'old-browser-session',
+      viewId: 'old-view', navigationGeneration: 71, requestedBy: 'agent', requesterRef: { kind: 'session', id: 'old-tester' } };
+    const tryIt = ReviewTryItReportV1Schema.parse({
+      v: 1, targets: [{ targetId: 'target', kind: 'browser' }], recordings: [], notCovered: [],
+      scenarios: scenarios.map(({ scenarioId }) => ({ scenarioId, title: `Test ${scenarioId}` })),
+      steps: scenarios.flatMap(selection => [
+        { ...selection, stepId: 'focus', occurrence: 1, title: 'Focus email field', verdict: 'passed', moments: [],
+          actions: [{ requestId: 'prior-focus', actionId: 'browser.automation.focus', status: 'succeeded',
+            input: { ...recordedAddress, automationRequestId: 'prior-focus', actionKind: 'focus', timeoutMs: 2000, payload: { locator: '#email' } } }] },
+        { ...selection, stepId: 'check', occurrence: 1, title: 'Check confirmation', verdict: 'failed', moments: [],
+          actions: [{ requestId: 'prior-check', actionId: 'browser.automation.check', status: 'succeeded',
+            input: { ...recordedAddress, automationRequestId: 'prior-check', actionKind: 'check', payload: { locator: '#status',
+              expect: { kind: 'text', match: 'equals', value: 'Confirmation' } } } }] },
+        { ...selection, stepId: 'secret', occurrence: 1, title: 'Enter credentials', verdict: 'passed', moments: [],
+          observed: 'DO_NOT_COPY_PRIVATE_REVIEW_PROSE',
+          actions: [{ requestId: 'prior-request', actionId: 'browser.automation.secret.fill', status: 'succeeded' }] },
+        { ...selection, stepId: 'coordinates', occurrence: 1, title: 'Tap by position', verdict: 'passed', moments: [],
+          actions: [{ requestId: 'prior-tap', actionId: 'browser.automation.tap', status: 'succeeded',
+            input: { ...recordedAddress, automationRequestId: 'prior-tap', actionKind: 'tap', timeoutMs: 2000, payload: { x: 10, y: 30 } } }] },
+        { ...selection, attempt: 1, stepId: 'previous', occurrence: 1, title: 'Unselected attempt', verdict: 'passed', actions: [], moments: [] },
+        { ...selection, row: 'different-row', stepId: 'previous', occurrence: 1, title: 'Unselected row', verdict: 'passed', actions: [], moments: [] },
+      ]),
+    });
+    const records = createInMemoryReviewRecordPortV1();
+    const otherAccountRecords = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: ['other-tester', 'tester'], startedAt: 1 });
+    await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [], reviewerOutcomes: [
+      { key: 'other-tester', outcome: 'completed', materialization: { kind: 'complete' } },
+      { key: 'tester', outcome: 'completed', materialization: { kind: 'complete' }, tryIt },
+    ] });
+    const capture = harness(undefined, undefined, undefined, true,
+      context => context.runtimeAccountId === 'account' ? records : otherAccountRecords);
+    const selection = { kind: 'review', reviewId: 'review', roundOrdinal: reviewRound.roundOrdinal, reviewerId: 'tester' };
+    for (const count of [2, 20]) {
+      const before = records.readTransportCounts();
+      const value = await capture({ ...selection, scenarios: scenarios.slice(0, count) });
+      if (!value.ok) throw new Error(JSON.stringify(value));
+      expect(value).toMatchObject({ ok: true, result: { kind: 'review', drafts: scenarios.slice(0, count).map(selection => ({
+        scenario: selection, definition: { purpose: 'test', inputs: expect.arrayContaining([
+          expect.objectContaining({ name: 'app_url' }), expect.objectContaining({ name: 'view_id' }),
+          expect.objectContaining({ name: 'saved_secret', required: false, inputType: { hostType: 'savedSecretReference' } })]), blocks: [
+          { kind: 'group', purpose: 'setup', body: [{ kind: 'action', actionId: 'browser.view.open' }] },
+          { kind: 'action', actionId: 'browser.automation.focus', input: {
+            viewId: { kind: 'input', name: 'view_id' },
+            navigationGeneration: { kind: 'result', producer: { blockId: 'open_app' }, path: ['open_page', 'events', 'last', 'navigationGeneration'] },
+          } },
+          { kind: 'action', actionId: 'browser.automation.check', input: { payload: { kind: 'literal', value: {
+            locator: '#status', expect: { kind: 'text', match: 'equals', value: 'Confirmation' },
+          } } } }],
+          alwaysAtEnd: [{ kind: 'action', actionId: 'browser.view.close', input: { viewId: { kind: 'input', name: 'view_id' } } }] },
+        unresolved: [{ stepId: 'secret', reason: 'needs_saved_secret', suggestedInput: 'saved_secret' },
+          { stepId: 'coordinates', reason: 'needs_agent' }],
+      })) } });
+      expect(JSON.stringify(value)).not.toMatch(/old-view|old-tester|old-browser-session|DO_NOT_COPY_PRIVATE_REVIEW_PROSE|Unselected attempt|Unselected row/);
+      expect(records.readTransportCounts()).toEqual({ ...before, reads: before.reads + 1 });
+    }
+    const before = records.readTransportCounts();
+    expect(await capture({ ...selection, scenarios }, 'ui', 'other-account'))
+      .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    expect(records.readTransportCounts()).toEqual(before);
+    expect(otherAccountRecords.readTransportCounts().reads).toBe(1);
+  });
+});
 
 describe('workflow.definition.capture through the public Action owner', () => {
   it('admits capture at the family feature gate before source reads without a validation probe', async () => {

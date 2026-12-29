@@ -1,6 +1,7 @@
 // These names come first: the imports below can load this file again, and a star export then reads every name here.
 export { WorkflowValidationIssueV1Schema } from './workflowValidationIssueV1.js';
-export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
+export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema,
+  WorkflowReviewCaptureRequestV1Schema, WorkflowReviewCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 export { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
 import { WorkflowAcceptedTestSelectionV1Schema, WorkflowTestSelectionRequestV1Schema } from './workflowTestSelectionV1.js';
@@ -108,8 +109,9 @@ import {
 } from './workflowIdsV1.js';
 import { WorkflowBlockIdSchema, WorkflowInputNameSchema } from './workflowReferenceV1.js';
 import { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
-import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
-export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
+import { WorkflowCaptureActionRequestV1Schema, WorkflowCaptureActionResultV1Schema } from './workflowDiscussionCaptureV1.js';
+export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1,
+  WorkflowReviewCaptureRequestV1, WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
 import { WorkflowDocumentAuthoredDetailsV1Schema, WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowPluginSourceV1Schema } from './workflowPluginSourceContractV1.js';
@@ -1127,7 +1129,7 @@ export const WorkflowActionInputSchemasV1: {
   readonly 'workflow.store.version': typeof WorkflowStoreVersionInputV1Schema;
   readonly 'workflow.store.updates.check': typeof WorkflowStoreCheckInputV1Schema;
   readonly 'workflow.store.updates.apply': typeof WorkflowStoreApplyInputV1Schema;
-  readonly 'workflow.definition.capture': typeof WorkflowDefinitionCaptureRequestV1Schema;
+  readonly 'workflow.definition.capture': typeof WorkflowCaptureActionRequestV1Schema;
   readonly 'workflow.definition.export': typeof WorkflowDefinitionExportRequestV1Schema;
   readonly 'workflow.subjects.list': typeof WorkflowSubjectsListRequestV1Schema;
   readonly 'workflow.trigger.list': typeof WorkflowTriggerListRequestV1Schema;
@@ -1164,7 +1166,7 @@ export const WorkflowActionInputSchemasV1: {
   'workflow.store.version': WorkflowStoreVersionInputV1Schema,
   'workflow.store.updates.check': WorkflowStoreCheckInputV1Schema,
   'workflow.store.updates.apply': WorkflowStoreApplyInputV1Schema,
-  'workflow.definition.capture': WorkflowDefinitionCaptureRequestV1Schema,
+  'workflow.definition.capture': WorkflowCaptureActionRequestV1Schema,
   'workflow.definition.export': WorkflowDefinitionExportRequestV1Schema,
   'workflow.subjects.list': WorkflowSubjectsListRequestV1Schema,
   'workflow.trigger.list': WorkflowTriggerListRequestV1Schema,
@@ -1203,7 +1205,7 @@ export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.store.version': typeof WorkflowStoreVersionResultV1Schema;
   readonly 'workflow.store.updates.check': typeof WorkflowStoreCheckResultV1Schema;
   readonly 'workflow.store.updates.apply': typeof WorkflowStoreApplyResultV1Schema;
-  readonly 'workflow.definition.capture': typeof WorkflowDefinitionCaptureResultV1Schema;
+  readonly 'workflow.definition.capture': typeof WorkflowCaptureActionResultV1Schema;
   readonly 'workflow.definition.export': typeof WorkflowDefinitionExportResultV1Schema;
   readonly 'workflow.subjects.list': typeof WorkflowSubjectsListResultV1Schema;
   readonly 'workflow.trigger.list': typeof WorkflowTriggerListResultV1Schema;
@@ -1240,7 +1242,7 @@ export const WorkflowActionOutputSchemasV1: {
   'workflow.store.version': WorkflowStoreVersionResultV1Schema,
   'workflow.store.updates.check': WorkflowStoreCheckResultV1Schema,
   'workflow.store.updates.apply': WorkflowStoreApplyResultV1Schema,
-  'workflow.definition.capture': WorkflowDefinitionCaptureResultV1Schema,
+  'workflow.definition.capture': WorkflowCaptureActionResultV1Schema,
   'workflow.definition.export': WorkflowDefinitionExportResultV1Schema,
   'workflow.subjects.list': WorkflowSubjectsListResultV1Schema,
   'workflow.trigger.list': WorkflowTriggerListResultV1Schema,
