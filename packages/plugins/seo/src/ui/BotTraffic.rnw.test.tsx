@@ -130,7 +130,7 @@ describe('Bots that visited', () => {
       source: 'traces', requestTracesEnabled, hasMore: false, rows: [row(TODAY, 'gptbot', 'training', 1)],
     }));
     await vi.waitFor(() => expect(group(page, 'ai')).toContain('GPTBot'));
-    expect(group(page, 'ai')).toContain('1requests');
+    expect(group(page, 'ai')).toMatch(/1request(?!s)/u);
     expect(page.text()).not.toContain('Request traces are off');
   });
 
@@ -169,9 +169,9 @@ describe('Bots that visited', () => {
 
   it('says that most AI crawlers are missing when only the page script counts, and opens Telemetry to see them', async () => {
     const { page, openDeployment } = await mountBots(() => ({
-      source: 'script', hasMore: false, rows: [row(TODAY, 'googlebot', 'traditional_search', 9)],
+      source: 'script', hasMore: false, rows: [row(TODAY, 'googlebot', 'traditional_search', 1)],
     }), 'script');
-    await vi.waitFor(() => expect(group(page, 'search')).toContain('9page views'));
+    await vi.waitFor(() => expect(group(page, 'search')).toMatch(/1page view(?!s)/u));
     expect(group(page, 'ai')).toContain('None seen in these 28 days.');
     expect(page.byTestId('seo-bots-source')?.textContent).toContain('Most AI crawlers don\'t, so they are missing here.');
     await page.pressByName('Open Telemetry');

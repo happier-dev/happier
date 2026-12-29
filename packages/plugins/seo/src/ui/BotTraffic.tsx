@@ -149,6 +149,7 @@ function BotVisits(props: Readonly<{
   const last = days.length - 1;
   // A request trace is one request; the script reports page views.
   const unit = source === 'traces' ? text('plugins.seo.ui.requests', 'requests') : text('plugins.seo.ui.pageViews', 'page views');
+  const singularUnit = source === 'traces' ? text('plugins.seo.ui.oneRequest', 'request') : text('plugins.seo.ui.onePageView', 'page view');
   const tracesOff = source === 'traces' && requestTracesEnabled === false && rows.length === 0;
   const sourceDescription = tracesOff ? text('plugins.seo.ui.requestTracesAreOff', 'Request traces are off')
     : source === 'traces' ? text('plugins.seo.ui.botsFromTraces', "Counted from the app's request traces, as far back as the computer keeps them.")
@@ -198,7 +199,7 @@ function BotVisits(props: Readonly<{
                   {group.total > 0 ? (
                     <Row gap="xsmall" align="baseline">
                       <Text variant="title" value={formatCount(group.total, locale)} />
-                      <Text variant="meta" tone="secondary" value={unit} />
+                      <Text variant="meta" tone="secondary" value={group.total === 1 ? singularUnit : unit} />
                     </Row>
                   ) : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noneSeen', 'None seen in these 28 days.')} />}
                   {named.length > 0 ? (
