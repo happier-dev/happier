@@ -10896,7 +10896,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             },
             details: {
               unavailable: "Esta transcripción del agente ya no está disponible.",
-              empty: "No hay mensajes de este agente para mostrar. Puede que hayan caducado o que no se guardara ninguno.",
+              empty: "No hay mensajes de este agente para mostrar. Puede que se hayan borrado al pasar el tiempo elegido para guardar el historial, o que no se haya guardado ninguno.",
             },
             kind: {
               execution_run: "Ejecución",

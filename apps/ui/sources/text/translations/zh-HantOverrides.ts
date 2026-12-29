@@ -9322,6 +9322,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 },
                 details: {
                   unavailable: "此代理逐字稿已不可用。",
+                  empty: "沒有可顯示的此代理訊息。這些訊息可能在設定的歷史記錄儲存時間結束後被清除，也可能從未儲存過任何訊息。",
                 },
                 kind: {
                   execution_run: "執行",

@@ -11128,7 +11128,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             },
             details: {
               unavailable: "Questa trascrizione dell'agente non è più disponibile.",
-              empty: "Nessun messaggio di questo agente da mostrare. Potrebbero essere scaduti o non essere mai stati salvati.",
+              empty: "Nessun messaggio di questo agente da mostrare. Potrebbero essere stati cancellati una volta passato il tempo impostato per tenere la cronologia, oppure potrebbe non esserne stato salvato nessuno.",
             },
             kind: {
               execution_run: "Esecuzione",

@@ -10278,7 +10278,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                     },
                     details: {
                       unavailable: "Aquesta transcripció de l'agent ja no està disponible.",
-                      empty: "No hi ha missatges d'aquest agent per mostrar. Potser han caducat o no se n'ha desat cap.",
+                      empty: "No hi ha missatges d'aquest agent per mostrar. Pot ser que s'hagin esborrat un cop passat el temps fixat per guardar l'historial, o que no se n'hagi desat cap.",
                     },
                     kind: {
                       execution_run: "Execució",

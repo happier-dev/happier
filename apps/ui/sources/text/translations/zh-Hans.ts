@@ -10584,7 +10584,7 @@ export const zhHans: TranslationStructure = {
         },
         details: {
           unavailable: "此代理转录内容已不可用。",
-          empty: "没有可显示的此代理消息。它们可能已过期，或从未保存。",
+          empty: "没有可显示的此代理消息。这些消息可能在设定的历史记录保存时间结束后被清除，也可能从未保存过任何消息。",
         },
         kind: {
           execution_run: "执行",

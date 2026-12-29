@@ -11658,7 +11658,7 @@ const enSession = {
     },
     details: {
       unavailable: 'This agent transcript is not available anymore.',
-      empty: 'No messages from this agent to show. They may have expired, or none were saved.',
+      empty: 'No messages from this agent to show. They may have been cleared after the time set for keeping history, or none were saved.',
     },
     kind: {
       execution_run: 'Subagent',
