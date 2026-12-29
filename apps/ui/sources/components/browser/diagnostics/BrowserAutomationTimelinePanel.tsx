@@ -63,9 +63,9 @@ export function BrowserAutomationTimelinePanel(props: Readonly<{
                 </View>
             ) : result.entries.map(entry => (
                 <DiagnosticsRow key={entry.timelineEntryId} testID={`${props.testID}-${entry.timelineEntryId}`}
-                    lead={formatClockTime(entry.queuedAtMs)}
                     subject={`${t(`browserShell.devtools.automation.action.${entry.actionKind}`)} · ${t(`browserShell.devtools.automation.status.${entry.status}`)}`}
-                    tone={entry.status === 'failed' ? 'danger' : 'neutral'} />
+                    tone={entry.status === 'failed' ? 'danger' : 'neutral'}
+                    meta={[{ text: formatClockTime(entry.queuedAtMs) }]} />
             ))}
         </View>
     );

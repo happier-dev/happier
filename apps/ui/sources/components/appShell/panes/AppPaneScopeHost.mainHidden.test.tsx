@@ -184,7 +184,7 @@ describe('AppPaneScopeHost main column', () => {
             const resize = async (nextWidth: number) => {
                 width = nextWidth;
                 await screen.update(page());
-                const host = screen.root.findAll(node => node.type === 'View' && typeof node.props.onLayout === 'function')[0];
+                const host = screen.root.findAll(node => (node.type as unknown) === 'View' && typeof node.props.onLayout === 'function')[0];
                 await act(async () => host.props.onLayout({ nativeEvent: { layout: { width, height: 900 } } }));
             };
 

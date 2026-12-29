@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { ScmWorkingEntry, ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
 import { resolveScmLiveReviewedDiffArea } from '@happier-dev/protocol/scm/reviewedMarks';
 
 import { useScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
@@ -9,6 +8,7 @@ import type { RepositoryTreePathMapping } from '@/components/workspaces/files/re
 import { buildHunkReviewSummary, getLiveReviewBase, type HunkReviewFile } from '@/components/workspaces/scm/review/hunkReview/hunkReviewModel';
 import { fetchWorkspaceUnifiedDiffForPath } from '@/scm/diff/fetchWorkspaceUnifiedDiffForPath';
 import { buildScmFileDiffSnapshotSignature } from '@/scm/diffCache/scmDiffCacheKey';
+import type { ScmWorkingEntry, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { buildWorkspaceCacheKey, tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
 

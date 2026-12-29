@@ -122,7 +122,10 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         focus() { focusCount += 1; }
         hasSelection() { return selection.length > 0; }
         getSelection() { return selection; }
-        onSelectionChange(listener: () => void) { selectionListener = listener; }
+        override readonly onSelectionChange: Terminal['onSelectionChange'] = listener => {
+            selectionListener = () => { listener(); };
+            return { dispose() {} };
+        };
         attachCustomKeyEventHandler(handler: GuestKeyHandler) {
             keyHandler = handler;
             super.attachCustomKeyEventHandler(handler);

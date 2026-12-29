@@ -188,9 +188,12 @@ export type ScmReviewedMarksSource = Readonly<{
 }>;
 
 /** The single live comparison that can prove the whole file was reviewed. */
-export function resolveScmLiveReviewedDiffArea(snapshot: ScmWorkingSnapshot, entry: ScmWorkingEntry): ScmDiffArea | undefined {
-  if (entry.stats.isBinary || !snapshot.capabilities.readDiffFile) return;
-  const areas = snapshot.capabilities.supportedDiffAreas;
+export function resolveScmLiveReviewedDiffArea(
+  snapshot: Readonly<{ capabilities?: Readonly<{ readDiffFile?: boolean; supportedDiffAreas?: readonly ScmDiffArea[] }> }>,
+  entry: Pick<ScmWorkingEntry, 'hasIncludedDelta' | 'hasPendingDelta'> & Readonly<{ stats: Readonly<{ isBinary: boolean }> }>,
+): ScmDiffArea | undefined {
+  if (entry.stats.isBinary || !snapshot.capabilities?.readDiffFile) return;
+  const areas = snapshot.capabilities.supportedDiffAreas ?? [];
   const area = entry.hasPendingDelta && entry.hasIncludedDelta ? 'both' : entry.hasIncludedDelta ? 'included' : 'pending';
   return areas.includes(area) ? area : areas.includes('both') ? 'both' : undefined;
 }
@@ -206,11 +209,14 @@ export async function readScmLiveReviewedMarksSource(params: Readonly<{
   const groups = await Promise.all(snapshot.entries.map(async entry => {
     const whole = source.kind === 'workingTree' ? resolveScmLiveReviewedDiffArea(snapshot, entry) : undefined;
     const areas = await Promise.all(snapshot.capabilities.supportedDiffAreas.map(async area => {
-      const diff = await readDiff(entry, area);
+      // One file that can't be read proves nothing about itself and must not refuse a mark in another.
+      const diff = await readDiff(entry, area).catch(() => null);
+      if (diff === null) return { wholeKeys: [], keys: [] };
       const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';
       const keys = buildReviewUnits(entry.path, layer, diff).map(unit => unit.key);
-      const wholeKeys = area === whole ? (layer === 'combined' ? keys : buildReviewUnits(entry.path, 'combined', diff).map(unit => unit.key)) : [];
-      return { wholeKeys, keys: layer === 'combined' ? keys : [...keys, ...wholeKeys] };
+      // The page shows one side of a file without naming it in the key.
+      const shownKeys = layer === 'combined' ? keys : buildReviewUnits(entry.path, 'combined', diff).map(unit => unit.key);
+      return { wholeKeys: area === whole ? shownKeys : [], keys: layer === 'combined' ? keys : [...keys, ...shownKeys] };
     }));
     return { path: entry.path, keys: areas.flatMap(area => area.keys), wholeKeys: areas.flatMap(area => area.wholeKeys) };
   }));
