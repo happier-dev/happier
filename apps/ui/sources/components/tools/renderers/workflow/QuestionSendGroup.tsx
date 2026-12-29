@@ -19,6 +19,7 @@ type ReadyQuestion = Readonly<{
     dismissAction?: React.ReactNode;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
+    replyFromComposer?: (text: string) => Promise<GroupedQuestionResult>;
     /** Moves on from its Session as one answer would; the set calls it once, after its whole Send settled. */
     moveOn?: () => void;
 }>;
@@ -65,22 +66,38 @@ function createReadyQuestionGroup() {
             dismissAction: entries[0]?.question.dismissAction,
         });
     }
+    function readComposerQuestion() {
+        if (questions.size !== 1 || waiting.size > 0) return undefined;
+        const question = questions.values().next().value?.question;
+        return question?.replyFromComposer === undefined ? undefined : question;
+    }
+    async function sendAnswers(sendingNow: readonly GroupedQuestion[]) {
+        if (state.sendingCount > 0 || sendingNow.length === 0) return [];
+        publish({ sendingCount: sendingNow.length });
+        try {
+            const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() })));
+            publish({ results: results.flatMap(({ result, ...outcome }) => result === 'waiting' ? [] : [{ ...outcome, result }]) });
+            // Its answers held their move while the rest were in flight. A question left to answer or an answer
+            // to fix keeps the person here.
+            const answered = sendingNow.filter((_, index) => results[index]?.result === 'sent' || results[index]?.result === 'waiting');
+            settle(answered.map(({ id }) => id), answered[0]?.moveOn);
+            return results;
+        } finally {
+            publish({ sendingCount: 0 });
+        }
+    }
     return {
         readState: () => state,
-        async send() {
-            const sendingNow = state.ready;
-            if (state.sendingCount > 0 || sendingNow.length === 0) return;
-            publish({ sendingCount: sendingNow.length });
-            try {
-                const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() })));
-                publish({ results: results.flatMap(({ result, ...outcome }) => result === 'waiting' ? [] : [{ ...outcome, result }]) });
-                // Its answers held their move while the rest were in flight. A question left to answer or an answer
-                // to fix keeps the person here.
-                const answered = sendingNow.filter((_, index) => results[index]?.result === 'sent' || results[index]?.result === 'waiting');
-                settle(answered.map(({ id }) => id), answered[0]?.moveOn);
-            } finally {
-                publish({ sendingCount: 0 });
-            }
+        async send() { await sendAnswers(state.ready); },
+        readComposerReplyId: () => readComposerQuestion()?.id ?? null,
+        async sendComposerReply(id: string, text: string) {
+            if (state.sendingCount > 0) return 'waiting';
+            const question = readComposerQuestion();
+            const reply = question?.replyFromComposer;
+            // The caller presents a missing request because no card can publish that outcome.
+            if (!question || !reply || question.id !== id) return null;
+            const [answer] = await sendAnswers([{ ...question, send: () => reply(text) }]);
+            return answer?.result ?? 'replaced';
         },
         settle,
         subscribe(listener: () => void) {
@@ -107,6 +124,7 @@ function createReadyQuestionGroup() {
 }
 
 type ReadyQuestionGroup = ReturnType<typeof createReadyQuestionGroup>;
+export type ComposerQuestionReply = Pick<ReadyQuestionGroup, 'readComposerReplyId' | 'sendComposerReply' | 'subscribe'>;
 
 const QuestionGroup = React.createContext<Readonly<{ group: ReadyQuestionGroup; single: boolean }> | null>(null);
 export const QuestionGroupAsker = React.createContext<string | null>(null);
@@ -121,12 +139,18 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const ref = React.useRef(question);
     ref.current = question;
     const { id, label, dismissAction } = question;
+    const hasComposerReply = question.replyFromComposer !== undefined;
     React.useLayoutEffect(() => {
         if (!group) return;
         return group.register(ref, { id, label, asker, dismissAction,
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
+            ...(hasComposerReply ? {
+                replyFromComposer: (text: string) => ref.current.id === id
+                    ? ref.current.replyFromComposer?.(text) ?? Promise.resolve('replaced')
+                    : Promise.resolve('replaced'),
+            } : {}),
             moveOn: () => ref.current.moveOn?.() }, ready);
-    }, [asker, group, id, label, ready, dismissAction]);
+    }, [asker, group, id, label, ready, dismissAction, hasComposerReply]);
     return null;
 }
 

@@ -4,7 +4,7 @@ import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-type QuestionFormState = Readonly<{
+export type QuestionFormState = Readonly<{
     selections: ReadonlyMap<number, ReadonlySet<number>>;
     freeformAnswers: ReadonlyMap<number, string>;
     notes: ReadonlyMap<number, string>;

@@ -31,6 +31,7 @@ export interface Question {
     minSelections?: number;
     maxSelections?: number;
     allowNote?: boolean;
+    isSecret?: boolean;
     freeform?: QuestionFreeform;
 }
 
@@ -77,6 +78,7 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
         answerKey: value.id,
         question: value.question,
         description: readOptionalString(value.description),
+        ...(value.isSecret === true ? { isSecret: true } : {}),
     };
     if (value.selection === 'text') {
         const presentation = isRecord(value.presentation) ? value.presentation : {};
@@ -146,6 +148,7 @@ function normalizeLegacyQuestion(value: Record<string, unknown>): Question | nul
         options: options as QuestionOption[],
         multiSelect: value.multiSelect === true,
         required: true,
+        ...(value.isSecret === true ? { isSecret: true } : {}),
         selection: value.multiSelect === true ? 'multiple' : (options.length === 0 ? 'text' : 'single'),
         ...(freeform || options.length === 0
             ? {

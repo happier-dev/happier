@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import type { QuestionTrayScene } from '@/components/dev/questionTray/QuestionTraySpecimen';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-reanimated', async () => {
@@ -35,6 +38,9 @@ vi.mock('@hugeicons/react-native', async () => {
 });
 
 installWebLayoutBridge();
+Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+vi.mock('@/components/ui/forms/MultiTextInput', async () => await import('@/components/ui/forms/MultiTextInput.web'));
 
 // The tray loads its card body and question form on demand. Their cold graph belongs to collection, not to one
 // case's wait: a wait that gives up leaves its `act` pending, and no later case commits state.
@@ -46,6 +52,7 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 afterEach(async () => {
+    vi.restoreAllMocks();
     await act(async () => root?.unmount());
     root = null;
     host?.remove();
@@ -74,6 +81,143 @@ async function renderQuestionTray(
 }
 
 describe('one waiting question in the composer tray', () => {
+    async function renderComposer(answerUserAction: () => Promise<void>, scene: QuestionTrayScene = 'freeText') {
+        const onSend = vi.fn();
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        const showScene = async (nextScene: QuestionTrayScene, anotherSession = false) => act(async () => root!.render(
+            <AppPaneProvider>
+                <div data-session="question" hidden={anotherSession}>
+                    <QuestionTraySpecimen scene={nextScene} roomPx={null} answerUserAction={answerUserAction} onSend={onSend} />
+                </div>
+                {anotherSession && <div data-session="other">
+                    <QuestionTraySpecimen scene="closed" roomPx={null} sessionId="another-session" />
+                </div>}
+            </AppPaneProvider>,
+        ));
+        await showScene(scene);
+        const traySendId = scene === 'set' ? 'question-group-send' : 'ask-user-question.submit';
+        await vi.waitFor(() => expect(host!.querySelector(`[data-testid="${traySendId}"]`)).not.toBeNull());
+        const input = host.querySelector<HTMLElement>('[data-testid="session-composer-input"][contenteditable="true"]')!;
+        expect(input).not.toBeNull();
+        return { input, onSend, showScene, send: host.querySelector<HTMLElement>('[data-testid="session-composer-send"]')! };
+    }
+
+    async function typeComposer(input: HTMLElement, text: string) {
+        await act(async () => {
+            input.focus();
+            const paragraph = input.querySelector('p')!;
+            paragraph.textContent = text;
+            window.getSelection()?.collapse(paragraph, 1);
+            input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        });
+        expect(input.textContent).toBe(text);
+    }
+
+    it('sends composer words to the exact waiting question and clears the draft', async () => {
+        const answerUserAction = vi.fn(async () => {});
+        const { input, onSend, send } = await renderComposer(answerUserAction);
+        expect(input.getAttribute('data-placeholder')).toBe(t('tools.askUserQuestion.replyInOwnWords'));
+        await typeComposer(input, 'Test device');
+        await act(async () => { send.click(); });
+        expect(answerUserAction).toHaveBeenCalledExactlyOnceWith({
+            id: 'dev-question-device', turnId: 'dev-turn-2', requestCreatedAt: 1,
+            answers: { 'What should I call this device in the report?': ['Test device'] },
+        });
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input.textContent).toBe('');
+        expect(host!.querySelector('[data-testid="ask-user-question.freeform:0"]')).toBeNull();
+        expect(host!.textContent?.split('Test device')).toHaveLength(2);
+    });
+
+    it('keeps the same draft available to retry when the question answer fails', async () => {
+        const answerUserAction = vi.fn(async () => {}).mockRejectedValueOnce(new HappyError('Rejected', false));
+        const { input, onSend, send } = await renderComposer(answerUserAction);
+        await typeComposer(input, 'Test device');
+        await act(async () => { send.click(); });
+        expect(answerUserAction).toHaveBeenCalledOnce();
+        expect(input.textContent).toBe('Test device');
+        await act(async () => { send.click(); });
+        expect(answerUserAction).toHaveBeenCalledTimes(2);
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input.textContent).toBe('');
+    });
+
+    it('leaves slash commands on the normal composer path', async () => {
+        const answerUserAction = vi.fn(async () => {});
+        const { input, onSend, send } = await renderComposer(answerUserAction);
+        await typeComposer(input, '/compact');
+        await act(async () => { send.click(); });
+        expect(onSend).toHaveBeenCalledOnce();
+        expect(answerUserAction).not.toHaveBeenCalled();
+    });
+
+    it.each(['recommended', 'set'] as const)('sends an ordinary message with the %s question tray', async (scene) => {
+        const answerUserAction = vi.fn(async () => {});
+        const { input, onSend, send } = await renderComposer(answerUserAction, scene);
+        await typeComposer(input, 'Test device');
+        await act(async () => { send.click(); });
+        expect(onSend).toHaveBeenCalledOnce();
+        expect(answerUserAction).not.toHaveBeenCalled();
+    });
+
+    it('keeps the card available for a question marked secret and sends composer text normally', async () => {
+        const answerUserAction = vi.fn(async () => {});
+        const { input, onSend, send } = await renderComposer(answerUserAction, 'secret');
+        expect(host!.querySelector('[data-testid="ask-user-question.freeform:0"]')).not.toBeNull();
+        expect(input.getAttribute('data-placeholder')).toBe('Message the agent…');
+        await typeComposer(input, 'Ordinary message');
+        await act(async () => { send.click(); });
+        expect(answerUserAction).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('Ordinary message');
+    });
+
+    it.each(['taken', 'replacement', 'closed'] as const)('reports a stale reply once when the tray changes to %s', async (scene) => {
+        const answerUserAction = vi.fn(async () => {});
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const { input, onSend, showScene, send } = await renderComposer(answerUserAction);
+        await typeComposer(input, 'Test device');
+        await showScene(scene);
+        await act(async () => { send.click(); });
+        expect(answerUserAction).not.toHaveBeenCalled();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input.textContent).toBe('Test device');
+        expect(alert).toHaveBeenCalledExactlyOnceWith(t('common.error'), t('sessionWork.questions.replaced'));
+        await act(async () => { send.click(); });
+        expect(answerUserAction).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('Test device');
+        expect(alert).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a stale reply with its Session and sends it normally after one notice', async () => {
+        const answerUserAction = vi.fn(async () => {});
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const { input, onSend, showScene } = await renderComposer(answerUserAction);
+        const sendCurrentDraft = async () => {
+            const send = host!.querySelector<HTMLElement>('[data-session="question"] [data-testid="session-composer-send"]')!;
+            expect(send.getAttribute('aria-disabled')).not.toBe('true');
+            await act(async () => { send.click(); });
+        };
+        expect(input.getAttribute('data-placeholder')).toBe(t('tools.askUserQuestion.replyInOwnWords'));
+        await typeComposer(input, 'Test device');
+        await showScene('replacement', true);
+        expect(host!.querySelector('[data-session="other"] [data-testid="session-composer-input"]')?.textContent).toBe('');
+        await showScene('replacement');
+        expect(input.textContent).toBe('Test device');
+        await sendCurrentDraft();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(answerUserAction).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledExactlyOnceWith(t('common.error'), t('sessionWork.questions.replaced'));
+        await showScene('replacement', true);
+        await showScene('replacement');
+        expect(input.textContent).toBe('Test device');
+        await sendCurrentDraft();
+        expect(answerUserAction).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('Test device');
+        expect(alert).toHaveBeenCalledOnce();
+    });
+
     it('keeps the only Submit below the scroller and uses it to send the answer', async () => {
         const sendAnswer = vi.fn(async () => {});
         const container = await renderQuestionTray(390, 160, false, sendAnswer, 'recommended');

@@ -26,7 +26,7 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm } from './useQuestionForm';
+import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
 import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -245,6 +245,31 @@ function resolveFreeformAnswer(
         value: question.freeform?.whitespace === 'preserve' ? rawValue : rawValue.trim(),
         present: hasEditedValue || question.freeform?.initialValue !== undefined,
     };
+}
+
+function editFreeformAnswer(form: QuestionFormState, question: Question, index: number, text: string): QuestionFormState {
+    const selections = new Map(form.selections);
+    const freeformAnswers = new Map(form.freeformAnswers).set(index, text);
+    if (question.options.length > 0 && !question.multiSelect && resolveFreeformAnswer(question, index, freeformAnswers).value.length > 0) {
+        selections.delete(index);
+    }
+    return { ...form, selections, freeformAnswers };
+}
+
+function areAllQuestionsAnswered(questions: readonly Question[], { selections, freeformAnswers }: QuestionFormState) {
+    return questions.every((question, index) => {
+        const selectionCount = selections.get(index)?.size ?? 0;
+        const freeform = resolveFreeformAnswer(question, index, freeformAnswers);
+        if (question.selection === 'multiple') {
+            if (!question.required && selectionCount === 0 && freeform.value.length === 0) return true;
+            if (!isStructuredQuestionSelectionCountValid(question, selectionCount)) return false;
+            if (question.minSelections === 0) return true;
+        }
+        if (!question.required) return true;
+        const hasTyped = freeform.value.length > 0 || Boolean(question.freeform?.allowEmpty);
+        if (question.options.length === 0) return hasTyped;
+        return selectionCount > 0 || Boolean(question.freeform && hasTyped);
+    });
 }
 
 /** Why an answer did not go out, in words: the failure's own code belongs to Technical details. */
@@ -709,23 +734,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         attachedSessionTerminal.unavailableReason,
     );
 
-    const allQuestionsAnswered = questions.every((q, qIndex) => {
-        const selectionCount = selections.get(qIndex)?.size ?? 0;
-        const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
-        if (q.selection === 'multiple') {
-            if (!q.required && selectionCount === 0 && freeform.value.length === 0) return true;
-            if (!isStructuredQuestionSelectionCountValid(q, selectionCount)) return false;
-            if (q.minSelections === 0) return true;
-        }
-        if (!q.required) return true;
-        const options = Array.isArray(q.options) ? q.options : [];
-        const hasTyped = freeform.value.length > 0 || Boolean(q.freeform?.allowEmpty);
-        if (options.length === 0) {
-            return hasTyped;
-        }
-        const hasSelection = selectionCount > 0;
-        return q.freeform ? (hasSelection || hasTyped) : hasSelection;
-    });
+    const allQuestionsAnswered = areAllQuestionsAnswered(questions, form);
+    const firstQuestion = questions[0];
+    const composerQuestion = canInteract && inTray && sendFooter?.single && !attachedTerminalNotice
+        && questions.length === 1 && firstQuestion?.freeform && firstQuestion.selection !== 'multiple'
+        && !firstQuestion.isSecret ? firstQuestion : null;
 
     const handleOptionToggle = React.useCallback((questionIndex: number, optionIndex: number, multiSelect: boolean) => {
         if (!canInteract || !isEditor()) return;
@@ -753,8 +766,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         });
     }, [canInteract, isEditor, updateForm]);
 
-    const handleSubmit = React.useCallback(async (): Promise<GroupedQuestionResult> => {
-        if ((!sessionId && executionRun === undefined) || !canInteract || !allQuestionsAnswered || !isEditor()) return 'replaced';
+    const handleSubmit = React.useCallback(async (composerText?: string): Promise<GroupedQuestionResult> => {
+        if ((!sessionId && executionRun === undefined) || !canInteract || !isEditor()) return 'replaced';
+        if (composerText !== undefined && !composerQuestion) return 'replaced';
+        const answerForm = composerText !== undefined && composerQuestion
+            ? editFreeformAnswer(form, composerQuestion, 0, composerText) : form;
+        if (!areAllQuestionsAnswered(questions, answerForm)) return 'replaced';
+        const { selections, freeformAnswers, notes } = answerForm;
 
         const answers: Record<string, readonly string[]> = {};
         const answerDetails: Record<string, StructuredQuestionAnswerDetailsV1[string]> = {};
@@ -854,7 +872,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             // failed preference write must be reported as such and must never
             // re-offer submit for a request that has already been answered.
             // An answer the Home still keeps isn't terminal: the Agent may refuse it, and then the form is open again.
-            if (outcome !== 'waiting') updateForm(current => ({ ...current, outcome: 'answered' }));
+            if (outcome !== 'waiting') updateForm(current => ({ ...current, selections, freeformAnswers, notes, outcome: 'answered' }));
             const currentOwnerMetadata = currentFacts.current.ownerMetadata;
             const currentServerId = source.serverId ?? '';
             const currentAgentId = resolveAgentIdFromSessionMetadata(currentOwnerMetadata);
@@ -916,10 +934,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         explicitServerId,
         suppliedSession,
         questions,
-        selections,
-        freeformAnswers,
-        notes,
-        allQuestionsAnswered,
+        form,
+        composerQuestion,
         input?.happierDialog,
         toolCallId,
         answerRequestKey,
@@ -1251,7 +1267,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 {grouped && groupedQuestionId ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
                     question={{ id: groupedQuestionId,
                         dismissAction: dismissInBar ? dismissAction : null,
-                        label: questions[0]?.question ?? '', send: handleSubmit, moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
+                        label: questions[0]?.question ?? '', send: handleSubmit,
+                        ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
+                        moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 {questions.map((question, qIndex) => {
                     const selectedOptions = selections.get(qIndex) ?? NO_SELECTION;
                     const options = Array.isArray(question.options) ? question.options : [];
@@ -1301,14 +1319,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                             value={freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
                                             onChangeText={(text) => {
                                                 if (!canInteract || !isEditor()) return;
-                                                const normalizedText = question.freeform?.whitespace === 'preserve'
-                                                    ? text
-                                                    : text.trim();
-                                                updateForm(current => {
-                                                    const selections = new Map(current.selections);
-                                                    if (options.length > 0 && !question.multiSelect && normalizedText.length > 0) selections.delete(qIndex);
-                                                    return { ...current, selections, freeformAnswers: new Map(current.freeformAnswers).set(qIndex, text) };
-                                                });
+                                                updateForm(current => editFreeformAnswer(current, question, qIndex, text));
                                             }}
                                             onTouchStart={(event) => event.stopPropagation()}
                                             placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}

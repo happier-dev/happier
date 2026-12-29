@@ -12,7 +12,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
-import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup, type ComposerQuestionReply } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { useHoldInComposerTray } from '@/components/tools/shell/permissions/composerTrayHolds';
 const LazyApprovalPromptCard = React.lazy(() =>
     import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
@@ -133,6 +133,7 @@ type AgentInputPermissionRequestsProps = Readonly<{
     serverId?: string;
     permissionRequests: readonly PendingPermissionRequest[];
     questionRequests?: readonly PendingPermissionRequest[];
+    onComposerQuestionReplyChange?: (reply: ComposerQuestionReply | null) => void;
     approvalRequests?: readonly OpenApprovalAttentionArtifactForSession[];
     confidentialSendInProgress?: boolean;
     onConfidentialSend?: (request: OpenApprovalAttentionArtifactForSession, phase: 'sending' | 'settled' | 'dismissed') => void;
@@ -253,6 +254,13 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // The set's one Send stands in the tray's fixed foot, where the pager is, so it never scrolls away from its questions.
     const questionSet = shownPending.find((item) => item.kind === 'questions');
     const questionSendGroup = useInlineQuestionSendGroup(questionSet !== undefined);
+    const composerQuestionReply = questionSet?.single ? questionSendGroup : null;
+    const { onComposerQuestionReplyChange } = props;
+    React.useLayoutEffect(() => {
+        if (!composerQuestionReply || !onComposerQuestionReplyChange) return;
+        onComposerQuestionReplyChange(composerQuestionReply);
+        return () => onComposerQuestionReplyChange(null);
+    }, [composerQuestionReply, onComposerQuestionReplyChange]);
     const [questionSendPx, setQuestionSendPx] = React.useState(0);
     const onQuestionSendLayout = React.useCallback((event: LayoutChangeEvent) => {
         const height = Math.ceil(event.nativeEvent.layout.height);
