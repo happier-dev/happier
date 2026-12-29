@@ -1335,9 +1335,13 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.getTextContent()).not.toContain(t('artifacts.browser.locked.plainTitle'));
     });
 
-    it('offers only whole-Team Roles and Crews in Starts as when creating a Team Preset', async () => {
+    it('saves a Team Preset with a whole-Team Role from the first review page', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const owners: unknown[] = [];
+        const artifacts = teamPresetArtifactBoundary(team, owners);
+        const reviewCursors: Array<string | null> = [];
+        let saving = false;
         const artifact = (id: string, header: Readonly<Record<string, unknown>>) => createPlainArtifactHttpFixture({
             id, header: { title: id, ...header }, rawHeader: header, title: id, isDecrypted: true,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -1346,12 +1350,26 @@ describe('Profile editor acknowledged save', () => {
         const groupRole = artifact('group-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Group reviewer' });
         const crew = artifact('team-crew', { kind: CREW_ARTIFACT_KIND_V1, title: 'Release Crew', v: 1, marks: [], startable: true });
         const personalRole = artifact('personal-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Personal reviewer' });
-        await setupAcknowledgedSave({ teams: true, artifacts: { handle: path => {
+        await setupAcknowledgedSave({ teams: true, artifacts: { handle: (path, init) => {
             const url = new URL(path, 'https://profile-save.example.test');
-            if (url.pathname === '/v1/teams/list') return Promise.resolve(Response.json({ items: [team], nextCursor: null }));
-            if (url.pathname !== '/v1/artifacts') return null;
+            if (url.pathname !== '/v1/artifacts' || (init?.method ?? 'GET') !== 'GET') return artifacts.handle(path, init);
             if (url.searchParams.get('sharedWithTeamId') !== team.id) {
                 return Promise.resolve(createArtifactListHttpResponse(url, [personalRole]));
+            }
+            if (saving && url.searchParams.get('kinds') === JSON.stringify([ROLE_ARTIFACT_KIND_V1])) {
+                const cursor = url.searchParams.get('cursor');
+                reviewCursors.push(cursor);
+                if (cursor) return Promise.resolve(new Response(null, { status: 503 }));
+                const limit = Number(url.searchParams.get('limit'));
+                const unrelatedRoles = Array.from({ length: limit - 1 }, (_, index) => ({
+                    ...artifact(`other-role-${index}`, { kind: ROLE_ARTIFACT_KIND_V1, name: `Unrelated role ${index}` }),
+                    sharedWithTeamScope: 'team',
+                }));
+                // The HTTP adapter derives a continuation from a full page.
+                return Promise.resolve(Response.json({
+                    items: [{ ...role, sharedWithTeamScope: 'team' }, ...unrelatedRoles],
+                    hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
+                }));
             }
             return Promise.resolve(Response.json({ items: [
                 { ...role, sharedWithTeamScope: 'team' }, { ...groupRole, sharedWithTeamScope: 'group' },
@@ -1368,6 +1386,22 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.getTextContent()).toContain('Release Crew');
         expect(screen.getTextContent()).not.toContain('Personal reviewer');
         expect(screen.getTextContent()).not.toContain('Group reviewer');
+
+        const menu = screen.findAll(node => node.type === DropdownMenu
+            && node.props.itemTrigger?.itemProps?.testID === 'profile-slim-starts-as').at(0);
+        await act(async () => menu?.props.onSelect(`role:${role.id}`));
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release setup'); });
+        const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+        saving = true;
+        await act(async () => { await screen.findByType(PageHeader).props.primaryAction?.onPress(); });
+
+        expect(reviewCursors).toEqual([null]);
+        expect(owners).toEqual([{ kind: 'team', teamId: team.id }]);
+        const saved = artifacts.list().map(row => JSON.parse(artifacts.readPlainBody(row.id) ?? 'null'));
+        expect(saved).toContainEqual(expect.objectContaining({
+            kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
+            profile: expect.objectContaining({ startsAs: { kind: 'role', roleId: role.id } }),
+        }));
     });
 
     it.each(['clean', 'dirty', 'rail', 'page'] as const)('copies the saved Preset from %s without updating its source', async state => {

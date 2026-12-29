@@ -222,13 +222,16 @@ export async function reviewTeamArtifactReferencesV1(input: Readonly<{
   references: readonly TeamArtifactReferenceV1[];
   list: ListTeamDocumentsV1;
 }>): Promise<UnreadableTeamReferenceV1[]> {
-  const { teamId, references, list } = input;
+  const { teamId, serverId, references, list } = input;
+  const documentKey = ({ kind, id, serverId: referencedHome }: NonNullable<TeamArtifactReferenceV1['document']>) =>
+    JSON.stringify([kind, id, referencedHome ?? serverId]);
+  const pending = new Set(references.flatMap(({ document }) => document ? [documentKey(document)] : []));
   // Stops at the page that answers: `visit` returns true once nothing is missing.
   const visitRows = async (kinds: string[], sharedWithTeamId: string | undefined, visit: (row: TeamReferenceRow) => boolean) => {
     let cursor: string | undefined;
     if (kinds.length > 0) do {
       const page = await list({ kinds, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ...(sharedWithTeamId ? { sharedWithTeamId } : {}), ...(cursor ? { cursor } : {}) });
-      if (page.items.map(visit).includes(true)) return;
+      if (page.items.some(visit)) return;
       cursor = page.nextCursor;
     } while (cursor);
   };
@@ -240,12 +243,13 @@ export async function reviewTeamArtifactReferencesV1(input: Readonly<{
     let byKind = choices.get(kind);
     if (!byKind) choices.set(kind, byKind = new Map());
     byKind.set(id, choice);
-    return false;
+    pending.delete(documentKey(choice));
+    return pending.size === 0;
   });
   const unreadable = references.flatMap((reference): UnreadableTeamReferenceV1[] => {
     const { document } = reference;
     const available = document ? choices.get(document.kind) : undefined;
-    if (document && (document.serverId === undefined || document.serverId === input.serverId) && available?.has(document.id)) return [];
+    if (document && !pending.has(documentKey(document))) return [];
     const replacements = [...available?.values() ?? []].flatMap(({ id, title, canStart }) =>
       document?.forStart && !canStart ? [] : [{ id, title }]);
     return [{ ...reference, replacements }];
