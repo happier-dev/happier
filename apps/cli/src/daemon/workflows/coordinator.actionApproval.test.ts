@@ -14,7 +14,7 @@ import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot } from './workflowApprovedOperation';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, type JsonValue } from '@happier-dev/protocol';
-import { formatWorkflowDefinitionRefV1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
+import { formatWorkflowDefinitionRefV1, WorkflowApprovedOperationV1Schema, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -179,8 +179,7 @@ describe('workflow built-in Action approval holds', () => {
       actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } } });
     let approval: ApprovalRequestV2 | undefined;
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-      readApprovalProfile: id => bindApprovalProfileV1([{ id: profile.id, profile,
-        access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }], id),
+      readApprovalProfile: id => bindApprovalProfileV1([{ id: profile.id, profile }], id),
       approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'code-approval' }; },
     });
     const coordinator = createTestWorkflowCoordinator({
@@ -339,10 +338,12 @@ describe('workflow built-in Action approval holds', () => {
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
     if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
-    const parent = { actionId: 'workflow.run.start' as const, input: getActionSpec('workflow.run.start').inputSchema.parse({
-      runId: '22222222-2222-4222-8222-222222222222',
-      source: choice === 'approved_saved_reference' ? savedSource : { kind: 'inline', definition },
-    }) };
+    const parent = { actionId: 'workflow.run.start' as const, input: WorkflowApprovedOperationV1Schema.shape.parent.shape.input.parse(
+      getActionSpec('workflow.run.start').inputSchema.parse({
+        runId: '22222222-2222-4222-8222-222222222222',
+        source: choice === 'approved_saved_reference' ? savedSource : { kind: 'inline', definition },
+      }),
+    ) };
     if (approvedBy) {
       const { rows } = describeApprovalRequestFields({ actionId: parent.actionId, actionArgs: parent.input });
       const shownProfiles = rows.flatMap(row => row.kind === 'value' && !row.technical
@@ -352,7 +353,7 @@ describe('workflow built-in Action approval holds', () => {
     }
     const snapshot = approvedBy ? await prepareWorkflowApprovedOperationSnapshot({
       snapshot: admitted.snapshot, parent, steps: admitted.snapshot.materializedLeaves.map(leaf => {
-        if (leaf.kind !== 'action' || leaf.actionInput === undefined) throw new Error('Expected the shown Action');
+        if (leaf.kind !== 'action' || !leaf.actionId || leaf.actionInput === undefined) throw new Error('Expected the shown Action');
         return { actionId: leaf.actionId, input: leaf.actionInput };
       }), context: { actionRequestId: 'start', approvedActionReplay: { artifactId: 'start-approval' },
         presentUserApproval: { artifactId: 'start-approval', actionId: parent.actionId, requestId: 'start',
@@ -461,11 +462,9 @@ describe('workflow built-in Action approval holds', () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       // Replace the Artifact read boundary; binding and policy remain real.
       readApprovalProfile: id => bindApprovalProfileV1([
-        { id: 'blank', profile: ApprovalProfileV1Schema.parse({ id: 'blank', name: 'Blank' }),
-          access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } },
+        { id: 'blank', profile: ApprovalProfileV1Schema.parse({ id: 'blank', name: 'Blank' }) },
         { id: 'ask-list', profile: ApprovalProfileV1Schema.parse({ id: 'ask-list', name: 'Ask before listing',
-          actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } } }),
-          access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } },
+          actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } } }) },
       ], id),
       machinesList: async () => { effects++; return { items: [] }; },
       approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'profile-approval' }; },
@@ -504,7 +503,6 @@ describe('workflow built-in Action approval holds', () => {
       readApprovalProfile: id => bindApprovalProfileV1([{
         id: 'ask-list', profile: ApprovalProfileV1Schema.parse({ id: 'ask-list', name: 'Ask before listing',
           actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } } }),
-        access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
       }], id),
       machinesList: async () => { effects++; return { items: [] }; },
       approvalsCreate: async ({ request }) => {

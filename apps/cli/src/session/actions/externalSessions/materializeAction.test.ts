@@ -5823,7 +5823,7 @@ describe('external session materialize action', () => {
         },
       },
     });
-    if (!observed.ok) throw new Error('Expected importing operation claim.');
+    if (!observed.ok || !('progress' in observed)) throw new Error('Expected importing operation claim.');
 
     const reference = operationReference(observed);
     const cancellationReference = pausedTakeover ? { ...reference, revision: reference.revision - 1 } : reference;

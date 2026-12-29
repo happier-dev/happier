@@ -7,6 +7,7 @@ import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-proto
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { applyEnvironmentSecretBindingsPatchV1, DeploymentBindingsPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { randomUUID } from 'node:crypto';
+import { requireLiveDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { createEnvironmentTelemetrySetForHost } from './setForHost';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -92,7 +93,7 @@ function run(
     serverHttpBaseUrl: 'https://home.test',
     ...platform?.rotateOn,
     readEnvironment: async () => ({
-      environment: detail.environment,
+      environment: requireLiveDeploymentEnvironmentForHost(detail.environment),
       content,
       targetLinks: detail.targetLinks.map((link) => link.targetLink),
     }),
@@ -412,7 +413,7 @@ describe('Vercel collector exporter', () => {
       serverId: 'home',
       serverHttpBaseUrl: 'https://home.test',
       readEnvironment: async () => ({
-        environment: detail.environment,
+        environment: requireLiveDeploymentEnvironmentForHost(detail.environment),
         content: DeploymentEnvironmentContentV1Schema.parse({
           ...detail.content,
           ...(currentPin ? { telemetryCollector: currentPin } : {}),
@@ -564,7 +565,7 @@ describe('Vercel collector exporter', () => {
       serverId: 'home',
       serverHttpBaseUrl: 'https://home.test',
       readEnvironment: async () => ({
-        environment: detail.environment,
+        environment: requireLiveDeploymentEnvironmentForHost(detail.environment),
         content: DeploymentEnvironmentContentV1Schema.parse({ ...detail.content, bindings: [] }),
         targetLinks: [pagesLink],
       }),
@@ -671,7 +672,7 @@ describe('Cloudflare collector exporter', () => {
       serverId: 'home',
       serverHttpBaseUrl: 'https://home.test',
       readEnvironment: async () => ({
-        environment: detail.environment,
+        environment: requireLiveDeploymentEnvironmentForHost(detail.environment),
         content,
         targetLinks: detail.targetLinks.map(link => link.targetLink),
       }),
@@ -775,7 +776,7 @@ describe('Cloudflare collector exporter', () => {
       serverId: 'home',
       serverHttpBaseUrl: 'https://home.test',
       readEnvironment: async () => ({
-        environment: detail.environment,
+        environment: requireLiveDeploymentEnvironmentForHost(detail.environment),
         content: DeploymentEnvironmentContentV1Schema.parse({ ...detail.content, bindings: [] }),
         targetLinks: [targetLink],
       }),

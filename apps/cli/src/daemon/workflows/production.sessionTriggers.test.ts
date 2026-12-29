@@ -41,6 +41,7 @@ import type { WorkflowClaimForCoordination } from './worker';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { requireLiveDeploymentEnvironmentForHost } from '@/deployments/readEnvironmentForHost';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
 import { ScmHostingPullRequestLifecycleV1Schema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
@@ -754,7 +755,9 @@ describe('scoped workflow claim admission', () => {
       templateRef, event: lifecycle, sourceEnrollment, occurrenceKey: runId,
       readCurrentPullRequest: async ({ event, sourceEnrollment }) => { enrollmentsRead.push(sourceEnrollment); return event; },
       // Home persistence is replaced; source parsing, admission and composition stay real.
-      readEnvironment: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
+      readEnvironment: async () => ({ ...template,
+        environment: requireLiveDeploymentEnvironmentForHost(template.environment),
+        targetLinks: template.targetLinks.map(row => row.targetLink) }),
       readTargetLink: async () => { throw new Error('No data target selected'); },
       readTargetDeclaration: async () => { throw new Error('No data target selected'); },
     }));

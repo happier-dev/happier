@@ -929,7 +929,7 @@ describe('tracked session handoff coordinator', () => {
         if (command.t === 'list') return { sessions: native ? [native] : [], nextCursor: null };
         if (command.t === 'get') return native;
         if (command.t === 'create') {
-          const endpoint = (url: string) => ({ protocol: 'external', host: new URL(url).hostname, path: '',
+          const endpoint = (url: string): MutagenSessionSummaryV1['alpha'] => ({ protocol: 'external', host: new URL(url).hostname, path: '',
             state: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } });
           native = { identifier: 'copy-native', name: command.session.name, labels: command.session.labels,
             alpha: endpoint(command.session.alpha), beta: endpoint(command.session.beta), mode: command.session.mode,
@@ -965,7 +965,7 @@ describe('tracked session handoff coordinator', () => {
         const boot = await workspaceSyncTargetBootstrap({ rootPath: target.rootPath, relationshipId: operationId,
           endpointRole: 'beta', targetWorkspaceRefId: target.id, policyDigest: allFilesContentPolicy.policyDigest,
           materializationDirectory: join(directory, 'materialization'), rootOwnershipManager: roots,
-          createIfMissing: true, targetBootstrap: 'use_existing' });
+          contentSelection: allFilesContentPolicy.selection, createIfMissing: true, targetBootstrap: 'use_existing' });
         return { targetWorkspace: target, ownershipHandles: boot.ownershipHandles, release: async () => {
           try {
             if (!targetReachable) throw new Error('Other computer unreachable');

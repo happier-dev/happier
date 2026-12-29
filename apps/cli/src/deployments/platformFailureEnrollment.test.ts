@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createPlatformFailureEnrollmentForHost } from './platformFailureEnrollment';
 import { createPlatformFailureNoticeFixture } from './platformFailureNotices.testkit';
@@ -9,6 +10,7 @@ import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import fastify from 'fastify';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DeploymentTargetLinkContentV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { DeploymentTargetLinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationTriggerDetailSchema } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
@@ -225,8 +227,11 @@ it.each([
     // target_link.failure_observer.watcher_materialization_unavailable, so no watcher ever settled the receipt.
     // Machine services activates on demand: its own setup Action is the first demand on a fresh controller.
     const fixture = createPlatformFailureNoticeFixture(true);
-    fixture.changeEnvironment(value => ({ ...value, targetLinks: value.targetLinks.map(row => ({ ...row,
-        content: { ...row.content!, ...content } as typeof row.content })) }));
+    fixture.changeEnvironment(value => ({ ...value, targetLinks: value.targetLinks.map(row => {
+        const { targetLink } = row;
+        if (!isLiveDeploymentContentRowV1(targetLink)) throw new Error('Expected a live deployment target Link');
+        return { ...row, targetLink, content: DeploymentTargetLinkContentV1Schema.parse({ ...row.content, ...content }) };
+    }) }));
     const environment = await fixture.host.readEnvironment();
     const scope = { serverId: 'home', projectSourceId: environment.environment.projectSourceId, environmentId: environment.environment.id };
     let activated = false;

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
-import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture, createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveSessionClientDurableMutationJournalPaths } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { createDaemonSessionMutationCustody } from './createDaemonUsageLimitRecoveryMutationCustody';
 
@@ -23,10 +23,10 @@ describe('runtime-auth projection custody', () => {
     const rawSession = createSessionRecordFixture({ id: 'session', metadata: '{}', encryptionMode: 'plain' });
     const custody = createDaemonSessionMutationCustody({
       credentials: { token: 'test', encryption: null },
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: true, sessionId: 'session', rawSession, ctx: null, mode: 'plain',
         accountEncryptionCurrentness: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } },
-      }),
+      })),
     });
     try {
       await custody.stageTranscriptEvent({
@@ -70,10 +70,10 @@ describe('runtime-auth projection custody', () => {
     });
     const custody = createDaemonSessionMutationCustody({
       credentials,
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: true, sessionId: 'session', rawSession, ctx: null, mode: 'plain',
         accountEncryptionCurrentness: (await accounts()).data,
-      }),
+      })),
     });
     const signal = AbortSignal.timeout(2500);
     const result = custody.stageTranscriptEvent({
