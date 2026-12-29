@@ -249,6 +249,27 @@ describe('PromptCollectionIndex', () => {
         expect(screen.findByTestId('promptLibrary.collection.doc.empty-scene')).not.toBeNull();
     });
 
+    it('keeps an unresolved Documents collection open until its first membership is known', async () => {
+        const { PROMPT_LIBRARY_ARTIFACT_KINDS } = await import('@/sync/domains/artifacts/artifactInventory');
+        const { PromptCollectionIndex } = await import('./PromptCollectionList');
+        storage.setState({ artifactsLoaded: false, artifactBrowserLoaded: false,
+            artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: PROMPT_LIBRARY_ARTIFACT_KINDS });
+        pathnameState.value = '/settings/prompts/docs';
+        const screen = await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked');
+        const collection = 'promptLibrary.collection.doc';
+        expect(screen.findByTestId(`${collection}.empty`)).toBeNull();
+        expect(screen.findByTestId(`${collection}.readState`)).not.toBeNull();
+
+        await act(async () => {
+            storage.getState().applyArtifacts([{ id: 'revealed-doc', title: 'Revealed', isDecrypted: true,
+                header: { kind: 'prompt_doc.v2', title: 'Revealed' }, body: '', headerVersion: 1, bodyVersion: 1,
+                seq: 1, createdAt: 1, updatedAt: 1 }], storage.getState().artifacts, PROMPT_LIBRARY_ARTIFACT_KINDS);
+        });
+        expect(screen.findByTestId(`${collection}.row.revealed-doc`)).not.toBeNull();
+        expect(screen.findByTestId(`${collection}.readState`)).toBeNull();
+        await screen.unmount();
+    });
+
     it('says an empty rail is empty once the collection is known, as the MCP and Skills rails do', async () => {
         const { PromptCollectionRail } = await import('./PromptCollectionList');
         const screen = await renderInCollectionLayout(<PromptCollectionRail kind="template" />, 'split');

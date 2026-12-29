@@ -250,7 +250,7 @@ describe('PromptsLayoutRoute', () => {
         } finally { releaseRequest(); await read; }
     });
 
-    it('renders readable Prompts with a locked legacy neighbour after successful scoped HTTP reads', async () => {
+    it('retains readable Documents and retries unresolved membership after successful scoped HTTP reads', async () => {
         const readable: Artifact = { id: '11111111-1111-4111-8111-000000000001', kind: 'prompt', kindHint: 'prompt_doc.v2',
             ownerAccountId: 'prompt-layout-account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -258,24 +258,24 @@ describe('PromptsLayoutRoute', () => {
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const { kindHint: _hint, ...legacy } = readable;
         const locked = { ...legacy, id: '11111111-1111-4111-8111-000000000002', kind: null, header: 'persistently unreadable header' };
+        const resolved: Artifact = { ...readable, id: locked.id,
+            header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Recovered Prompt' }) };
+        let inventory = [readable, locked];
         const pages: number[] = [];
         await unknownPromptInventory(async request => {
-            const response = createArtifactListHttpResponse(request.url, [readable, locked]);
+            const response = createArtifactListHttpResponse(request.url, inventory);
             expect(response.status).toBe(200);
             pages.push((await response.clone().json()).items.length);
             return response;
         });
-        const { usePromptCollection } = await import('@/components/settings/prompts/collection/PromptCollectionList');
-        routerState.Body = function PromptRows() {
-            const collection = usePromptCollection('doc', '');
-            return React.createElement('PromptRouteSlot', { status: collection.status },
-                ...collection.groups.flatMap(group => group.rows.map(row => React.createElement('ReadablePrompt', { key: row.id, title: row.title }))));
-        };
+        const { PromptCollectionRail } = await import('@/components/settings/prompts/collection/PromptCollectionList');
+        routerState.pathname = '/settings/prompts/docs';
+        routerState.Body = () => <PromptCollectionRail kind="doc" />;
+        const collection = 'promptLibrary.collection.doc';
         const { default: PromptsLayoutRoute } = await import('./_layout');
         const screen = await renderScreen(<PromptsLayoutRoute />);
         disposeScreen = () => screen.unmount();
-        await vi.waitFor(() => expect(screen.findAllByType('ReadablePrompt' as never)).toHaveLength(1));
-        expect(screen.findAllByType('ReadablePrompt' as never)[0]?.props.title).toBe('Readable Prompt');
+        await vi.waitFor(() => expect(screen.findByTestId(`${collection}.row.${readable.id}`)).not.toBeNull());
         expect(screen.findByTestId('prompts.artifacts.failed')).toBeNull();
         expect(pages).toEqual([1, 1]);
         expect(storage.getState().artifactsLoaded).toBe(false);
@@ -284,6 +284,13 @@ describe('PromptsLayoutRoute', () => {
         expect(isArtifactInventoryLoaded(storage.getState(), PROMPT_LIBRARY_ARTIFACT_KINDS)).toBe(false);
         expect(storage.getState().artifacts[locked.id]?.isDecrypted).toBe(false);
         expect(storage.getState().artifactInventoryUnreadyCount).toBe(1);
+        expect(screen.findByTestId(`${collection}.freshness-action`)).not.toBeNull();
+
+        inventory = [readable, resolved];
+        await screen.pressByTestIdAsync(`${collection}.freshness-action`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${collection}.row.${resolved.id}`)).not.toBeNull());
+        expect(screen.findByTestId(`${collection}.row.${readable.id}`)).not.toBeNull();
+        expect(screen.findByTestId(`${collection}.freshness`)).toBeNull();
     });
 
     it('mounts the selected prompt route after artifact heads are ready', async () => {

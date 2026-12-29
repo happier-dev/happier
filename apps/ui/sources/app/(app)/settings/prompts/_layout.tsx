@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import { PromptInventoryRetryContext } from '@/components/settings/prompts/collection/PromptInventoryRetryContext';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
@@ -29,7 +30,11 @@ const PromptsLayoutRoute = React.memo(function PromptsLayoutRoute() {
     const inventory = useArtifactInventoryRead(!artifactsLoaded, PROMPT_LIBRARY_ARTIFACT_KINDS);
     return (
         <>
-            {artifactsLoaded ? <Slot /> : inventory.failed ? (
+            {artifactsLoaded ? (
+                <PromptInventoryRetryContext.Provider value={inventory.retry}>
+                    <Slot />
+                </PromptInventoryRetryContext.Provider>
+            ) : inventory.failed ? (
                 <SurfaceStateCard
                     testID="prompts.artifacts.failed"
                     kind="error"
