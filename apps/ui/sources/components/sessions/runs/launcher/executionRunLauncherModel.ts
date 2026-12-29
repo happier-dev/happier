@@ -1,6 +1,7 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
+import { scmComparisonKey } from '@/components/sessions/files/comparison/filesComparison';
 import { resolveExecutionRunAvailableBackends, type ExecutionRunBackendCapabilityMap } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { resolveExecutionRunIntentTitle } from '@/components/sessions/runs/resolveExecutionRunIntentTitle';
@@ -114,7 +115,10 @@ export function createComparisonReviewExecutionRunDraftDetailsTab(
     sessionId?: string,
 ): DetailsTab {
     const tab = createExecutionRunLauncherDetailsTab('review');
-    return { ...tab, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
+    const { cwd, comparison, comparisonId } = comparisonReview;
+    // Each comparison keeps its own unsent start, so each has its own tab.
+    const key = `${tab.key}:${JSON.stringify([cwd, scmComparisonKey(comparisonId ? { ...comparison, comparisonId } : comparison)])}`;
+    return { ...tab, key, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
         ...(detachedWorkspace ? { sessionId: null, workspace: detachedWorkspace } : {}),
         ...(sessionId ? { sessionId } : {}) } };
 }

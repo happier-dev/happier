@@ -6,6 +6,7 @@ import {
     resolveExecutionRunLaunchTitle,
     createInteractiveExecutionRunDraftDetailsTab,
     createComparisonReviewExecutionRunDraftDetailsTab,
+    createExecutionRunLauncherDetailsTab,
     resolveExecutionRunLauncherIntent,
 } from './executionRunLauncherModel';
 
@@ -17,6 +18,13 @@ describe('execution Run conversation details resources', () => {
         expect(createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, { machineId: 'machine-a', cwd: '/work' }).resource)
             .toEqual({ kind: 'executionRunLauncher', intent: 'review', sessionId: null,
                 workspace: { machineId: 'machine-a', cwd: '/work' }, comparisonReview });
+    });
+    it('keeps the starts of two comparisons as two tabs, and the same comparison as one', () => {
+        const start = (comparison: { kind: 'workingTree' } | { kind: 'branch'; base: string; head: string }) =>
+            createComparisonReviewExecutionRunDraftDetailsTab({ cwd: '/work', comparison, scopeLabel: 'Changes', defaultWalkthrough: false }).key;
+        expect(start({ kind: 'branch', base: 'main', head: 'HEAD' })).not.toBe(start({ kind: 'workingTree' }));
+        expect(start({ kind: 'workingTree' })).toBe(start({ kind: 'workingTree' }));
+        expect(start({ kind: 'workingTree' })).not.toBe(createExecutionRunLauncherDetailsTab('review').key);
     });
     it('retains the authorized evidence Session when a Workspace starts a private comparison', () => {
         const comparisonReview = { cwd: '/work', comparison: { kind: 'session' as const },
