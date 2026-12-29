@@ -13,7 +13,7 @@ import {
     compileQaTestMatch, countQaFilterValues, listQaFailures, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
     type QaFilter, type QaOpen, type QaStatus, type QaTest,
 } from './qaTests.js';
-import { ageWords, consentWords, nameOf, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
+import { ageWords, consentWords, failureWords, nameOf, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
 
 export type QaOverviewPageProps = Readonly<{
     overview: QaOverview;
@@ -115,7 +115,8 @@ function NeedsYou({ tests, phone, onOpenRun }: Readonly<{
                 const open = () => onOpenRun(test.needsYou!.runId);
                 return (
                     <Item key={test.key} testID={`qa.needsYou.${test.key}`} title={nameOf(t, test)}
-                        subtitle={`${whereLabel(t, test)} · ${needsYouWords(t, test)}`}
+                        // One line at every width, so what went wrong comes first and the place is what gets cut.
+                        subtitle={`${needsYouWords(t, test)} · ${whereLabel(t, test)}`} subtitleNumberOfLines={1}
                         icon={<StatusMark status={test.status} />}
                         // On a phone the whole row opens the result, so its words keep the width a button would take.
                         {...(phone ? { onPress: open, showChevron: true } : { showChevron: false,
@@ -256,9 +257,10 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
             title: test => nameOf(t, test),
             titleSuffix: test => test.purpose === 'suite' ? <Badge>{t('plugins.qa.kind.suite', 'Suite')}</Badge> : null,
             titleSuffixOnTitleLine: () => true,
-            // On a phone the state leads the second line; the table says it in its own column.
-            bylineLead: toned,
-            byline: test => [byProject ? null : whereLabel(t, test), test.status !== undefined ? note(test) : null].filter(Boolean).join(' · ') || null,
+            // On a phone the state leads the second line; the table says it in its own column. What went wrong is a
+            // sentence, not a word that stays whole, so it is the line itself and ends in an ellipsis.
+            bylineLead: test => failureWords(t, test) === null ? toned(test) : null,
+            byline: test => failureWords(t, test) !== null ? toned(test) : [byProject ? null : whereLabel(t, test), test.status !== undefined ? note(test) : null].filter(Boolean).join(' · ') || null,
             fields: [
                 { key: 'runBy', title: t('plugins.qa.column.runBy', 'Run by'), minWidth: 200, priority: 1,
                     render: test => test.runBy.length === 0 ? null
@@ -274,7 +276,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                         <Text variant="label" numberOfLines={1} value={nameOf(t, test)} />
                         {test.purpose === 'suite' ? <Badge>{t('plugins.qa.kind.suite', 'Suite')}</Badge> : null}
                     </Row>
-                    {test.status === 'failed' && test.failedTests ? <Text variant="meta" tone={TONE.failed!} numberOfLines={1} value={resultWords(t, test)!} />
+                    {failureWords(t, test) !== null ? toned(test)
                         : under(test) === null ? null : <Text variant="meta" tone="secondary" numberOfLines={1} value={under(test)!} />}
                 </View>
             ) },

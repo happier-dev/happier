@@ -27,6 +27,8 @@ export type QaTest = Readonly<{
     /** Absent while nothing is known about its Runs. */
     status?: QaStatus;
     lastRun?: Readonly<{ runId: string; at: string }>;
+    /** The step its last Run stopped at. Absent when that step has no name. */
+    failedStepTitle?: string;
     /** Titles of the suites whose last Run had this test. */
     runBy: readonly string[];
     needsYou?: Readonly<{ runId: string; count: number }>;
@@ -51,12 +53,13 @@ function statusOf(run: LastRun, outcome: QaOutcome | undefined): QaStatus {
 }
 
 /** The newest thing known about a saved test: its own last Run, or the last Run of a suite that has it. */
-function newestResult({ lastRun, outcome, inSuites }: QaSavedDefinition): Pick<QaTest, 'status' | 'lastRun'> {
-    const own = lastRun ? { status: statusOf(lastRun, outcome), lastRun: { runId: lastRun.runId, at: lastRun.finishedAt ?? lastRun.startedAt } } : undefined;
+function newestResult({ lastRun, outcome, failedStepTitle, inSuites }: QaSavedDefinition): Pick<QaTest, 'status' | 'lastRun' | 'failedStepTitle'> {
+    const own = lastRun ? { status: statusOf(lastRun, outcome), failedStepTitle,
+        lastRun: { runId: lastRun.runId, at: lastRun.finishedAt ?? lastRun.startedAt } } : undefined;
     // A suite that ended before it reached the test says nothing about it.
     const newest = inSuites.filter(result => result.outcome !== 'not_run')
-        .reduce<Required<Pick<QaTest, 'status' | 'lastRun'>> | undefined>((latest, { runId, outcome: status, at }) =>
-            latest && Date.parse(latest.lastRun.at) >= Date.parse(at) ? latest : { status, lastRun: { runId, at } }, own);
+        .reduce<Required<Pick<QaTest, 'status' | 'lastRun'>> & Pick<QaTest, 'failedStepTitle'> | undefined>((latest, { runId, outcome: status, at, failedStepTitle }) =>
+            latest && Date.parse(latest.lastRun.at) >= Date.parse(at) ? latest : { status, failedStepTitle, lastRun: { runId, at } }, own);
     return newest ?? (lastRun === undefined ? {} : { status: 'not_run' });
 }
 

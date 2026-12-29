@@ -17,11 +17,18 @@ export function statusWord(t: QaTranslate, status: QaStatus): string {
     }
 }
 
-/** What stands behind a row, and for a suite that didn't pass, which of its tests. */
+/** What went wrong: the tests a suite failed through, or the step a test stopped at. Null when neither has a name. */
+export function failureWords(t: QaTranslate, { status, failedTests = [], failedStepTitle: step }: QaTest): string | null {
+    if (status === 'not_set_up') return step ? t('plugins.qa.status.notSetUpAt', 'Couldn’t start, stopped at “{step}”', { step }) : null;
+    if (status !== 'failed') return null;
+    const names = failedTests.map(({ title }) => title).filter(Boolean);
+    if (names.length > 0) return t('plugins.qa.status.failedTests', 'Didn’t pass: {names}', { names: names.join(', ') });
+    return step ? t('plugins.qa.status.failedAt', 'Didn’t pass at “{step}”', { step }) : null;
+}
+
+/** What stands behind a row, with what went wrong when that is known. */
 export function resultWords(t: QaTranslate, test: QaTest): string | null {
-    if (test.status === undefined) return null;
-    const names = test.status === 'failed' ? (test.failedTests ?? []).map(({ title }) => title).filter(Boolean) : [];
-    return names.length === 0 ? statusWord(t, test.status) : t('plugins.qa.status.failedTests', 'Didn’t pass: {names}', { names: names.join(', ') });
+    return test.status === undefined ? null : failureWords(t, test) ?? statusWord(t, test.status);
 }
 
 /** A saved test whose name can't be read here still has a row to open. */

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { nameOf } from './qaWords.js';
+import { nameOf, resultWords } from './qaWords.js';
 import type { QaOverview } from './overview.js';
 import { readQaOverview, type QaHostApi } from './overview.js';
-import { answerQaRead, fileRow, LEDGER_AND_STORE, projectRow } from './qaFixtures.testSupport.js';
+import { answerQaRead, fileRow, LEDGER_AND_STORE, member, projectRow } from './qaFixtures.testSupport.js';
 import { compileQaTestMatch, listQaTests, qaRunHref, qaTestHref, type QaFilter } from './qaTests.js';
 
 async function overviewOf(fixture: Parameters<typeof answerQaRead>[0]): Promise<QaOverview> {
@@ -83,6 +83,30 @@ describe('QA tests', () => {
         // The suite ended before it got there.
         expect(seen('import')).toEqual(['not_run', undefined, ['Every night']]);
         expect(seen('checkout')).toEqual(['running', 'run-checkout', []]);
+    });
+
+    it('says at which step a test stopped, and which tests a suite failed through', async () => {
+        const words = (_key: string, fallback: string, values: object = {}) =>
+            Object.entries(values).reduce((text, [name, value]) => text.replace(`{${name}}`, String(value)), fallback);
+        const said = async (results: NonNullable<Parameters<typeof answerQaRead>[0]['results']>) =>
+            Object.fromEntries(listQaTests(await overviewOf({ ...LEDGER_AND_STORE, results })).map(test => [test.key, resultWords(words, test)]));
+        const nightly = (...memberResults: object[]) => ({ 'run-nightly': { purpose: 'suite', outcome: 'failed', failedStepTitle: 'Pay the refund', memberResults } });
+
+        const named = await said({
+            'run-signin': { outcome: 'failed', failedStepTitle: 'Open the old link' },
+            ...nightly(
+                { ...member('refund', 'passed', 606, 0) }, { ...member('refund', 'failed', 604, 1), failedStepTitle: 'Pay the refund' },
+                { ...member('phone', 'not_set_up', 602), failedStepTitle: 'Fill the shop' }),
+        });
+        expect(named).toMatchObject({
+            'saved:signin': 'Didn’t pass at “Open the old link”', 'saved:refund': 'Didn’t pass at “Pay the refund”',
+            'saved:phone': 'Couldn’t start, stopped at “Fill the shop”', 'saved:nightly': 'Didn’t pass: Refund part of a payment',
+        });
+
+        const untitled = await said({ 'run-signin': { outcome: 'failed' }, ...nightly(member('phone', 'not_set_up', 602)) });
+        expect(untitled).toMatchObject({
+            'saved:signin': 'Didn’t pass', 'saved:phone': 'Not set up', 'saved:nightly': 'Didn’t pass at “Pay the refund”',
+        });
     });
 
     it('addresses the Workflow page and the Run page on the Home the page is open for', async () => {

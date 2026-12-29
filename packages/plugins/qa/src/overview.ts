@@ -25,13 +25,15 @@ export type QaProject = Readonly<{
 
 export type QaPurpose = 'test' | 'suite';
 export type QaOutcome = NonNullable<AddressedSummary['outcome']>;
-export type QaSuiteResult = Readonly<{ suiteId: string; runId: string; outcome: QaOutcome; at: string }>;
+export type QaSuiteResult = Readonly<{ suiteId: string; runId: string; outcome: QaOutcome; at: string; failedStepTitle?: string }>;
 export type QaSavedDefinition = SavedDefinition & Readonly<{
     purpose: QaPurpose;
     /** Missing until the summary is available; null means there has been no Run. */
     lastRun?: SourceSummary['lastRun'];
     /** What that Run says about the test. Absent while it goes on, and for a Run without a verdict. */
     outcome?: QaOutcome;
+    /** The step that Run stopped at, by the name its author gave it. */
+    failedStepTitle?: string;
     /** What the last Run of each suite says about it. */
     inSuites: readonly QaSuiteResult[];
 }>;
@@ -138,10 +140,12 @@ async function readLibrary(hostApi: QaHostApi, signal: AbortSignal): Promise<QaL
     const inSuites = new Map<string, QaSuiteResult[]>();
     for (const { sourceArtifactId: suiteId, lastRun } of summaries.values()) {
         const byTest = new Map<string, QaSuiteResult>();
-        for (const { workflowRef, outcome, at } of (lastRun && results.get(lastRun.runId)?.memberResults) || []) {
+        for (const { workflowRef, outcome, at, failedStepTitle } of (lastRun && results.get(lastRun.runId)?.memberResults) || []) {
             // One test can run once per row of a table; the worst of them is its result.
             const known = byTest.get(workflowRef);
-            if (!known || OUTCOMES.indexOf(outcome) < OUTCOMES.indexOf(known.outcome)) byTest.set(workflowRef, { suiteId, runId: lastRun!.runId, outcome, at });
+            if (!known || OUTCOMES.indexOf(outcome) < OUTCOMES.indexOf(known.outcome)) {
+                byTest.set(workflowRef, { suiteId, runId: lastRun!.runId, outcome, at, failedStepTitle });
+            }
         }
         for (const [test, result] of byTest) inSuites.set(test, [...inSuites.get(test) ?? [], result]);
     }
@@ -151,11 +155,11 @@ async function readLibrary(hostApi: QaHostApi, signal: AbortSignal): Promise<QaL
         const definition = { ...found, inSuites: inSuites.get(found.definitionId) ?? [] };
         const summary = summaries.get(definition.definitionId);
         if (!summary) return definition;
-        const outcome = summary.lastRun ? results.get(summary.lastRun.runId)?.outcome : undefined;
+        const { outcome, failedStepTitle } = (summary.lastRun && results.get(summary.lastRun.runId)) || {};
         if (summary.needsYouRunId) {
             needsYou.push({ definitionId: definition.definitionId, runId: summary.needsYouRunId, count: summary.needsYouCount });
         }
-        return { ...definition, lastRun: summary.lastRun, ...(outcome === undefined ? {} : { outcome }) };
+        return { ...definition, lastRun: summary.lastRun, outcome, failedStepTitle };
     });
     const runSummariesError = summaryRead.error ?? resultsError;
     return { definitions: withRuns, needsYou, ...(runSummariesError === undefined ? {} : { runSummariesError }) };
