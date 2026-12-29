@@ -50,6 +50,8 @@ const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
+const MANY_FILES = 20; // from 24 to 29 December 2026 only a setting or an import that reached a whole package gave one message in so many files
+const OWN_LANE = 'LANDED-CHECK';
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
 // files a round of it takes: new ones, a quarter of them the oldest, and repeated ones.
 // The contracts with the database share one run: to start and fill the database costs more than most of them.
@@ -640,12 +642,15 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
   const large = file => Boolean(entry.open[file]?.large);
   const loopOf = file => large(file) ? 'large' : ['usual', 'node'].includes(kindOf(file)) ? 'ordinary' : kindOf(file);
   const mine = [...new Set([...waiting, ...failed])].filter(file => !busy.has(file) && !integrationNode(file) && (!only || only === loopOf(file)));
+  // One that failed has no open entry: its failure says when it last ran, or it would come before all that wait.
+  const redAt = new Map(Object.values(entry.failures).map(({ file, ranAt }) => [file, ranAt]));
+  const lastTry = file => entry.open[file]?.tried ?? redAt.get(file) ?? 0;
   const [never, again] = [mine.filter(file => entry.open[file]?.since && !entry.open[file].tried), mine.filter(file => !entry.open[file]?.since || entry.open[file].tried)];
   const [fresh, repeated] = KINDS[only ?? 'ordinary'];
   // Changed tests of Runs and engines first: most of what people do goes through them.
   const first = file => Number(ENGINE_TEST.test(file) || APP_RUN_TEST.test(file));
   const newest = never.sort((a, b) => first(b) - first(a) || entry.open[b].since - entry.open[a].since).splice(0, Math.floor(fresh * 3 / 4));
-  const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => (entry.open[a]?.tried ?? 0) - (entry.open[b]?.tried ?? 0)).slice(0, repeated)];
+  const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => lastTry(a) - lastTry(b)).slice(0, repeated)];
   for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
   const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)}`).values()].flatMap(all => {
@@ -737,6 +742,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     else leave(leftOut, LEFT_OUT, 'change');
     const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
+    for (const failure of Object.values(entry.failures)) if (seen.has(failure.file)) failure.ranAt = Date.now();
     tell({ events, now: [] });
     return next;
   };
@@ -810,13 +816,25 @@ function perLane(entry, folder, chosen = () => true) {
   return lanes;
 }
 
-/** New type errors in product code and failed generators go to the Lane whose commit most likely made them, into the file it reads anyway. */
+/** New type errors in product code and failed generators go to the Lane whose commit most likely made them, into the file it reads
+ *  anyway. The same message in many files has one cause, so it is one letter. Who last changed each file did not make it: unless
+ *  they all name one commit, the letter goes to the Lane of this check. */
 function tellLanes(failures) {
-  for (const failure of failures) {
-    const lane = laneOf(failure);
+  const tell = (lane, text) => {
     const file = lane && /^[\w.-]+$/u.test(lane) && join(root, '.project/tmp', lane, 'FROM-P03.md');
-    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (check of v0.3): new error, most likely from your ${failure.by.sha} ${failure.by.subject}: ${failure.text.slice(0, 400)}\n`);
+    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (check of v0.3): ${text}\n`);
+  };
+  const likely = ({ by: { sha, subject } = {} }) => `most likely from your ${sha} ${subject}`;
+  const alike = Map.groupBy(failures, ({ text }) => text.replace(/^\S+\(\d+\): /u, '').split("'", 2).join("'"));
+  const unknown = [];
+  for (const group of alike.values()) {
+    const files = new Set(group.map(({ file }) => file)).size;
+    const many = `${group.length} times in ${files} files: ${group[0].text.slice(0, 400)}`;
+    if (files < MANY_FILES) for (const failure of group) tell(laneOf(failure), `new error, ${likely(failure)}: ${failure.text.slice(0, 400)}`);
+    else if (group.every(({ by: commit }) => commit?.sha && commit.sha === group[0].by.sha)) tell(laneOf(group[0]), `new error, ${likely(group[0])}, ${many}`);
+    else unknown.push(many);
   }
+  if (unknown.length) tell(OWN_LANE, `new errors, each message with one cause that is not known yet. Find the commit and tell its Lane. ${unknown.join(' | ')}`);
 }
 
 /** Replaces the failures of an entry by those of a new run and returns what changed. `keep` names those the run could not see. */

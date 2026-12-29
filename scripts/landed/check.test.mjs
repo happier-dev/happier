@@ -223,6 +223,36 @@ if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (cod
   assert.equal(first.split(' ').length, 13);
 });
 
+test('the same message in many files is one letter, to the Lane of the commit they all name or to that of the check', async t => {
+  const { repo, write, commit, start, types } = repository(t);
+  const typecheck = 'cat messages; test ! -s messages';
+  for (const name of ['a', 'b']) write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: { typecheck } }));
+  const files = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts`);
+  const change = (name, list, value) => { for (const path of list) write(`packages/${name}/${path}`, `export const value = ${value};\n`); };
+  for (const name of ['a', 'b']) { write(`packages/${name}/messages`, ''); change(name, files, 1); }
+  start();
+  for (const lane of ['TWO', 'THREE', 'LANDED-CHECK']) write(`.project/tmp/${lane}/FROM-P03.md`, '');
+  const told = lane => readFileSync(join(repo, `.project/tmp/${lane}/FROM-P03.md`), 'utf8').split('\n').filter(Boolean);
+  await types();
+  change('a', files.slice(0, 10), 2);
+  commit('feat: change ten', 'TWO');
+  change('a', files.slice(10), 2);
+  const missing = files.map((path, i) => `${path}(1,1): error TS2741: Property 'MODE' is missing in type '{ n: ${i} }' but required in type 'Env'.\n`).join('');
+  write('packages/a/messages', `${missing}src/f0.ts(2,1): error TS2322: Type 'string' is not assignable to type 'number'.\n`);
+  commit('feat: change the other ten', 'THREE');
+  assert.equal(Object.keys((await types()).failures).length, 21);
+  assert.deepEqual([told('TWO').length, told('THREE').length, told('LANDED-CHECK').length], [1, 0, 1]);
+  assert.match(told('TWO')[0], /change ten: .*TS2322/u, 'an error of its own still goes to its Lane');
+  assert.match(told('LANDED-CHECK')[0], /20 times in 20 files: .*TS2741: Property 'MODE'/u);
+
+  change('b', files, 2);
+  write('packages/b/messages', missing);
+  commit('feat: change all of them', 'TWO');
+  await types();
+  assert.deepEqual([told('TWO').length, told('LANDED-CHECK').length], [2, 1]);
+  assert.match(told('TWO')[1], /change all of them, 20 times in 20 files/u);
+});
+
 test('an interrupted reading leaves the one before as it was, and says so until the next complete one', async t => {
   const { write, commit, start, types, entry } = repository(t);
   const says = (messages, ending = '') => {
@@ -1262,6 +1292,36 @@ test('runs edited tests and retries red and interrupted files without a new land
   assert.equal(retried.ran['packages/a/src/retry.test.ts'], interrupted.sha);
   assert.equal(retried.ran['packages/a/src/red.test.ts'], interrupted.sha);
   assert.deepEqual(Object.keys(retried.failures), ['packages/a/src/red.test.ts is red']);
+});
+
+for (const { only, folder, repeats, setup } of [
+  { only: 'integration', folder: 'packages/a/src', repeats: 3, setup: write => {
+    write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+    write('packages/a/one.config.ts', "export default { test: { include: ['src/*.integration.test.ts'] } };\n");
+  } },
+  { only: 'core', folder: 'packages/tests/suites/core-e2e', repeats: 1, setup: write => {
+    write('packages/tests/package.json', JSON.stringify({ name: '@happier-dev/tests', scripts: { 'test:core:fast': 'vitest run --config fast.config.ts' } }));
+    write('packages/tests/fast.config.ts', "export default { test: { include: ['suites/**/*'] } };\n");
+  } },
+]) test(`red files and interrupted ones take turns when their repeats have few places (${only})`, async t => {
+  const { write, commit, tests } = await repositoryWithTests(t);
+  const path = name => `${folder}/${name}.integration.test.ts`;
+  const add = (name, value) => write(path(name), `import { expect, it } from 'vitest';\nit('is one', () => expect(${value}).toBe(1));\n`);
+  setup(write);
+  const reds = Array.from({ length: repeats }, (_, i) => `red${i}`);
+  for (const name of reds) add(name, 2);
+  add('cut', 1);
+  commit('test: add red ones and a green one', 'TWO');
+  let now = await tests({ only });
+  assert.equal(Object.keys(now.failures).length, repeats, now.page);
+  // As a run leaves a file that it had begun when it was stopped.
+  now.open[path('cut')] = { from: null, reason: 'stopped after 45 minutes', next: 'round', since: 1, tried: Date.now() };
+  for (let round = 0; round < 2; round += 1) now = await tests({ only });
+  assert.equal(now.open[path('cut')], undefined, 'the one that was stopped had its turn');
+  assert.equal(Object.keys(now.failures).length, repeats, 'what is red stays visible');
+  const before = Object.values(now.failures).map(({ ranAt }) => ranAt);
+  for (let round = 0; round < 2; round += 1) now = await tests({ only });
+  assert.ok(Object.values(now.failures).every(({ ranAt }, i) => ranAt > before[i]), 'red ones run again');
 });
 
 test('runs changed Stack and repository Node tests in the ordinary batch and retries failed or unfinished files', async t => {
