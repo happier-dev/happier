@@ -57,10 +57,12 @@ function readStoredAvatarPath(avatar: unknown): string | null {
     return typeof path === "string" && path.length > 0 ? path : null;
 }
 
+/** The inventory row goes only after its file, so Account erasure still finds a file that could not be deleted. */
 async function deleteOwnedAvatarObject(accountId: string, path: string): Promise<void> {
     if (!isAccountAvatarObjectPath(accountId, path)) return;
     try {
         await deletePublicFile(path);
+        await db.uploadedFile.deleteMany({ where: { accountId, path } });
     } catch {
         log({ module: "account-avatar", level: "warn" }, "Could not delete the owned avatar file");
     }
@@ -220,9 +222,6 @@ export async function setAccountAvatar(input: Readonly<{
                 const previousPath = readStoredAvatarPath(current.avatar);
                 if (previousPath && previousPath !== path && isAccountAvatarObjectPath(input.accountId, previousPath)) {
                     displacedPath = previousPath;
-                    await publicationTx.uploadedFile.deleteMany({
-                        where: { accountId: input.accountId, path: previousPath },
-                    });
                 }
                 await publicationTx.uploadedFile.create({
                     data: {
@@ -297,9 +296,6 @@ export async function removeAccountAvatar(input: Readonly<{
             const previousPath = readStoredAvatarPath(current.avatar);
             if (previousPath && isAccountAvatarObjectPath(input.accountId, previousPath)) {
                 displacedPath = previousPath;
-                await publicationTx.uploadedFile.deleteMany({
-                    where: { accountId: input.accountId, path: previousPath },
-                });
             }
             await publicationTx.account.update({
                 where: { id: input.accountId },
