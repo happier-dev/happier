@@ -149,6 +149,46 @@ describe('ActionInputFields', () => {
         expect(formatActionInputFieldChoice(field, null, () => [{ value: null, label: 'Use default' }])).toBe('Use default');
     });
 
+    it('names a removed saved query after the choices settle and lets the user replace it', async () => {
+        const field = effectiveField({ path: 'savedQuery', title: 'Saved query', widget: 'select',
+            inputType: { pluginId: 'happier.database', localId: 'saved-query' } });
+        const savedQuery = { ownerAccountId: 'account-1', rowId: 'query-1', revision: 1 };
+        const replacement = { ownerAccountId: 'account-1', rowId: 'query-2', revision: 1 };
+        const missing = 'agentInput.agent.noLongerAvailable';
+        const onPatch = vi.fn();
+        const renderField = (state: import('./inputFieldOptionsStore').InputFieldOptionsState, editable = true) => (
+            <ActionInputFields fields={[field]} input={{ savedQuery }} frame="none" editable={editable}
+                resolveFieldOptions={Object.assign(() => state.options, { state: () => state })}
+                onPatch={onPatch} />
+        );
+        const screen = await renderScreen(renderField({ status: 'ready',
+            options: [{ label: 'Quarterly report', value: { ...savedQuery } }] }));
+        expect(screen.getTextContent()).toContain('Quarterly report');
+
+        for (const state of [
+            { status: 'loading', options: [] },
+            { status: 'failed', options: [], errorCode: 'target_unavailable' },
+            { status: 'ready', options: [], nextCursor: 'another-page' },
+        ] as const) {
+            await screen.update(renderField(state));
+            expect(screen.getTextContent()).not.toContain(missing);
+        }
+        await screen.update(renderField({ status: 'ready', options: [] }, false));
+        expect(screen.getTextContent()).not.toContain(missing);
+
+        await screen.update(renderField({ status: 'ready', options: [] }));
+        expect(screen.getTextContent()).toContain(missing);
+        expect(onPatch).not.toHaveBeenCalled();
+
+        await screen.update(renderField({ status: 'ready', options: [{ label: 'Monthly report', value: replacement }] }));
+        expect(screen.getTextContent()).toContain(missing);
+        await openChoices(screen, 'Saved query');
+        const next = choiceRow(screen, 'Monthly report');
+        expect(next).toBeDefined();
+        await pressTestInstanceAsync(next);
+        expect(onPatch).toHaveBeenCalledWith({ savedQuery: replacement });
+    });
+
     it('holds a dependent choice field closed until the field it reads from is chosen, without a failure line', async () => {
         const machine = effectiveField({ path: 'machineId', title: 'Machine', widget: 'select', optionsSourceId: 'sessions.spawn.machines.available' });
         const profile = effectiveField({ path: 'profileId', title: 'Browser profile', widget: 'select',
