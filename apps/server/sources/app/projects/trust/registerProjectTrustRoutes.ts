@@ -39,7 +39,8 @@ export function registerProjectTrustRoutes(app: Fastify): void {
     app.post(`${PROJECT_TRUST_ROUTE_V1}/mutate`, { preHandler: [app.authenticate, async (request, reply) => {
         // A grant is a human decision; revocation remains the ordinary Account mutation port.
         // Authentication applies the request's authority ceiling after signed-purpose verification.
-        if ('purpose' in request.body && request.body.purpose === PROJECT_WORKFLOW_TRUST_PURPOSE_V1 && request.authAuthority !== 'present_user') {
+        if (request.body.content !== null && 'purpose' in request.body && request.body.purpose === PROJECT_WORKFLOW_TRUST_PURPOSE_V1
+            && request.authAuthority !== 'present_user') {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
         if (request.body.content !== null) return requirePresentUser(request, reply);
@@ -47,6 +48,6 @@ export function registerProjectTrustRoutes(app: Fastify): void {
         schema: { body: asServerProtocolZod(ProjectTrustRowMutationRequestV1Schema), response: { ...errors, 403: PresentUserRequiredResponseSchema, 200: asServerProtocolZod(ProjectTrustMutationResponseV1Schema) } },
     }, async (request, reply) => {
         const result = await mutateProjectTrust({ accountId: request.userId, ...request.body });
-        return result.status === 'updated' || result.status === 'conflict' ? reply.send(result) : reply.code(503).send(unavailable(result.status));
+        return result.status === 'updated' || result.status === 'conflict' || result.status === 'notFound' ? reply.send(result) : reply.code(503).send(unavailable(result.status));
     });
 }

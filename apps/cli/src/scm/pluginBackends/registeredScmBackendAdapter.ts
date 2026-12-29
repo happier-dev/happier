@@ -490,9 +490,9 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
         async blameFile(operationInput) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.blameFile, operationInput);
         },
-        async fileAtRevision({ context, request }) {
+        async fileAtRevision(operationInput) {
             if (!input.registration.handlers.read?.fileAtRevision) return { success: false, errorCode: 'unsupported' };
-            return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read.fileAtRevision, { context, request });
+            return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read.fileAtRevision, operationInput);
         },
         async diffCommit({ context, request }) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.diffCommit, { context, request });

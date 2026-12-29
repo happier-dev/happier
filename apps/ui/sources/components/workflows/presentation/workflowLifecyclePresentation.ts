@@ -37,6 +37,7 @@ type WorkflowRunReplayAvailability = Readonly<{
     run: WorkflowRunSummaryV1;
     canEdit: boolean;
     hasAcceptedContext: boolean;
+    source?: NonNullable<WorkflowRunGetResultV1['acceptedContext']>['source'];
     testStep?: WorkflowRunGetResultV1['testStep'];
     cancelRequested?: boolean;
     /**
@@ -51,6 +52,7 @@ type WorkflowRunReplayAvailability = Readonly<{
 function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
     return params.testStep === undefined && params.run.machineId !== null && (params.machineReachable !== false || params.makesNewMachine === true)
         && params.canEdit && params.hasAcceptedContext
+        && !(params.source?.kind === 'repo' && params.source.commit !== undefined)
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }
 

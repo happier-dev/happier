@@ -18,9 +18,9 @@ export type WorkflowResolvedRepositoryDefinitionV1 = Readonly<{
 }>;
 
 export function projectWorkflowRepositoryDefinitionV1(file: WorkflowRepositoryDefinitionGetResultV1): WorkflowResolvedRepositoryDefinitionV1 {
-  const { workflow, path, digest, branch, checkout, document: { title, description, definition } } = file;
+  const { workflow, path, digest, branch, checkout, commit, document: { title, description, definition } } = file;
   return { kind: 'repo', workflow, sourceKey: workflow, digest, definition,
-    acceptedSource: { kind: 'repo', workflow, digest, ...(branch === undefined ? {} : { branch }), ...(checkout === undefined ? {} : { checkout }) },
+    acceptedSource: { kind: 'repo', workflow, digest, ...(commit === undefined ? {} : { commit }), ...(branch === undefined ? {} : { branch }), ...(checkout === undefined ? {} : { checkout }) },
     metadata: { title: title ?? path.slice(path.lastIndexOf('/') + 1), ...(description === undefined ? {} : { description }) } };
 }
 

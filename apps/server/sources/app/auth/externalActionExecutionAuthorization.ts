@@ -7262,7 +7262,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     if (domainPreparation === false) return refuse('deployment_domain_preparation', domainContentRead
         ? { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } : undefined);
     const workflowTrust = readWorkflowProjectTrustHttpPurpose(proof);
-    if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1) return refuse('verification_purpose');
+    if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1 && verified.binding.actionId !== 'projects.trust.list') return refuse('verification_purpose');
     if (new URL(proof.path, 'http://home.invalid').pathname === REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1) {
         const admitted = verified.binding.reviewCommentPublicationSelection;
         const request = ReviewCommentPublicationTransportRequestV1Schema.safeParse(proof.body);
@@ -7297,7 +7297,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (workflowTrust) {
         const { actionId, serverIdentityId } = verified.binding;
         if (actionId !== verified.effectActionId || !verified.boundMachineSigned || verified.target.kind !== 'machine'
-            || workflowTrust.projectHomeId !== serverIdentityId) return refuse('workflow_run_purpose');
+            || workflowTrust.projectHomeId !== serverIdentityId || workflowTrust.mutation?.content === null) return refuse('workflow_run_purpose');
         if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
             if (!workflowTrust.mutation || !await isApprovedRepositoryWorkflowTrustMutation(verified, proof, workflowTrust.mutation)) {
                 return refuse('workflow_run_purpose');

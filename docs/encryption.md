@@ -1098,8 +1098,11 @@ The owner's copy of that key is a SELF envelope, made on the owner's device with
 the Account content root. An encrypted Account's computer claims, continues or
 recovers a Run only with such a copy.
 
-Saving a repository Workflow schedule requires a Full computer and, for encrypted
-Accounts, the requester’s own computer.
+Saving a repository Workflow schedule or GitHub pull request trigger requires a
+Full computer. An encrypted Account requires the requester’s own computer and
+keeps the repository file path in the sealed trigger target.
+
+A Project's Workflow trust value keeps previously approved file digests beside the current digest in the same Account-mode envelope. Only a pinned pull-request base can use them. Removing a path from the trust value removes its earlier digests as well. Withdrawing trust for a Project clears whichever approvals exist in one Home transaction: its setup approval, its Workflow trust row including earlier file digests, or both.
 
 A copy sealed to the Account's public key,
 or a Run stored as Plain, stays readable and ends the claim with

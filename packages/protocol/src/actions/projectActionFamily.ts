@@ -7,7 +7,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectExecutionChoiceV1Schema, type ProjectExecutionChoiceV1 } from '../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectNativeRefV1Schema, ProjectMemoryDemandV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
-import { QualifiedProjectTrustProjectV1Schema, ProjectTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
+import { QualifiedProjectTrustProjectV1Schema, ProjectTrustRevocationInputV1Schema, ProjectTrustRevocationListRowV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ProjectCommandActionOutputV1Schema, createProjectCommandActionCompletionV1 } from './actionCompletion.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './actionSpecs.js';
 import { redactObservationInputPaths } from './specs/observationRedaction.js';
@@ -165,8 +165,7 @@ export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
   [TEST_INBOX_CODE_READ_ACTION_ID_V1]: TestInboxCodeReadInputV1Schema,
   'projects.pages.list': ProjectPagesListInputV1Schema,
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ project: z.optional(QualifiedProjectTrustProjectV1Schema) })),
-  'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema,
-    expectedRevision: z.number().check(z.int(), z.nonnegative()), expectedEffectDigest: nonempty })),
+  'projects.trust.revoke': ProjectTrustRevocationInputV1Schema,
   'projects.prepare': ProjectPrepareInputV1Schema,
   'projects.script.run': lazyZodSchema(() => z.strictObject({
     workspace,
@@ -290,11 +289,7 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
     [TEST_INBOX_CODE_READ_ACTION_ID_V1]: typeof testInboxCodeOutput;
     'projects.pages.list': typeof ProjectPagesListOutputV1Schema;
     'projects.trust.list': z.ZodMiniObject<{
-        trust: z.ZodMiniArray<z.ZodMiniObject<{
-            project: typeof QualifiedProjectTrustProjectV1Schema;
-            revision: z.ZodMiniNumber<number>;
-            value: typeof ProjectTrustValueV1Schema;
-        }, z.core.$strict>>;
+        trust: z.ZodMiniArray<typeof ProjectTrustRevocationListRowV1Schema>;
     }, z.core.$strict>;
     'projects.trust.revoke': z.ZodMiniObject<{
         project: typeof QualifiedProjectTrustProjectV1Schema;
@@ -307,9 +302,7 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
   [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: testInboxAddressOutput,
   [TEST_INBOX_CODE_READ_ACTION_ID_V1]: testInboxCodeOutput,
   'projects.pages.list': ProjectPagesListOutputV1Schema,
-  'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(z.strictObject({
-    project: QualifiedProjectTrustProjectV1Schema, revision: z.number().check(z.int(), z.nonnegative()), value: ProjectTrustValueV1Schema,
-  })) })),
+  'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(ProjectTrustRevocationListRowV1Schema) })),
   'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, status: z.enum(['removed', 'notFound', 'conflict', 'refused']) })),
   'projects.prepare': ProjectPrepareResultV1Schema,
   // Deferred: this family can load while the completion schemas below that result are still initializing.
@@ -346,8 +339,8 @@ const PROJECT_ACTION_INPUT_FIELDS = {
   ],
   'projects.trust.revoke': [
     { path: 'project', title: 'Project', widget: 'json', required: true },
-    { path: 'expectedRevision', title: 'Reviewed revision', widget: 'number', required: true },
-    { path: 'expectedEffectDigest', title: 'Reviewed setup effect', widget: 'text', required: true },
+    { path: 'expectedRevision', title: 'Reviewed revision', widget: 'number' },
+    { path: 'expectedEffectDigest', title: 'Reviewed setup effect', widget: 'text' },
   ],
   'projects.prepare': [
     { path: 'workspace', title: 'Checkout', widget: 'json', required: true },

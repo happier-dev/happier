@@ -237,7 +237,7 @@ type RepositoryDefinitionActions = Readonly<{
     entries: WorkflowRepositoryDefinitionSummaryV1[]; truncated: boolean;
   }>;
   get: (workflow: string, context: WorkflowActionExecuteArgs['context'],
-    ingress?: WorkflowIngressContextV1) => Promise<WorkflowRepositoryDefinitionGetResultV1>;
+    ingress?: WorkflowIngressContextV1, commit?: string) => Promise<WorkflowRepositoryDefinitionGetResultV1>;
   update: (input: WorkflowRepositoryDefinitionUpdateRequestV1, context: WorkflowActionExecuteArgs['context'],
     ingress?: WorkflowIngressContextV1) => Promise<WorkflowActionResult>;
 }>;
@@ -385,7 +385,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
         if ('definitionId' in input) return await deps.definitions.get(input);
         if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-        return await deps.repositoryDefinitions.get(input.workflow, rawArgs.context, context);
+        return await deps.repositoryDefinitions.get(input.workflow, rawArgs.context, context, input.commit);
       }
       if (actionId === 'workflow.definition.import') {
         return await deps.definitions.importDocument(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context);

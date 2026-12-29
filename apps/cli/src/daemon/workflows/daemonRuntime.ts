@@ -627,8 +627,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               contributes: lease.registry.contributes, ...(signal ? { signal } : {}) });
           } finally { await lease.release(); }
         },
-        readRepositoryWorkflow: async ({ workflow, project, signal }) => {
-          const result = await actionExecutor.execute(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, { workflow }, {
+        readRepositoryWorkflow: async ({ workflow, commit, project, signal }) => {
+          const result = await actionExecutor.execute(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, { workflow, ...(commit === undefined ? {} : { commit }) }, {
             surface: 'cli', authority: 'account_automation', serverId, serverIdentityId: input.serverIdentityId,
             runtimeAccountId: params.accountId, signal,
             externalActionTarget: { kind: 'machine', machineId: project.machineId, project },

@@ -45,7 +45,7 @@ export async function openWorkflowFileConsent(account: Account & Parameters<type
     const trust = createProjectTrustClientForAccount(account);
     const saved = await trust.readWorkflowFiles({ serverId, projectId: projectKey }, signal);
     return { agreed: Object.entries(files).every(([path, digest]) => saved.digestsByPath[path] === digest),
-        remember: () => trust.rememberWorkflowFiles({ ...saved, digestsByPath: { ...saved.digestsByPath, ...files } }, signal) };
+        remember: () => trust.rememberWorkflowFiles(saved, { ...saved.digestsByPath, ...files }, signal) };
 }
 
 /** Apply the person's saved reviews to the digests returned by the other computer. */

@@ -8,6 +8,7 @@ import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '../workflowOperationErrorCode
 import type { TriggerTargetV1 } from './triggerTargetSchemaV1.js';
 import { WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1, type WorkflowRunsOnTargetV1 } from '../workflowWorkspaceV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 
 export { TriggerTargetV1Schema, type TriggerTargetV1 } from './triggerTargetSchemaV1.js';
@@ -30,9 +31,14 @@ export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   ...WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
 ]));
 
-export function readRepositoryWorkflowTriggerKindRefusalV1(workflow: string | null, kind: string | undefined) {
-  return isRepositoryWorkflowBindingV1(workflow) && kind !== 'schedule'
-    ? WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 : null;
+export function readRepositoryWorkflowTriggerKindRefusalV1(
+  workflow: string | null,
+  trigger: Readonly<{ kind?: string; eventRef?: Readonly<{ pluginId: string; localId: string }> }> | undefined,
+) {
+  if (!isRepositoryWorkflowBindingV1(workflow) || trigger?.kind === 'schedule') return null;
+  if (trigger?.kind === 'pluginEvent' && trigger.eventRef
+    && readManagedGithubRepositoryEventV1(trigger.eventRef) === 'pull_request') return null;
+  return WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1;
 }
 
 /** A file trigger runs in an existing checkout, with no different source of Project files. */

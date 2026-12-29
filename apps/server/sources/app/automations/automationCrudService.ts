@@ -215,7 +215,6 @@ import type {
     AutomationRunV3ListItem,
     AutomationScheduleInput,
     AutomationTriggerItem,
-    AutomationTriggerKind,
     AutomationUpsertInput,
 } from "./automationTypes";
 
@@ -4344,17 +4343,21 @@ async function validateRetainedSessionLifecycleTriggerTargetTx(
 
 function assertAutomationTriggerKindsForDefinition(
     definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId" | "workflowDefinitionId">,
-    triggerKinds: readonly (AutomationTriggerKind | undefined)[],
+    triggers: readonly (AutomationTriggerDefinitionInput | AutomationTriggerItem | undefined)[],
 ): void {
-    for (const kind of triggerKinds) {
-        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(definition.workflowDefinitionId, kind);
+    for (const trigger of triggers) {
+        const eventRef = trigger?.kind === "pluginEvent"
+            ? "eventRef" in trigger ? trigger.eventRef
+                : trigger.eventPluginId && trigger.eventLocalId ? { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId } : undefined
+            : undefined;
+        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(definition.workflowDefinitionId, { kind: trigger?.kind, eventRef });
         if (refusal) throw new AutomationValidationError(refusal);
     }
     if (definition.cloudDataViewId === null && parseAutomationObservationOnlyDefinitionV1(definition.templateCiphertext) !== null
-        && triggerKinds.some(kind => kind !== "pluginEvent")) {
+        && triggers.some(trigger => trigger?.kind !== "pluginEvent")) {
         throw new AutomationValidationError("Observation-only definitions support plugin Event sources only");
     }
-    if (triggerKinds.some(kind => kind !== "action")) {
+    if (triggers.some(trigger => trigger?.kind !== "action")) {
         const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(definition.templateCiphertext);
         if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
             throw new AutomationValidationError("Invocation placement supports Action triggers only");
@@ -4380,7 +4383,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     initializeScheduleCursor?: boolean;
     newbornSession?: AutomationSessionBirthContext;
 }>): Promise<NormalizedAutomationTriggerWrite> {
-    assertAutomationTriggerKindsForDefinition(params.automation, [params.input.kind]);
+    assertAutomationTriggerKindsForDefinition(params.automation, [params.input]);
     if (isPullRequestWatchDeadlineId(params.triggerId)) {
         throw new AutomationValidationError("Trigger identity is reserved for a PR watch deadline");
     }
@@ -5854,7 +5857,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             ?? existing.templateCiphertext;
         assertAutomationTriggerKindsForDefinition({ cloudDataViewId: existing.cloudDataViewId, templateCiphertext: effectiveTemplateCiphertext,
             workflowDefinitionId: params.input.workflowDefinitionId === undefined ? existing.workflowDefinitionId : params.input.workflowDefinitionId },
-            existing.triggers.map(trigger => trigger.kind));
+            existing.triggers);
         // A retained predecessor template is a read compatibility shape, not
         // a new writer input. Derive its admission only from the exact loaded
         // row when a target-only edit revalidates that same stored byte string.
@@ -6434,8 +6437,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             ...cloudTargetUpdate,
         };
         assertAutomationTriggerKindsForDefinition(effectiveAutomation,
-            params.input.triggers.map(item => item.trigger?.kind
-                ?? existingTriggersById.get(item.triggerId)?.kind));
+            params.input.triggers.map(item => item.trigger ?? existingTriggersById.get(item.triggerId)));
         if (params.input.triggers.some((item) => item.kind === "existing"
             && existing.triggers.some((trigger) => trigger.id === item.triggerId
                 && (trigger.kind === "prComment" || trigger.kind === "ciFailed")

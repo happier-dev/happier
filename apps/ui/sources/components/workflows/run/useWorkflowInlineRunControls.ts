@@ -86,8 +86,9 @@ export function useWorkflowInlineRunControls(params: Readonly<{
     const onStartedRef = React.useRef(params.onStarted);
     onStartedRef.current = params.onStarted;
     const hasAcceptedContext = acceptedContext !== null || supportsAnotherRound !== undefined;
+    const source = acceptedContext?.source;
     const anotherRound = React.useCallback(async () => {
-        const eligible = { run, definition, canEdit, cancelRequested, supportsAnotherRound, hasAcceptedContext, machineReachable };
+        const eligible = { run, definition, canEdit, cancelRequested, supportsAnotherRound, hasAcceptedContext, source, machineReachable };
         if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(eligible)) return;
         const admitted = await start.runNow({
             prepareRequest: async () => {
@@ -95,7 +96,7 @@ export function useWorkflowInlineRunControls(params: Readonly<{
                 const detail = definition && acceptedContext ? { run, definition, acceptedContext, callerAccess: { canEdit } }
                     : await actions.getRun(run.id);
                 const opened = { run: detail.run, definition: detail.definition, canEdit: detail.callerAccess.canEdit,
-                    cancelRequested, hasAcceptedContext: true, machineReachable };
+                    cancelRequested, hasAcceptedContext: detail.acceptedContext !== null, source: detail.acceptedContext?.source, machineReachable };
                 if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(opened)) {
                     throw new WorkflowActionError({ message: 'invalid_input', rawCode: 'invalid_input' });
                 }
@@ -105,7 +106,7 @@ export function useWorkflowInlineRunControls(params: Readonly<{
             }, refusal: 'inline',
             isInvocationCurrent: () => mounted.current && accountLifetime.isCurrent() });
         if (admitted && mounted.current && accountLifetime.isCurrent()) onStartedRef.current(admitted);
-    }, [acceptedContext, accountLifetime, actions, canEdit, cancelRequested, definition, hasAcceptedContext, machineReachable, mounted, run, start, supportsAnotherRound]);
+    }, [acceptedContext, accountLifetime, actions, canEdit, cancelRequested, definition, hasAcceptedContext, machineReachable, mounted, run, source, start, supportsAnotherRound]);
     return {
         lifecycle: describeWorkflowRunState(run, { cancelRequested }),
         progress: describeWorkflowRunProgress(params.run.stepProgress),
@@ -116,9 +117,9 @@ export function useWorkflowInlineRunControls(params: Readonly<{
         pendingControl,
         controlError,
         cancelRequested,
-        anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable,
+        anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable, source,
             hasAcceptedContext: params.acceptedContext !== null || supportsAnotherRound === true }) ? anotherRound : null,
-        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, machineReachable }),
+        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, source, machineReachable }),
         start,
     };
 }

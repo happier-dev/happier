@@ -509,7 +509,7 @@ function DispositionFailedRecovery(props: Readonly<{
         (left, right) => left.reachability === right.reachability).reachability;
     const canEdit = props.accountLifetime.isCurrent() && callerAccess.canEdit;
     const canRunAgain = canStartWorkflowRunAgain({
-        run, canEdit, hasAcceptedContext: acceptedContext != null, ...(testStep ? { testStep } : {}),
+        run, canEdit, hasAcceptedContext: acceptedContext != null, source: acceptedContext?.source, ...(testStep ? { testStep } : {}),
         ...(reachability === 'unknown' ? {} : { machineReachable: reachability === 'reachable' }),
     });
     const editHref = !canEdit || !run.sourceArtifactId || props.serverId === null ? null : createWorkflowFailedStepEditRoute({

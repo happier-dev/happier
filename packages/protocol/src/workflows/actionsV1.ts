@@ -16,6 +16,7 @@ import { readWorkflowStartRunIdV1 } from './workflowInvocationIdentityV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -1047,7 +1048,10 @@ export const WorkflowDefinitionListResultV1Schema = lazyZodSchema(() => z.strict
   repoWorkflowsTruncated: z.optional(z.literal(true)), nextCursor: zMini.optional(CursorSchema) }));
 export const WorkflowDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
 export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, editability: z.optional(WorkflowDefinitionEditabilityV1Schema), destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }));
-export const WorkflowRepositoryDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ workflow: WorkflowRepositoryRefV1Schema }));
+export const WorkflowRepositoryDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  workflow: WorkflowRepositoryRefV1Schema,
+  commit: z.optional(ScmCommitOidSchema),
+}));
 export const WorkflowRepositoryDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ ...workflowRepositoryReceiptFields(),
   ...WorkflowRepositorySourceLocationV1Schema.shape,
   document: WorkflowDocumentV1Schema, yaml: z.string(), editability: z.optional(WorkflowDefinitionEditabilityV1Schema) }));

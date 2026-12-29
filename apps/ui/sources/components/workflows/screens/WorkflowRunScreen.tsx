@@ -2383,7 +2383,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }, [runNow, visibleAcceptedContext, visibleDefinition]);
 
     const replayAvailability = {
-        canEdit, cancelRequested, hasAcceptedContext: visibleAcceptedContext !== null,
+        canEdit, cancelRequested, hasAcceptedContext: visibleAcceptedContext !== null, source: acceptedSource,
         machineReachable: runMachineReachable, makesNewMachine: runMachineGone?.runAgainMakesNew === true, testStep: visibleTestStep,
     };
     const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, ...replayAvailability });

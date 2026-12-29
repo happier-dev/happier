@@ -11,6 +11,10 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
+import { GIT_PLUGIN } from '../../../../../packages/plugins/scm-git/src/manifest';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createGitWorkspace, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createRepositoryWorkflowDefinitions } from './repositoryWorkflowDefinitions';
 
@@ -23,9 +27,9 @@ const initial = document('Before review');
 const changed = document('After edit');
 const roots: string[] = [];
 
-async function fixture() {
-  const rootPath = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
-  roots.push(rootPath);
+async function fixture(projectDirectory?: string) {
+  const rootPath = projectDirectory ?? await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
+  if (!projectDirectory) roots.push(rootPath);
   await mkdir(join(rootPath, '.happier/workflows'), { recursive: true });
   await writeFile(join(rootPath, path), initial);
   const rows = new Map<string, unknown>();
@@ -90,6 +94,41 @@ describe('repository Workflow save', () => {
     expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
       expect.objectContaining({ path: broken, title: expect.anything() }),
     ]) });
+  });
+
+  it('reads an approved base in a Project subfolder, including a base that needs fetching', async () => {
+    const remote = createGitWorkspace();
+    roots.push(remote);
+    const parent = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-clone-'));
+    roots.push(parent);
+    const relativeProject = 'packages/app';
+    const upstreamProject = join(remote, relativeProject);
+    await mkdir(join(upstreamProject, '.happier/workflows'), { recursive: true });
+    await writeFile(join(upstreamProject, path), initial);
+    runGit(remote, ['add', '.']);
+    runGit(remote, ['commit', '-m', 'Initial base']);
+    const present = runGit(remote, ['rev-parse', 'HEAD']);
+    const clone = join(parent, 'clone');
+    runGit(parent, ['clone', '--no-local', remote, clone]);
+    const { open, rows } = await fixture(join(clone, relativeProject));
+    const plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir: parent, controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [GIT_PLUGIN.manifest.id] } });
+    try {
+      const repository = open('author', person);
+      const approve = (yaml: string) => rows.set('Bearer author', {
+        t: 'plain', v: { project, digestsByPath: { [path]: digest(yaml) } },
+      });
+      approve(initial);
+      await expect(repository.getAtCommit(workflow, present)).resolves.toMatchObject({ commit: present, digest: digest(initial), consent: 'trusted' });
+
+      await writeFile(join(upstreamProject, path), changed);
+      runGit(remote, ['commit', '-am', 'New remote base']);
+      const missing = runGit(remote, ['rev-parse', 'HEAD']);
+      expect(() => runGit(clone, ['cat-file', '-e', missing])).toThrow();
+      approve(changed);
+      await expect(open('author', person).getAtCommit(workflow, missing)).resolves.toMatchObject({ commit: missing, digest: digest(changed), consent: 'trusted' });
+      expect(runGit(clone, ['rev-parse', 'HEAD'])).toBe(present);
+    } finally { await plugins.dispose(); }
   });
 
   it('reports a missing checkout Workflow as source unavailable', async () => {

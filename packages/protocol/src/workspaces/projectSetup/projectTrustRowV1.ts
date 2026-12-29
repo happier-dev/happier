@@ -42,9 +42,27 @@ export const StoredProjectTrustValueV1Schema = createStoredReadSchema(ProjectTru
 export const ProjectWorkflowTrustValueV1Schema = lazyDefinition(() => z.strictObject({
   project: QualifiedProjectTrustProjectV1Schema,
   digestsByPath: z.record(WorkflowRepositoryPathV1Schema, WorkflowRepositoryDigestV1Schema),
+  earlierDigestsByPath: z.optional(z.record(WorkflowRepositoryPathV1Schema, z.array(WorkflowRepositoryDigestV1Schema))),
 }));
 export type ProjectWorkflowTrustValueV1 = z.infer<typeof ProjectWorkflowTrustValueV1Schema>;
 export const StoredProjectWorkflowTrustValueV1Schema = createStoredReadSchema(ProjectWorkflowTrustValueV1Schema);
+
+/** A removed path loses all approvals. Only the current digest is used for a working file. */
+export function replaceProjectWorkflowTrustDigestsV1(
+  prior: Readonly<ProjectWorkflowTrustValueV1>,
+  digestsByPath: Record<string, string>,
+): ProjectWorkflowTrustValueV1 {
+  const earlierDigestsByPath = Object.fromEntries(Object.entries(digestsByPath).flatMap(([path, digest]) => {
+    const previous = prior.digestsByPath[path];
+    if (previous === undefined) return [];
+    const earlier = new Set(prior.earlierDigestsByPath?.[path]);
+    earlier.add(previous);
+    earlier.delete(digest);
+    return earlier.size ? [[path, Array.from(earlier)] as const] : [];
+  }));
+  return { project: prior.project, digestsByPath,
+    ...(Object.keys(earlierDigestsByPath).length ? { earlierDigestsByPath } : {}) };
+}
 
 /** Opened Account ciphertext must belong to the exact qualified row requested. */
 export function assertProjectTrustValueForProjectV1(value: unknown, project: QualifiedProjectTrustProjectV1): ProjectTrustValueV1 {
@@ -121,6 +139,27 @@ export const ProjectWorkflowTrustReadResponseV1Schema = lazyDefinition(() => z.d
 export const ProjectTrustListResponseV1Schema = lazyDefinition(() => z.strictObject({ rows: z.array(ProjectTrustRowV1Schema) }));
 export type ProjectTrustListResponseV1 = z.infer<typeof ProjectTrustListResponseV1Schema>;
 export const ProjectTrustInventoryResponseV1Schema = lazyDefinition(() => z.strictObject({ rows: z.array(ProjectTrustInventoryRowV1Schema) }));
+export const ProjectTrustRevocationInputV1Schema = lazyDefinition(() => z.strictObject({
+  project: QualifiedProjectTrustProjectV1Schema,
+  expectedRevision: z.optional(RevisionSchema),
+  expectedEffectDigest: z.optional(z.string().check(z.minLength(1))),
+}).check(z.refine(value => (value.expectedRevision === undefined) === (value.expectedEffectDigest === undefined))));
+export type ProjectTrustRevocationInputV1 = z.infer<typeof ProjectTrustRevocationInputV1Schema>;
+
+export const ProjectTrustRevocationListRowV1Schema = lazyDefinition(() => z.union([
+  z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, revision: RevisionSchema, value: ProjectTrustValueV1Schema }),
+  z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, revision: RevisionSchema, purpose: z.literal(PROJECT_WORKFLOW_TRUST_PURPOSE_V1) }),
+]));
+export type ProjectTrustRevocationListRowV1 = z.infer<typeof ProjectTrustRevocationListRowV1Schema>;
+
+/** Offer each approved Project once. A live setup row supplies the reviewed effect when both rows exist. */
+export function projectTrustRowsForRevocationV1(rows: readonly ProjectTrustInventoryRowV1[]) {
+  const key = ({ project }: ProjectTrustInventoryRowV1) => JSON.stringify([project.serverId, project.projectId]);
+  const setupProjects = new Set(rows.filter(row => row.content !== null && !('purpose' in row)).map(key));
+  return rows.filter((row): row is ProjectTrustInventoryRowV1 & { content: ProjectTrustRowContentV1 } =>
+    row.content !== null && (!('purpose' in row) || !setupProjects.has(key(row))));
+}
+
 export const ProjectTrustMutationRequestV1Schema = lazyDefinition(() => z.strictObject({
   project: QualifiedProjectTrustProjectV1Schema,
   expectedRevision: z.union([RevisionSchema, z.literal('absent')]),
@@ -131,7 +170,7 @@ export const ProjectWorkflowTrustMutationRequestV1Schema = lazyDefinition(() => 
   purpose: z.literal(PROJECT_WORKFLOW_TRUST_PURPOSE_V1),
   project: QualifiedProjectTrustProjectV1Schema,
   expectedRevision: z.union([RevisionSchema, z.literal('absent')]),
-  content: ProjectWorkflowTrustContentV1Schema,
+  content: z.nullable(ProjectWorkflowTrustContentV1Schema),
 }));
 export type ProjectWorkflowTrustMutationRequestV1 = z.infer<typeof ProjectWorkflowTrustMutationRequestV1Schema>;
 /** The installed approval owner attests the exact Account, approval and sealed trust mutation. */
@@ -150,6 +189,7 @@ export const ProjectTrustRowMutationRequestV1Schema = lazyDefinition(() => z.uni
 export type ProjectTrustRowMutationRequestV1 = z.infer<typeof ProjectTrustRowMutationRequestV1Schema>;
 export const ProjectTrustMutationResponseV1Schema = lazyDefinition(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), revision: RevisionSchema, cursor: RevisionSchema }),
+  z.strictObject({ status: z.literal('notFound') }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.gte(-1), z.lte(Number.MAX_SAFE_INTEGER)) }),
 ]));
 export type ProjectTrustMutationResponseV1 = z.infer<typeof ProjectTrustMutationResponseV1Schema>;

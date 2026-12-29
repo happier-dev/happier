@@ -1,3 +1,4 @@
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
@@ -22,6 +23,8 @@ export const WorkflowRepositoryRefV1Schema = lazyZodSchema(() => z.string().chec
 export const WorkflowRepositoryDigestV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$(?![\s\S])/u)));
 
 export const WorkflowRepositorySourceLocationV1Schema = lazyZodSchema(() => z.strictObject({
+  // Exact commit of the definition bytes, when selected by the trigger.
+  commit: z.optional(ScmCommitOidSchema),
   // Null records detached HEAD. Absence preserves older or unavailable observations.
   branch: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   checkout: z.optional(z.strictObject({

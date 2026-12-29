@@ -688,7 +688,10 @@ export type BackendRuntimeHandlers = Readonly<{
             input: BackendRuntimeHandlerInput<ScmBlameFileRequest>
         ) => Promise<ScmBlameFileResponse> | ScmBlameFileResponse;
         fileAtRevision?: (
-            input: BackendRuntimeHandlerInput<ScmFileAtRevisionRequest>
+            input: BackendRuntimeHandlerInput<ScmFileAtRevisionRequest> & Readonly<{
+                /** Host-selected demand for a pinned commit, using the active repository transport. */
+                fetchMissingCommit?: true;
+            }>
         ) => Promise<ScmFileAtRevisionResponse> | ScmFileAtRevisionResponse;
         diffCommit?: (
             input: BackendRuntimeHandlerInput<ScmDiffCommitRequest>

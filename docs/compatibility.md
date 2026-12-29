@@ -22035,6 +22035,13 @@ inside it in the optional `frozenChildrenSavedBy` field. A Run accepted before
 the field keeps the default question for the steps of its nested Workflows.
 Strict readers from earlier development builds reject a snapshot that has it.
 
+A GitHub pull request Run of a repository suite freezes the suite and its called
+files at the occurrence's base commit. The optional repository source `commit`
+names that version. The accepted workspace target's `expectedHeadSha` records the
+checkout commit. Older snapshots omit `commit` and remain readable. Earlier
+development readers that reject the new field require matching Protocol,
+daemon and client builds.
+
 A trigger whose steps were written straight into it notes who wrote them in the optional
 `inlineSavedBy` field of its private context, and its Runs keep it in `source`. A trigger
 saved before the field asks about an approval profile in its steps until the person saves

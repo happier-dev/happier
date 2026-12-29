@@ -19,6 +19,9 @@ type ManagedWorkspaceAddressV2 = Extract<WorkspaceAddressV2, { kind: 'managed' }
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
+import type { ScmFileAtRevisionResponse } from '@happier-dev/protocol/scm/fileAtRevision';
+import { runScmRoute } from '@/scm/rpc/dispatch';
+import { workspacePathApi } from '@/workspaces/source/workspaceSource';
 import { runScmCommand } from '@/scm/runtime';
 import { runWithWorkspaceSourceDemand, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 
@@ -69,9 +72,39 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     if (!result.success) return refuse(result.errorCode ?? 'source_unavailable', result.details);
     return Buffer.from(result.content, 'base64');
   };
-  const read = async (workflow: string) => {
+  const readCommitBytes = async (path: string, commit: string) => {
+    const rootPolicy = { kind: 'restrictedRoots', roots: [params.rootPath] } as const;
+    const unavailable = { success: false, errorCode: 'not_found' } as const;
+    const readFileAtRevision = () => runScmRoute<{ cwd: string }, ScmFileAtRevisionResponse>({
+      request: { cwd: params.rootPath },
+      workingDirectory: params.rootPath,
+      accessPolicy: rootPolicy,
+      repositoryPolicy: rootPolicy,
+      signal: context.signal,
+      onNonRepository: () => unavailable,
+      runWithBackend: async ({ context: scm, selection }) => {
+        if (!scm.detection.rootPath || !selection.backend.fileAtRevision) return unavailable;
+        const paths = workspacePathApi(scm.detection.rootPath);
+        const repoPath = paths.relative(scm.detection.rootPath, paths.join(scm.cwd, path)).split(paths.sep).join('/');
+        return selection.backend.fileAtRevision({
+          context: scm, request: { path: repoPath, selector: { commit } }, fetchMissingCommit: true, signal: context.signal,
+        });
+      },
+    });
+    try {
+      const result = await (params.workspaceSource
+        ? runWithWorkspaceSourceDemand(params.workspaceSource, readFileAtRevision) : readFileAtRevision());
+      context.signal?.throwIfAborted();
+      if (result.success) return Buffer.from(result.contentBase64, 'base64');
+    } catch (error) {
+      context.signal?.throwIfAborted();
+      if (readActionErrorCodeV1(error) === 'target_unavailable') throw error;
+    }
+    return refuse('source_unavailable');
+  };
+  const read = async (workflow: string, commit?: string) => {
     const identity = repositoryIdentity(workflow);
-    const bytes = await readBytes(identity.path);
+    const bytes = await (commit === undefined ? readBytes(identity.path) : readCommitBytes(identity.path, commit));
     const digest = readDigest(bytes);
     let yaml: string;
     try { yaml = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
@@ -82,8 +115,8 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     const parsed = await parseWorkflowDocumentYamlIngressV1(yaml, params.ingress);
     return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, yaml, failure: parsed };
   };
-  const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
-    const file = await read(workflow).catch((error: unknown) => {
+  const get = async (workflow: string, commit?: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
+    const file = await read(workflow, commit).catch((error: unknown) => {
       const code = readActionErrorCodeV1(error);
       if (code && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR', 'EIO', 'storage_unavailable'].includes(code)) {
         return refuse('source_unavailable');
@@ -103,12 +136,15 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       const branchRef = 'refs/heads/';
       if (head.success && head.stdout.startsWith(branchRef)) return head.stdout.slice(branchRef.length).replace(/\r?\n$/u, '');
     };
-    const [trust, branch] = await Promise.all([readTrust(), checkout === undefined ? undefined : readBranch()]);
-    return { ...file, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[file.path], file.digest),
+    const [trust, branch] = await Promise.all([readTrust(), checkout === undefined || commit !== undefined ? undefined : readBranch()]);
+    const reviewedDigest = commit !== undefined && trust.earlierDigestsByPath?.[file.path]?.includes(file.digest)
+      ? file.digest : trust.digestsByPath[file.path];
+    return { ...file, ...(commit === undefined ? {} : { commit }), consent: resolveWorkflowRepositoryConsentV1(reviewedDigest, file.digest),
       ...(checkout === undefined ? {} : { checkout }), ...(branch === undefined ? {} : { branch }) };
   };
   return {
-    get,
+    get: (workflow: string) => get(workflow),
+    getAtCommit: (workflow: string, commit: string) => get(workflow, commit),
     async getEditable(workflow: string) {
       const file = await get(workflow);
       const { definition, editability } = prepareEditableWorkflowDefinitionV1(file.document.definition);

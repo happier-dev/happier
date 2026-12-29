@@ -77,7 +77,7 @@ export function createRunRepositoryAccounts(names: readonly string[], used: stri
 }
 
 /** Home's three answers a Run needs for an App: Account mode, admission of the clone, and the sealed credential. */
-export async function startRunRepositoryHome(input: Readonly<{ mode: 'plain' | 'e2ee'; refuse?: string;
+export async function startRunRepositoryHome(input: Readonly<{ mode: 'plain' | 'e2ee'; refuse?: string; contentKeyFingerprint?: string;
   /** Other Home routes a test needs. */
   answer?: (request: Readonly<{ method: string; path: string; body: unknown }>) => Promise<{ status: number; data: unknown } | undefined>;
 }>) {
@@ -98,7 +98,7 @@ export async function startRunRepositoryHome(input: Readonly<{ mode: 'plain' | '
     const body: unknown = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
     const bearer = request.headers.authorization?.slice('Bearer '.length) ?? '';
     if (request.method === 'GET' && path.startsWith('/v1/account/encryption/')) {
-      return answer(200, { mode: input.mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
+      return answer(200, { mode: input.mode, version: 1, signingKeyFingerprint: input.contentKeyFingerprint ? 'fixture-signing' : null, contentKeyFingerprint: input.contentKeyFingerprint ?? null, updatedAt: 0 });
     }
     if (path.endsWith('/projects.open/execution-authorization')) {
       const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);

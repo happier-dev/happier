@@ -1219,7 +1219,8 @@ describe('signed Account Action transport purpose', () => {
     registerProjectTrustRoutes(app);
     try {
       const signedPort = async (
-        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+          | 'projects.trust.list' | 'projects.trust.revoke',
         approvalDecisionAdmission?: { artifactId: string; decision: 'approve' | 'reject' },
       ) => {
         const requestId = crypto.randomUUID();
@@ -1282,10 +1283,13 @@ describe('signed Account Action transport purpose', () => {
       const reject = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: pendingId, decision: 'reject' });
       const foreign = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: otherId, decision: 'approve' });
       const unclaimed = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: unclaimedId, decision: 'approve' });
+      const withdrawal = { ...reviewed, content: null };
       const wrongSigner = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed), tweetnacl.sign.keyPair().secretKey);
       expect(wrongSigner.statusCode).toBe(401);
       expect(wrongSigner.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
       for (const denied of [
+        await save(mutatePath, withdrawal),
+        await decision(mutatePath, withdrawal, false, proof(pendingId, withdrawal)),
         await decision(mutatePath, reviewed),
         await unclaimed(mutatePath, reviewed, false, proof(unclaimedId, reviewed)),
         await reject(mutatePath, reviewed, false, proof(pendingId, reviewed)),
@@ -1300,6 +1304,18 @@ describe('signed Account Action transport purpose', () => {
       const approved = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed));
       expect(approved.statusCode, approved.body).toBe(200);
       expect((await get(readPath, scope)).json()).toEqual({ status: 'present', revision: 1, content: reviewed.content });
+
+      const list = await signedPort('projects.trust.list');
+      const listed = await list(PROJECT_TRUST_MIGRATION_LIST_PATH_V1, { project });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json()).toEqual({ rows: [{ ...scope, revision: 1, content: reviewed.content }] });
+      const revoke = await signedPort('projects.trust.revoke');
+      const revokeProject = { project, expectedRevision: 'absent', content: null };
+      expect((await list(mutatePath, revokeProject)).statusCode).toBe(401);
+      const revoked = await revoke(mutatePath, revokeProject);
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect(revoked.json()).toMatchObject({ status: 'updated', revision: 2 });
+      expect((await get(readPath, scope)).json()).toEqual({ status: 'deleted', revision: 2 });
     } finally { await app.close(); }
   });
 

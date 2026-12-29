@@ -715,7 +715,10 @@ export function createCliWorkflowFamily(
       const execute = createWorkflowActionExecutor({
         repositoryDefinitions: {
           list: async (caller, ingress) => (await openAddressedRepository(caller, ingress)).list(),
-          get: async (workflow, caller, ingress) => (await openAddressedRepository(caller, ingress)).getEditable(workflow),
+          get: async (workflow, caller, ingress, commit) => {
+            const repository = await openAddressedRepository(caller, ingress);
+            return commit === undefined ? repository.getEditable(workflow) : repository.getAtCommit(workflow, commit);
+          },
           update: async (input, caller, ingress) => (await openAddressedRepository(caller, ingress)).update(input),
         },
         onFailureDiagnostic: diagnostic => logger.infoFile(JSON.stringify(diagnostic)),

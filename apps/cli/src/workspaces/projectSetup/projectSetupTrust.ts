@@ -3,15 +3,16 @@ import { type AxiosResponse } from 'axios';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { randomBytes } from 'node:crypto';
 import {
-    PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1,
-    ProjectTrustListResponseV1Schema, ProjectTrustMutationResponseV1Schema,
+    PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
+    ProjectTrustInventoryResponseV1Schema, ProjectTrustMutationResponseV1Schema, projectTrustRowsForRevocationV1,
     ProjectTrustReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
     ProjectWorkflowTrustReadResponseV1Schema, ProjectWorkflowTrustValueV1Schema,
     StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema,
     assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
     PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, createRepositoryWorkflowTrustApprovalHttpProofV1,
+    replaceProjectWorkflowTrustDigestsV1,
     type ProjectTrustContentV1, type ProjectTrustRowContentV1, type ProjectTrustRowMutationRequestV1, type ProjectTrustMutationResponseV1,
-    type ProjectTrustValueV1, type ProjectWorkflowTrustContentV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
+    type ProjectTrustRevocationInputV1, type ProjectTrustRevocationListRowV1, type ProjectTrustValueV1, type ProjectWorkflowTrustContentV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext, admitAccountWritePolicy,
@@ -26,7 +27,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 const StoredTrustReadResponseSchema = createStoredReadSchema(ProjectTrustReadResponseV1Schema);
-const StoredTrustListResponseSchema = createStoredReadSchema(ProjectTrustListResponseV1Schema);
+const StoredTrustListResponseSchema = createStoredReadSchema(ProjectTrustInventoryResponseV1Schema);
 const StoredWorkflowTrustReadResponseSchema = createStoredReadSchema(ProjectWorkflowTrustReadResponseV1Schema);
 
 export type OpenedProjectTrustRead =
@@ -42,6 +43,7 @@ export type ProjectWorkflowTrustSnapshot = Readonly<{
     project: QualifiedProjectTrustProjectV1;
     expectedRevision: number | 'absent';
     digestsByPath: Readonly<Record<string, string>>;
+    earlierDigestsByPath?: ProjectWorkflowTrustValueV1['earlierDigestsByPath'];
 }>;
 type ProjectTrustReviewedEffect = Readonly<ProjectTrustValueV1 & {
     purpose?: never; expectedRevision: number | 'absent'; authority: ActionRequiredAuthority; currentEffectDigest: string;
@@ -149,7 +151,7 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
     }
     async function request(operation: 'read' | 'list' | 'mutate', body: unknown, reviewedChild?: ReviewedActionChildHttpProofV1): Promise<unknown> {
         await assertCurrent();
-        const path = `${PROJECT_TRUST_ROUTE_V1}/${operation}`;
+        const path = operation === 'list' ? PROJECT_TRUST_MIGRATION_LIST_PATH_V1 : `${PROJECT_TRUST_ROUTE_V1}/${operation}`;
         const requesterHeaders = input.authorization ? await requesterHttp!.createRequestHeaders({
             effectActionId: input.effectActionId ?? input.authorization.binding.actionId, method: 'POST', path, body,
             ...(input.signal ? { signal: input.signal } : {}),
@@ -247,14 +249,15 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 return consent;
             };
         },
-        async list(project?: QualifiedProjectTrustProjectV1): Promise<Array<Readonly<{ project: QualifiedProjectTrustProjectV1; revision: number; value: ProjectTrustValueV1 }>>> {
+        async list(project?: QualifiedProjectTrustProjectV1): Promise<ProjectTrustRevocationListRowV1[]> {
             const context = await modeContext();
             const parsed = StoredTrustListResponseSchema.safeParse(await request('list', project ? { project } : {}));
             if (!parsed.success) return fail('project_trust_storage_unavailable');
-            return Promise.all(parsed.data.rows.flatMap(row => {
+            return Promise.all(projectTrustRowsForRevocationV1(parsed.data.rows).map(async row => {
                 if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return fail('project_trust_identity_mismatch');
-                return row.content === null ? [] : [open(row.project, row.content, context)
-                    .then(value => ({ project: row.project, revision: row.revision, value }))];
+                const { project: qualifiedProject, revision, content } = row;
+                if ('purpose' in row) return { project: qualifiedProject, revision, purpose: row.purpose };
+                return { project: qualifiedProject, revision, value: await open(qualifiedProject, content, context) };
             }));
         },
         async approveReviewedEffect(decision: ProjectTrustReviewedEffect): Promise<ProjectTrustMutationResponseV1> {
@@ -264,7 +267,8 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 const { snapshot, reviewedDigestsByPath } = decision;
                 const { cipher } = await modeContext();
                 if (!cipher.sealWorkflows) return fail('project_trust_encryption_material_unavailable');
-                const content = cipher.sealWorkflows({ project: snapshot.project, digestsByPath: { ...snapshot.digestsByPath, ...reviewedDigestsByPath } });
+                const content = cipher.sealWorkflows(replaceProjectWorkflowTrustDigestsV1(snapshot,
+                    { ...snapshot.digestsByPath, ...reviewedDigestsByPath }));
                 const mutation = { project: snapshot.project, purpose: decision.purpose, expectedRevision: snapshot.expectedRevision, content };
                 const reviewedChild = decision.approvalArtifactId ? createRepositoryWorkflowTrustApprovalHttpProofV1({
                     accountId: input.authorization?.binding.accountId ?? fail('present_user_required'),
@@ -292,13 +296,14 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             if (!cipher.openWorkflows) return fail('project_trust_encryption_material_unavailable');
             const value = await cipher.openWorkflows(project, row.content);
             await assertCurrent();
-            return { project, expectedRevision: row.revision, digestsByPath: value.digestsByPath };
+            return { ...value, expectedRevision: row.revision };
         },
-        async revoke(revocation: Readonly<{ project: QualifiedProjectTrustProjectV1; expectedRevision: number; expectedEffectDigest: string }>): Promise<ProjectTrustMutationResponseV1 | Readonly<{ status: 'notFound' }>> {
+        async revoke(revocation: ProjectTrustRevocationInputV1): Promise<ProjectTrustMutationResponseV1> {
             const row = await read(revocation.project);
-            if (row.status !== 'present') return { status: 'notFound' };
-            if (row.revision !== revocation.expectedRevision || row.value.reviewedEffectDigest !== revocation.expectedEffectDigest) return { status: 'conflict', revision: row.revision };
-            return mutate({ project: row.value.project, expectedRevision: row.revision, content: null });
+            if (row.status === 'present' && (row.revision !== revocation.expectedRevision || row.value.reviewedEffectDigest !== revocation.expectedEffectDigest)) {
+                return { status: 'conflict', revision: row.revision };
+            }
+            return mutate({ project: revocation.project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, content: null });
         },
     };
 }

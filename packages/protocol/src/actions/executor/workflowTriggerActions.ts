@@ -2418,7 +2418,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? readWorkflowTriggerSubjectProjectV1(input.trigger) : undefined;
       const targetProject = !scope && input.project ? resolveWorkflowProjectTargetMachineV1(input.project) : input.project ?? subjectProject;
       const target = input.target ?? { kind: 'workflow' as const, ref: input.workflow! };
-      const kindRefusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, input.trigger.kind);
+      const kindRefusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, input.trigger);
       if (kindRefusal) refuseInput(kindRefusal);
       if ((input.trigger.kind === 'prComment' || input.trigger.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
       const declaredEvents = await requireStrangerChoice(input.trigger);
@@ -2619,7 +2619,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       } else current = await opened(row, false, caller);
       if (patch.trigger) {
         const target = patch.target ?? current.target;
-        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, patch.trigger.kind);
+        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, patch.trigger);
         if (refusal) refuseInput(refusal);
       }
       await requireStrangerChoice(patch.trigger);

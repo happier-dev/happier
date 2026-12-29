@@ -66,11 +66,11 @@ describe('approving-Account Project setup trust', () => {
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw, options) => {
             expect(options?.headers?.Authorization).toBe('Bearer requester');
             const body = raw as { project: typeof project; content: unknown; expectedRevision: number | 'absent' };
-            if (!String(url).endsWith('/list')) expect(body.project).toEqual(project);
+            if (!String(url).endsWith('/list?purpose=all')) expect(body.project).toEqual(project);
             if (String(url).endsWith('/read')) return { status: 200, data: content === null
                 ? revision === 0 ? { status: 'absent' } : { status: 'deleted', revision }
                 : { status: 'present', revision, content } };
-            if (String(url).endsWith('/list')) return { status: 200, data: { rows: [{ project, revision, content }] } };
+            if (String(url).endsWith('/list?purpose=all')) return { status: 200, data: { rows: [{ project, revision, content }] } };
             expect(url).toBe(`${baseUrl}/v1/account/project-trust/mutate`);
             expect(body.expectedRevision).toBe(revision === 0 ? 'absent' : revision);
             content = body.content;

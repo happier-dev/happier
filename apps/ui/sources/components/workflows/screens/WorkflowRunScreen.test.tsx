@@ -3925,6 +3925,20 @@ describe('WorkflowRunScreen', () => {
         expect(request.source).not.toHaveProperty('replay');
     });
 
+    it('withholds both restart choices for a pull request Run with a pinned suite and checkout', async () => {
+        await renderRunScreen({
+            run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'failed',
+                workflowCustodyState: 'settled', origin: { kind: 'direct' }, availability: { cancel: false, pause: false }, sourceArtifactId: null }),
+            definition: { ...DEFINITION, purpose: 'suite' },
+            acceptedContext: { ...ACCEPTED_CONTEXT,
+                source: { kind: 'repo', workflow: REPOSITORY_SUITE, digest: 'a'.repeat(64), branch: 'main', commit: 'a'.repeat(40) },
+                workspaceTarget: { ...ACCEPTED_CONTEXT.workspaceTarget!, expectedHeadSha: 'b'.repeat(40) },
+            },
+        });
+        expect(readContentProps()?.onRunAgain).toBeUndefined();
+        expect(readContentProps()?.onRunFailedTests).toBeUndefined();
+    });
+
     it('starts Another round directly with the accepted inputs only when the definition takes the previous round', async () => {
         const plain = await renderRunScreen();
         expect(plain.findByTestId('workflow-run-another-round')).toBeNull();

@@ -66,6 +66,8 @@ import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAt
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
+import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
+import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { bindReviewWorkflowTurnScopeV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
@@ -2318,7 +2320,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
    */
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   resolveCurrentWorkspaceRefs?: (signal?: AbortSignal) => Promise<readonly import('@happier-dev/protocol').WorkspaceRefV1[]>;
-  readRepositoryWorkflow?: (input: Readonly<{ workflow: string;
+  readRepositoryWorkflow?: (input: Readonly<{ workflow: string; commit?: string;
     project: import('@happier-dev/protocol/workflows/workflowWorkspaceV1').WorkflowProjectTargetV1; signal?: AbortSignal }>) =>
       Promise<WorkflowRepositoryDefinitionGetResultV1>;
   readGithubPullRequestForAdmission?: typeof import('@/scm/hostingProviders/readGithubPullRequestForAdmission').readGithubPullRequestForAdmission;
@@ -2582,7 +2584,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const storedWorkspace = storedDefinition.data.workspace;
       const workflowRef = target.target.kind === 'workflow' ? target.target.ref : null;
       if (claim.automationCause.kind === 'trigger') {
-        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(workflowRef, claim.automationCause.triggerKind);
+        const { triggerKind, evidence } = claim.automationCause;
+        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(workflowRef, {
+          kind: triggerKind, eventRef: triggerKind === 'pluginEvent' && 'eventRef' in evidence ? evidence.eventRef : undefined,
+        });
         if (refusal) return refuse('source', refusal);
       }
       const repositoryWorkflow = parseWorkflowDefinitionRefV1(workflowRef)?.kind === 'repo' ? workflowRef : null;
@@ -2627,6 +2632,30 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (isHomeMonitor && !matchedOccurrence) return refuse('trigger_evidence', 'content_unavailable');
       let approvedRunCrypto: WorkflowRunEncryptionV1['runCrypto'] | undefined;
       let expectedHeadSha: string | undefined;
+      let repositoryBaseCommit: string | undefined;
+      let repositoryBaseBranch: string | undefined;
+      const readRepositoryWorkflow = params.readRepositoryWorkflow;
+      const project = repositoryProject && { machineId: repositoryProject.machineId, directory: repositoryProject.directory,
+        workspaceRefId: repositoryProject.workspaceRefId };
+      const repositorySources = new Map<string, Promise<WorkflowResolvedRepositoryDefinitionV1>>();
+      const readRepository = (workflow: string) => {
+        let opened = repositorySources.get(workflow);
+        if (!opened) {
+          opened = (async () => {
+            if (!readRepositoryWorkflow || !project) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+            const file = await readRepositoryWorkflow({ workflow, commit: repositoryBaseCommit, project, signal: claim.signal });
+            if (file.consent !== 'trusted') throw Object.assign(new Error('approval_required'), { code: 'approval_required' });
+            return projectWorkflowRepositoryDefinitionV1(repositoryBaseBranch === undefined ? file : { ...file, branch: repositoryBaseBranch });
+          })();
+          repositorySources.set(workflow, opened);
+        }
+        return opened;
+      };
+      const refuseRepositorySource = (error: unknown) => {
+        claim.signal?.throwIfAborted();
+        return refuse('source', readActionErrorCodeV1(error) ?? 'source_unavailable', undefined,
+          error instanceof Error && 'details' in error ? error.details : parseActionExecuteFailure(error)?.details);
+      };
       let admissionRevision = claim.expectedRevision;
       if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
         // The daemon starts without loading any plugin's code; only an event-started Run needs these.
@@ -2648,6 +2677,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const mergeCommit = pr.success ? (pr.data.action === 'merged' ? pr.data.mergeCommitSha : undefined)
             : id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged && isWorkflowJsonObject(prPayload) ? prPayload.mergeCommitSha : undefined;
           const mergeCommitSha = typeof mergeCommit === 'string' ? mergeCommit : null;
+          if (repositoryWorkflow) {
+            const target = TriagePullRequestReviewTargetV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.reviewTarget : undefined);
+            const comparison = target.success ? target.data.comparisonSource : undefined;
+            const base = ScmCommitOidSchema.safeParse(comparison?.kind === 'pullRequest' ? comparison.locator.baseOid : undefined);
+            if (!base.success || !pr.success || !target.success || comparison?.kind !== 'pullRequest'
+              || target.data.occurrenceNativeRevision !== pr.data.headSha || comparison.locator.headOid !== pr.data.headSha) {
+              return refuse('source', 'source_unavailable');
+            }
+            repositoryBaseCommit = base.data;
+            repositoryBaseBranch = pr.data.baseRef;
+            // Do not request permission to run a head until its suite has been admitted.
+            try {
+              await readRepository(repositoryWorkflow);
+            } catch (error) {
+              return refuseRepositorySource(error);
+            }
+          }
           const repository = isWorkflowJsonObject(payload) ? payload.repository : undefined;
           const admissionFacts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(checksEvent ? {
             occurrenceKey: cause.occurrenceKey, headSha: checks?.headSha, number: checks?.pullRequestNumber,
@@ -2820,23 +2866,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // Enrollments saved while only the Home kept the Environment still name it in their stored source.
       const savedPreview: typeof storedDefinition.data.deploymentPreview = storedDefinition.data.deploymentPreview
         ?? (target.target.kind === 'inline' ? readPreviewEnrollmentSourceV1(target.target.definition) : undefined);
-      const readRepositoryWorkflow = params.readRepositoryWorkflow;
-      const project = repositoryProject && { machineId: repositoryProject.machineId, directory: repositoryProject.directory,
-        workspaceRefId: repositoryProject.workspaceRefId };
-      const repositorySources = new Map<string, Promise<WorkflowResolvedRepositoryDefinitionV1>>();
-      const readRepository = (workflow: string) => {
-        let opened = repositorySources.get(workflow);
-        if (!opened) {
-          opened = (async () => {
-            if (!readRepositoryWorkflow || !project) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-            const file = await readRepositoryWorkflow({ workflow, project, signal: claim.signal });
-            if (file.consent !== 'trusted') throw Object.assign(new Error('approval_required'), { code: 'approval_required' });
-            return projectWorkflowRepositoryDefinitionV1(file);
-          })();
-          repositorySources.set(workflow, opened);
-        }
-        return opened;
-      };
       let source: WorkflowTriggerClaimSource | null;
       try {
         if (repositoryWorkflow) {
@@ -2883,8 +2912,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(previewFailure.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? { message: previewFailure.error } : {}),
         };
         return repositoryWorkflow
-          ? refuse('source', readActionErrorCodeV1(error) ?? 'source_unavailable', undefined,
-            error instanceof Error && 'details' in error ? error.details : parseActionExecuteFailure(error)?.details)
+          ? refuseRepositorySource(error)
           : refuseSourceRead('source', error);
       }
       if (!source || claim.causeWorkDepth === undefined

@@ -44,6 +44,7 @@ import { initialAutomationSessionLifecycleRemainingOccurrences } from '../../aut
 import { AutomationActionTriggerSchema, projectAutomationActionTriggerStructuralV1 } from '../../automations/automationActionTriggerV1.js';
 import { AutomationEncryptedTriggerDefinitionEnvelopeV1Schema } from '../../automations/automationTriggerDefinition.js';
 import { createAutomationPluginEventTriggerDefinitionV1, openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '../../automations/automationTriggerDefinitionStoredContent.js';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '../../automations/automationEventSetupResultV1.js';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, MAX_AUTOMATION_EVENT_FILTER_CLAUSES } from '../../automations/automationEventV1.js';
 import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js';
 import { ActionIdSchema } from '../actionIds.js';
@@ -1316,7 +1317,16 @@ it.each([
   }
 });
 
-it.each(['plain', 'e2ee'] as const)('saves and finds a guest repository schedule with %s Account storage', async mode => {
+it.each([
+  ['schedule', 'plain'], ['schedule', 'e2ee'], ['pull request', 'plain'], ['pull request', 'e2ee'],
+] as const)('saves and finds a guest repository %s trigger with %s Account storage', async (kind, mode) => {
+  const repositoryTrigger = kind === 'schedule' ? trigger : {
+    kind: 'pluginEvent' as const, enabled: true, sourceContractVersion: 1,
+    eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 },
+    sourceInstanceId: 'repository/pull-requests', sourceConfig: {}, displayLabel: 'Pull requests',
+    filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const,
+      watcherMaterializationRef: { machineId: project.machineId, pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, materializationId: 'events' } },
+  };
   const f = fixture();
   const checkout = { ...project, workspaceRefId: 'guest-checkout' };
   let accessClass: 'full' | 'restricted' = 'restricted';
@@ -1357,19 +1367,20 @@ it.each(['plain', 'e2ee'] as const)('saves and finds a guest repository schedule
       expect(access).toBe(mode === 'e2ee' ? 'local' : 'deliver');
     } },
   });
-  await expect(host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger }, caller))
+  await expect(host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger: repositoryTrigger }, caller))
     .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
   expect(f.rows.size).toBe(0);
   accessClass = 'full';
   if (mode === 'e2ee') {
-    await expect(host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger }, caller))
+    await expect(host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger: repositoryTrigger }, caller))
       .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
     expect(f.rows.size).toBe(0);
     custodianAccountId = 'owner';
   }
-  const first = await host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger }, caller);
-  const second = await host.add({ target: { kind: 'workflow', ref: weekly }, project: checkout, trigger }, caller);
+  const first = await host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger: repositoryTrigger }, caller);
+  const second = await host.add({ target: { kind: 'workflow', ref: weekly }, project: checkout, trigger: repositoryTrigger }, caller);
   const row = f.rows.get(first.set.automationId)!;
+  expect(row.triggers[0]).toMatchObject({ kind: repositoryTrigger.kind });
   if (mode === 'e2ee') {
     expect(row.workflowDefinitionId).toBe(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1);
     expect(f.rows.get(second.set.automationId)!.workflowDefinitionId).toBe(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1);

@@ -42,7 +42,9 @@ describe('Project Trust Account-mode conversion', () => {
   });
 
   it('converts setup and Workflow approvals for the same Project independently in both directions', async () => {
-    const workflow = { project, digestsByPath: { '.happier/workflows/private-build.yaml': 'a'.repeat(64) } };
+    const path = '.happier/workflows/private-build.yaml';
+    const workflow = { project, digestsByPath: { [path]: 'a'.repeat(64) },
+      earlierDigestsByPath: { [path]: ['b'.repeat(64)] } };
     const candidates = await fetchAccountEncryptionProjectTrustMigrationCandidates({ storage: plainStorage,
       request: async () => Response.json({ rows: [
         { project, revision: 4, content: { t: 'plain', v: value } },
