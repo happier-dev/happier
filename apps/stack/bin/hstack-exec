@@ -619,7 +619,8 @@ serve() { # checkout-id folder wait size places needs command...
   run=$base/runs/$place
   # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
   [ "${copied:0:1}" != '^' ] || run=$run.own
-  [ -e "$run/.git/kept" ] || discard "$run"
+  # Off since 29 December 2026: a place kept a file of the run before under the new list.
+  discard "$run"
   # Copying would otherwise go into the folder that is still there.
   if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
   list=$base/places/$place.list; rm -rf "$list"; mkdir -p "$run" "$list" || exit 1
