@@ -242,7 +242,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(await listPendingMessages({ ...f.context, authentication })).toMatchObject({
             ok: true,
             pending: [expect.objectContaining({ localId: 'withdrawn', deliveryStatus: expect.objectContaining({
-                status: 'blocked', reason: 'team_access_removed',
+                status: 'blocked', reason: 'team_access_removed', disposition: 'rejected_before_effect',
                 runtimeIssueV1: expect.objectContaining({ code: 'team_access_removed', source: 'team_credential',
                     failureCause: expect.objectContaining({ providerErrorCode: 'access_removed' }) }),
             }) })],

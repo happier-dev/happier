@@ -27,11 +27,11 @@ type SharedCatalogReads = Readonly<{
     multiApplicationAgents: ReadonlySet<string>;
 }>;
 
-type ConnectionKeyFailure = 'provider_secret_unavailable' | 'provider_secret_missing';
+type ProviderProjectionFailure = 'provider_secret_unavailable' | 'provider_secret_missing' | 'provider_catalog_unavailable';
 
-function readConnectionKeyFailure(failure: TeamCredentialSourceModelProjectionFailureV1): ConnectionKeyFailure | null {
+function readProviderProjectionFailure(failure: TeamCredentialSourceModelProjectionFailureV1): ProviderProjectionFailure | null {
     const code = failure.error?.code;
-    return code === 'provider_secret_unavailable' || code === 'provider_secret_missing' ? code : null;
+    return code === 'provider_secret_unavailable' || code === 'provider_secret_missing' || code === 'provider_catalog_unavailable' ? code : null;
 }
 
 function createSharedCatalogReads(applications: readonly TeamCredentialProviderApplicationQueryV1[]): SharedCatalogReads {
@@ -71,7 +71,7 @@ export async function projectTeamCredentialCatalogModels(
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
     const customDirect = !('implementationIdentity' in application);
-    type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty' | 'provider_model_not_found' | ConnectionKeyFailure;
+    type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty' | 'provider_model_not_found' | ProviderProjectionFailure;
     type ProjectionFailure = ProjectionFailureReason | NonNullable<TeamCredentialSourceModelProjectionFailureV1['readiness']>;
     const projectionFailuresByResourceId = new Map<string, ProjectionFailure[]>();
     await Promise.all(result.projectionRequests.map(async projectionRequest => {
@@ -183,7 +183,7 @@ export async function projectTeamCredentialCatalogModels(
                 models: [...projection.models],
                 failure: projection.status === 'unavailable'
                     ? projection.readiness ?? (modelId && projection.error?.code === 'provider_model_not_found' ? 'provider_model_not_found' as const
-                        : readConnectionKeyFailure(projection) ?? projection.reason)
+                        : readProviderProjectionFailure(projection) ?? projection.reason)
                     : null,
                 sourcePresentation: projection.status === 'success' ? projection.sourcePresentation ?? null : null,
             };
@@ -288,8 +288,8 @@ export async function projectTeamCredentialCatalogModels(
                 resource.recoveryAction = 'choose_another_resource';
                 continue;
             }
-            // The computer answered; what it could not open is the connection's key, and that is the cause to name.
-            if (reason === 'provider_secret_unavailable' || reason === 'provider_secret_missing') {
+            // Keep the cause from a responding broker for both launch and catalog readers.
+            if (reason === 'provider_secret_unavailable' || reason === 'provider_secret_missing' || reason === 'provider_catalog_unavailable') {
                 resource.readiness = { kind: 'broker_unavailable', reason: 'projection_unavailable' };
                 resource.deliveryUnavailableReason = reason;
                 resource.recoveryAction = reason === 'provider_secret_missing' ? 'source_owner_action' : 'retry';

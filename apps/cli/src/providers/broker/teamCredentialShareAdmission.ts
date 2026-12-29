@@ -41,6 +41,13 @@ export type TeamCredentialShareRequest<T extends TeamCredentialSourceBindingV1 =
   route: TeamCredentialRouteV1 | null;
 }>;
 
+/** An existing share only admits the pool incarnation its owner shared. */
+export function requireSharedPoolIncarnation(expected: string, actual: string): void {
+  if (actual !== expected) {
+    throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'share_again_required' });
+  }
+}
+
 /**
  * While the pool uses an account the share doesn't name, one Team use gets the shared account the pool's own rules put
  * first, without moving the pool. The accounts that already refused this request are left out.
@@ -54,12 +61,13 @@ export function pickSharedPoolAccount(share: AdmittedTeamCredentialSource, use: 
   if (share.binding.kind !== 'connected_pool'
     || (!resourceId && !use.modelId && !use.sourceRevision && !use.retainedMemberKey && !use.reportQuotaExhaustion)) return undefined;
   const { refusedMemberKeys } = use;
+  const { poolIncarnation } = share.binding;
   const memberKey = ({ service, accountId }: QualifiedConnectedAccountRef) =>
     computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: accountId });
   return pickConnectedPoolAccount({
     modelId: use.modelId,
     recoverIdleQuota: use.recoverIdleQuota,
-    poolIncarnation: share.binding.poolIncarnation,
+    requirePoolIncarnation: incarnation => requireSharedPoolIncarnation(poolIncarnation, incarnation),
     ownedOnly: Boolean(resourceId || use.retainedMemberKey || use.ownedOnly),
     admitsAccount: share.names,
     retainsAccount: use.retainedMemberKey ? account => memberKey(account) === use.retainedMemberKey : undefined,

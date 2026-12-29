@@ -97,7 +97,7 @@ describe('Team catalog private labels in the model picker', () => {
             if (outcome === 'offline') {
                 expect(rendered.split('This share needs the lender’s computer online to deliver the key.')).toHaveLength(3);
             } else {
-                expect(rendered).toContain('Models unavailable');
+                expect(rendered).toContain('Couldn’t list models on this machine.');
                 expect(rendered).not.toContain(t('teams.credentials.unavailableShort.brokerOffline'));
             }
         });

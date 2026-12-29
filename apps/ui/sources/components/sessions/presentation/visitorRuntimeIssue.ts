@@ -1,5 +1,5 @@
 import { projectSessionRuntimeIssueForVisitorV1, readVisitorFailureCodeV1, type VisitorFailureCodeV1 } from '@happier-dev/protocol/sessions/control/visitorRuntimeIssueV1';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectTeamCredentialRuntimeIssueForSharedSessionV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
 /** The two failures a visitor is told apart by: whether writing again can help. Worded by `presentSessionRuntimeIssue`. */
@@ -17,5 +17,7 @@ export { readVisitorFailureCodeV1 as readVisitorFailureCode };
  * and from encrypted transcript rows.
  */
 export function readableRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
-    return !isEmbedWindowContext() || readVisitorFailureCodeV1(issue.code) ? issue : projectSessionRuntimeIssueForVisitorV1(issue);
+    return !isEmbedWindowContext() || readVisitorFailureCodeV1(issue.code)
+        ? projectTeamCredentialRuntimeIssueForSharedSessionV1(issue)
+        : projectSessionRuntimeIssueForVisitorV1(issue);
 }

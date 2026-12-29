@@ -191,8 +191,8 @@ export function providerBindingIncompatibilityCodeV1(
 }
 
 /**
- * A Team share names the connection as it was shared. For its members a mismatch means that its owner changed it since,
- * and a missing consent that it is turned off. Only its owner can repair either.
+ * A Team share names the connection as it was shared. A missing or mismatched connection means the share needs an update.
+ * A missing consent means the connection is turned off. Only its owner can repair either.
  */
 export function sharedConnectionErrorV1(error: ProviderErrorV1): ProviderErrorV1 {
   const code = readSharedConnectionRefusalCode(error.code);
@@ -201,6 +201,7 @@ export function sharedConnectionErrorV1(error: ProviderErrorV1): ProviderErrorV1
 
 function readSharedConnectionRefusalCode(code: ProviderErrorCodeV1): SharedConnectionRefusalCodeV1 | null {
   switch (code) {
+    case 'provider_connection_not_found':
     case 'provider_connection_changed':
       return 'shared_connection_changed';
     case 'provider_connection_disabled':

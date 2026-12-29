@@ -180,6 +180,10 @@ async function blockPendingClaimInTx(params: {
         status: "blocked",
         reason: params.reason,
     });
+    const runtimeIssue = params.runtimeIssueV1 && projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1);
+    // The guarded pre-claim write records the one case where Home knows dispatch never began.
+    const deliveryFailure = runtimeIssue && params.deliveryState === null
+        ? { ...runtimeIssue, disposition: 'rejected_before_effect' } : runtimeIssue;
     const updatedRow = await params.tx.sessionPendingMessage.updateMany({
         where: {
             sessionId: params.sessionId,
@@ -195,7 +199,7 @@ async function blockPendingClaimInTx(params: {
             deliveryState: blocked.deliveryState,
             deliveryBlockedReason: blocked.deliveryBlockedReason,
             discardedReason: blocked.discardedReason,
-            ...(params.runtimeIssueV1 ? { deliveryFailure: projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1) } : {}),
+            ...(deliveryFailure ? { deliveryFailure } : {}),
         },
     });
     if (updatedRow.count !== 1) {

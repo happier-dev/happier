@@ -549,12 +549,8 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         }
         // Home has verified that this grant previously admitted the same
         // requester, resource, and consumer. A fresh Open has no such proof.
-        if (request.refreshAuthority && admitted.reason === 'access_removed') {
+        if ((request.refreshAuthority || borrowed) && (admitted.reason === 'access_removed' || admitted.reason === 'disabled')) {
             return bindingFailure(admitted.reason, admitted.reason);
-        }
-        if (borrowed && admitted.reason === 'disabled') return bindingFailure('disabled', admitted.reason);
-        if (borrowed && admitted.reason === 'access_removed') {
-            return bindingFailure('access_removed', admitted.reason);
         }
         if (consumer.kind === 'execution_run' && consumer.parentSessionId === null) {
             const policy = ProviderBrokerTeamPolicyRefusalV1Schema.safeParse(admitted.reason);
@@ -1211,17 +1207,14 @@ async function readActiveBrokerJobInTx(
         enabled: Number(row.enabled) === 1, revision: Number(row.revision), quotaVisible: Number(row.quotaVisible) === 1,
         sourceBindingJson: row.sourceBindingJson, brokerMachineId: row.brokerMachineId, brokerPoolId: row.brokerPoolId,
     } : null;
-    if (!resource) return bindingFailure('access_removed', 'resource_missing');
-    if (!resource.enabled) return bindingFailure(grant.poolRequest ? 'disabled' : 'resource_forbidden', 'disabled');
-    if (resource.teamId !== grant.teamId || resource.custodianAccountId !== grant.target.custodianAccountId) {
-        return failure('resource_unavailable');
+    // A signed job proves a past admission. Only a fresh admission can
+    // disclose what happened to the resource after that job ended.
+    const placementFingerprint = resource?.enabled ? resolveTeamCredentialBrokerPlacementFingerprint(resource) : null;
+    if (!resource || placementFingerprint === null
+        || resource.teamId !== grant.teamId || resource.custodianAccountId !== grant.target.custodianAccountId
+        || resolveTeamCredentialBrokerJobFingerprint(placementFingerprint, resource.revision) !== grant.brokerPlacementFingerprint) {
+        return closedFailure('operation_not_current', 'broker_job_resource_moved');
     }
-    // A resource that names no broker any more (its Machine or Pool was
-    // removed) has no route for this job, whatever revision is presented.
-    const placementFingerprint = resolveTeamCredentialBrokerPlacementFingerprint(resource);
-    if (placementFingerprint === null) return brokerUnavailable('placement_missing');
-    if (resolveTeamCredentialBrokerJobFingerprint(placementFingerprint, resource.revision)
-        !== grant.brokerPlacementFingerprint) return closedFailure('operation_not_current', 'broker_job_resource_moved');
     // The broker evaluates this request's model against the revision it sends;
     // Home checks that the policy read still names this current resource.
     if (input.expectedResourceRevision !== undefined && resource.revision !== input.expectedResourceRevision) {

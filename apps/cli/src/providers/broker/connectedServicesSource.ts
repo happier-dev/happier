@@ -12,7 +12,7 @@ import type { ConnectedAccountRequestAuthService } from '@/daemon/connectedServi
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import type { TeamCredentialBrokerSourceOpenInput, TeamCredentialBrokerOpenedSource, TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
-import { pickSharedPoolAccount } from './teamCredentialShareAdmission';
+import { pickSharedPoolAccount, requireSharedPoolIncarnation } from './teamCredentialShareAdmission';
 import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
 import { acquireBrokerSourceOperation } from './brokerSourceOperationAcquisition';
 import { readConnectedAccountBrokerModelCatalog, type ReadConnectedAccountBrokerModelProjection } from './connectedAccountModelCatalog';
@@ -85,14 +85,19 @@ async function resolveConnectedServicesBrokerSelection(
     if (target.kind === 'group' && readBrokerSelection) {
       const resolved = await readBrokerSelection(target, request.signal, undefined, request.pickPoolAccount);
       if (!resolved || 'borrowedMemberKey' in resolved) return resolved;
-      if (request.source.kind === 'connected_pool'
-        && resolved.observation.group?.incarnation !== request.source.poolIncarnation) return null;
+      if (request.source.kind === 'connected_pool') {
+        if (!resolved.observation.group) return null;
+        requireSharedPoolIncarnation(request.source.poolIncarnation, resolved.observation.group.incarnation);
+      }
       return { ...endpointProjection, selection: { resolved } };
     }
     const selection = await resolveBindingIntentSelection({ purpose, target, serviceRefs: [family.service], signal: request.signal,
       pickPoolAccount: request.pickPoolAccount });
-    if (target.kind === 'group' && request.source.kind === 'connected_pool'
-      && selection?.resolved.observation?.group?.incarnation !== request.source.poolIncarnation) return null;
+    const group = selection?.resolved.observation?.group;
+    if (target.kind === 'group' && request.source.kind === 'connected_pool') {
+      if (!group) return null;
+      requireSharedPoolIncarnation(request.source.poolIncarnation, group.incarnation);
+    }
     return selection ? { ...endpointProjection, selection } : null;
   }).catch(preserveBrokerSourceHealthFailure);
   if (!chosen || 'borrowedMemberKey' in chosen) return chosen;

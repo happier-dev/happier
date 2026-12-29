@@ -93,6 +93,7 @@ export type PendingMessageQueuedStateOptions = Readonly<{
 
 export type PendingDeliveryBlockedReasonPresentation = Readonly<{
     labelKey: TranslationKeyNoParams;
+    statusLabelKey?: TranslationKeyNoParams;
     isUnknown: boolean;
     /** An owner-localized cause that replaces the generic delivery label. */
     message?: string;
@@ -373,12 +374,22 @@ export function readPendingStartupDiagnosticLocalId(message: PendingMessage): st
 }
 
 export function getPendingDeliveryBlockedReasonPresentation(
-    message: Pick<PendingMessage, 'id' | 'localId' | 'recipient' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
+    message: Pick<PendingMessage, 'id' | 'localId' | 'recipient' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue' | 'pendingDeliveryDisposition'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
     startupDiagnosticText?: string,
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
+    const issue = message.pendingDeliveryRuntimeIssue;
+    if (reason === 'team_access_removed' && (issue?.source === 'team_credential' || message.pendingDeliveryDisposition)) {
+        return {
+            labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
+            statusLabelKey: message.pendingDeliveryDisposition === 'rejected_before_effect'
+                ? 'session.askRecord.notSent' : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
+            message: t('session.accessWithdrawn'),
+            isUnknown: false,
+        };
+    }
     const startupIssue = (reason === 'provider_unavailable_before_acceptance' || reason === 'provider_rejected_before_acceptance')
         && message.pendingDeliveryRuntimeIssue?.failureCause?.phase === 'client_start'
         ? message.pendingDeliveryRuntimeIssue : null;
@@ -622,13 +633,15 @@ export function getPendingMessageVisualState(
             status: 'blocked',
             reason: blockedReason ?? 'unknown',
         });
+        const deliveryBlockedPresentation = getPendingDeliveryBlockedReasonPresentation(
+            message.pendingExternalHandoffUnconfirmed ? { ...message, pendingDeliveryBlockedReason: blockedReason } : message,
+            options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText);
         return {
             kind: 'blocked',
             showSpinner: false,
             iconName: 'warning-circle',
-            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(
-                message.pendingExternalHandoffUnconfirmed ? { ...message, pendingDeliveryBlockedReason: blockedReason } : message,
-                options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText),
+            deliveryBlockedPresentation,
+            ...(deliveryBlockedPresentation.statusLabelKey ? { statusLabelKey: deliveryBlockedPresentation.statusLabelKey } : {}),
             ...(deliveryMutationPolicy ? { deliveryMutationPolicy } : {}),
         };
     }

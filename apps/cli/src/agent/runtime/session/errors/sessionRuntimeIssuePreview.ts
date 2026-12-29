@@ -1,3 +1,5 @@
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { summarizeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import {
   AGENT_STOPPED_WITH_ERROR_MESSAGE,
@@ -11,6 +13,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { projectNativeTurnFailureReason } from './nativeStartupFailureDetail';
 
 export function formatCloudTurnDisconnectNotice(agent: string): string {
@@ -37,10 +40,19 @@ export function presentSessionTeamCredentialRefusalPreview(
   if (reason === 'share_again_required') {
     return 'The person who shared this account has to share it again. Choose another model.';
   }
+  if (reason === 'shared_connection_changed') {
+    return summarizeProviderRefusalV1(createProviderErrorV1(reason))[0];
+  }
+  if (reason === 'disabled' || reason === 'shared_connection_off') {
+    return summarizeProviderRefusalV1(createProviderErrorV1('shared_connection_off'))[0];
+  }
   if (reason === 'request_constraint_unsupported') {
     return 'This shared connection can’t apply its reasoning limits to the request’s reasoning settings.';
   }
-  const preview = readSessionStartupFailurePreview(reason);
+  const bindingPreview = reason === 'resource_changed'
+    ? describeTeamCredentialRefusal('session_team_credential_binding_rejected', { reason })
+    : undefined;
+  const preview = bindingPreview ?? readSessionStartupFailurePreview(reason);
   return preview && preview !== TEAM_CREDENTIAL_FAILURE_PREVIEW
     ? preview
     : `${TEAM_CREDENTIAL_FAILURE_PREVIEW} (${reason}). Choose another model.`;

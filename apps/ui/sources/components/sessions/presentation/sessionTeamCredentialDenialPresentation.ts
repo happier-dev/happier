@@ -7,7 +7,7 @@ import {
     limitMetricLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { t } from '@/text';
-import { teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
+import { isTeamCredentialShareAgainReason, teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 
 import { presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
 
@@ -55,13 +55,17 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
             ? readExecutionRunTeamCredentialRejection(issue.failureCause?.code, issue.failureCause?.providerErrorCode)?.reason
             : undefined;
     const reconnect = teamCredentialReconnectPresentation(reason);
+    const sourceOwner = resourceId === null ? null : input.resolveSourceOwnerName?.(resourceId);
+    const shareRefusal = teamCredentialShareRefusalForMember(reason, sourceOwner, issue.failureCause?.actionCause);
+    const shareTitle = reason === 'resource_changed' ? presentSessionTeamCredentialBindingRejection(reason)
+        : reason === 'disabled' || reason === 'shared_connection_off' || reason === 'shared_connection_changed'
+            || isTeamCredentialShareAgainReason(reason) ? shareRefusal : null;
     const details = [
         resourceId === null ? null : input.resolveResourceDisplayName(resourceId),
         // A reconnect refusal is its title; the body adds only who can reconnect it.
         bindingReason ? presentSessionTeamCredentialBindingRejection(bindingReason)
-            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : teamCredentialShareRefusalForMember(
-                reason, resourceId === null ? null : input.resolveSourceOwnerName?.(resourceId), issue.failureCause?.actionCause)
-                ?? credentialApprovalFailureMessage(reason) ?? reason,
+            : reason === undefined || shareTitle ? null : reconnect ? teamCredentialOwnerHandoffLabel()
+                : shareRefusal ?? credentialApprovalFailureMessage(reason) ?? reason,
         usageLimit?.metric === undefined ? null : limitMetricLabel(usageLimit.metric),
         usageLimit?.remaining === undefined ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),
         usageLimit === null ? null : formatLimitResetUtc(usageLimit.resetsAtUtc),
@@ -70,7 +74,7 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         kind: 'team-credential-denied',
         action: 'choose-model',
         resourceId,
-        title: reconnect?.title ?? t(reason === 'broker_unavailable'
+        title: reconnect?.title ?? shareTitle ?? t(reason === 'broker_unavailable'
             ? 'teams.credentials.sessionBrokerUnreachableTitle'
             : 'teams.credentials.sessionDeniedTitle'),
         ...(details.length > 0 ? { body: details.join(' · ') } : {}),

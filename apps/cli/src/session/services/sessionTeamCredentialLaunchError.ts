@@ -59,6 +59,8 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
     /** The sentence of a caller that knows more than the code, such as the connection's name. */ message?: string) {
     super(message ?? (code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
+      : code === 'provider_catalog_unavailable' && phase !== 'resource_catalog'
+      ? 'Couldn’t list models on this machine.'
       : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'
         || code === 'share_again_required' || code === 'share_record_unavailable'
         || code === 'provider_model_not_found'

@@ -133,7 +133,7 @@ export type PendingDeliveryStatusV1 =
   | Readonly<{ status: 'queued' }>
   | Readonly<{ status: 'delivering'; detail?: PendingDeliveryDetailV1 }>
   | Readonly<{ status: 'external_handoff' }>
-  | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; runtimeIssueV1?: SessionRuntimeIssueV1 }>
+  | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; disposition?: 'rejected_before_effect'; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ status: 'discarded'; reason: string | null; runtimeIssueV1?: SessionRuntimeIssueV1 }>;
 
 const PENDING_DELIVERY_RESOLVED_REASONS_V1 = ['provider_accepted', 'materialized', 'manual_handled'] as const;
@@ -184,6 +184,11 @@ function readPendingDeliveryRuntimeIssue(issueValue: unknown): { runtimeIssueV1?
   return issue.success ? { runtimeIssueV1: issue.data } : {};
 }
 
+function readPendingDeliveryDisposition(value: unknown): { disposition?: 'rejected_before_effect' } {
+  return value && typeof value === 'object' && 'disposition' in value && value.disposition === 'rejected_before_effect'
+    ? { disposition: value.disposition } : {};
+}
+
 export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPersistedFieldsV1): PendingDeliveryStatusV1 {
   if (fields.status === 'discarded') {
     const reason = readNonEmptyString(fields.discardedReason);
@@ -206,7 +211,7 @@ export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPe
 
   if (fields.deliveryState === 'blocked') {
     return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(fields.deliveryBlockedReason) ?? 'unknown',
-      ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
+      ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure), ...readPendingDeliveryDisposition(fields.deliveryFailure) };
   }
 
   return { status: 'queued' };
@@ -227,7 +232,8 @@ export function parsePendingDeliveryStatusV1(value: unknown): PendingDeliverySta
   }
   if (record.status === 'blocked') {
     return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(record.reason) ?? 'unknown',
-      ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
+      ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1),
+      ...readPendingDeliveryDisposition(record) };
   }
   if (record.status === 'discarded') {
     return { status: 'discarded', reason: readNonEmptyString(record.reason),

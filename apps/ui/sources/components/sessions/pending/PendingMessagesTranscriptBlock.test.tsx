@@ -2192,6 +2192,36 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sessionRpcRequests.filter(request => request.method.endsWith(':abort'))).toEqual([]);
     });
 
+    it.each(['before dispatch', 'after native acceptance'] as const)('shows the disposition of a withdrawal %s', async phase => {
+        sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: homeA, encryptionMode: 'plain' })]);
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const record = buildProtectedSessionInputTextRecordV1({
+            text: 'Original request',
+            admission: buildTrustedHostSessionInputAdmissionV1('ui'),
+        });
+        await fetchAndApplyPendingMessagesV2({
+            sessionId: 's1', outboxScope: { serverId: homeA, accountId: 'account-a' }, encryption: null,
+            request: async () => Response.json({
+                pending: [{ localId: 'withdrawn', messageRole: 'user', content: { t: 'plain', v: record },
+                    status: 'queued', deliveryStatus: { status: 'blocked', reason: 'team_access_removed',
+                        ...(phase === 'before dispatch' ? { disposition: 'rejected_before_effect' } : {}),
+                        runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
+                            code: 'team_access_removed', occurredAt: 1, failureCause: { phase: 'turn_start',
+                                failureReason: 'permission_denied', providerErrorCode: 'access_removed', retryable: false } } },
+                    position: 0, createdAt: 1, updatedAt: 2 }],
+            }),
+        });
+        const pending = storage.getState().sessionPending.s1;
+        const screen = await renderFixtureScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA}
+            pendingMessages={pending?.messages ?? []} discardedMessages={[]} />);
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:withdrawn')?.props.children)
+            .toBe(t(phase === 'before dispatch' ? 'session.askRecord.notSent'
+                : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children)
+            .toBe(t('session.accessWithdrawn'));
+    });
+
     it.each(['owner', 'edit'] as const)('gives the %s the appropriate recovery for withdrawn Team access', async level => {
         sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture(level) });
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();

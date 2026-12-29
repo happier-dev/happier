@@ -569,6 +569,15 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
 });
 export type SessionRuntimeIssueV1 = z.infer<typeof SessionRuntimeIssueV1Schema>;
 
+/** A shared Session has readers beyond the recipient admitted by the credential owner. */
+export function projectTeamCredentialRuntimeIssueForSharedSessionV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+    if (issue.source !== 'team_credential') return issue;
+    const reason = issue.teamCredential?.reasonCode ?? issue.failureCause?.code ?? issue.code;
+    if (reason !== 'disabled' && reason !== 'shared_connection_off') return issue;
+    const { v, scope, status, occurredAt, source, sessionSeq, agentId, agentTurnId, inputRejected } = issue;
+    return { v, scope, status, occurredAt, source, sessionSeq, agentId, agentTurnId, inputRejected, code: 'resource_forbidden' };
+}
+
 /** Closed preview for an Agent that reports losing its provider during a turn. */
 export function readProviderConnectionLostPreview(code: SessionRuntimeIssueV1['code'] | undefined): string | undefined {
   return code === 'cursor_provider_connection_reset'

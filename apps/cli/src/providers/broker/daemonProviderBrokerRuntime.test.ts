@@ -3197,7 +3197,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(target.upstreamHits()).toBe(1);
 
     incarnation = 'pool-incarnation-2';
-    expect(await target.infer()).toContain('resource_unavailable');
+    expect(await target.infer()).toContain('share_again_required');
     expect(target.upstreamHits()).toBe(1);
   });
 
@@ -3327,7 +3327,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         firstEnabled = firstUsedUp;
         active = finalActive;
         if (fallback === 'pool_recreated') incarnation = 'new-pool-incarnation';
-        expect(await target.infer()).toContain(fallback === 'pool_recreated' ? 'resource_unavailable' : '200 OK');
+        expect(await target.infer()).toContain(fallback === 'pool_recreated' ? 'share_again_required' : '200 OK');
         expect(target.upstreamHits()).toBe(fallback === 'pool_recreated' ? 1 : 2);
         if (fallback === 'member_exhausted') expect(coldAlternateReads).toBe(1);
       }

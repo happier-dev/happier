@@ -4454,10 +4454,8 @@ describe('Team credential Provider broker admission', () => {
         // Team invalidations coalesce one entity row; another mutation must
         // advance its cursor rather than create another retained row.
         expect(afterDeleteChange?.cursor).toBeGreaterThan(beforeDeleteChange?.cursor ?? 0);
-        // Deleting the Pool removes the resource's broker placement, which ends
-        // the established operation because the resource names no broker any
-        // more — not because its policy revision moved. A request presenting the
-        // current revision is refused for the same reason.
+        // Deleting the Pool ends the admitted job. A request cannot learn the
+        // current placement reason by supplying the latest revision.
         for (const [requestId, expectedResourceRevision] of [
             [crypto.randomUUID(), resource.revision],
             [crypto.randomUUID(), policyEdit.revision + 1],
@@ -4467,7 +4465,7 @@ describe('Team credential Provider broker admission', () => {
                 request: { ...admissionRequest, requestId, expectedResourceRevision },
                 observedAt: new Date('2026-09-11T10:01:00.000Z'),
                 verifyAuthority: candidate => candidate.payload.grantId === opened.authority.payload.grantId,
-            })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
+            })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         }
     });
 
@@ -4822,11 +4820,26 @@ describe('Team credential Provider broker admission', () => {
         await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
             .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
 
+        const setEnabled = (expectedRevision: number, enabled: boolean) => inTx(tx => updateTeamCredentialResourceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            patch: { resourceId: resource.id, expectedRevision, enabled },
+        }));
+        await expect(setEnabled(withdrawn.revision, false)).resolves.toMatchObject({ ok: true });
+        const disabled = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(fixture.admit({ authority: opened.authority, resource: disabled, requestId: 'after-withdrawal-and-disable' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(refresh(disabled)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await expect(fixture.open({ resource: disabled, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(setEnabled(disabled.revision, true)).resolves.toMatchObject({ ok: true });
+        const enabled = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+
         // The idle Session still has its original selection revision after
         // the custodian's writes. The current grant permits that model again.
-        await expect(setAudience(withdrawn.revision, true)).resolves.toMatchObject({ ok: true });
+        await expect(setAudience(enabled.revision, true)).resolves.toMatchObject({ ok: true });
         const restored = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
-        expect(restored.revision).toBe(resource.revision + 2);
+        expect(restored.revision).toBe(enabled.revision + 1);
         const readmitted = await refresh(resource);
         expect(readmitted).toMatchObject({ ok: true });
         if (!readmitted.ok) return;
@@ -5150,7 +5163,7 @@ describe('Team credential Provider broker admission', () => {
             .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
     });
 
-    it('ends an active broker job when its credential resource is deleted', async () => {
+    it.each(['deleted', 'disabled'] as const)('ends an active broker job when its credential resource is %s', async change => {
         // The composed TH.J3 journey owns limit edits and member withdrawal.
         // Keep deletion independent: this job has not already been withdrawn.
         const fixture = await createBrokerFixture('active-resource-delete');
@@ -5166,13 +5179,19 @@ describe('Team credential Provider broker admission', () => {
         const refresh = () => fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
             refreshAuthority: opened.authority });
         await expect(refresh()).resolves.toMatchObject({ ok: true });
-        await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, {
-            actorAccountId: fixture.custodian.id, resourceId: resource.id, expectedRevision: resource.revision,
-            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
-        }))).resolves.toEqual({ ok: true });
-        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
-        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'after-delete' }))
-            .resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        const authentication = { authenticationAuthority: 'present_user', authenticationEvidence: [] } as const;
+        const changeResource = change === 'deleted'
+            ? inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+                actorAccountId: fixture.custodian.id, resourceId: resource.id, expectedRevision: resource.revision, authentication,
+            }))
+            : inTx(tx => updateTeamCredentialResourceInTx(tx, { actorAccountId: fixture.custodian.id, authentication,
+                patch: { resourceId: resource.id, expectedRevision: resource.revision, enabled: false },
+            }));
+        await expect(changeResource).resolves.toMatchObject({ ok: true });
+        const reasonCode = change === 'deleted' ? 'resource_forbidden' : 'disabled';
+        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'after-resource-change' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode });
         expect(await usage()).toBe(usageBefore);
     });
 

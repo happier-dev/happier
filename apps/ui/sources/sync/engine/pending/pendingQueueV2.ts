@@ -1171,6 +1171,7 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
         pendingDeliveryStatus,
         pendingRecovery: row.recovery,
         pendingSentWithLimitedAccess: row.sentWithLimitedAccess,
+        pendingDeliveryDisposition: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.disposition : undefined,
         pendingDeliveryRuntimeIssue: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.runtimeIssueV1 : undefined,
         ...(row.deliveryStatus.status === 'delivering' && row.deliveryStatus.detail
             ? { pendingDeliveryDetail: row.deliveryStatus.detail }

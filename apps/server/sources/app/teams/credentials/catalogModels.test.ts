@@ -146,7 +146,7 @@ it.each([
     }
 });
 
-it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
+it.each(['offered', 'key_unavailable', 'key_missing', 'catalog_unavailable'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc-1',
         connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey' });
     if (source.kind !== 'provider_connection') throw new Error('expected Provider Connection source fixture');
@@ -170,6 +170,7 @@ it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connecti
     const app: Pick<Fastify, 'forwardRpcForUser'> = { forwardRpcForUser: async request => {
         const { agentTargetKey, application } = DaemonProviderModelProjectionRequestV1Schema.parse(request.params);
         requests.push(DaemonProviderModelProjectionRequestV1Schema.parse(request.params));
+        if (outcome === 'catalog_unavailable') return { ok: true, result: { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') } };
         if (outcome !== 'offered') return { ok: true, result: { status: 'error', error: createProviderErrorV1(`provider_secret_${outcome === 'key_missing' ? 'missing' : 'unavailable'}`) } };
         const own = (['openai-chat', 'openai-responses'] as const).map(protocol => ({ ...applicationOf('gateway', protocol), agentTargetKey }));
         return { ok: true, result: { status: 'success', agentTargetKey, currentSelectionRecovery: null,
@@ -197,7 +198,8 @@ it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connecti
             expect(page.resources[0]).toMatchObject({ readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
                 recoveryAction: outcome === 'key_missing' ? 'source_owner_action' : 'retry' });
             expect(readTeamCredentialLaunchReadinessRefusal(page.resources[0]!, 'brokered'))
-                .toBe(outcome === 'key_missing' ? 'provider_secret_missing' : 'provider_secret_unavailable');
+                .toBe(outcome === 'catalog_unavailable' ? 'provider_catalog_unavailable'
+                    : outcome === 'key_missing' ? 'provider_secret_missing' : 'provider_secret_unavailable');
         }
         return;
     }

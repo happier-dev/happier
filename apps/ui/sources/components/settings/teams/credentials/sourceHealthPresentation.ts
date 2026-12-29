@@ -33,7 +33,7 @@ export function teamCredentialShareRefusalForMember(
     if (code === 'request_constraint_unsupported') return t('teams.credentials.share.requestConstraintUnsupported');
     if (code === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
     if (code === 'shared_connection_changed') return teamCredentialConnectionChangedMessage(sourceOwnerDisplayName);
-    if (code === 'shared_connection_off') return teamCredentialConnectionOffMessage(sourceOwnerDisplayName);
+    if (code === 'disabled' || code === 'shared_connection_off') return teamCredentialConnectionOffMessage(sourceOwnerDisplayName);
     if (!isTeamCredentialShareAgainReason(code)) return null;
     return `${t('teams.credentials.share.againWaiting')} ${teamCredentialShareAgainHandoff(sourceOwnerDisplayName)}`;
 }

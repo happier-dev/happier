@@ -28,7 +28,7 @@ export function prepareIdlePoolQuotaProbe(pick: PickPoolAccount, probeIdlePoolQu
 export function pickConnectedPoolAccount(use: Readonly<{
   modelId?: string;
   ownedOnly?: boolean;
-  poolIncarnation?: string;
+  requirePoolIncarnation?(incarnation: string): void;
   recoverIdleQuota?: true;
   admitsAccount?(account: QualifiedConnectedAccountRef): boolean;
   retainsAccount?(account: QualifiedConnectedAccountRef): boolean;
@@ -39,7 +39,7 @@ export function pickConnectedPoolAccount(use: Readonly<{
   onPoolExhausted?(selection: ConnectedServiceAuthGroupCandidateSelection): void;
 }>): PickPoolAccount {
   const pick: PickPoolAccount = async ({ group, accounts, signal, probeIdlePoolQuota }: PoolWithQuotaProbe, accepts) => {
-    if (use.poolIncarnation !== undefined && group.incarnation !== use.poolIncarnation) return null;
+    use.requirePoolIncarnation?.(group.incarnation);
     const { service } = group.ref;
     const state = buildQualifiedConnectedAccountAuthGroupSwitchState({ group, profiles: accounts });
     const profiles = new Map(accounts.map(profile => [profile.ref.accountId, profile]));

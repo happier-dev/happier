@@ -1090,7 +1090,8 @@ function TranscriptTextNoticeRow(props: Readonly<{
       ) : props.tone === 'failure' ? (
         // Every typed failure keeps its raw cause one press away (Details), under any recovery it offers.
         <TranscriptFailureNotice text={displayText} findSourceRanges={findSourceRanges} issue={runtimeIssue} recovery={inlineRunKeyRecovery ? <>{inlineRunKeyRecovery}{recovery}</> : recovery}
-          agentText={props.message.text === messageText ? null : props.message.text} />
+          agentText={props.message.text === messageText
+            || (runtimeIssue?.source === 'team_credential' && runtimeIssue.code === 'resource_forbidden') ? null : props.message.text} />
       ) : (
         <TranscriptEventRow
           event={event}

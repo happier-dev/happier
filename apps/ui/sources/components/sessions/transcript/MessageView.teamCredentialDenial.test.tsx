@@ -243,6 +243,38 @@ describe('MessageView Team credential denial row', () => {
     expect(screen.getTextContent()).toMatch(/teams\.credentials\.errors\.brokerUnavailable/i);
   });
 
+  it.each(['shared_connection_changed', 'share_again_required', 'resource_changed'] as const)(
+    'leads with the known cause when a shared connection stops working (%s)', async (reasonCode) => {
+      const meta = {
+        ...teamIssueMeta,
+        runtimeIssueV1: {
+          ...teamIssueMeta.runtimeIssueV1,
+          teamCredential: { ...teamIssueMeta.runtimeIssueV1.teamCredential, reasonCode },
+        },
+      };
+      const screen = await renderRow(projectFailure(meta), 'shared-editor');
+      const detailKey = {
+        shared_connection_changed: 'teams.credentials.share.connectionChanged',
+        share_again_required: 'teams.credentials.share.againWaiting',
+        resource_changed: 'session.startFailure.teamCredentialBinding.resource_changed',
+      }[reasonCode];
+      expect(screen.getTextContent()).toContain(detailKey);
+      expect(screen.getTextContent()).not.toContain('teams.credentials.sessionDeniedTitle');
+    },
+  );
+
+  it('keeps the lender’s disabled state out of shared history', async () => {
+    const meta = {
+      ...teamIssueMeta,
+      runtimeIssueV1: {
+        ...teamIssueMeta.runtimeIssueV1,
+        teamCredential: { ...teamIssueMeta.runtimeIssueV1.teamCredential, reasonCode: 'disabled' },
+      },
+    };
+    const screen = await renderRow(projectFailure(meta), 'shared-editor');
+    expect(screen.getTextContent()).toContain('teams.credentials.sessionDeniedTitle');
+  });
+
   it('states that a withdrawn model is unavailable and opens the Session model picker', async () => {
     const composer = mountComposer(true);
     try {

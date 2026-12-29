@@ -5,6 +5,7 @@ import {
     formatCloudMessageRefusalPreview,
     readProviderConnectionLostPreview,
     readSessionStartupFailurePreview,
+    projectTeamCredentialRuntimeIssueForSharedSessionV1,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -54,7 +55,8 @@ export function readNativeFailureReason(
 }
 
 /** Publish recovery facts and host-authored guidance without forwarding native diagnostics. */
-export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue }: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+export function projectRuntimeIssueForServer(runtimeIssue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+    const { inputRejected: refused, ...issue } = projectTeamCredentialRuntimeIssueForSharedSessionV1(runtimeIssue);
     // A known start reason explains a refused message; only its own reader sees that text.
     const inputRejected = projectNativeStartupFailureCauseMessage(issue.failureCause) ? undefined : refused;
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue.code);
@@ -65,7 +67,8 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
     const unscopedTeamReason = issue.failureCause?.code;
     const teamReason = issue.teamCredential?.reasonCode
         ?? (source === 'team_credential'
-            && (unscopedTeamReason === 'team_credential_usage_limit' || unscopedTeamReason === 'share_again_required')
+            && (unscopedTeamReason === 'team_credential_usage_limit' || unscopedTeamReason === 'share_again_required'
+                || unscopedTeamReason === 'resource_changed')
             ? unscopedTeamReason : undefined);
     const staticPreview = (teamReason ? presentSessionTeamCredentialRefusalPreview(teamReason, issue.teamCredential?.usageLimit?.resetsAtUtc) : null)
         ?? (readSessionModelTransitionFailureStatus(issue.code) === 'team_account_not_restored' ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW : null)

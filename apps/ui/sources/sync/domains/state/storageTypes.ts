@@ -269,6 +269,7 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** This device could not settle the external delivery with its Home. */
     pendingExternalHandoffUnconfirmed?: true;
     pendingDeliveryBlockedReason?: PendingDeliveryBlockedReason;
+    pendingDeliveryDisposition?: 'rejected_before_effect';
     pendingDeliveryBlockedReasonRaw?: string;
     /** Typed runtime refusal for this input's current blocked delivery. */
     pendingDeliveryRuntimeIssue?: SessionRuntimeIssueV1;

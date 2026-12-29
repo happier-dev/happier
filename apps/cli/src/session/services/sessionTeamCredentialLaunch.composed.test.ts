@@ -346,6 +346,29 @@ describe('Session Team launch composition', () => {
     } finally { http.mockRestore(); }
   });
 
+  it('says the lender’s model list could not be read when Home carries that typed projection failure', async () => {
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { resources: [{
+      ...resource, providerModels: [], readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+      deliveryUnavailableReason: 'provider_catalog_unavailable', recoveryAction: 'retry',
+    }], nextCursor: null } });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({ options,
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId], homeDomainAction: home }),
+      }).catch(failure => failure);
+      if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected source catalog failure');
+      expect(projectSessionSpawnFailure({
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.message,
+        errorDetail: { kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause },
+      })).toMatchObject({ launchError: { code: 'provider_catalog_unavailable',
+        message: 'Couldn’t list models on this machine.',
+      } });
+    } finally { http.mockRestore(); }
+  });
+
   it('keeps a storage-backed Home 500 retryable through the real HTTP catalog and public spawn projection', async () => {
     // HTTP is the boundary. The Home adapter, catalog parsing, launch owner
     // and public result projection stay real; no database is opened.
