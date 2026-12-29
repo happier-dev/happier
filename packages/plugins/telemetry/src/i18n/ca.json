@@ -132,7 +132,7 @@
   "plugins.telemetry.insights.noEnabledEnvironments": "Encara no hi ha cap entorn amb Insights",
   "plugins.telemetry.insights.noEnvironmentsToEnable": "No hi ha cap entorn a punt per activar",
   "plugins.telemetry.insights.noEnvironmentsToEnableSubtitle": "Primer desplega un entorn i després activa la telemetria per veure aquí l’analítica de producte, els errors, les traces i les mètriques.",
-  "plugins.telemetry.insights.productCounts": "{events} esdeveniments · {pageviews} visualitzacions de pàgina",
+  "plugins.telemetry.insights.productCounts": "Esdeveniments: {events} · Visualitzacions de pàgina: {pageviews}",
   "plugins.telemetry.insights.title": "Insights",
   "plugins.telemetry.insights.unavailable": "Insights no està disponible",
   "plugins.telemetry.request.exactTimes": "Hores d’inici i de finalització",

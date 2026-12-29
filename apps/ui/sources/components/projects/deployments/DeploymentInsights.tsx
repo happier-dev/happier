@@ -110,7 +110,7 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
         const product = item.insights?.product;
         // Home counts only the Product events it keeps itself; what a Machine keeps is read when the page opens.
         const lines = product?.status !== 'available' ? undefined : [
-            { key: 'product', start: text('plugins.telemetry.insights.productCounts', '{events} events · {pageviews} pageviews',
+            { key: 'product', start: text('plugins.telemetry.insights.productCounts', 'Events: {events} · Pageviews: {pageviews}',
                 { events: product.events, pageviews: product.pageviews }) },
         ];
         return <>

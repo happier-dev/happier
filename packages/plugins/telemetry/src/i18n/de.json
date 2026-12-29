@@ -132,7 +132,7 @@
   "plugins.telemetry.insights.noEnabledEnvironments": "Noch keine Umgebung mit Insights",
   "plugins.telemetry.insights.noEnvironmentsToEnable": "Keine Umgebung zum Aktivieren bereit",
   "plugins.telemetry.insights.noEnvironmentsToEnableSubtitle": "Stelle zuerst eine Umgebung bereit und aktiviere dann Telemetrie, um hier Produktanalyse, Fehler, Traces und Metriken zu sehen.",
-  "plugins.telemetry.insights.productCounts": "{events} Ereignisse · {pageviews} Seitenaufrufe",
+  "plugins.telemetry.insights.productCounts": "Ereignisse: {events} · Seitenaufrufe: {pageviews}",
   "plugins.telemetry.insights.title": "Insights",
   "plugins.telemetry.insights.unavailable": "Insights ist nicht verfügbar",
   "plugins.telemetry.request.exactTimes": "Start- und Endzeit",

@@ -132,7 +132,7 @@
   "plugins.telemetry.insights.noEnabledEnvironments": "Aún no hay entornos con Insights",
   "plugins.telemetry.insights.noEnvironmentsToEnable": "No hay entornos listos para activar",
   "plugins.telemetry.insights.noEnvironmentsToEnableSubtitle": "Despliega primero un entorno y después activa la telemetría para ver aquí la analítica de producto, los errores, las trazas y las métricas.",
-  "plugins.telemetry.insights.productCounts": "{events} eventos · {pageviews} vistas de página",
+  "plugins.telemetry.insights.productCounts": "Eventos: {events} · Vistas de página: {pageviews}",
   "plugins.telemetry.insights.title": "Insights",
   "plugins.telemetry.insights.unavailable": "Insights no está disponible",
   "plugins.telemetry.request.exactTimes": "Horas de inicio y fin",
