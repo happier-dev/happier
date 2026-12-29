@@ -272,6 +272,8 @@ test('a place keeps the sources for its next run, and nothing that the last one 
   while (existsSync(join(left, 'left')) || existsSync(join(left, 'node_modules'))) await sleep(50, null, { signal: t.signal });
   const second = probe();
   assert.deepEqual(second, first, 'the same folder with the same files');
+  // The first run made the installation, which must not bring that run's list of files to later ones.
+  for (const text of ['edited', 'committed', 'edited']) { write('a name.txt', text); assert.equal(probe().texts[4], text); }
   rmSync(join(repo, 'packages/a/src/moved'), { recursive: true }); rmSync(join(repo, 'packages/a/src/later'));
   write('packages/a/src/later/two.js', 'now a folder'); write('a name.txt', 'edited');
   const third = probe('close');

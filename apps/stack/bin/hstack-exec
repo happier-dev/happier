@@ -174,15 +174,14 @@ esac
 # Removes a folder. Tests leave read-only folders behind; files keep their mode, they are links to shared copies.
 discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm -rf "$1"; }
 
-# Leaves of a run's folder only what both its list of files and the new one name alike and nobody wrote into since: that has
-# the time of kept files. The rest goes, also what the run made. The new list then lies in the folder, so both go together.
+# Leaves of a run's folder only what is, for the given list, the very file kept under its content's name and nobody wrote into:
+# that has the time of kept files. The rest goes, also what the run made. The list then lies in the folder for its end.
 # On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15.
 tidy() { # folder list
   node -e '
-    const fs = require("fs"), [run, list] = process.argv.slice(1), kept = run + "/.git/kept";
-    const read = file => fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "", text = read(list);
-    const names = text => new Map(text.split("\n").filter(Boolean).map(line => /^(\d+ \w+) (.*)$/.exec(line)).map(([, is, name]) => [name, is]));
-    const now = names(text), before = list === kept ? now : names(read(kept)), folders = new Set();
+    const fs = require("fs"), [run, list] = process.argv.slice(1), text = fs.readFileSync(list, "utf8");
+    const kept = process.env.HOME + "/.happier-stack/run/files/", folders = new Set();
+    const now = new Map(text.split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line)).map(([, mode, id, name]) => [name, [mode === "100755", id]]));
     for (const name of now.keys()) {
       for (let at = name.lastIndexOf("/"); at > 0 && !folders.has(name.slice(0, at)); at = name.lastIndexOf("/", at - 1)) folders.add(name.slice(0, at));
     }
@@ -192,14 +191,15 @@ tidy() { # folder list
       for (const one of fs.readdirSync(run + "/" + folder, { withFileTypes: true })) {
         const name = folder + one.name, path = run + "/" + name, is = now.get(name);
         if (one.isDirectory() && folders.has(name)) { look(name + "/"); continue; }
-        if (one.isFile() && is && is === before.get(name)) {
-          const at = fs.lstatSync(path);
-          if (at.mtimeMs === 1e12 && (at.mode & 0o777) === (is.startsWith("100755") ? 0o755 : 0o644)) continue;
+        if (one.isFile() && is) {
+          const [runs, id] = is, at = fs.lstatSync(path);
+          const same = fs.lstatSync(kept + id.slice(0, 2) + "/" + id + (runs ? ".run" : ""), { throwIfNoEntry: false });
+          if (same?.ino === at.ino && at.mtimeMs === 1e12 && (at.mode & 0o777) === (runs ? 0o755 : 0o644)) continue;
         }
         fs.rmSync(path, { recursive: true, force: true });
       }
     };
-    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(kept, text);' "$@" 2>/dev/null
+    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text);' "$@" 2>/dev/null
 }
 
 # Ends the programs of this user that work in a folder. A test can start one in a systemd scope of its own, which
@@ -619,8 +619,7 @@ serve() { # checkout-id folder wait size places needs command...
   run=$base/runs/$place
   # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
   [ "${copied:0:1}" != '^' ] || run=$run.own
-  # Off since 29 December 2026: a place kept a file of the run before under the new list.
-  discard "$run"
+  [ -e "$run/.git/kept" ] || discard "$run"
   # Copying would otherwise go into the folder that is still there.
   if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
   list=$base/places/$place.list; rm -rf "$list"; mkdir -p "$run" "$list" || exit 1
@@ -676,7 +675,7 @@ serve() { # checkout-id folder wait size places needs command...
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
-      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"
+      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"; rm -rf "$installed/files/.git"
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
       earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1) taken=''
