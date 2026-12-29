@@ -197,6 +197,7 @@ it.each([
       const progress = () => ({ v: 1, mode: 'wait', disposition, acceptedTurnId: turnId,
         outcome: { kind: 'answer', result: { sessionId, messageId: answerId } } });
       const unexpected: string[] = [];
+      const refusedMachineNoticeWrites = vi.fn();
       const waiting: unknown[] = [];
       const signedActions: string[] = [];
       // What the owner's computer does with a start that waits at the Home, and the Session calls that reach it.
@@ -262,6 +263,10 @@ it.each([
         const { pathname } = new URL(String(url), home);
         const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
         if (otherSignIn) return otherSignIn;
+        if (pathname === '/v1/kv' && body?.mutations?.[0]?.key === requesterMachineNoticeKey(machineId)) {
+          refusedMachineNoticeWrites();
+          return { status: 503, data: { error: 'unavailable' } };
+        }
         if (forkMode && pathname === '/v1/account/project-rows/list') {
           return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
         }
@@ -499,8 +504,8 @@ it.each([
       };
       for (const [name, actionId, input, context] of work) {
         stopSession('starts');
-        const answer = await executor.execute(actionId, input, actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
-          && context.authority === 'present_user' ? { ...context, actionRequestId: randomUUID() } : context);
+        const answer = await executor.execute(actionId, input, context.authority === 'present_user'
+          ? { ...context, actionRequestId: randomUUID() } : context);
         const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected, signedActions })}`;
         expect.soft(waiting.map(readEntry), facts).toEqual([
           expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
@@ -509,6 +514,7 @@ it.each([
         const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
         expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
       }
+      expect.soft(refusedMachineNoticeWrites).toHaveBeenCalled();
       // Handing off a task keeps who asks: an Agent stays an Agent on this road, and one whose own Session can't be read starts nothing.
       stopSession('starts');
       const byAgent = await executor.execute('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, agent);
@@ -711,8 +717,7 @@ it.each(['account', 'terminal'] as const)(
         for (const [actionId, input] of work) {
           Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
           asked.length = 0; routed.length = 0;
-          const answer = await executor.execute(actionId, input, actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
-            ? { ...person, actionRequestId: randomUUID() } : person);
+          const answer = await executor.execute(actionId, input, { ...person, actionRequestId: randomUUID() });
           const facts = JSON.stringify({ actionId, stopped, answer, asked });
           const startPaths = ['/v1/actions/session.open/execution-authorization', '/v1/actions/session.open'];
           expect.soft(asked, facts).toEqual(actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
@@ -730,8 +735,7 @@ it.each(['account', 'terminal'] as const)(
             ['session.open', { serverId: serverIdentityId, sessionId, intent: 'resume' }, 'machine_offline']] as const) {
             Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
             asked.length = 0; routed.length = 0;
-            const answer = await executor.execute(actionId, input, actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
-              ? { ...person, actionRequestId: randomUUID() } : person);
+            const answer = await executor.execute(actionId, input, { ...person, actionRequestId: randomUUID() });
             const facts = JSON.stringify({ owner, actionId, stopped, answer, asked });
             expect.soft(answer, facts).toMatchObject({ ok: false, errorCode: code, error: offline });
             expect.soft({ hostUp: session.active, waiting: asked.filter(path => path.endsWith('/pending')), routed }, facts)
