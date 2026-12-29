@@ -91,7 +91,6 @@ describe('analytics taxonomy', () => {
             section_viewed: 'trackSectionViewed',
             faq_opened: 'trackFaqOpened',
             comparison_viewed: 'trackComparisonViewed',
-            demo_played: 'trackDemoPlayed',
         };
 
         expect(Object.keys(EMITTERS).sort()).toEqual([...EVENT_NAMES].sort());

@@ -37,7 +37,6 @@ export const EVENT_NAMES = [
     'section_viewed',
     'faq_opened',
     'comparison_viewed',
-    'demo_played',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];
@@ -351,20 +350,4 @@ export function trackFaqOpened(args: { question: string; open: boolean }): void 
  */
 export function trackComparisonViewed(args: { subject: string }): void {
     track('comparison_viewed', args);
-}
-
-/**
- * Interaction with a product demo.
- *
- * Today the only real demo surface is the tab strip in
- * src/sections/TabbedExplorer.tsx. `demo` names the widget, so a real video
- * later is `{ demo: 'hero-video', action: 'play' }` under the same event
- * instead of a new one.
- */
-export function trackDemoPlayed(args: {
-    demo: 'tabbed-explorer' | 'hero-showcase' | 'hero-video';
-    action: 'play' | 'tab' | 'reveal';
-    detail?: string;
-}): void {
-    track('demo_played', args);
 }
