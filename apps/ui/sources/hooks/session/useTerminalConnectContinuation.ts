@@ -265,10 +265,10 @@ export function useTerminalConnectContinuation(options: Readonly<{
             if (!executed.ok) throw refusal ?? new TerminalApprovalRefusal(executed.errorCode);
             const result = local.outcome;
             if (!result) throw new Error('Terminal approval did not settle');
+            clearTerminalConnectPresentation();
             if (result.status === 'already_authorized' || result.status === 'not_found') {
                 setProblem({ admitted, value: { kind: result.status === 'not_found' ? 'gone' : 'used' } });
             } else {
-                clearTerminalConnectPresentation();
                 const targetServerId = resolveServerProfileScopeIdForIdentifier(approval.target.homeServerIdentityId);
                 const targetAccountId = parseToken(approval.targetCredentials.token);
                 const openApprovedHome = async () => {
@@ -293,7 +293,11 @@ export function useTerminalConnectContinuation(options: Readonly<{
                 await openApprovedHome();
             }
         } catch (error) {
-            if (!approval.signal.aborted) setProblem({ admitted, value: readApprovalProblem(error) });
+            if (!approval.signal.aborted) {
+                const value = readApprovalProblem(error);
+                if (value.kind === 'used') clearTerminalConnectPresentation();
+                setProblem({ admitted, value });
+            }
         } finally {
             close();
             approving.current = false;

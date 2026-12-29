@@ -986,10 +986,12 @@ it.each(['unpublished', 'different-home'] as const)(
 });
 
 it.each([
-    { policy: 'enabled', expectedProblem: null },
-    { policy: 'disabled', expectedProblem: 'modals.terminalPlainPairingDisabled' },
-    { policy: 'unavailable', expectedProblem: 'common.retry' },
-])('honors $policy plain Account policy when approving a terminal', async ({ policy, expectedProblem }) => {
+    { policy: 'enabled', expectedProblem: null, responseStatus: 200 },
+    { policy: 'disabled', expectedProblem: 'modals.terminalPlainPairingDisabled', responseStatus: 200 },
+    { policy: 'unavailable', expectedProblem: 'common.retry', responseStatus: 200 },
+    { policy: 'enabled', expectedProblem: null, responseStatus: 404 },
+    { policy: 'enabled', expectedProblem: null, responseStatus: 409 },
+])('settles terminal approval with plain Account policy $policy and response $responseStatus', async ({ policy, expectedProblem, responseStatus }) => {
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
@@ -1032,8 +1034,10 @@ it.each([
             case '/v1/auth/response':
                 if (init?.method !== 'POST') return new Response('', { status: 405 });
                 approvalHomes.push(url.origin);
-                return new Headers(init.headers).get('authorization') === 'Bearer ' + targetCredentials.token
-                    ? Response.json({}) : new Response('', { status: 403 });
+                if (new Headers(init.headers).get('authorization') !== 'Bearer ' + targetCredentials.token) {
+                    return new Response('', { status: 403 });
+                }
+                return Response.json(responseStatus === 409 ? { error: 'already_completed' } : {}, { status: responseStatus });
             default: return new Response('', { status: 404 });
         }
     });
@@ -1042,9 +1046,13 @@ it.each([
     const request = { ...terminalRequest(targetUrl, descriptor.homeServerIdentityId), homeConnectionDescriptor: descriptor,
         publicKeyB64Url: encodeBase64(keys.publicKey, 'base64url'), supportsTokenOnly: true as const };
     const admission: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: targetUrl };
+    const { clearTerminalConnectPresentation, readTerminalConnectPresentation, retainTerminalConnectPresentation } =
+        await import('@/auth/terminal/terminalConnectContinuation');
+    if (responseStatus !== 200) retainTerminalConnectPresentation(admission);
     const screen = await renderScreen(<InjectedAuthProvider credentials={focusedCredentials}>
         <TerminalConnectRouteBody request={request} initialPresentation={admission} />
     </InjectedAuthProvider>);
+    let unmounted = false;
     try {
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('terminal-connect-approve');
@@ -1063,6 +1071,27 @@ it.each([
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-next')).not.toBeNull());
         expect(runtime.getActiveServerSnapshot().serverId).toBe(focusedHome.serverId);
         expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+        if (responseStatus !== 200) {
+            const used = responseStatus === 409;
+            expect(screen.findByTestId('terminal-connect-surface-title')?.props.children)
+                .toBe(used ? 'terminal.linkUsed' : 'terminal.linkGone');
+            expect.soft(readTerminalConnectPresentation(null)).toBeNull();
+            await screen.pressByTestIdAsync(used ? 'terminal-connect-next' : 'terminal-connect-go-home');
+            const { MACHINES_RAIL_ROOT } = await import('@/components/machines/page/machinePageHref');
+            if (used) expect(replaceSpy).toHaveBeenCalledWith(MACHINES_RAIL_ROOT);
+            expect(readTerminalConnectPresentation(null)).toBeNull();
+            await screen.unmount();
+            unmounted = true;
+            const reopened = await renderScreen(<InjectedAuthProvider credentials={focusedCredentials}>
+                <TerminalConnectRouteBody request={null} allowRetained />
+            </InjectedAuthProvider>);
+            try {
+                expect(reopened.findByTestId('terminal-connect-approve')).toBeNull();
+            } finally {
+                await reopened.unmount();
+            }
+            return;
+        }
         expect(screen.findByTestId('terminal-connect-surface-title')?.props.children).toBe('terminal.connectedStep.title');
         expect(screen.getTextContent()).toContain('common.retry');
         expect(replaceSpy).not.toHaveBeenCalled();
@@ -1078,7 +1107,8 @@ it.each([
         expect(approvalHomes).toEqual([targetUrl]);
     } finally {
         credentialsBoundary.mockRestore();
-        await screen.unmount();
+        if (!unmounted) await screen.unmount();
+        if (responseStatus !== 200) clearTerminalConnectPresentation();
     }
 });
 
