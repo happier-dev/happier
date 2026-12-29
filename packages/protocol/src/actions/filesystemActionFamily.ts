@@ -5,11 +5,10 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { TransferEndpointCandidateSchema } from '../machines/transfer/transferStream.js';
 import { WorkspaceSyncEntryExpectationV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
+import { FilesystemEffectFailureDetailsV1Schema, FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '../machines/filesystemFailure.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
-export { FilesystemEffectFailureDetailsV1Schema, type FilesystemEffectFailureDetailsV1 } from '../machines/filesystemFailure.js';
+export { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema, type FilesystemEffectFailureDetailsV1 } from '../machines/filesystemFailure.js';
 
-export const FILESYSTEM_WRITE_GUARD_ERROR_CODES = ['hash_mismatch', 'expected_file_missing', 'expected_file_absent'] as const;
 export type FilesystemWriteGuardErrorCode = typeof FILESYSTEM_WRITE_GUARD_ERROR_CODES[number];
 export function isFilesystemWriteGuardErrorCode(value: unknown): value is FilesystemWriteGuardErrorCode {
   return typeof value === 'string' && (FILESYSTEM_WRITE_GUARD_ERROR_CODES as readonly string[]).includes(value);

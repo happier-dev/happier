@@ -1,8 +1,7 @@
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
-import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '../actions/filesystemActionFamily.js';
-import { FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
+import { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
 import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';

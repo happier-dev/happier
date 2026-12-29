@@ -7,7 +7,8 @@ import type {
   DaemonAgentInstallReadResponse,
   DaemonAgentInstallStartResponse,
 } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
+import type { RegistryItemV1 } from '@happier-dev/protocol/registries/registryItemsV1';
 import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { AgentsAcpBackendsGetOutputV1Schema } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
