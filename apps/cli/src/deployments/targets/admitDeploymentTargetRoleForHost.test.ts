@@ -1118,6 +1118,52 @@ describe('deployment role host admission', () => {
         await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).resolves.toMatchObject({ role: 'branches.delete' });
     });
 
+    it('only admits the Run that created the retained child and protects both source branches', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('branches.delete', { preview: false });
+        const { environment, targetLinks: [row] } = fixture.state.environment;
+        if (!row) throw new Error('Expected the source Link');
+        environment.revision++;
+        row.targetLink.revision++;
+        const source = row.targetLink.source;
+        const correlation = { runId: 'run-A', invocationId: 'create-A' };
+        const selection = (branchId: string) => ({
+            providerIdentity: { ...fixture.input.providerIdentity, providerEnvironment: branchId },
+            providerEnvironment: { kind: 'native' as const, selection: { branchId } },
+        });
+        const child = selection('child-A');
+        let captured = child;
+        const readWorkflowInvocation = vi.fn(async () => ({
+            invocation: { index: { id: correlation.invocationId, runId: correlation.runId, sequence: '1', parentRecordId: 'root',
+                memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: 'completed',
+                createdAt: '2026-09-08T00:00:00.000Z', updatedAt: '2026-09-08T00:00:01.000Z' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'create', scope: [] },
+                    blockKind: 'action', attempt: '0', logicalInvocationRecordId: correlation.invocationId, execution: {
+                        kind: 'action', actionId: 'acme.alpha/actions/branches-create', actionRequestId: 'request-A', localInputId: 'local-A',
+                        input: { ...fixture.input, correlation: { runId: correlation.runId } },
+                        output: { kind: 'deployment_data_created', v: 1, source: source.kind === 'plugin' ? source.contribution : null,
+                            deleteAction: { pluginId: fixture.request.pluginId, localId: fixture.request.localId },
+                            ...captured, operands: { correlation: { runId: correlation.runId } } },
+                    } }, parentRevision: 1 },
+        }));
+        const request = { ...fixture.request, input: { ...fixture.input, ...child, correlation } };
+        const caller = (runId: string) => ({ kind: 'workflowRun' as const, runId, authorization: { principal: { kind: 'host' as const } } });
+        const context = (runId: string) => ({ ...request.context, surface: 'agent' as const,
+            actionCaller: caller(runId), executionRunWorkflowRunId: runId, readWorkflowInvocation });
+        await expect(admitDeploymentTargetRoleForHost({ ...request, context: { ...context('run-A'),
+            executionRunWorkflowRunId: undefined, actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+        } }, fixture.host)).rejects.toMatchObject({ code: 'action_forbidden' });
+        await expect(admitDeploymentTargetRoleForHost({ ...request, context: context('run-B') }, fixture.host))
+            .rejects.toMatchObject({ code: 'action_forbidden' });
+        expect(readWorkflowInvocation).not.toHaveBeenCalled();
+        const own = { ...request, context: context('run-A') };
+        await expect(admitDeploymentTargetRoleForHost(own, fixture.host)).resolves.toMatchObject({ role: 'branches.delete' });
+        row.content = { ...row.content, ...child };
+        await expect(admitDeploymentTargetRoleForHost(own, fixture.host)).rejects.toMatchObject({ code: 'target_mismatch' });
+        captured = selection(fixture.input.providerIdentity.providerEnvironment!);
+        await expect(admitDeploymentTargetRoleForHost({ ...own, input: { ...request.input, ...captured } }, fixture.host))
+            .rejects.toMatchObject({ code: 'target_mismatch' });
+    });
+
     it('refuses branch deletion from a standard Environment even with caller-asserted preview ownership', async () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('branches.delete', { preview: false });
         await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: {

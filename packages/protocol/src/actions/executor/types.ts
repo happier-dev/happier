@@ -748,6 +748,8 @@ export type ActionExecutorContext = Readonly<{
   reviewNewRoundChoicesReceipt?: string;
   /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
   accountMadeRunContentOnly?: true;
+  /** Host-local retained Workflow read used by deployment target role admission. */
+  readWorkflowInvocation?: Parameters<NonNullable<ActionExecutorDeps['prepareDeploymentTeardown']>>[0]['readWorkflowInvocation'];
   /** Opened requester registry-read operand; never part of public Action input. */
   registryThemeContent?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1['registryThemeContent'];
   /** Host-private admission shared by direct dispatch, prepared invocation and approved continuation. */
@@ -2868,6 +2870,11 @@ export type ActionExecutorDeps = Readonly<{
    * leaves ordinary ApprovalRequest handling on the existing path.
    */
   targetActionApprovalReplay?: (args: Readonly<{
+    /** Deployment creation reader bound by the executor to the re-admitted Run context. */
+    readWorkflowInvocation?: (
+      reference: Parameters<NonNullable<ActionExecutorContext['readWorkflowInvocation']>>[0],
+      context: ActionExecutorContext,
+    ) => Promise<unknown>;
     artifactId: string;
     decision: 'approve' | 'reject' | 'cancel';
     cancelIfOpen?: true;

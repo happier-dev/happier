@@ -3546,6 +3546,16 @@ the receipt and public Action result, including whether an effect was attempted;
 an uncertain effect remains an unknown outcome. Replaying a successful teardown request reuses its existing receipt
 and content Artifact without a second provider deletion. A missing or unknown
 creation result cannot authorize cleanup.
+For a Workflow that creates a temporary Neon branch from an Environment data
+link, the create Action can carry `correlation: {runId}`. The same Run can call
+the paired branch-delete Action in `alwaysAtEnd` with
+`correlation: {runId, invocationId}`, where the invocation ID is the create
+record. If the delete asks for confirmation, approval replays it under the
+original Run. The host opens the create record and checks that the requested
+branch is distinct from the original parent and the current link branch. This leaves the
+source link, its revision, and any active deployment intact. Retry can report
+success for a branch that is already absent.
+
 Data-only cleanup has no application source revision; it retains receipt outcome
 and step facts without fabricating one. These owners do not supply the remaining
 SCM lifecycle producer, automatic preview setup or rendered preview surfaces.

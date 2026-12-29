@@ -190,7 +190,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         ...(signal ? { signal } : {}) });
     } finally { await disposePreparedRequester(prepared); }
   };
-  const createDecision = (preview: Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['initialRead']) => createTargetActionApprovalDecision({
+  type ReplayArgs = Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0];
+  const createDecision = (preview: ReplayArgs['initialRead'], readWorkflowInvocation: ReplayArgs['readWorkflowInvocation']) => createTargetActionApprovalDecision({
     read: async (artifactId, initialRead) => {
       if (!initialRead) return targetActionApprovals.targetActionApprovalsGet({ artifactId });
       const retained = StoredTargetActionApprovalRequestV1Schema.safeParse(initialRead.request);
@@ -434,6 +435,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             const replayContext: Omit<ActionExecutorContext, 'hostReviewedChild'> & {
               hostReviewedChild?: ActionExecutorContext['hostReviewedChild'];
             } = { authority: origin.authority, runtimeAccountId: origin.accountId,
+              ...(origin.caller.kind === 'workflowRun'
+                ? { executionRunWorkflowRunId: origin.caller.runId, actionRequestId: origin.requestId } : {}),
               ...workflowRequester?.context,
               ...workflowStepSecrets,
               recordOperationCredentialUse,
@@ -497,6 +500,9 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 ...(approvedBy ? { approvedBy } : {}),
               }),
               approvalContext: { ...approvalContext,
+                ...(readWorkflowInvocation && (origin.caller.kind === 'workflowRun'
+                  || approvalContext.externalActionExecutionAuthorization?.binding.workflowActionOrigin)
+                  ? { readWorkflowInvocation: reference => readWorkflowInvocation(reference, approvalContext) } : {}),
                 ...(input.createFileDownloadPublisher ? { prepareFileDownload: input.createFileDownloadPublisher(approvalContext) } : {}),
               },
               approvalExecutionOrigin: origin,
@@ -553,7 +559,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       }
     },
   });
-  return args => createDecision(args.initialRead)(args);
+  return args => createDecision(args.initialRead, args.readWorkflowInvocation)(args);
 }
 
 /**

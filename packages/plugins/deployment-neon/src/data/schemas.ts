@@ -31,7 +31,9 @@ export const connectionInput = object({ ...save, endpointId: identifier.optional
   role: identifier.optional(), previous: connectionResult.optional() }, closed);
 export type ConnectionInput = ReturnType<typeof connectionInput.parse>;
 export type SaveIntent = Pick<ConnectionInput, keyof typeof save>;
-export const correlationSchema = object({ repository: ScmHostingRepositoryIdentityV1ProtocolSchema, pullRequestId: identifier }, closed);
+const previewCorrelation = object({ repository: ScmHostingRepositoryIdentityV1ProtocolSchema, pullRequestId: identifier }, closed);
+const runCorrelation = object({ runId: identifier, invocationId: identifier.optional() }, closed);
+export const correlationSchema = union([previewCorrelation, runCorrelation]);
 export type Correlation = ReturnType<typeof correlationSchema.parse>;
 const branch = object({ branchId: identifier, providerProjectId: identifier, name: identifier, status: identifier,
   ready: flag, parentBranchId: identifier.optional(), isDefault: flag, protected: flag }, closed);

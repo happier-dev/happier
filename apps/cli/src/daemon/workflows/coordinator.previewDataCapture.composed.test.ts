@@ -1,4 +1,6 @@
 import nacl from 'tweetnacl';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowActionFieldBindingV1';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,9 +41,14 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { DurableWorkflowCoordinatorStore } from './production';
-import { createWorkflowCoordinator, workflowInvocationKey } from './coordinator';
+import { createWorkflowCoordinator, workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { accountSettingsParse, ApprovalRequestV2Schema } from '@happier-dev/protocol';
+import { accountSettingsParse, ApprovalRequestV2Schema, TargetActionApprovalRequestV1Schema,
+    type TargetActionApprovalRequestV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
+import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs }
+    from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -113,7 +120,15 @@ describe('Workflow preview data creation capture composition', () => {
     it.each([
         { name: 'reports a missing Supabase connection and keeps the branch for Close', providerKind: 'supabase' },
         { name: 'creates Neon with its own password and binds the saved connections before Deploy approval', providerKind: 'neon' },
-    ] as const)('$name', async ({ providerKind }) => {
+        { name: 'removes its Neon branch while the source deploy is running', providerKind: 'neon', terminal: 'succeeded' },
+        { name: 'removes its Neon branch after failure', providerKind: 'neon', terminal: 'failed' },
+        { name: 'removes its Neon branch after cancellation', providerKind: 'neon', terminal: 'cancelled' },
+        { name: 'replays an approved Neon branch delete only for its creating Run', providerKind: 'neon', terminal: 'succeeded', replay: true },
+    ] as const)('$name', async scenario => {
+        const { providerKind } = scenario;
+        const terminal = 'terminal' in scenario ? scenario.terminal : undefined;
+        const replayDelete = 'replay' in scenario;
+        const foreignRunId = 'c860941f-455e-4320-9c2a-f4d12f750ae0';
         const isNeon = providerKind === 'neon';
         const plugin = isNeon ? neon : supabase;
         const folder = `deployment-${providerKind}`;
@@ -130,6 +145,7 @@ describe('Workflow preview data creation capture composition', () => {
         const action = { pluginId: plugin.manifest.id, localId: 'branches-create' };
         const actionId = `${action.pluginId}/actions/${action.localId}`;
         const saveActionId = `${action.pluginId}/actions/connections-save`;
+        const deleteActionId = `${action.pluginId}/actions/branches-delete`;
         const descriptor = plugin.manifest.contributes.connectedAccountDescriptors?.[0];
         if (!descriptor) throw new Error('Provider credentials declaration required');
         const credentialRef = { service: { pluginId: plugin.manifest.id, localId: descriptor.id }, accountId: 'connected-A' };
@@ -169,6 +185,11 @@ describe('Workflow preview data creation capture composition', () => {
         const environments = new Map<string, Metadata>([[template.id, DeploymentEnvironmentGetResultV1Schema.parse({
             ok: true, environment: template, targetLinks: [runtime, data] }) as Metadata]]);
         const mutations: string[] = [];
+        const receiptRequests: string[] = [];
+        app.addHook('onRequest', async request => {
+            if (request.url.includes('/receipts') || /\/deployments(?:\?|$)/.test(request.url)) receiptRequests.push(request.url);
+        });
+        let sourceDuringDeploy: Metadata | undefined;
         const homeErrors: { path: string; message: string }[] = [];
         app.addHook('onError', async (request, _reply, error) => { homeErrors.push({ path: request.url, message: error.message }); });
         app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
@@ -355,6 +376,7 @@ describe('Workflow preview data creation capture composition', () => {
         let existingProviderBranch = false;
         let neonAnnotation: unknown;
         let neonReset = false;
+        let neonRemoved = false;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
             const parsed = new URL(String(url));
             if (parsed.origin === origin) return Response.json(features);
@@ -363,7 +385,16 @@ describe('Workflow preview data creation capture composition', () => {
                 const branchPath = `${projectPath}/branches/${neonBranch.id}`;
                 if (init?.method === 'POST' && parsed.pathname === `${projectPath}/branches`) {
                     const body = await new Response(init.body).json();
-                    expect(body.branch).toMatchObject({ name: 'pr-17', parent_id: parentBranchId, init_source: 'parent-schema' });
+                    expect(body.branch).toMatchObject({ name: terminal ? 'workflow-data' : 'pr-17', parent_id: parentBranchId, init_source: 'parent-schema' });
+                    if (terminal) {
+                        expect(body.annotation_value).toMatchObject({ 'happier.run': runId });
+                        expect(body.annotation_value).not.toHaveProperty('happier.invocation');
+                        const source = environments.get(template.id)!;
+                        source.environment.revision++;
+                        source.targetLinks[1]!.revision++;
+                        source.targetLinks[1]!.activeDeploymentId = 'running-source-deploy';
+                        sourceDuringDeploy = structuredClone(source);
+                    }
                     neonAnnotation = body.annotation_value;
                     mutations.push('branch');
                     return Response.json({ branch: neonBranch, endpoints: [neonEndpoint], operations: [],
@@ -374,7 +405,13 @@ describe('Workflow preview data creation capture composition', () => {
                     mutations.push('child-reset');
                     return Response.json({ role: { ...neonRole, password: 'provider-child-fixture' }, operations: [] });
                 }
+                if (terminal && init?.method === 'DELETE' && parsed.pathname === branchPath) {
+                    neonRemoved = true;
+                    mutations.push('branch-delete');
+                    return Response.json({ operations: [] });
+                }
                 if (init?.method === 'GET') {
+                    if (terminal && neonRemoved && parsed.pathname === branchPath) return Response.json({}, { status: 404 });
                     if (parsed.pathname === '/api/v2/organizations/organization-A') return Response.json({ id: 'organization-A', name: 'QA' });
                     if (parsed.pathname === '/api/v2/projects') return Response.json({ projects: [neonProject] });
                     if (parsed.pathname === projectPath) return Response.json({ project: neonProject });
@@ -445,8 +482,56 @@ describe('Workflow preview data creation capture composition', () => {
             const fixtureHost = { token, credentials, sessionId: '', mode: 'plain', ctx: null,
                 serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin, runtimeActionMachineId: machineId,
             } satisfies Parameters<typeof createCliActionExecutorHarness>[0];
+            let runReader: ReturnType<typeof createWorkflowRunActionOwner> | undefined;
+            let deleteContext: ActionExecutorContext | undefined;
+            const targetApprovals = new Map<string, TargetActionApprovalRequestV1>();
+            const approvalDiagnostics: string[] = [];
+            const readTargetApproval = async (id: string) => targetApprovals.get(id) ?? null;
+            const acquire = async () => {
+                const lease = mounted.controller.tryAcquireRuntimeRegistry();
+                if (!lease) throw new Error('Fixture registry unavailable');
+                // The fixture uses a synthetic Home profile for this mounted Machine.
+                return replayDelete ? { ...lease, registry: { ...lease.registry,
+                    resolveCurrentPluginApprovalReplayPlacement: async () => ({ serverId: 'home', serverIdentityId: 'home', machineId }),
+                } } : lease;
+            };
+            const requestTargetIntent = createTargetActionCurrentIntentAdapter({
+                create: async request => {
+                    const artifactId = `target-approval-${targetApprovals.size}`;
+                    targetApprovals.set(artifactId, TargetActionApprovalRequestV1Schema.parse(request));
+                    return { artifactId };
+                },
+                read: readTargetApproval,
+            });
+            const replay = createDaemonExternalActionContributedApprovalReplay({
+                credentials, acquireRuntimeRegistryLease: acquire,
+                // Simulate Home's approval-origin currentness read. Each Run's immutable
+                // origin has already been created by the Workflow Action executor.
+                isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === accountId
+                    && origin.caller.kind === 'workflowRun' && [runId, foreignRunId].includes(origin.caller.runId),
+                targetActionApprovals: {
+                    targetActionApprovalsGet: ({ artifactId }) => readTargetApproval(artifactId),
+                    targetActionApprovalsUpdate: async ({ artifactId, request, transition }) => {
+                        const previous = await readTargetApproval(artifactId);
+                        if (!previous) throw new Error('Approval missing');
+                        const admitted = admitTargetActionApprovalTransition(previous, request, transition);
+                        if (!admitted.ok) return admitted;
+                        targetApprovals.set(artifactId, settleTargetActionApprovalReplayInputs(request));
+                        return { ok: true };
+                    },
+                },
+            });
             const { executor } = createCliActionExecutorHarness(fixtureHost,
             { ...createUnavailableActionTransportDeps(), deploymentAction: native.deploymentAction,
+                workflowAction: async request => {
+                    const read = runReader;
+                    if (!read) throw new Error('Workflow storage was not initialized');
+                    if (request.actionId === 'workflow.run.invocations.list') return read.execute({ actionId: request.actionId,
+                        input: WorkflowActionInputSchemasV1[request.actionId].parse(request.input), context: request.context });
+                    if (request.actionId === 'workflow.run.invocations.get') return read.execute({ actionId: request.actionId,
+                        input: WorkflowActionInputSchemasV1[request.actionId].parse(request.input), context: request.context });
+                    throw new Error(`Unexpected Workflow Action ${request.actionId}`);
+                },
                 managedMachineAction: createAccountServerActionDeps({ token, credentials, serverId: 'home',
                     serverIdentityId: 'home', serverHttpBaseUrl: origin }).managedMachineAction,
                 prepareDeploymentEnvironmentCreate: native.prepareDeploymentEnvironmentCreate,
@@ -456,11 +541,13 @@ describe('Workflow preview data creation capture composition', () => {
                     approvalRequest = ApprovalRequestV2Schema.parse(request);
                     return { artifactId: 'preview-deploy-approval' };
                 },
-                approvalsGet: async () => approvalRequest,
+                approvalsGet: async ({ artifactId }) => (await readTargetApproval(artifactId)) ?? approvalRequest,
+                targetActionApprovalReplay: replay,
                 listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
-                invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => {
-                    const lease = mounted.controller.tryAcquireRuntimeRegistry(); if (!lease) throw new Error('Fixture registry unavailable'); return lease;
-                }, requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }) }) });
+                invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: acquire,
+                    requestCurrentIntent: request => replayDelete && request.action.localId === 'branches-delete'
+                        ? requestTargetIntent({ ...request, reportUnavailable: reason => { approvalDiagnostics.push(reason); } })
+                        : Promise.resolve({ status: 'approved', fingerprint: request.fingerprint }) }) });
             const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'preview-automation',
                 triggerId: 'preview-trigger', triggerRevision: 1, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
             const composePreview = () => resolveDeploymentPreviewWorkflowSourceForHost({
@@ -507,9 +594,34 @@ describe('Workflow preview data creation capture composition', () => {
             seed(template.contentArtifactId, 'deployment-environment.v1', content);
             const composed = await composePreview();
             if (composed.kind !== 'available') throw new Error(composed.reason);
-            const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
-            const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: composed.definition,
-                context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+            const directory = terminal ? process.cwd() : '/repo';
+            const workspace = { machineId, directory, checkoutRootPath: directory };
+            const literal = (value: Extract<WorkflowActionFieldBindingV1, { kind: 'literal' }>['value']): WorkflowActionFieldBindingV1 => ({ kind: 'literal', value });
+            const runInput = { kind: 'input', name: 'runId' } as const;
+            const result = (blockId: string, ...path: Array<string | number>): WorkflowActionFieldBindingV1 => ({
+                kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path,
+            });
+            const common = { v: literal(1), serverId: literal('home'), environmentId: literal(template.id),
+                expectedRevision: literal(template.revision), targetLinkId: literal(data.id),
+                expectedTargetLinkRevision: literal(data.revision), credentialRef: literal(credentialRef),
+                credentialPrincipal: literal(provider.credentialPrincipal), providerAccountId: literal('organization-A') };
+            const cleanup: WorkflowDefinitionV1 = { ...composed.definition, inputs: [{ name: 'runId', valueType: 'string', required: true }],
+                blocks: [{ kind: 'action', id: 'run-create', actionId, input: { ...common, name: literal('workflow-data'), initialization: literal('parent-schema'),
+                    providerIdentity: literal(provider.providerIdentity), providerEnvironment: literal(provider.providerEnvironment),
+                    correlation: { kind: 'object', fields: { runId: runInput } } } },
+                ...(terminal === 'failed' || terminal === 'cancelled' ? [{ kind: 'code' as const, id: 'body-ends',
+                    code: terminal === 'failed' ? 'throw new Error("body failed");' : 'return null;', input: [] }] : [])],
+                alwaysAtEnd: [{ kind: 'code', id: 'read-create', input: [runInput], code: [
+                    'const {invocations:[root]} = await happier.workflow.run.invocations.list({runId: input, parentRecordId: null});',
+                    'const {invocations:[creation]} = await happier.workflow.run.invocations.list({runId: input, parentRecordId: root.id, memberOrdinal: "0"});',
+                    'return {invocationId: creation.id};',
+                ].join('\n') },
+                ...(replayDelete ? ['run-delete'] : ['run-delete', 'run-delete-again']).map(id => ({ kind: 'action' as const, id, actionId: deleteActionId,
+                    input: { ...common, providerIdentity: result('run-create', 'providerIdentity'),
+                        providerEnvironment: result('run-create', 'providerEnvironment'), branchId: result('run-create', 'branchId'),
+                        correlation: { kind: 'object' as const, fields: { runId: runInput, invocationId: result('read-create', 'invocationId') } } } }))] };
+            const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: terminal ? cleanup : composed.definition,
+                context: { source: { kind: 'inline' }, inputs: terminal ? { runId } : {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
                     origin: { kind: 'direct', originSessionId: 'person-session', authenticatedStarterV1: {
                         requestRef: 'person-started-preview', requester: { serverId: 'home', accountId } } },
                     authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
@@ -518,12 +630,26 @@ describe('Workflow preview data creation capture composition', () => {
                     return declaration ? freezeWorkflowActionContractV1({ ...declaration, outputSchema: declaration.resultSchema })
                         : freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id))));
                 } } });
-            if (!materialized.ok) throw new Error(materialized.error.code);
+            if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
             const accepted = materialized.snapshot;
             const stored = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'direct' },
+                hasCleanup: terminal !== undefined,
                 acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                     binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })) });
             runStorage = stored;
+            const cancellation = terminal === 'cancelled' ? new AbortController() : undefined;
+            const workflowStorage = { ...stored, execute: async (...args: Parameters<typeof stored.execute>) => {
+                const [operation] = args;
+                if (cancellation && !cancellation.signal.aborted && operation.operation === 'get' && operation.projection === 'control'
+                    && stored.rows().some(row => row.index.parentRecordId === 'root' && row.index.lifecycle === 'completed')) {
+                    stored.requestControl('cancel_requested');
+                    cancellation.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                }
+                return await stored.execute(...args);
+            } };
+            runReader = createWorkflowRunActionOwner({ storage: workflowStorage, resolveAccountId: async () => accountId,
+                definitions: { get: async () => { throw new Error('No saved Workflow definition is read'); } },
+                resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }) });
             const rootRecordId = 'root';
             const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId, nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
             await stored.execute({ operation: 'initialize', runId, expectedRevision: 0,
@@ -535,19 +661,30 @@ describe('Workflow preview data creation capture composition', () => {
                         blockKind: 'root', attempt: '0', invocationPath: { blockId: '$root', scope: [] }, logicalInvocationRecordId: rootRecordId } })) } });
             const encryption = { witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' as const } };
             const store = await DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0, rootRecordId,
-                checkpoint, encryption, storage: stored, revision: stored.run().revision });
+                checkpoint, encryption, storage: workflowStorage, revision: stored.run().revision });
             const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
                 executeStep: async () => { throw new Error('No Session steps'); }, resolveWorkspace: async () => ({ ok: true, workspace }),
-                action: { executor, buildContext: async request => ({ ...buildWorkflowActionContext(request), runtimeAccountId: accountId,
-                    serverId: 'home', serverIdentityId: 'home', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
-                        approvalRequiredSurfaces: { 'deployments.deploy': ['agent'] }, approvalWaivedSurfaces: {
-                            'deployments.environments.create': ['agent'], 'deployments.targets.link': ['agent'],
-                            'deployments.bindings.set': ['agent'], [actionId]: ['agent'], [saveActionId]: ['agent'] } }),
-                    machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
-                        installationId: 'installation-host', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true }),
+                action: { executor, buildContext: async request => {
+                    const context: ActionExecutorContext = { ...buildWorkflowActionContext(request), runtimeAccountId: accountId,
+                        serverId: 'home', serverIdentityId: 'home', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+                            approvalRequiredSurfaces: { 'deployments.deploy': ['agent'] }, approvalWaivedSurfaces: {
+                                'machines.command.run': ['agent'], 'deployments.environments.create': ['agent'], 'deployments.targets.link': ['agent'],
+                                'deployments.bindings.set': ['agent'], [actionId]: ['agent'], [saveActionId]: ['agent'],
+                                ...(!replayDelete ? { [deleteActionId]: ['agent'] } : {}) } }),
+                        machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                            installationId: 'installation-host', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
+                    if (replayDelete && request.sourceKey === '$root') deleteContext = context;
+                    return context;
+                },
                     prepareResultCapture: async id => prepareWorkflowDataCreationResultCapture(id, mounted.registry.contributes),
                     observeRun: async () => { throw new Error('No detached Runs'); } } });
-            const outcome = await coordinator.run({ ...accepted, runId });
+            if (cancellation) {
+                await expect(coordinator.run({ ...accepted, runId, signal: cancellation.signal })).resolves.toMatchObject({ state: 'cancelled' });
+                // The production claimant reopens the existing Run in cleanup mode.
+                expect(stored.rows().find(row => row.index.id === rootRecordId)?.index.lifecycle).toBe('cancel_requested');
+                store.cancelCleanup = true;
+            }
+            const outcome = await coordinator.run({ ...accepted, runId, ...(cancellation ? { cancelCleanup: true } : {}) });
             const progress = stored.rows().map(row => {
                 const result = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
                     recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
@@ -555,6 +692,48 @@ describe('Workflow preview data creation capture composition', () => {
                 if (result.kind !== 'available') throw new Error('Retained progress unavailable');
                 return result.content;
             });
+            if (replayDelete) {
+                const diagnostic = JSON.stringify({ outcome, mutations, homeErrors, approvalDiagnostics, progress: progress.map(row => ({ block: row.invocationPath.blockId, reason: row.reason })) });
+                expect(outcome, diagnostic).toMatchObject({ state: 'paused', reason: 'approval_required' });
+                expect(mutations, diagnostic).toEqual(['branch']);
+                const [ownerApproval] = [...targetApprovals.keys()];
+                const original = ownerApproval && await readTargetApproval(ownerApproval);
+                if (!ownerApproval || !original || !deleteContext) throw new Error('Creator Run approval was not retained');
+                expect(original).toMatchObject({ status: 'open', executionOriginV1: { caller: { kind: 'workflowRun', runId } } });
+
+                // A different accepted Run submits the same branch and creation reference.
+                const foreign = await executor.execute('action.invoke', {
+                    action: { pluginId: plugin.manifest.id, localId: 'branches-delete' }, input: original.input,
+                }, { ...deleteContext, ...buildWorkflowActionContext({ ...accepted, runId: foreignRunId, invocationRecordId: foreignRunId }) });
+                expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                const [foreignApproval] = [...targetApprovals.keys()].filter(id => id !== ownerApproval);
+                if (!foreignApproval) throw new Error('Foreign Run approval was not retained');
+                const decide = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId, serverId: 'home' });
+                const refused = await decide(foreignApproval);
+                expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+                expect(mutations).toEqual(['branch']);
+
+                const approved = await decide(ownerApproval);
+                expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+                expect(await decide(ownerApproval)).toMatchObject({ ok: true, result: { status: 'executed' } });
+                expect(mutations).toEqual(['branch', 'branch-delete']);
+                expect(environments.get(template.id)).toEqual(sourceDuringDeploy);
+                expect(receiptRequests).toEqual([]);
+                return;
+            }
+            if (terminal) {
+                const diagnostic = JSON.stringify({ outcome, mutations, homeErrors,
+                    progress: progress.map(row => ({ block: row.invocationPath.blockId, reason: row.reason, result: row.result })) });
+                expect(mutations, diagnostic).toEqual(['branch', 'branch-delete']);
+                expect(progress.filter(row => row.invocationPath.blockId.startsWith('run-delete')).map(row => row.result), diagnostic)
+                    .toEqual([expect.objectContaining({ status: 'deleted' }), expect.objectContaining({ status: 'deleted' })]);
+                expect(outcome, diagnostic).toMatchObject({ state: terminal });
+                expect(sourceDuringDeploy?.targetLinks[1]?.activeDeploymentId).toBe('running-source-deploy');
+                expect(environments.get(template.id)).toEqual(sourceDuringDeploy);
+                expect(receiptRequests).toEqual([]);
+                return;
+            }
             if (isNeon) {
                 expect([...savedResources.values()].map(material => JSON.stringify(material.storedContent).includes('provider-child-fixture')),
                     'each persisted secret must contain the independently reset child password').toEqual([true, true]);

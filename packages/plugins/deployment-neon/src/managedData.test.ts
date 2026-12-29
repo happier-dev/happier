@@ -881,6 +881,54 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('removes each Run branch independently and refuses the earlier Environment branch', async () => {
+    const source = { ...branch, id: 'br-main' };
+    const branches = new Map([[source.id, { branch: source,
+      annotation: { object: { type: 'branch', id: source.id }, value: { 'happier.environment': 'environment' } } }]]);
+    const h = await host(request => {
+      const id = new URL(request.url).pathname.split('/').at(-1)!;
+      if (request.method === 'POST') {
+        const payload = JSON.parse(new TextDecoder().decode(request.body));
+        expect(payload.branch.parent_id).toBe(source.id);
+        const child = { ...branch, id: `br-${payload.branch.name}`, name: payload.branch.name };
+        branches.set(child.id, { branch: child, annotation: {
+          object: { type: 'branch', id: child.id }, value: payload.annotation_value,
+        } });
+        return { branch: child, operations: [] };
+      }
+      if (request.method === 'DELETE') {
+        branches.delete(id);
+        return { operations: [] };
+      }
+      return branches.get(id) ?? { message: 'not found' };
+    }, undefined, request => request.method === 'GET' && !branches.has(new URL(request.url).pathname.split('/').at(-1)!) ? 404 : 200);
+    try {
+      const runs = ['run-a', 'run-b'].map(runId => ({ runId, invocationId: 'creation' }));
+      const created = await Promise.all(runs.map(async correlation => mutationResult.parse(await h.kit.invokeAction('branches-create', {
+        ...linked, correlation: { runId: correlation.runId }, initialization: 'parent-schema', name: correlation.runId,
+      }))));
+      const [a, b] = created.map(({ branchId, providerIdentity, providerEnvironment }, index) => {
+        if (!branchId || !providerIdentity || !providerEnvironment) throw new Error('Created branch selection is missing');
+        return { ...linked, correlation: runs[index]!, branchId, providerIdentity, providerEnvironment };
+      });
+      if (!a || !b) throw new Error('Both Runs must create a branch');
+      expect(a.branchId).toBe('br-run-a');
+      expect(b.branchId).toBe('br-run-b');
+      await expect(h.kit.invokeAction('branches-delete', { ...b, correlation: runs[0]! }))
+        .rejects.toMatchObject({ code: 'deployment_conflict' });
+      await expect(h.kit.invokeAction('branches-delete', { ...linked, correlation: runs[0]! }))
+        .rejects.toMatchObject({ code: 'deployment_conflict' });
+      await expect(Promise.all([a, b].map(input => h.kit.invokeAction('branches-delete', input)))).resolves.toEqual([
+        expect.objectContaining({ status: 'deleted', branchId: 'br-run-a' }),
+        expect.objectContaining({ status: 'deleted', branchId: 'br-run-b' }),
+      ]);
+      await expect(h.kit.invokeAction('branches-delete', a)).resolves.toMatchObject({ status: 'deleted', branchId: 'br-run-a' });
+      expect([...branches.keys()]).toEqual([source.id]);
+      expect(h.requests.filter(request => request.method === 'DELETE').map(request => request.url.split('/').at(-1)).sort())
+        .toEqual(['br-run-a', 'br-run-b']);
+    } finally { await h.kit.dispose(); }
+  });
+
   it('deletes only the exact owned preview and waits until provider delete operations finish', async () => {
     const h = await host(request => {
       const url = new URL(request.url);

@@ -298,11 +298,15 @@ async function readProviderPreviewBranch(
   } };
 }
 
-function annotation(input: Input, correlation: Correlation) {
+function annotation(input: Input, correlation: Correlation): Record<string, string> {
   // P44 creates the child Environment first, with a same-Environment link to
   // the parent branch. Create returns the preview branch for association there;
   // recovery and teardown keep that child's exact Environment annotation.
-  return { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input), 'happier.scm.kind': correlation.repository.kind,
+  const environment = { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input) };
+  if ('runId' in correlation) {
+    return { ...environment, 'happier.run': correlation.runId };
+  }
+  return { ...environment, 'happier.scm.kind': correlation.repository.kind,
     'happier.scm.deployment': correlation.repository.deployment, 'happier.scm.repository': correlation.repository.repository,
     [happierPreviewPullRequestAnnotation]: correlation.pullRequestId };
 }

@@ -201,6 +201,14 @@ export async function resolveComputerActionSelection(
 type ExecutePreparationAction = (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
   Promise<import('./types.js').ActionExecuteResult>;
 
+export function readWorkflowInvocationForDeployment(deps: Pick<ActionExecutorDeps, 'workflowAction'>,
+  context: ActionExecutorContext, reference: Parameters<NonNullable<ActionExecutorContext['readWorkflowInvocation']>>[0]): Promise<unknown> {
+  return deps.workflowAction
+    ? deps.workflowAction({ actionId: 'workflow.run.invocations.get', input: reference,
+      context: resolveHostStampedAuthority(context) === 'present_user' ? context : { ...context, accountMadeRunContentOnly: true } })
+    : Promise.resolve({ ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' });
+}
+
 export async function readDeploymentPreparation(deps: ActionExecutorDeps, actionId: ActionId, input: unknown,
   context: ActionExecutorContext, retainedReview?: JsonValue,
   executeCanonicalAction?: ExecutePreparationAction,
@@ -284,10 +292,7 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
           execute: (childInput, childContext, childId) => executeCanonicalAction(childId, childInput, childContext),
         }),
       } : {}),
-      readWorkflowInvocation: async reference => deps.workflowAction
-        ? deps.workflowAction({ actionId: 'workflow.run.invocations.get', input: reference,
-          context: resolveHostStampedAuthority(context) === 'present_user' ? context : { ...context, accountMadeRunContentOnly: true } })
-        : { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' } });
+      readWorkflowInvocation: reference => readWorkflowInvocationForDeployment(deps, context, reference) });
     if ('errorCode' in prepared) return prepared;
     const reviewed = DeploymentTeardownPreparedInputV1Schema.safeParse(prepared.input);
     if (!reviewed.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };

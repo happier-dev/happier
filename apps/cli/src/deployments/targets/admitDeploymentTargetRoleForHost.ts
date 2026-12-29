@@ -10,7 +10,9 @@ import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { WorkflowDataCreationResult } from './workflowDataCreationResult';
+import { readWorkflowDataCreationResult, workflowDataCreationTargetsSourceBranch, type WorkflowDataCreationResult }
+    from './workflowDataCreationResult';
+import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { z } from 'zod/mini';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DatabaseManagedDeploymentTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -28,7 +30,7 @@ import type { StoredCredentials } from '@/persistence';
 import { admitDeploymentTargetCredentialPrincipalForHost } from './admitDeploymentTargetCredentialPrincipalForHost';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentTargetInspectDraftInputV1Schema, type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 type ConnectedAccountPurposes = ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime>;
@@ -300,8 +302,28 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     if (!preparation && isAgentCaller(request.context) && matched.some(entry => entry.binding.role === 'projects.delete')) {
         return refuse('action_forbidden');
     }
-    const retained = preparation && matched.every(entry => entry.binding.role === 'branches.delete')
-        ? request.retainedDataCreation : undefined;
+    const branchDelete = matched.every(entry => entry.binding.role === 'branches.delete');
+    const correlation = !preparation && branchDelete && isRecord(request.input) ? request.input.correlation : undefined;
+    let runCreation: ReturnType<typeof readWorkflowDataCreationResult> | undefined;
+    if (isRecord(correlation) && 'runId' in correlation) {
+        const reference = DeploymentDataCreationReferenceV1Schema.safeParse(correlation);
+        if (!reference.success) return refuse('deployment_invalid');
+        const { actionCaller, executionRunWorkflowRunId, externalActionExecutionAuthorization, actionRequestId, readWorkflowInvocation } = request.context;
+        const origin = externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+        const ownLocalRun = actionCaller?.kind === 'workflowRun' && actionCaller.runId === reference.data.runId
+            && executionRunWorkflowRunId === reference.data.runId;
+        const ownExternalRun = origin?.runId === reference.data.runId && origin.requestId === actionRequestId;
+        if (!(ownLocalRun || ownExternalRun) || !readWorkflowInvocation) return refuse('action_forbidden');
+        const opened = await readWorkflowInvocation(reference.data);
+        const failure = parseActionExecuteFailure(opened);
+        if (failure) throw createActionExecuteFailureError(failure);
+        const creation = readWorkflowDataCreationResult(opened, reference.data);
+        if (!creation.runOwned || creation.input.serverId !== input.serverId || creation.input.environmentId !== input.environmentId
+            || creation.input.targetLinkId !== input.targetLinkId
+            || !isDeepStrictEqual(creation.input.credentialRef, input.credentialRef)) return refuse('target_mismatch');
+        runCreation = creation;
+    }
+    const retained = preparation && branchDelete ? request.retainedDataCreation : runCreation?.result;
     const principal = admitDeploymentTargetCredentialPrincipalForHost(input, host.credentialOwnerAccountId);
     const authorization = request.purposeAuthorization;
     const credentialService = 'service' in input.credentialRef ? input.credentialRef.service : undefined;
@@ -333,14 +355,14 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     const detail = await readDeploymentTargetEnvironmentForHost({ serverId: input.serverId, environmentId: input.environmentId,
         ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}), context: request.context }, host);
     const environment = detail.environment;
-    if (mutating && environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
+    if (mutating && !runCreation && environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
     if (buildsChoice !== undefined && environment.runtimeTargetLinkId !== input.targetLinkId) return refuse('target_mismatch');
     let candidates = matched;
     let executionEnvironment: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }> | undefined;
     let linkOrigin: DeploymentTargetLinkProviderContentV1['providerResourceOrigin'];
     if (input.targetLinkId) {
         const { targetLink: link, content } = readCurrentDeploymentTargetLinkForHost(detail, input.targetLinkId, host, {
-            retainedWorkflow: Boolean(retained),
+            retainedWorkflow: preparation && Boolean(retained),
             retainedProjectCleanup: preparation && request.role === 'projects.delete',
         });
         linkOrigin = content.providerResourceOrigin;
@@ -349,13 +371,21 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             && link.source.contribution.pluginId === request.pluginId && link.source.contribution.localId === binding.targetLocalId
             && link.targetKind === binding.targetKind);
         if (!candidates.length) return refuse('target_mismatch', 'deployment.target.admission.link_identity');
-        if (mutating && link.revision !== input.expectedTargetLinkRevision) return refuse('deployment_conflict');
+        if (mutating && !runCreation && link.revision !== input.expectedTargetLinkRevision) return refuse('deployment_conflict');
         if (retained && (link.source.contribution.pluginId !== retained.source.pluginId
             || link.source.contribution.localId !== retained.source.localId
             || !isDeepStrictEqual(retained.deleteAction, { pluginId: request.pluginId, localId: request.localId })
             || !isDeepStrictEqual(retained.providerIdentity, input.providerIdentity)
             || !isDeepStrictEqual(retained.providerEnvironment, input.providerEnvironment))) return refuse('target_mismatch');
-        if (!retained) assertProviderProvenance('link', content, input);
+        if (runCreation) {
+            if (workflowDataCreationTargetsSourceBranch(runCreation, content.providerIdentity)
+                || content.providerIdentity.providerAccountId !== runCreation.result.providerIdentity.providerAccountId
+                || content.providerIdentity.providerResourceId !== runCreation.result.providerIdentity.providerResourceId
+                || !isDeepStrictEqual(input.credentialPrincipal, runCreation.input.credentialPrincipal)) return refuse('target_mismatch');
+            // Live Link custody still owns the credentials and setup; the exact child above owns branch selection.
+            assertProviderProvenance('link', { ...content, providerIdentity: runCreation.result.providerIdentity,
+                providerEnvironment: runCreation.result.providerEnvironment }, input);
+        } else if (!retained) assertProviderProvenance('link', content, input);
         const managedPreview = readDeploymentManagedHostedPreviewCleanupV1(environment, link, content);
         const previewCleanup = 'previewCleanup' in input ? input.previewCleanup : undefined;
         if (previewCleanup !== undefined && !isDeepStrictEqual(previewCleanup, managedPreview))

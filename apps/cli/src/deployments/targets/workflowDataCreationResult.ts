@@ -1,11 +1,11 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { DeploymentDataCreationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentTargetRoleInputSchemasV1, DeploymentTargetPreparationBaseV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import { DeploymentDataCreationReferenceV1Schema, type DeploymentDataCreationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDataParentBranchRefV1Schema, DeploymentTargetRoleInputSchemasV1, DeploymentTargetPreparationBaseV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { DeploymentTargetProviderIdentityV1Schema, DeploymentTargetProviderEnvironmentV1Schema }
     from '@happier-dev/protocol/plugins/contributions/v2';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { z } from 'zod/mini';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -82,5 +82,22 @@ export function readWorkflowDataCreationResult(opened: unknown, reference: Deplo
         Object.keys(shape).filter(key => Object.hasOwn(raw, key)).map(key => [key, Reflect.get(raw, key)])));
     const result = WorkflowDataCreationResultSchema.parse(execution.output);
     if (action.pluginId !== result.source.pluginId || action.pluginId !== result.deleteAction.pluginId) return refuseTargetMismatch();
-    return { input, result, action };
+    const correlation = result.operands.correlation;
+    const run = z.partial(DeploymentDataCreationReferenceV1Schema, { invocationId: true }).safeParse(correlation);
+    if (run.success && (run.data.runId !== reference.runId
+        || !sameStrictJsonValue(correlation, Reflect.get(raw, 'correlation')))) return refuseTargetMismatch();
+    const parentBranchRef = run.success && Object.hasOwn(raw, 'parentBranchRef')
+        ? DeploymentDataParentBranchRefV1Schema.parse(Reflect.get(raw, 'parentBranchRef')) : undefined;
+    return { input, result, action, runOwned: run.success, parentBranchRef };
+}
+
+export function workflowDataCreationTargetsSourceBranch(retained: ReturnType<typeof readWorkflowDataCreationResult>,
+    current: WorkflowDataCreationResult['providerIdentity'] | undefined): boolean {
+    const child = retained.result.providerIdentity;
+    const isChild = (identity: Pick<typeof child, 'providerResourceId' | 'providerEnvironment'> | undefined) => identity?.providerResourceId === child.providerResourceId
+        && identity.providerEnvironment === child.providerEnvironment;
+    const parent = retained.parentBranchRef;
+    const source = parent ? { providerResourceId: parent.providerProjectId, providerEnvironment: parent.branchId }
+        : retained.input.providerIdentity;
+    return retained.runOwned && (isChild(source) || isChild(current));
 }

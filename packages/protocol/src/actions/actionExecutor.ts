@@ -127,7 +127,7 @@ import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInp
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, readConfirmedAccountErasureConsentV1 } from '../auth/accountErasureReviewBindingV1.js';
 import { listPendingScmDiscard, prepareScmApproval } from './specs/scmApproval.js';
-import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
+import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readWorkflowInvocationForDeployment, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
 import { readTeamArtifactCustodyReview } from './executor/teamArtifactCustodyReview.js';
 import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, resolveApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
@@ -3585,6 +3585,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return withApprovalResultDeliveryV1(buildApprovalDecisionResult(request), settled?.delivery);
   }
 
+  const readWorkflowInvocation = (reference: Parameters<NonNullable<ActionExecutorContext['readWorkflowInvocation']>>[0],
+    context: ActionExecutorContext) => readWorkflowInvocationForDeployment(deps, context, reference);
+  const replayTargetAction = deps.targetActionApprovalReplay;
+  const targetActionApprovalReplay: ActionExecutorDeps['targetActionApprovalReplay'] = replayTargetAction
+    && (args => replayTargetAction({ ...args, readWorkflowInvocation }));
   const resolveBlockingDecisionIfClaimed = createBlockingApprovalDecisionResolver(deps);
   /** Exact-daemon replay observes terminal decisions and can only execute an already approved request. */
   const replayApprovedApprovalRequest = createApprovalReplay({
@@ -3596,7 +3601,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return 'ok' in continued ? continued : continued.request;
     },
     resolveBlockingDecisionIfClaimed, executeApprovedActionForRequest,
-    targetActionApprovalReplay: deps.targetActionApprovalReplay, publishTargetApprovalResult,
+    targetActionApprovalReplay: targetActionApprovalReplay, publishTargetApprovalResult,
   });
 
   const createOneShotInvocation = (runOnce: () => Promise<ActionExecuteResult>): ActionPreparedInvocation => {
@@ -9344,7 +9349,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             input: invocation.input,
             ...(invocation.clientId === undefined ? {} : { clientId: invocation.clientId }),
             ...(invocation.messageActionReference ? { messageActionReference: invocation.messageActionReference } : {}),
-            context: executionContext,
+            context: executionContext.actionCaller?.kind === 'workflowRun'
+              || executionContext.externalActionExecutionAuthorization?.binding.workflowActionOrigin
+              ? { ...executionContext, readWorkflowInvocation: reference => readWorkflowInvocation(reference, executionContext) }
+              : executionContext,
             ...(approvalExecutionOrigin.ok ? { approvalExecutionOrigin: approvalExecutionOrigin.origin } : {}),
             ...(ctx.requiredContributedActionDangerLevel ? { requiredDangerLevel: ctx.requiredContributedActionDangerLevel } : {}),
             ...(deps.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: deps.resolveEnvironmentApprovalScope } : {}),
@@ -10574,8 +10582,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
 
-        if (!delegatedHostDecision && data.narrowedInput === undefined && deps.targetActionApprovalReplay) {
-          const replay = await deps.targetActionApprovalReplay({
+        if (!delegatedHostDecision && data.narrowedInput === undefined && targetActionApprovalReplay) {
+          const replay = await targetActionApprovalReplay({
             artifactId,
             decision,
             ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
@@ -10606,7 +10614,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
         const existingParsed = initialBuiltIn ?? StoredApprovalRequestSchema.safeParse(existingRaw);
         const targetParsed = !existingParsed.success && delegatedHostDecision && data.narrowedInput === undefined
-          && deps.targetActionApprovalReplay ? initialTarget ?? TargetActionApprovalRequestV1Schema.safeParse(existingRaw) : null;
+          && targetActionApprovalReplay ? initialTarget ?? TargetActionApprovalRequestV1Schema.safeParse(existingRaw) : null;
         const family = existingParsed.success ? { kind: 'builtin' as const, request: existingParsed.data }
           : targetParsed?.success ? { kind: 'target' as const, request: targetParsed.data } : null;
         if (!family) return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
@@ -10626,7 +10634,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
         if (family.kind === 'target') {
-          const replay = await deps.targetActionApprovalReplay?.({ artifactId, decision,
+          const replay = await targetActionApprovalReplay?.({ artifactId, decision,
             ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
             ...(triggerConsent ? { triggerConsent } : {}), initialRead: { request: family.request }, context: ctx,
             publishResult: publishTargetApprovalResult(ctx),
