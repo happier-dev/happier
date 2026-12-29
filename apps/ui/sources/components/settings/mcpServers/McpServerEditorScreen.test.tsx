@@ -122,6 +122,7 @@ let catalogRevision = 3;
 let readsAfterMcpCommit: { catalog: number; savedSecrets: number };
 let rowMutationOutcome: 'updated' | 'conflict' = 'updated';
 let rowMutationGate: Promise<void> | null = null;
+let rowMutationReplyGate: Promise<void> | null = null;
 let releaseRowMutation: (() => void) | null = null;
 let postWriteReadGate: Promise<void> | null = null;
 let releasePostWriteRead: (() => void) | null = null;
@@ -192,6 +193,7 @@ function resetLiveSettings() {
   readsAfterMcpCommit = { catalog: 0, savedSecrets: 0 };
   rowMutationOutcome = 'updated';
   rowMutationGate = null;
+  rowMutationReplyGate = null;
   releaseRowMutation = null;
   postWriteReadGate = null;
   releasePostWriteRead = null;
@@ -808,11 +810,13 @@ async function renderEditorScreen(
         catalogRevision = expectedRevision === 'absent' ? 0 : expectedRevision + 1;
         if (loseCompoundAcknowledgement)
           throw new TypeError('Connection lost after the catalog commit');
-        return Response.json({
+        const response = Response.json({
           status: 'updated',
           revision: catalogRevision,
           cursor: catalogRevision,
         });
+        await rowMutationReplyGate;
+        return response;
       }
       if (expectedRevision === 'absent') return Response.json({ status: 'absent' });
       if (catalogRevision > 3) readsAfterMcpCommit.catalog++;
@@ -3642,6 +3646,51 @@ describe('McpServerEditorScreen', () => {
     ).toEqual(['server-1']);
     expect(routerReplaceSpy).not.toHaveBeenCalled();
     expect(modalAlertSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer conflict visible after a pending save is acknowledged', async () => {
+    const screen = await renderEditorScreen();
+    const { McpServerDetailPage } = await import('./detail/McpServerDetailPage');
+    let releaseReply!: () => void;
+    rowMutationReplyGate = new Promise((resolve) => {
+      releaseReply = resolve;
+    });
+    try {
+      await typeConfig(screen, 'mcp.server.editor.command', 'first-command');
+      await leaveConfig(screen, 'mcp.server.editor.command');
+      await vi.waitFor(() => expect(catalogRevision).toBe(4));
+      expect(screen.findByType(McpServerDetailPage).props.configurationSaveState).toBe('saving');
+
+      await typeConfig(screen, 'mcp.server.editor.command', 'later-command');
+      const current = McpServersSettingsV1Schema.parse(liveMcpSettings);
+      liveMcpSettings = {
+        ...current,
+        servers: current.servers.map((server) => ({
+          ...server,
+          stdio: { ...server.stdio!, command: 'remote-command' },
+          updatedAt: 10,
+        })),
+      };
+      catalogRevision = 5;
+      await act(async () => {
+        await refreshMcpServerCatalog(accountScope!);
+      });
+      expect(screen.findByTestId('mcp.server.conflict.line')).not.toBeNull();
+
+      await act(async () => {
+        releaseReply();
+      });
+      await vi.waitFor(() =>
+        expect(screen.findByType(McpServerDetailPage).props.configurationSaveState).toBe('idle'),
+      );
+      expect(screen.findByTestId('mcp.server.conflict.line')).not.toBeNull();
+      expect(configField(screen, 'mcp.server.editor.command').props.value).toBe('later-command');
+      expect(rowMutationRequests).toHaveLength(1);
+      expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers[0]?.stdio?.command)
+        .toBe('remote-command');
+    } finally {
+      releaseReply();
+    }
   });
 
   it('keeps typing made during its own pending save without treating the acknowledgement as a concurrent edit', async () => {

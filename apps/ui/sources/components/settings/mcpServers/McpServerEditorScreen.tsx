@@ -250,7 +250,8 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 }
             }
             if (!areAccountSettingsScopesEqual(base.scope, liveScopeRef.current)) return false;
-            setConfigurationConflict(null);
+            // A save can answer only the comparison it started with.
+            setConfigurationConflict(current => current === configurationConflict ? null : current);
             const acknowledged = draftBaseRef.current?.server ?? submittedDraft;
             if (!sameServerFields(liveDraftRef.current.server, acknowledged)) return false;
             dirtyFields.current = { server: false };
