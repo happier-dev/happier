@@ -368,7 +368,7 @@ describe('machine picker server scope', () => {
         await renderPicker();
         // The machine list is kept current by its own owner: opening the picker reads nothing again.
         expect(listReads()).toHaveLength(0);
-        await act(async () => { content().onRefreshMachines?.(); });
+        await act(async () => { content().onRefreshMachines?.(account.serverId); });
         await vi.waitFor(() => expect(content().groups?.[0].machines.map(row => row.id)).toContain('machine-new'));
         expect(listReads()).toHaveLength(1);
     });

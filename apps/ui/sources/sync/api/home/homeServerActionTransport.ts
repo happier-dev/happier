@@ -407,7 +407,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 });
                 if ('ok' in result) return result;
                 if (result.reason === 'connection') return failure<HomeDomainErrorCode>('unreachable', true);
-                return result.gatewayUrl ? failure('unreachable', false, null, { gatewayUrl: result.gatewayUrl }) : connectionRequired();
+                return result.gatewayUrl ? failure<HomeDomainErrorCode>('unreachable', false, null, { gatewayUrl: result.gatewayUrl }) : connectionRequired();
             }
             return params.requestAuthority?.requestWithResponse
                 ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)

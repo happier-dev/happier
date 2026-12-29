@@ -724,7 +724,9 @@ it('uses the peer after choosing a certificate for the main address in Terminal'
         const carrier = await acquireEligibleHomeCarrier({
             descriptor, applicationCarrierEligibility: 'automatic', verification: { kind: 'authenticated', token: 'home-token' },
             acquireNative: async () => ({
-                leaseId: 'main-certificate-peer', homeServerIdentityId: request.serverIdentityId, endpointId: peer.endpointId,
+                leaseId: 'main-certificate-peer', key: 'main-certificate-peer', remoteHostId: request.serverIdentityId,
+                channelMode: 'loopback-port', purpose: 'home', carrier: 'iroh', observedPath: 'direct',
+                startedAt: '2026-01-01T00:00:00.000Z', homeServerIdentityId: request.serverIdentityId, endpointId: peer.endpointId,
                 runtimeOrigin: 'http://127.0.0.1:43123', status: 'ready', release: async () => {},
             }),
         });
