@@ -124,6 +124,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     approval: { result: 'required' },
     safety: 'safe',
     sideEffectClass: 'read',
+    returnsContent: 'none',
     mcp: true,
     mcpToolName: 'machines_repair_get',
     cliPath: ['machines', 'repair', 'get'],
