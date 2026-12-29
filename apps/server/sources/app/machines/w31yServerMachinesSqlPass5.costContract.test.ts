@@ -134,6 +134,9 @@ describe('W31-Y Server machines SQL N+1 & narrow scalar select cost contracts', 
         findMany: vi.fn(async () => presetOwners),
         updateMany: vi.fn(async () => ({ count: 8 })),
       },
+      machineRepairCredential: {
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
       teamMembership: {
         findMany: teamMembershipFindMany,
       },
