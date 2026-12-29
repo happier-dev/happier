@@ -55,9 +55,8 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
-import { WorkflowsViewRowDetails, WorkflowRunsViewMenu } from '@/components/workflows/library/WorkflowsViewMenu';
+import { WorkflowRunsViewMenu } from '@/components/workflows/library/WorkflowsViewMenu';
 import { SkillsSettingsLayout } from '@/components/settings/skills/SkillsSettingsLayout';
 import { MountedPluginActionControls } from './MountedPluginActionControls';
 import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls';
@@ -557,14 +556,17 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             return;
         }
         if (workflowSurface) {
+            const viewMenu = 'workflows-column:view-menu';
+            const find = (testID: string) => tree!.tree.root.findAllByProps({ testID });
+            const trigger = await waitForHomeGovernance(() => {
+                const button = find(viewMenu).find(node => typeof node.props.onPress === 'function');
+                expect(button).toBeDefined();
+                return button!;
+            });
+            await act(async () => { trigger.props.onPress(); });
             await waitForHomeGovernance(() => {
-                const menu = tree!.tree.root.findAllByType(CollectionColumnsMenuTrigger)
-                    .find(trigger => trigger.props.testID === 'workflows-column:view-menu');
-                const details = React.Children.toArray(menu?.props.children).find(
-                    (child): child is React.ReactElement<React.ComponentProps<typeof WorkflowsViewRowDetails>> =>
-                        React.isValidElement(child) && child.type === WorkflowsViewRowDetails);
-                expect(details?.props.choices).toContainEqual(expect.objectContaining({ id: 'steps' }));
-                expect(details?.props.choices).toContainEqual(expect.objectContaining({ id: `${pluginId}/step-count` }));
+                expect(find(`${viewMenu}:detail:steps`).length).toBeGreaterThan(0);
+                expect(find(`${viewMenu}:detail:${pluginId}/step-count`).length).toBeGreaterThan(0);
             });
             await act(async () => {
                 const runs = tree!.tree.root.findAllByProps({ testID: 'workflows-column:view:runs' })
