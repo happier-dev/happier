@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
 
 import { t } from '@/text';
 import { AppBlockingScreen, type AppBlockingScreenAction } from '@/components/appShell/AppCrashRecoveryBoundary';
 import type { WebCryptoSupportSnapshot } from '@/platform/webCryptoSupport';
+import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 function formatWebCryptoGateDetails(snapshot: WebCryptoSupportSnapshot): string {
     const lines: string[] = [
@@ -34,9 +34,7 @@ export function WebCryptoUnsupportedScreen(props: Readonly<{ snapshot: WebCrypto
         ].filter(Boolean).join('\n');
 
         // This browser startup gate replaces AppBoot/AuthProvider when required crypto is unavailable.
-        void Clipboard.setStringAsync(details)
-            .then(() => setCopied(true))
-            .catch(() => {});
+        void setClipboardStringSafe(details).then(setCopied);
     }, [snapshot.origin, snapshot.isSecureContext, snapshot.missing]);
 
     const reload = React.useCallback(() => {
