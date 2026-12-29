@@ -4659,10 +4659,13 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     it.each([['appPage', 'none'], ['appPage', 'beingMade'], ['appPage', 'off'], ['appPage', 'withoutPlugin'],
-        ['settingsPage', 'none'], ['settingsPage', 'beingMade'], ['settingsPage', 'off'], ['settingsPage', 'withoutPlugin']] as const)(
-        'gives the Channels %s its cause and one way on while no computer can answer (%s)', async (container, computers) => {
+        ['settingsPage', 'none'], ['settingsPage', 'beingMade'], ['settingsPage', 'off'], ['settingsPage', 'withoutPlugin'],
+        ['appPage', 'none', true], ['appPage', 'off', true], ['settingsPage', 'none', true], ['settingsPage', 'off', true]] as const)(
+        'gives the Channels %s its cause and one way on while no computer can answer (%s, Home refusal %s)', async (container, computers, refused = false) => {
         const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
         const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
+        const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
         const { router } = await import('expo-router');
         const { storage } = await import('@/sync/domains/state/storage');
         const pluginId = 'happier.channels';
@@ -4686,22 +4689,42 @@ describe('PluginSurfacePlacementHost', () => {
             openCollectionQuery: async () => { throw new Error('No server-readable query on this page.'); },
         });
         const WithAccountData = ({ element, ...host }: Readonly<{ element: React.ReactElement }>) =>
-            React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, dataClient });
+            React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, ...(refused ? {} : { dataClient }) });
         // The host hands its own bindings only to an element that carries this mark.
         Object.assign(WithAccountData, { [PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY]: true });
         reactNativeSurfaceRuntime.module = {
             renderSurface: (context: RenderContext) => <WithAccountData element={renderSurface(context) as React.ReactElement} />,
         };
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
-            path => path === '/v1/machines' ? Response.json(machines.map(machine => ({
+            path => path === '/v1/plugins/data/query' && refused
+                ? Response.json({ error: 'collection_update_required' }, { status: 409 })
+                : path === '/v1/machines' ? Response.json(machines.map(machine => ({
                 ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }), active, activeAt: machine.activeAt, presenceProtocolVersion: 1,
                 metadata: encodePlainMachineStoredContent(machine.metadata!) })))
                 : path === '/v1/machines/managed/actions/list' ? Response.json({ machines: computers === 'beingMade' ? [cloudMachine] : [] }) : undefined);
         const lifetime = pluginSurfaceAccountLifetime.value!;
+        if (refused) {
+            recordAccountStoredContentServerRequirements({
+                serverUrl: 'https://server-a',
+                requirements: { v: 1, minimumProtocolVersion: 2,
+                    currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                    declarationTransport: 'http-header-and-socket-auth-v1' },
+            });
+        }
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await act(async () => publishMachineInventoryForTest(lifetime.scope, machines));
+        const writerRefs = normalizePluginAccountCollectionContractsV1({
+            pluginId,
+            contributions: PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST).contributes?.accountCollections ?? [],
+        }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }));
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
-            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true,
+            availabilityCursor: 1, materializations: [], snapshots: [], inventoryComplete: true,
+            intentReads: refused ? [{ pluginId, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, release: null,
+                uiArtifacts: [], packageAssets: [],
+                intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                    writableCollections: writerRefs, revision: 'channels-writer' },
+            } }] : [],
         } });
         // Without a computer the page exists through the Account's own bundled declaration.
         const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
@@ -4709,6 +4732,7 @@ describe('PluginSurfacePlacementHost', () => {
         const page = accountProjection?.settingsPagesById[`settingsPage:${pluginId}:connections`];
         if (!accountProjection || !placement || !page) throw new Error('Expected the bundled Channels declaration');
         const projection = accountProjection;
+        const collectionReadsBeforeMount = surfaceHttpRequests.filter(path => path === '/v1/plugins/data/query').length;
         const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
@@ -4725,6 +4749,16 @@ describe('PluginSurfacePlacementHost', () => {
         const sentence = { none: 'settingsPlugins.targetSelection.noMachine', beingMade: 'addFlows.cloudMachineBeingSetUp',
             off: 'widgetGlances.appUnlistedOffline', withoutPlugin: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin: 'Channels' }) }[computers];
         try {
+            if (refused) {
+                await vi.waitFor(() => expect(surfaceHttpRequests.filter(path => path === '/v1/plugins/data/query').length)
+                    .toBeGreaterThanOrEqual(collectionReadsBeforeMount + 2));
+                await vi.waitFor(() => {
+                    const page = screen.getTextContent();
+                    expect(page.match(/Update required/g) ?? [], page).toHaveLength(1);
+                    expect(page).not.toContain('Happier couldn’t read');
+                    expect(page).not.toContain('Couldn’t read these messages');
+                });
+            }
             await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain(sentence));
             expect(screen.getTextContent()).toContain(label);
             const action = screen.root.findAll(node => typeof node.props.onPress === 'function' && screen.getTextContent(node).trim() === label).at(-1);

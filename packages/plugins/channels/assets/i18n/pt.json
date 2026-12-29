@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "Política de conexão atual",
   "plugins.channels.surface.providerPluginId": "ID do plug-in do provedor",
   "plugins.channels.surface.updateRequired": "Atualize o Happier nesta máquina para gerenciar as conexões dela.",
+  "plugins.channels.surface.updateRequiredTitle": "Atualização necessária",
   "plugins.channels.surface.contractConflict": "Os seus dados do Channels continuam guardados, mas outra versão do Happier guardou-os num formato que esta versão não consegue ler. É necessária uma versão corrigida do Happier; atualizar apenas esta máquina pode não resolver.",
   "plugins.channels.surface.updateUnavailableTitle": "Esta conexão está sendo excluída",
   "plugins.channels.surface.updateUnavailableDescription": "Um dos seus computadores conclui isso assim que estiver ligado. Você não precisa fazer mais nada.",

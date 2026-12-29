@@ -1431,6 +1431,35 @@ describe('Channels mounted provider setup recovery', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([
+    ['Channels', createChannelsPageSurfaceContext],
+    ['Channels settings', createChannelsSurfaceContext],
+  ] as const)('shows the Machine collection update once in %s', async (_title, surfaceContext) => {
+    const status = {
+      kind: 'updateRequired',
+      code: 'collection_update_required',
+      collectionId: 'channel-state',
+      retryable: false,
+      recovery: 'updateHappierOnThisMachine',
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'collection-refusal', mountNonce: 'collection-refusal' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: surfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { readResource: async () => jsonResource({ status }, 'f') },
+    });
+    try {
+      await vi.waitFor(() => {
+        const page = document.querySelector('[data-testid="channels-surface"]')?.textContent ?? '';
+        const sentence = 'Update Happier on this machine to manage its connections.';
+        expect(page.split(sentence)).toHaveLength(2);
+        expect(page).not.toContain('Happier couldn’t read');
+      });
+    } finally { await fixture.dispose(); }
+  });
+
   it('presents an invalid connection Resource by its parser reason, not a transport refusal', async () => {
     const readResource = bindingResourceReader();
     const fixture = await createPluginUiTestkit({

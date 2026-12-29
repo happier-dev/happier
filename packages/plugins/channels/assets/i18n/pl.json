@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "Aktualna polityka połączeń",
   "plugins.channels.surface.providerPluginId": "Identyfikator wtyczki dostawcy",
   "plugins.channels.surface.updateRequired": "Zaktualizuj Happier na tym komputerze, aby zarządzać jego połączeniami.",
+  "plugins.channels.surface.updateRequiredTitle": "Wymagana aktualizacja",
   "plugins.channels.surface.contractConflict": "Twoje dane Channels są nadal zapisane, ale inna wersja Happier zapisała je w formacie, którego ta wersja nie potrafi odczytać. Potrzebne jest poprawione wydanie Happier; samo zaktualizowanie tej maszyny może nie wystarczyć.",
   "plugins.channels.surface.updateUnavailableTitle": "To połączenie jest usuwane",
   "plugins.channels.surface.updateUnavailableDescription": "Jeden z Twoich komputerów dokończy to, gdy tylko będzie włączony. Nie musisz robić nic więcej.",

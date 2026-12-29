@@ -37,6 +37,7 @@ export function SettingsConversationsSection(props: Readonly<{
   /** A link step is open below: the line that nothing is linked waits until it closes. */
   linking?: boolean;
   sectionState: BindingsSectionState;
+  collectionRefusal?: boolean;
   onOpen: (subPath: string) => void;
   /** The link journey, after the rows. */
   children?: React.ReactNode;
@@ -81,7 +82,7 @@ export function SettingsConversationsSection(props: Readonly<{
           // Never claim "none" before the linked conversations are read.
           <EmptyState layout="line" title={t('plugins.channels.settings.conversationsLoading', 'Reading your linked conversations…')} />
         ) : props.sectionState.kind === 'error' ? (
-          <EmptyState layout="line" title={props.sectionState.description} />
+          props.collectionRefusal ? null : <EmptyState layout="line" title={props.sectionState.description} />
         ) : rows.length === 0 && props.linking ? null : rows.length === 0 ? (
           <EmptyState
             layout="line"

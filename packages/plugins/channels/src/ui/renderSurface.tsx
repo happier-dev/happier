@@ -76,6 +76,7 @@ import {
   ScrollArea,
   Stack,
   Status,
+  SurfaceState,
   type ListProps,
   type ListSectionData,
   Text,
@@ -105,7 +106,7 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
-import { useChannelWakeRenderer, useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiSurfaceNoticeContext, useChannelWakeRenderer, useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
@@ -227,6 +228,7 @@ import {
   type ChannelsConnection,
   type ConnectionProviderReadiness,
   type ConnectionTransport,
+  type ChannelsCollectionRefusal,
   type ParsedBindings,
   type ParsedConnections,
   type ResourcePresentation,
@@ -249,6 +251,8 @@ import {
   parseBindingsValue,
   parseConnectionsResource,
   parseConnectionsValue,
+  projectAccountCollectionReadError,
+  readChannelsCollectionRefusal,
   providerReadinessLabel,
   shortRowIdentity,
   useAccountLocalBindingRows,
@@ -805,6 +809,7 @@ function useDeliveryResolutionRows(input: Readonly<{
 function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<IngressAttentionReadState & {
   refresh: () => void;
   loadMore: () => void;
+  collectionRefusal: ChannelsCollectionRefusal | undefined;
 }> {
   const dataClient = usePluginUiDataClient();
   const collection = React.useMemo(() => dataClient.collection(CHANNEL_STATE_COLLECTION), [dataClient]);
@@ -875,7 +880,7 @@ function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<
           };
         });
       },
-      () => {
+      (error) => {
         if (retired || signal.aborted) return;
         setState((previous) => {
           const hasLastKnownGood = previous.rows !== undefined;
@@ -888,7 +893,7 @@ function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<
               pending: 'idle',
               freshness: hasLastKnownGood ? 'stale' : 'unknown',
               subscription: 'unsupported',
-              error: { message: 'Ingress attention details could not be read.' },
+              error: projectAccountCollectionReadError(error, 'Ingress attention details could not be read.'),
             },
           };
         });
@@ -914,7 +919,12 @@ function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<
       sequence: current.sequence + 1,
     }));
   }, [state.nextCursor, state.resource.pending]);
-  return React.useMemo(() => ({ ...state, refresh, loadMore }), [loadMore, refresh, state]);
+  return React.useMemo(() => ({
+    ...state,
+    refresh,
+    loadMore,
+    collectionRefusal: readChannelsCollectionRefusal(state.resource.error?.code),
+  }), [loadMore, refresh, state]);
 }
 
 function directBindingWriteFailure(error: unknown): PluginActionExecution {
@@ -1331,10 +1341,10 @@ function parseResourceErrorMessage(
   t: Translate,
   subject: 'binding' | 'connection' = 'connection',
 ): string {
-  if (reason === 'contractConflict') {
+  if (reason === 'plugin_collection_contract_conflict') {
     return t('plugins.channels.surface.contractConflict', 'Your Channels data is still saved, but another Happier version saved it in a format this version can’t read. This needs a fixed Happier release; updating this machine alone may not help.');
   }
-  if (reason === 'updateRequired') {
+  if (reason === 'collection_update_required') {
     return t('plugins.channels.surface.updateRequired', 'Update Happier on this machine to manage its connections.');
   }
   if (subject === 'binding') {
@@ -1362,6 +1372,42 @@ function parseResourceErrorMessage(
 }
 
 
+
+function ChannelsCollectionRefusalState(props: Readonly<{
+  code: ChannelsCollectionRefusal;
+  source: 'account' | 'machine';
+  resourceError?: PluginUiResourceSnapshot['error'];
+  onRefresh: () => void;
+  t: Translate;
+}>): React.ReactElement {
+  const notice = React.useContext(PluginUiSurfaceNoticeContext);
+  const title = props.t('plugins.channels.surface.updateRequiredTitle', 'Update required');
+  // The direct reader's refusal does not establish that the Machine needs an update.
+  const description = props.source === 'machine' || props.code === 'plugin_collection_contract_conflict'
+    ? parseResourceErrorMessage(props.code, props.t)
+    : undefined;
+  const retryLabel = props.t('plugins.channels.surface.tryAgain', 'Try again');
+  return notice ? (
+    <SurfaceState
+      testID="channels-collection-read-refusal"
+      kind="error"
+      namesHostCause
+      title={title}
+      description={description ?? notice.sentence}
+      note={description === undefined ? undefined : notice.sentence}
+      action={{ label: retryLabel, onPress: props.onRefresh }}
+    />
+  ) : (
+    <ErrorState
+      testID="channels-collection-read-refusal"
+      title={title}
+      description={description}
+      resourceError={props.resourceError}
+      retryLabel={retryLabel}
+      onRetry={props.onRefresh}
+    />
+  );
+}
 
 /**
  * The saved enablement policy, stated on its own.
@@ -9037,6 +9083,9 @@ type BindingsContentProps = Readonly<{
   onEdit?: (binding: ChannelsBinding, focusTarget: PluginUiFocusTarget, intent?: 'target') => void;
   savedPendingMachineReconciliation?: boolean;
   sectionState?: BindingsSectionState;
+  collectionReadSource: 'account' | 'machine';
+  bindingsRefusal?: ChannelsCollectionRefusal;
+  connectionsRefusal?: ChannelsCollectionRefusal;
   t: Translate;
 }>;
 
@@ -9062,6 +9111,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       'Nothing has changed. Try again in a moment.',
     ) } : readState === 'loading' ? { kind: 'loading' } : BINDINGS_SECTION_READY;
   const sectionAvailable = sectionState.kind === 'ready';
+  const collectionRefusal = props.bindingsRefusal ?? props.connectionsRefusal;
   // A notice about one conversation speaks on that conversation's page; the
   // page-level copy is for a conversation the reader is not looking at.
   const shownBindingId = props.location.step === undefined ? props.location.bindingId : undefined;
@@ -9170,6 +9220,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       );
     }
     if (sectionState.kind === 'error') {
+      if (collectionRefusal !== undefined) return null;
       return (
         <ErrorState
           testID="channels-bindings-error"
@@ -9200,11 +9251,11 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
                 session: linkSessionTitle,
               })}
           />
-          {sectionUnavailableContent ?? props.bindingCreateContent}
+          {sectionAvailable ? props.bindingCreateContent : sectionUnavailableContent}
         </Stack>
       );
     }
-    if (sectionUnavailableContent) return sectionUnavailableContent;
+    if (!sectionAvailable) return sectionUnavailableContent;
     if (props.location.bindingId !== undefined) {
       if (selectedPresentation === undefined) {
         return (
@@ -9314,7 +9365,16 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
               } : {})}
             />
           ) : null}
-          {resourceFreshnessNoticeApplies(props.resource) ? (
+          {collectionRefusal !== undefined ? (
+            <ChannelsCollectionRefusalState
+              code={collectionRefusal}
+              source={props.collectionReadSource}
+              resourceError={props.resourceError}
+              onRefresh={props.onRefresh}
+              t={props.t}
+            />
+          ) : null}
+          {props.bindingsRefusal === undefined && resourceFreshnessNoticeApplies(props.resource) ? (
             <ResourceFreshnessNotice
               resource={props.resource}
               onRefresh={props.onRefresh}
@@ -10144,6 +10204,8 @@ function useAccountLocalChannels(signal: AbortSignal, t: Translate) {
     presentations,
     connectionState,
     bindingsSectionState,
+    bindingsRefusal: readChannelsCollectionRefusal(bindingsRead.resource.error?.code),
+    connectionsRefusal: readChannelsCollectionRefusal(connectionsRead.resource.error?.code),
   };
 }
 
@@ -10201,6 +10263,9 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
       resourceError={props.resourceError}
       connections={channels.sortedConnections}
       connectionsState={channels.connectionState}
+      collectionReadSource="account"
+      bindingsRefusal={channels.bindingsRefusal}
+      connectionsRefusal={channels.connectionsRefusal}
       bindingCreateContent={(
         <ErrorState
           testID="channels-link-unavailable"
@@ -10270,6 +10335,8 @@ function AccountLocalBindingsSurface(props: Readonly<{
   const ingressAttention = useIngressAttentionRows(props.signal,
     channels.sortedConnections.length > 0 || channels.connectionState === 'error');
   const { collection, deliveriesCollection } = channels;
+  const collectionRefusal = channels.bindingsRefusal ?? channels.connectionsRefusal ?? ingressAttention.collectionRefusal;
+  const refreshIngress = ingressAttention.refresh;
   const refreshBindings = channels.bindingsRead.refresh;
   const refreshConnections = channels.connectionsRead.refresh;
   const { openConversation } = useChannelsPageNavigation();
@@ -10286,6 +10353,10 @@ function AccountLocalBindingsSurface(props: Readonly<{
     refreshConnections();
     refreshBindings();
   }, [refreshBindings, refreshConnections]);
+  const refreshPage = React.useCallback(() => {
+    refreshConnectionPolicy();
+    refreshIngress();
+  }, [refreshConnectionPolicy, refreshIngress]);
 
   // The same page as the daemon's Settings → Connections (its header, the host column's edges), so the page keeps
   // its identity and place when the Machine comes and goes.
@@ -10303,6 +10374,15 @@ function AccountLocalBindingsSurface(props: Readonly<{
             leading={<BrandMark size="medium" externallyLabelled />}
             actionsLayout="hang"
           />
+          {collectionRefusal !== undefined ? (
+            <ChannelsCollectionRefusalState
+              code={collectionRefusal}
+              source="account"
+              resourceError={props.resourceError}
+              onRefresh={refreshPage}
+              t={t}
+            />
+          ) : null}
           {savedPendingMachineReconciliation ? (
             <Status
               testID="channels-binding-saved-pending-machine-reconciliation"
@@ -10323,7 +10403,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
           {/* Nothing connected and no Machine to connect one: one state says why an app can't be added here ("Connect a
               bot" lands here). With connections listed, each row says what it waits for; an unavailable state below them
               would speak for the whole page and claim nothing is cached. */}
-          {channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? (
+          {collectionRefusal === undefined && channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? (
             <ErrorState
               testID="channels-provider-setup-unavailable"
               kind="unavailable"
@@ -10337,6 +10417,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
               connections={channels.sortedConnections}
               bindingPresentations={channels.presentations}
               connectionState={channels.connectionState}
+              collectionRefusal={channels.connectionsRefusal !== undefined}
               signal={props.signal}
               resource={channels.connectionsRead.resource}
               accountLocalPolicy={{ collection, deliveriesCollection, onCommitted }}
@@ -10351,6 +10432,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
                   presentations={channels.presentations}
                   connections={channels.sortedConnections}
                   sectionState={channels.bindingsSectionState}
+                  collectionRefusal={channels.bindingsRefusal !== undefined}
                   onOpen={openConversation}
                   t={t}
                 />
@@ -12315,7 +12397,8 @@ function IngressAttentionControls(props: Readonly<{
   const initialLoading = attentionRows.rows === undefined && loading;
   const canLoadMore = attentionRows.nextCursor !== undefined;
   // Healthy is quiet: the section appears only when an incoming message needs the reader.
-  if (!initialLoading && rows.length === 0 && !canLoadMore && attentionRows.resource.error === undefined) {
+  const showReadError = attentionRows.resource.error !== undefined && attentionRows.collectionRefusal === undefined;
+  if (!initialLoading && rows.length === 0 && !canLoadMore && !showReadError) {
     return null;
   }
 
@@ -12407,7 +12490,7 @@ function IngressAttentionControls(props: Readonly<{
         ) : null}
       </ItemGroup>
 
-      {attentionRows.resource.error !== undefined ? (
+      {showReadError ? (
         <Banner
           testID="channels-ingress-attention-read-error"
           tone="warning"
@@ -14498,6 +14581,7 @@ function ConnectionsContent(props: Readonly<{
   bindingPresentations: readonly BindingPresentation[];
   connectionState: 'ready' | 'loading' | 'error';
   connectionErrorDescription?: string;
+  collectionRefusal?: boolean;
   signal: AbortSignal;
   targetPluginId?: string;
   resource: ResourcePresentation;
@@ -14708,13 +14792,13 @@ function ConnectionsContent(props: Readonly<{
               label={props.t('plugins.channels.surface.connectionDeleted', 'Connection deleted.')}
             /></ContentInset>
           ) : null}
-          <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
+          {props.collectionRefusal ? null : <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />}
           {props.connectionState === 'loading' ? (
             <PageLoadingRows
               testID="channels-connections-loading"
               loadingLabel={props.t('plugins.channels.surface.loadingTitle', 'Loading conversation connections')}
             />
-          ) : props.connectionState === 'error' ? (
+          ) : props.connectionState === 'error' ? props.collectionRefusal ? null : (
             <ErrorState
               testID="channels-connections-error"
               title={props.t('plugins.channels.surface.errorTitle', 'Happier couldn’t read your connections')}
@@ -14877,6 +14961,12 @@ function useDaemonChannelsResources(t: Translate) {
     connectionsResource,
     bindingsResource: bindingsResourcePresentation,
     connectionState,
+    bindingsRefusal: readChannelsCollectionRefusal(
+      parsedBindings?.kind === 'invalid' ? parsedBindings.reason : undefined,
+    ) ?? readChannelsCollectionRefusal(bindingsResource.error?.code),
+    connectionsRefusal: readChannelsCollectionRefusal(
+      parsedConnections?.kind === 'invalid' ? parsedConnections.reason : undefined,
+    ) ?? readChannelsCollectionRefusal(resource.error?.code),
     connectionErrorDescription: parsedConnections?.kind === 'invalid'
       ? parseResourceErrorMessage(parsedConnections.reason, t) : undefined,
     bindingsSectionState,
@@ -14903,7 +14993,15 @@ function DaemonChannelsSurface(props: Readonly<{
     || channels.connectionState === 'error'
     || channels.connectionsResource.error !== undefined;
   const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
+  const machineRefusal = channels.bindingsRefusal ?? channels.connectionsRefusal;
+  const collectionRefusal = machineRefusal ?? ingressAttention.collectionRefusal;
   const refresh = channels.refreshConnections;
+  const refreshBindings = channels.refreshBindings;
+  const refreshIngress = ingressAttention.refresh;
+  const refreshPage = React.useCallback(async () => {
+    refreshIngress();
+    await Promise.all([refreshBindings(), refresh()]);
+  }, [refresh, refreshBindings, refreshIngress]);
   const [linking, setLinking] = React.useState(false);
   const [expandedConnectionId, setExpandedConnectionId] = props.expandedConnection;
   const [pendingBindingConnection, setPendingBindingConnection] = React.useState<
@@ -14959,12 +15057,21 @@ function DaemonChannelsSurface(props: Readonly<{
             leading={<BrandMark size="medium" externallyLabelled />}
             actionsLayout="hang"
           />
+          {collectionRefusal !== undefined ? (
+            <ChannelsCollectionRefusalState
+              code={collectionRefusal}
+              source={machineRefusal === undefined ? 'account' : 'machine'}
+              onRefresh={refreshPage}
+              t={t}
+            />
+          ) : null}
           <ConnectionsContent
             ingressAttention={ingressAttention}
             connections={channels.connections}
             bindingPresentations={channels.presentations}
             connectionState={channels.connectionState}
             connectionErrorDescription={channels.connectionErrorDescription}
+            collectionRefusal={channels.connectionsRefusal !== undefined}
             signal={props.signal}
             targetPluginId={props.targetPluginId}
             resource={channels.connectionsResource}
@@ -14981,6 +15088,7 @@ function DaemonChannelsSurface(props: Readonly<{
                 presentations={channels.presentations}
                 connections={channels.connections}
                 sectionState={channels.bindingsSectionState}
+                collectionRefusal={channels.bindingsRefusal !== undefined}
                 linking={linking}
                 onOpen={openConversation}
                 t={t}
@@ -15043,6 +15151,9 @@ function DaemonChannelsPageSurface(props: Readonly<{
       location={location}
       connections={channels.connections}
       connectionsState={channels.connectionState}
+      collectionReadSource="machine"
+      bindingsRefusal={channels.bindingsRefusal}
+      connectionsRefusal={channels.connectionsRefusal}
       connectionsResource={channels.connectionsResource}
       onRefreshConnections={channels.refreshConnections}
       targetPluginId={props.targetPluginId}

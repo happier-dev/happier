@@ -236,11 +236,11 @@ describe('parseConnectionsValue', () => {
       kind: 'updateRequired', code: 'collection_update_required', collectionId: 'channel-state',
       retryable: false, recovery: 'updateHappierOnThisMachine',
     } satisfies ChannelsCollectionUpdateRequired;
-    expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status })))).toEqual({ kind: 'invalid', reason: 'updateRequired' });
+    expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status })))).toEqual({ kind: 'invalid', reason: 'collection_update_required' });
     const conflict = {
       kind: 'updateRequired', code: 'plugin_collection_contract_conflict', collectionId: 'channel-state', retryable: false,
     } satisfies ChannelsCollectionUpdateRequired;
-    expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status: conflict })))).toEqual({ kind: 'invalid', reason: 'contractConflict' });
+    expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status: conflict })))).toEqual({ kind: 'invalid', reason: 'plugin_collection_contract_conflict' });
     expect(parseConnectionsValue({ status: { kind: 'somethingElse' } })).toEqual({ kind: 'invalid', reason: 'shape' });
     expect(parseConnectionsValue({ connections: [] })).toEqual({ kind: 'ready', connections: [] });
   });
@@ -249,8 +249,8 @@ describe('parseConnectionsValue', () => {
     const conflict = {
       kind: 'updateRequired', code: 'plugin_collection_contract_conflict', collectionId: 'channel-state', retryable: false,
     } satisfies ChannelsCollectionUpdateRequired;
-    expect(parseBindingsValue({ status: conflict })).toEqual({ kind: 'invalid', reason: 'contractConflict' });
+    expect(parseBindingsValue({ status: conflict })).toEqual({ kind: 'invalid', reason: 'plugin_collection_contract_conflict' });
     expect(parseBindingsValue({ status: { ...conflict, code: 'collection_update_required', recovery: 'updateHappierOnThisMachine' } }))
-      .toEqual({ kind: 'invalid', reason: 'updateRequired' });
+      .toEqual({ kind: 'invalid', reason: 'collection_update_required' });
   });
 });

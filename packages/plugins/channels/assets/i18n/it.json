@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "Politica di connessione attuale",
   "plugins.channels.surface.providerPluginId": "ID plug-in del fornitore",
   "plugins.channels.surface.updateRequired": "Aggiorna Happier su questa macchina per gestirne le connessioni.",
+  "plugins.channels.surface.updateRequiredTitle": "Aggiornamento necessario",
   "plugins.channels.surface.contractConflict": "I tuoi dati di Channels sono ancora salvati, ma un’altra versione di Happier li ha salvati in un formato che questa versione non può leggere. Serve una versione corretta di Happier; aggiornare solo questa macchina potrebbe non bastare.",
   "plugins.channels.surface.updateUnavailableTitle": "Questa connessione è in fase di eliminazione",
   "plugins.channels.surface.updateUnavailableDescription": "Uno dei tuoi computer completa l’operazione appena è acceso. Non devi fare altro.",

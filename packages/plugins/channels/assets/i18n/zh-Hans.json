@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "当前连接策略",
   "plugins.channels.surface.providerPluginId": "提供商插件 ID",
   "plugins.channels.surface.updateRequired": "请更新此机器上的 Happier 以管理它的连接。",
+  "plugins.channels.surface.updateRequiredTitle": "需要更新",
   "plugins.channels.surface.contractConflict": "你的 Channels 数据仍已保存，但另一个 Happier 版本以此版本无法读取的格式保存了它。需要修复后的 Happier 版本；仅更新这台机器可能无法解决。",
   "plugins.channels.surface.updateUnavailableTitle": "正在删除此连接",
   "plugins.channels.surface.updateUnavailableDescription": "你的某台电脑开机后就会完成此操作。你无需再做任何事。",

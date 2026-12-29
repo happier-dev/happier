@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "Current connection policy",
   "plugins.channels.surface.providerPluginId": "Provider plugin ID",
   "plugins.channels.surface.updateRequired": "Update Happier on this machine to manage its connections.",
+  "plugins.channels.surface.updateRequiredTitle": "Update required",
   "plugins.channels.surface.contractConflict": "Your Channels data is still saved, but another Happier version saved it in a format this version can’t read. This needs a fixed Happier release; updating this machine alone may not help.",
   "plugins.channels.surface.updateUnavailableTitle": "This connection is being deleted",
   "plugins.channels.surface.updateUnavailableDescription": "One of your computers finishes this as soon as it’s on. You don’t have to do anything else.",

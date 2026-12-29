@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "Politique de connexion actuelle",
   "plugins.channels.surface.providerPluginId": "ID du plug-in du fournisseur",
   "plugins.channels.surface.updateRequired": "Mets à jour Happier sur cette machine pour gérer ses connexions.",
+  "plugins.channels.surface.updateRequiredTitle": "Mise à jour requise",
   "plugins.channels.surface.contractConflict": "Vos données Channels sont toujours enregistrées, mais une autre version de Happier les a enregistrées dans un format que cette version ne peut pas lire. Une version corrigée de Happier est nécessaire ; mettre à jour uniquement cette machine peut ne pas suffire.",
   "plugins.channels.surface.updateUnavailableTitle": "Cette connexion est en cours de suppression",
   "plugins.channels.surface.updateUnavailableDescription": "L’un de vos ordinateurs termine cela dès qu’il est allumé. Vous n’avez rien d’autre à faire.",

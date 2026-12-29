@@ -500,6 +500,7 @@
   "plugins.channels.surface.currentPolicy": "Текущая политика подключения",
   "plugins.channels.surface.providerPluginId": "Идентификатор плагина провайдера",
   "plugins.channels.surface.updateRequired": "Обновите Happier на этом компьютере, чтобы управлять его подключениями.",
+  "plugins.channels.surface.updateRequiredTitle": "Требуется обновление",
   "plugins.channels.surface.contractConflict": "Ваши данные Channels по-прежнему сохранены, но другая версия Happier сохранила их в формате, который эта версия не может прочитать. Нужен исправленный выпуск Happier; обновление только этой машины может не помочь.",
   "plugins.channels.surface.updateUnavailableTitle": "Это подключение удаляется",
   "plugins.channels.surface.updateUnavailableDescription": "Один из ваших компьютеров завершит это, как только включится. Больше ничего делать не нужно.",
