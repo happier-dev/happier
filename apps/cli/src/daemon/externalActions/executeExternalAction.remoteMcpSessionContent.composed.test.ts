@@ -27,11 +27,10 @@ import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigning
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema, type EmbedConfigV1, type EmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -246,14 +245,14 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** A client that signs in with exactly this token. */
   connectToken: (token: string, viaDaemon?: DaemonWrappingObservation) => ReturnType<typeof connectSdk>;
   /** The visitor's page: it knows its own key and what the host's backend passed on, nothing else. */
-  openPage: () => Readonly<{ embedPublicKey: string; open: (sealed: string) => Uint8Array;
+  openPage: () => Promise<Readonly<{ embedPublicKey: string; open: (sealed: string) => Uint8Array;
     /** Calls the owner's computer the way the page does, with the proof it received. */
     connect: (credential: EmbedCredentialV1) => ReturnType<typeof connectSdk>;
     executeExisting: (credential: EmbedCredentialV1, actionId: ActionId, input: object) => Promise<ActionExecuteResult | null>;
     /** Puts a message for the fixture's Session in Home's queue. */
     send: (credential: EmbedCredentialV1, text: string) => Promise<Readonly<{ localId: string; status: number; body: string }>>;
     /** Why Home says that message still waits. */
-    readHold: (credential: EmbedCredentialV1, localId: string) => Promise<string | undefined> }>;
+    readHold: (credential: EmbedCredentialV1, localId: string) => Promise<string | undefined> }>>;
   /** The Session's person asks for the start of a waiting message in their own app. */
   askForStart: (localId: string) => Promise<void>;
   /** This computer registers its key, which its person's sign-ins then recognize. */
@@ -740,14 +739,15 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         return Response.json(body, { status: response.statusCode });
       } } });
     };
-    const openPage = () => {
-      const seed = randomBytes(32);
+    const openPage = async () => {
+      const kem = await loadXWingDraft11();
+      const recipient = await createXWingDraft11Recipient(randomBytes(32));
       const open = (sealed: string) => {
-        const secret = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(sealed, 'base64'), recipientSecretKeyOrSeed: seed });
+        const secret = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(sealed, 'base64'), purpose: 'session', kem, recipient });
         if (!secret) throw new Error('The page could not open what the backend sealed to it');
         return secret;
       };
-      return { embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(seed), 'base64url'), open,
+      return { embedPublicKey: encodeBase64(recipient.publicKey, 'base64url'), open,
         connect: ({ token, proof }: EmbedCredentialV1) => {
           if (!proof) throw new Error('The credential carries no proof');
           return connectToken(formatAccountApiTokenCredentialV1({ bearer: token, wrappingSecret: encodeBase64(open(proof.secret), 'base64url'),
@@ -1157,7 +1157,7 @@ it("wakes an idle chat for a visitor's message, and leaves one its person stoppe
     const client = await permittedSdk({ embedConfig: config, grant: buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false,
       models: null, permissionModes: ['default'], sites: ['https://crm.example'], create: null, targets: { sessions: [sessionId], machines: [] } }, config) });
     try {
-      const page = openPage();
+      const page = await openPage();
       const credential = await client.embed.createCredential({ sessionId, embedPublicKey: page.embedPublicKey, expiresInSeconds: 900 });
       await endSession();
       const sent = await page.send(credential, 'Anybody there?');
@@ -1189,7 +1189,7 @@ it('uses the owner computer for an encrypted Embed’s choices and retains its e
       models: null, permissionModes: ['default', 'read-only'], sites: ['https://crm.example'], create: null,
       targets: { sessions: [sessionId], machines: [] } }, config);
     const parent = await permittedSdk({ embedConfig: config, grant });
-    const page = openPage();
+    const page = await openPage();
     const credential = await parent.embed.createCredential({ sessionId, embedPublicKey: page.embedPublicKey, expiresInSeconds: 900 });
     const read = () => page.executeExisting(credential, 'action.options.resolve', {
       actionId: 'session.permission_mode.set', optionsSourceId: 'sessions.composer.available', fieldPath: 'permissionMode', sessionId,
@@ -1776,7 +1776,7 @@ it('lets an Embed start chats on its person\'s computer, and its visitor start o
       // The backend starts a chat and shows it to its visitor.
       const own = await client.embed.createSession();
       await expect(client.sessions.get(own.id).history()).resolves.toMatchObject({ items: [] });
-      const page = openPage();
+      const page = await openPage();
       const issue = (input: object = {}) => client.embed.createCredential({ embedPublicKey: page.embedPublicKey, expiresInSeconds: 900, ...input });
       expect(page.open((await issue({ sessionId: own.id })).sessionKey!)).toHaveLength(32);
 
