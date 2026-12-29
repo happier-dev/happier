@@ -68,6 +68,7 @@ export type BrowserDiagnosticsActionInputById = {
         tier: 'cdp' | 'injectedPage';
         diagnosticsInteractionEnabled: true;
         point?: ActionDtoShape_cd0c8c0591c3d9ae;
+        preview?: true | undefined;
     } & {
         clientId?: string | undefined;
     };
@@ -81,6 +82,7 @@ export type BrowserDiagnosticsActionInputById = {
         tier: 'cdp' | 'injectedPage';
         diagnosticsInteractionEnabled: true;
         point?: ActionDtoShape_cd0c8c0591c3d9ae;
+        preview?: true | undefined;
     } & {
         clientId?: string | undefined;
     };

@@ -3736,6 +3736,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `pickerRequestId` (text, required): Picker request id
 - `action` (text): Action
 - `point` (json): Point
+- `preview` (boolean): Preview
 - `diagnosticsInteractionEnabled` (boolean): Diagnostics interaction enabled
 - `clientId` (text): Client id
 
@@ -3759,6 +3760,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `pickerRequestId` (text, required): Picker request id
 - `action` (text): Action
 - `point` (json): Point
+- `preview` (boolean): Preview
 - `diagnosticsInteractionEnabled` (boolean): Diagnostics interaction enabled
 - `clientId` (text): Client id
 
@@ -18546,8 +18548,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `project` (json, required): Project
-- `expectedRevision` (number, required): Reviewed revision
-- `expectedEffectDigest` (text, required): Reviewed setup effect
+- `expectedRevision` (number): Reviewed revision
+- `expectedEffectDigest` (text): Reviewed setup effect
 
 ## `projects.visibility.set`
 
@@ -32632,6 +32634,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `definitionId` (select): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
 - `workflow` (text): Repository Workflow reference — Select a Project checkout and use the repo reference returned by workflow.definition.list.
+- `commit` (json): Commit
 
 ## `workflow.definition.import`
 
