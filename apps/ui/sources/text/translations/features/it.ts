@@ -1881,6 +1881,8 @@ const hunkReviewTranslations = {
     previousChange: 'Modifica precedente',
     nextChange: 'Modifica successiva',
     keepAll: 'Conserva tutto',
+    reviewActions: 'Azioni di revisione',
+    resetReview: 'Reimposta revisione',
     fileReviewed: 'Tutte le modifiche di questo file verificate',
     filesLeft: ({ count }) => (count === 1 ? 'resta 1 file' : `restano ${count} file`),
     viewed: 'Visto',

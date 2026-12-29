@@ -70,6 +70,7 @@ export function selectScmComparisonMenuItem(
 export const ScmComparisonMoreMenu = React.memo(function ScmComparisonMoreMenu(
   props: Readonly<{
     sections: readonly ScmComparisonMenuSection[];
+    accessibilityLabel?: string;
     testID?: string;
     /** The gap to the neighbouring bar action: their finger frames split it. */
     interactiveTargetGapPx?: number;
@@ -86,6 +87,7 @@ export const ScmComparisonMoreMenu = React.memo(function ScmComparisonMoreMenu(
     [sections],
   );
   const testID = props.testID ?? 'scm-comparison-more';
+  const accessibilityLabel = props.accessibilityLabel ?? t('common.more');
   if (items.length === 0) return null;
   return (
     <DropdownMenu
@@ -114,8 +116,8 @@ export const ScmComparisonMoreMenu = React.memo(function ScmComparisonMoreMenu(
             selected={triggerOpen}
             expanded={triggerOpen}
             hasPopup="menu"
-            accessibilityLabel={t('common.more')}
-            tooltip={t('common.more')}
+            accessibilityLabel={accessibilityLabel}
+            tooltip={accessibilityLabel}
             onPress={toggle}
             interactiveTargetGapPx={props.interactiveTargetGapPx}
           />

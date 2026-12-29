@@ -33,7 +33,7 @@ function baseName(path: string): string {
 
 /**
  * The review strip / Changes scope row for the File page notice slot (lab ade-shell RV2, CK1).
- * Phones keep the scope only; the review bar carries the counter and actions.
+ * On phones the review bar carries the counter and per-change actions.
  */
 export function FileChangesStrip(
   props: Readonly<{ review: FileChangesReview }>,
@@ -67,6 +67,8 @@ export function FileChangesStrip(
       onPrevious={strip.total > 0 ? review.controller.previous : undefined}
       onNext={strip.total > 0 ? review.controller.next : undefined}
       onKeepAll={strip.canKeepAll ? review.controller.keepAll : undefined}
+      onResetReview={review.status === 'ready' && strip.fileReviewKind === 'local' ? review.controller.reset : undefined}
+      resetReviewDisabled={!strip.canResetReview}
       complete={complete}
       fileMark={sourceViewed && review.controller.cursor ? (
         <ScmFileViewedMark source={sourceViewed} path={review.controller.cursor.path}

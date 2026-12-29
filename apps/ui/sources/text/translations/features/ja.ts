@@ -1864,6 +1864,8 @@ const hunkReviewTranslations = {
     previousChange: '前の変更',
     nextChange: '次の変更',
     keepAll: 'すべて承認',
+    reviewActions: 'レビュー操作',
+    resetReview: 'レビューをリセット',
     fileReviewed: 'このファイルの変更をすべて確認しました',
     filesLeft: ({ count }) => `残り ${count} ファイル`,
     viewed: '表示済み',

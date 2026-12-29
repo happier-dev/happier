@@ -1885,6 +1885,8 @@ const hunkReviewTranslations = {
     previousChange: 'Canvi anterior',
     nextChange: 'Canvi següent',
     keepAll: 'Conservar-ho tot',
+    reviewActions: 'Accions de revisió',
+    resetReview: 'Restableix la revisió',
     fileReviewed: 'Tots els canvis d’aquest fitxer revisats',
     filesLeft: ({ count }) => (count === 1 ? 'en queda 1 fitxer' : `en queden ${count} fitxers`),
     viewed: 'Vist',

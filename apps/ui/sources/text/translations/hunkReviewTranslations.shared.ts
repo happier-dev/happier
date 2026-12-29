@@ -28,6 +28,8 @@ export type Labels = Readonly<{
   previousChange: string;
   nextChange: string;
   keepAll: string;
+  reviewActions: string;
+  resetReview: string;
   fileReviewed: string;
   filesLeft: (params: Count) => string;
   viewed: string;
@@ -121,6 +123,8 @@ export const hunkReviewTranslations = {
     previousChange: 'Previous change',
     nextChange: 'Next change',
     keepAll: 'Keep all',
+    reviewActions: 'Review actions',
+    resetReview: 'Reset review',
     fileReviewed: 'All changes in this file reviewed',
     filesLeft: ({ count }) => (count === 1 ? '1 file left' : `${count} files left`),
     viewed: 'Viewed',

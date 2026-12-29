@@ -1872,6 +1872,8 @@ const hunkReviewTranslations = {
     previousChange: '上一項變更',
     nextChange: '下一項變更',
     keepAll: '全部保留',
+    reviewActions: '審查操作',
+    resetReview: '重設審查',
     fileReviewed: '此檔案的所有變更皆已審查',
     filesLeft: ({ count }) => `還剩 ${count} 個檔案`,
     viewed: '已檢視',

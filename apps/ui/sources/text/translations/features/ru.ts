@@ -1878,6 +1878,8 @@ const hunkReviewTranslations = {
     previousChange: 'Предыдущее изменение',
     nextChange: 'Следующее изменение',
     keepAll: 'Принять все',
+    reviewActions: 'Действия проверки',
+    resetReview: 'Сбросить проверку',
     fileReviewed: 'Все изменения в этом файле просмотрены',
     filesLeft: ({ count }) => (count % 10 === 1 && count % 100 !== 11 ? `остался ${count} файл` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `осталось ${count} файла` : `осталось ${count} файлов`),
     viewed: 'Просмотрено',

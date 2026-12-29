@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ScmComparisonMoreMenu } from '@/components/sessions/files/comparison/ScmComparisonMoreMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -31,6 +32,8 @@ export type ReviewStripProps<T extends string = string> = Readonly<{
   onNext?: () => void;
   onKeepAll?: () => void;
   keepAllDisabledReason?: string | null;
+  onResetReview?: () => void;
+  resetReviewDisabled?: boolean;
   /** The file is done: the strip becomes its completion line. */
   complete?: Readonly<{
     /** The checkout's changed files not yet reviewed; other files' changes are not counted. */
@@ -44,7 +47,7 @@ export type ReviewStripProps<T extends string = string> = Readonly<{
    * rather than by replacing the strip. Phones keep it beside the scope.
    */
   fileMark?: React.ReactNode;
-  /** Phones keep the scope only; the review bar carries the counter and actions. */
+  /** On phones the review bar carries the counter and per-change actions. */
   compact?: boolean;
   testID?: string;
 }>;
@@ -80,13 +83,32 @@ export function ReviewStrip<T extends string>(props: ReviewStripProps<T>) {
       />
     ) : null;
 
+  const menu = props.onResetReview ? (
+    <ScmComparisonMoreMenu
+      testID="review-strip-more"
+      accessibilityLabel={t('hunkReview.reviewActions')}
+      interactiveTargetGapPx={theme.space.s8}
+      sections={[{
+        id: 'review',
+        items: [{
+          id: 'reset',
+          testID: 'review-strip-reset-review',
+          title: t('hunkReview.resetReview'),
+          disabled: props.resetReviewDisabled,
+        }],
+        onSelect: props.onResetReview,
+      }]}
+    />
+  ) : null;
+
   if (props.compact) {
-    if (props.fileMark) {
+    if (props.fileMark || menu) {
       return (
         <View testID={props.testID} style={[styles.compact, styles.compactRow]}>
           {scope}
           <View style={styles.grow} />
           {props.fileMark}
+          {menu}
         </View>
       );
     }
@@ -132,7 +154,7 @@ export function ReviewStrip<T extends string>(props: ReviewStripProps<T>) {
     return (
       <View
         testID={props.testID}
-        accessibilityRole="summary"
+        accessibilityRole={menu ? 'toolbar' : 'summary'}
         style={styles.strip}
       >
         <View style={styles.group}>
@@ -162,6 +184,7 @@ export function ReviewStrip<T extends string>(props: ReviewStripProps<T>) {
         </View>
         <View style={styles.grow} />
         {nextFile}
+        {menu}
       </View>
     );
   }
@@ -273,6 +296,7 @@ export function ReviewStrip<T extends string>(props: ReviewStripProps<T>) {
             onPress={props.onKeepAll}
           />
         ) : null}
+        {menu}
       </View>
     </View>
   );

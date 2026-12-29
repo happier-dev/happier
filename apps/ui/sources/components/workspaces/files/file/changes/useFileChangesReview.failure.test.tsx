@@ -1,18 +1,23 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
+import { buildReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 
 import { createDeferred, standardCleanup } from '@/dev/testkit';
-import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { FileChangesReview } from './useFileChangesReview';
 
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { useFileChangesReview } = await import('./useFileChangesReview');
-const { FileChangesBody } = await import('./FileChangesRegions');
+const { FileChangesBody, FileChangesStrip } = await import('./FileChangesRegions');
 const { useCapturedScmComparison } = await import('@/components/sessions/files/comparison/useCapturedScmComparison');
 const { CapturedComparisonFilesView } = await import('@/components/sessions/files/comparison/CapturedComparisonFilesView');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
@@ -36,6 +41,49 @@ function fileAtPath(path: string) {
 describe('Implicit File changes scope', () => {
     const liveDiff = '@@ -1 +1 @@\n-old\n+uncommitted\n';
     const liveEntry = { path: 'a.ts', kind: 'modified', hasIncludedDelta: false } as const;
+
+    it.each([390, 1024])('resets the completed checkout review from the strip at width %i', async width => {
+        const getDimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, fontScale: 1, scale: 1 });
+        const source = { kind: 'workingTree' } as const;
+        const scopeId = buildScmReviewScopeId({ repositoryRootPath: '/repo', source });
+        const key = buildScmReviewedMarksKey(scopeId);
+        const record = { v: 1 as const, scopeId,
+            reviewedChangeKeys: ['a.ts', 'b.ts'].flatMap(path => buildReviewUnits(path, undefined, liveDiff).map(unit => unit.key)) };
+        const emptyRecord = { ...record, reviewedChangeKeys: [] };
+        const row = (value: typeof record, version: number) => ({
+            key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: value }), version,
+        });
+        const rows = new Map([[key, row(record, 1)]]);
+        const kv = createAccountKvHttpFixture({ rows });
+        try {
+            fixture = await createSessionFilesViewFixture({ rootPath: '/repo', request: kv.handleFetch, rpc: request => {
+                if (request.method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) return undefined;
+                return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
+            } });
+            const currentFixture = fixture;
+            let review!: FileChangesReview;
+            function Probe() {
+                review = useFileChangesReview({ scope: currentFixture.scope, sessionId: null, filePath: 'a.ts',
+                    liveEntry, liveDiff, liveDiffLoading: false, refreshLiveDiff: () => {},
+                    onChangesScopeChange: () => {}, active: true });
+                return <FileChangesStrip review={review} />;
+            }
+            const screen = await fixture.render(<Probe />);
+            await vi.waitFor(() => expect(review.controller.strip.fileComplete).toBe(true));
+
+            await screen.pressByTestIdAsync('review-strip-more');
+            await vi.waitFor(() => expect(screen.findAllHostsByTestId('review-strip-reset-review')).not.toHaveLength(0));
+            await screen.pressByTestIdAsync('review-strip-reset-review');
+
+            await vi.waitFor(() => {
+                expect(kv.read(key)).toEqual(row(emptyRecord, 2));
+                expect(review.controller.strip.fileComplete).toBe(false);
+                expect(review.controller.strip.canKeepAll).toBe(true);
+            });
+        } finally {
+            getDimensions.mockRestore();
+        }
+    });
 
     it('opens the checkout diff when the session missed this file and stays there when it is committed', async () => {
         const pending = createDeferred<void>();

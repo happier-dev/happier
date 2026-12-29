@@ -432,6 +432,7 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
             fileCountsKnown: !fileViewed || fileViewedStatus.headOid !== null,
             filesLeft: (fileViewed ? navigation.all.files.length : navigation.changes.files.length) - reviewedPaths.size,
             canKeepAll: !fileViewed && !writeUnavailableReason && units.some(unit => !marked.has(unit.key)),
+            canResetReview: !fileViewed && !writeUnavailableReason && marked.size > 0,
             nextFile: nextFile?.path !== params.path ? nextFile?.path ?? null : null,
             fileComplete: fileViewed ? fileViewedState.state === 'viewed' : units.length > 0 && units.every(unit => marked.has(unit.key)) },
         next: () => navigate(1), previous: () => navigate(-1), nextFile: () => navigate(1, true), previousFile: () => navigate(-1, true),
