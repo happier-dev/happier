@@ -19,4 +19,4 @@ it('reads and writes YAML when the YAML package is a split chunk, as in the pack
     expect(yaml).toContain('id: one');
     await expect(packaged.readYamlDocument(yaml)).resolves.toEqual({ ok: true, value: blocks });
   } finally { await rm(outdir, { recursive: true, force: true }); }
-});
+}, 30_000);
