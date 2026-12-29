@@ -40,7 +40,7 @@ export function createConnectedServiceLaunchAuthGroupSwitch(
         },
         async switchAfterClassifiedFailure(request) {
             const target = await prepareCoordinator(request.serviceId, request.groupId, 'spawn_refresh_failed');
-            return await target.coordinator.switchAfterClassifiedFailure({ ...request, serviceId: target.service });
+            return await target.coordinator.switchAfterClassifiedFailure({ ...request, signal, serviceId: target.service });
         },
     };
 }

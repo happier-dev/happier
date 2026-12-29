@@ -1,8 +1,11 @@
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import axios from 'axios';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  accountSettingsParse,
   assertConnectedAccountOperationTransportV1,
+  sealSavedSecretResourceStoredContentV1,
   PluginConnectedAccountDescriptorContributionV2Schema,
 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,6 +21,11 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { createAccountSettingsConnectedAccountSecrets } from './qualifiedConnectedAccountDaemonPersistence';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -124,7 +132,7 @@ const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
 });
 
 describe('ConnectedAccountDaemonRuntime control facade', () => {
-  it.each(['manual', 'oauth', 'device', 'cancelledManual', 'cancelledOAuthCreate', 'invalidMode', 'configurationFailure', 'disposedDuringAdmission'] as const)('retains the admitted %s callback and state through successor publication, then releases it at cleanup', async (scenario) => {
+  it.each(['manual', 'oauth', 'device', 'cancelledManual', 'selectedSecret', 'unavailableSecret', 'cancelledOAuthCreate', 'invalidMode', 'configurationFailure', 'disposedDuringAdmission'] as const)('retains the admitted %s callback and state through successor publication, then releases it at cleanup', async (scenario) => {
     const authentication = scenario === 'oauth' || scenario === 'cancelledOAuthCreate' ? 'oauth' : scenario === 'device' ? 'device' : 'manual';
     let now = 1_000;
     let oldDisposed = false;
@@ -136,16 +144,53 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     const configurationGate = new Promise<void>((resolve) => { releaseConfiguration = resolve; });
     let transactionCreateEntered = false;
     let transactionClosed = false;
+    const usesSelectedSecret = scenario === 'selectedSecret' || scenario === 'unavailableSecret';
+    const resourceId = 'selected-key';
+    const selectedSecret = `happier:shared-secret:v1:${resourceId}`;
+    let acquisitions = 0;
+    const acquire = vi.fn(async () => scenario === 'unavailableSecret' || ++acquisitions > 1
+      ? { ok: false as const, code: 'authentication_required' as const, repair: 'unlock' as const }
+      : { ok: true as const, value: 'original-secret' });
+    let selectedSecretReader: ConnectedAccountDaemonPersistence['configuration']['secrets'] | undefined;
+    if (usesSelectedSecret) {
+      const fixture = await createSecretSourceHostFixture({ runtime: { acquire } });
+      onTestFinished(() => fixture.dispose());
+      const actor = 'requester';
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: actor })).toString('base64url')}.signature`;
+      const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const operationContext = createInvocationSavedSecretOperationContextV1({
+        credentials: { token, encryption: null }, serverHttpBaseUrl: 'http://127.0.0.1:1',
+        isCurrent: async () => true, secretSources: fixture.host,
+        snapshot: { scopeKey: expectedScopeKey, source: 'network', settings: accountSettingsParse({}),
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] },
+      });
+      const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        expect(new URL(String(url)).pathname).toBe(SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1);
+        return { status: 200, data: { resources: [{
+          resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+          entry: { ref: selectedSecret, source: 'shared_resource', relationship: 'owner',
+            name: 'Selected token', kind: 'token', ownerAccountId: actor, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+            content: { v: 2, name: 'Selected token', kind: 'token', source: { kind: 'external',
+              contribution: fixture.contribution, account: 'stand-in', reference: 'op://vault/item/token' } } }),
+        }] } };
+      });
+      onTestFinished(() => { home.mockRestore(); operationContext.withdrawCatalog(); });
+      selectedSecretReader = createAccountSettingsConnectedAccountSecrets({ expectedScopeKey, operationContext });
+    }
     const createRegistry = (successor: boolean) => {
       const identity = { ...runtimeIdentity, occurrenceId: createPluginRuntimeOccurrenceId(service.pluginId) };
       let current = true;
       const authenticationMode = authentication === 'manual'
-        ? { id: authentication, kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: successor ? 'apiKey' : 'token', title: 'Secret', schema: { type: 'string' }, secret: true }] }
+        ? { id: authentication, kind: 'manual', outcomeReconciliation: 'none',
+          ...(usesSelectedSecret && !successor ? { credentialFieldKeys: { token: 'token' } } : {}), fields: [{ id: successor ? 'apiKey' : 'token', title: 'Secret', schema: { type: 'string' }, secret: true }] }
         : { id: authentication, kind: authentication === 'oauth' ? 'oauthAuthorizationCode' : 'oauthDeviceCode', outcomeReconciliation: 'none', ...(authentication === 'oauth' ? { pkce: 'required', callbackUrl: 'http://127.0.0.1/callback' } : {}) };
       const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: service.localId, title: 'Work', authentication: { defaultModeId: authentication, modes: [{ ...authenticationMode,
         ...(['configurationFailure', 'disposedDuringAdmission'].includes(scenario) ? { configuration: { scope: 'service', changeBehavior: 'refresh', fields: [{ id: 'endpoint', title: 'Endpoint', schema: { type: 'string' }, required: true }] } } : {}),
       }] } });
-      const complete: Extract<Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'][string], { kind: 'manual' }>['complete'] = async (_input, context) => {
+      const complete: Extract<Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'][string], { kind: 'manual' }>['complete'] = async (input, context) => {
+        if (scenario === 'selectedSecret') expect(input.fields).toEqual({ token: 'original-secret' });
         if (successor) return { status: 'rejected', diagnostic: { code: 'successor_entered', severity: 'error' } };
         if (scenario === 'cancelledManual') {
           callbackEntered = true;
@@ -206,7 +251,9 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
             return { revision: 'config-1', values: { endpoint: 'https://provider.example' }, secretRefs: {} };
           }
           return null;
-        }, replace: async () => ({ status: 'conflict' }), destroyAttempt: async () => {}, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
+        }, replace: async () => ({ status: 'conflict' }), destroyAttempt: async () => {}, secrets: selectedSecretReader ?? {
+          admit: async () => {}, has: async () => false, read: async () => null,
+        } },
         attempts: {
           attemptAddresses: createAttemptAddresses(() => now),
           accounts: { readExact: async () => null },
@@ -277,11 +324,19 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       expect(oldDisposed).toBe(false);
       now = 6_000;
       const result = await daemon.execute(authentication === 'manual'
-        ? { operation: 'submitManual', attemptId: 'attempt-custody', fields: { token: 'original-secret' } }
+        ? { operation: 'submitManual', attemptId: 'attempt-custody',
+          ...(usesSelectedSecret ? { fields: {}, selectedSecrets: { token: { ref: selectedSecret, resourceRevision: 1 } } }
+            : { fields: { token: 'original-secret' } }) }
         : authentication === 'oauth'
           ? { operation: 'completeOAuth', attemptId: 'attempt-custody', completion: { callbackUrl: 'http://127.0.0.1/callback', state: 'oauth-state', code: 'code' } }
           : { operation: 'pollDevice', attemptId: 'attempt-custody' });
+      if (scenario === 'unavailableSecret') {
+        expect(result).toMatchObject({ status: 'unavailable', code: 'secret_missing' });
+        expect(acquire).toHaveBeenCalledOnce();
+        return;
+      }
       expect(result).toMatchObject({ status: 'connected', account: { service, accountId: 'account-custody' } });
+      if (scenario === 'selectedSecret') expect(acquire).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(oldDisposed).toBe(true));
       await expect(daemon.execute({ operation: 'read', attemptId: 'attempt-custody' })).resolves.toEqual(result);
       await expect(daemon.execute({ operation: 'reconcile', attemptId: 'attempt-custody' })).resolves.toEqual(result);

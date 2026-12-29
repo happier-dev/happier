@@ -415,6 +415,11 @@ export async function executeSpawnSessionRequest(
     recordPreparationPhase('entered');
     let options = params.options;
     const preparationSignal = options.projectSetupOperation?.signal;
+    // The caller-demand signal releases speculative warmth only. A retained
+    // Start can continue after each of its clients has disconnected.
+    const launchSignal = params.signal && preparationSignal
+        ? AbortSignal.any([params.signal, preparationSignal])
+        : preparationSignal ?? params.signal;
     const requesterRuntime = options.requesterSessionBootstrap ? params.requesterSessionRuntimeContext : undefined;
     const scopedSession = !options.requesterSessionBootstrap && isScopedSessionLaunch({ token: params.credentials.token, options });
     // The shared Session host holds the installed Account for its other Sessions; one without a sign-in of its own
@@ -1621,7 +1626,7 @@ export async function executeSpawnSessionRequest(
                         connectedServiceRefreshCoordinator: params.connectedServiceRefreshCoordinator,
                         predictiveSwitchGuard: params.predictiveSwitchGuard,
                         createConnectedServiceLaunchAuthGroupCoordinator: params.createConnectedServiceLaunchAuthGroupCoordinator,
-                        pluginRuntimeRegistry: appliedPluginRuntimeLease.registry, signal: preparationSignal ?? params.signal,
+                        pluginRuntimeRegistry: appliedPluginRuntimeLease.registry, signal: launchSignal,
                     });
                     if (!admitted.ok) return await refuseSpawn(admitted.result);
                     launchOptions = admitted.options;
@@ -1843,7 +1848,7 @@ export async function executeSpawnSessionRequest(
 
             const connectedServicesPromise = prepareDaemonConnectedServices({
                 preparedAgentIsolationIdentity,
-                signal: params.signal,
+                signal: launchSignal,
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
                     activeServerDir: requesterRuntime.activeServerDir,
                     connectedAccountsOwner: requesterRuntime.connectedAccountsOwner,
@@ -2721,11 +2726,6 @@ export async function executeSpawnSessionRequest(
                 }
                 : undefined;
             const subscribeLiveSessionSettings = requesterSettings ? protectedBootstrap?.subscribeLiveSessionSettings : undefined;
-            // The caller-demand signal releases speculative warmth only. A retained
-            // Start can continue after each of its clients has disconnected.
-            const launchSignal = params.signal && preparationSignal
-                ? AbortSignal.any([params.signal, preparationSignal])
-                : preparationSignal ?? params.signal;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
                 launchSignal,
                 ...(onInFlightHostLaunchCancellation ? { onInFlightHostLaunchCancellation: result => {

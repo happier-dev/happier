@@ -25,6 +25,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence, readHomePublicOAuthClient,
     readHomeWebappUrl } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSelectedConnectedAccountSecrets } from '@/daemon/connectedServices/readSelectedConnectedAccountSecrets';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -132,15 +133,8 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
             createSavedSecretResourceId: persistence.attempts.createSavedSecretResourceId,
             now: Date.now, accounts: persistence.attempts.accounts, configuration,
             ...(readHomeFeatures ? { readHomeWebappUrl: async () => readHomeWebappUrl(await readHomeFeatures()) } : {}),
-            async readSelectedSecrets(selections, signal) {
-                const secrets = persistence.configuration.secrets;
-                await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });
-                return Object.fromEntries(await Promise.all(Object.entries(selections).map(async ([fieldId, selection]) => {
-                    const value = await secrets.read(selection.ref, { signal });
-                    if (value === null) throw new Error('connected_account_credential_secret_unavailable');
-                    return [fieldId, value];
-                })));
-            },
+            readSelectedSecrets: (selections, signal) =>
+                readSelectedConnectedAccountSecrets(persistence.configuration.secrets, selections, signal),
             runtime: {
                 async admit(request) {
                     const descriptor = selected.descriptor.authentication.modes.find(mode => mode.id === request.modeId);

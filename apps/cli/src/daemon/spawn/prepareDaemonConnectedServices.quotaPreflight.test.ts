@@ -29,6 +29,10 @@ import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from 
 import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { admitBirthConnectedServices, prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
+import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { projectCurrentAgentSessionView } from '@happier-dev/agents';
+import { attemptNativeForkOpen } from '@/session/actions/lifecycle/fork/attemptNativeForkOpen';
+import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -129,11 +133,12 @@ describe('connected-service quota spawn preflight', () => {
         });
     });
     it.each([
+        { meterModel: null, blockedModel: null, code: 'no_eligible_member', refusal: 'no_eligible_member', factoryAvailable: true },
         { meterModel: null, blockedModel: null, code: 'no_eligible_member', refusal: 'usage_limit', factoryAvailable: true },
         { meterModel: 'requested-model', blockedModel: null, code: 'no_eligible_member', refusal: 'usage_limit', factoryAvailable: true },
         { meterModel: 'other-model', blockedModel: 'requested-model', code: 'connected_service_run_model_unavailable', refusal: 'connected_service_run_model_unavailable', factoryAvailable: true },
         { meterModel: null, blockedModel: null, code: 'resolution_unavailable', refusal: 'connected_service_auth_group_authority_resolution_unavailable', factoryAvailable: false },
-    ])('checks quota and entitlement for a short-lived inactive Session control ($meterModel, entitlement $blockedModel, factory $factoryAvailable)', async ({ meterModel, blockedModel, code, refusal, factoryAvailable }) => {
+    ])('checks quota and entitlement for a short-lived inactive Session control ($refusal, meter $meterModel, entitlement $blockedModel, factory $factoryAvailable)', async ({ meterModel, blockedModel, code, refusal, factoryAvailable }) => {
         const directory = await mkdtemp(join(tmpdir(), 'daemon-launch-quota-'));
         const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
@@ -146,11 +151,12 @@ describe('connected-service quota spawn preflight', () => {
             resolveQualifiedConnectedAccountV4Support: () => 'advertised' });
         try {
             const now = Date.now();
+            const emptyPool = refusal === 'no_eligible_member';
             const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
             const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'pool' },
                 incarnation: 'pool-row', displayName: 'Pool', policy: { autoSwitch: true, preTurnProbeMode: 'never' },
-                activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
-                members: [{ v: 1, connectedAccountId: 'primary', priority: 1, enabled: true,
+                activeConnectedAccountId: emptyPool ? null : 'primary', generation: 7, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+                members: emptyPool ? [] : [{ v: 1, connectedAccountId: 'primary', priority: 1, enabled: true,
                     state: blockedModel ? { modelUnavailableUntilMsByModelId: { [blockedModel]: now + 60_000 } } : {},
                     createdAt: 1, updatedAt: 1 }] });
             const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
@@ -200,7 +206,7 @@ describe('connected-service quota spawn preflight', () => {
                 createConnectedServiceLaunchAuthGroupCoordinator: factoryAvailable ? createCoordinator : undefined };
             const prepared = await prepareDaemonConnectedServices({ ...request, inactiveSessionControl: true });
             expect(prepared).toMatchObject({ ok: false, result: { errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { code: refusal } } });
-            if (code === 'no_eligible_member' && factoryAvailable) {
+            if (refusal === 'usage_limit') {
                 if (prepared.ok) throw new Error('Expected pool refusal');
                 const response = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(prepared.result));
                 const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
@@ -212,6 +218,37 @@ describe('connected-service quota spawn preflight', () => {
                         serviceId: 'happier.agent.codex/openai-codex',
                         excluded: [{ profileId: 'primary', reason: 'quota_exhausted' }],
                     } } });
+            }
+            if (emptyPool || (refusal === 'usage_limit' && !meterModel)) {
+                const expected = { code: refusal, message: emptyPool
+                    ? 'No connected account in the selected pool is available.'
+                    : 'The selected pool has reached its usage limits.' };
+                const { options, ...dependencies } = request;
+                const spawnSession = async (launchOptions: SpawnSessionOptions) => {
+                    // This is the managed Provider launch path, which requires usable quota.
+                    const launch = await prepareDaemonConnectedServices({ ...dependencies, options: launchOptions,
+                        normalizedExistingSessionId: '', requestedSessionId: '',
+                        managedPurpose: { agentConnectedServices: ConnectedServiceBindingsV2IngressSchema.parse(launchOptions.connectedServices) },
+                    });
+                    if (launch.ok) throw new Error('Pool refusal must precede process launch');
+                    return launch.result;
+                };
+                expect(await spawnSession(options)).toMatchObject({ type: 'error', errorDetail: expected });
+                const descriptor = { v: 1 as const, agentId: 'codex', agent: { providerSessionId: 'provider-parent' } };
+                const metadata = projectCurrentAgentSessionView({ runtimeDescriptorV1: descriptor, connectedServices }, {
+                    agentId: 'codex', runtimeDescriptor: descriptor,
+                    nativeResumeIdentity: { v: 1, vendorResumeId: 'provider-parent' },
+                });
+                const backendTargetV2 = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+                expect(await attemptNativeForkOpen({ credentials, parentSessionId: 'parent', parentMetadata: metadata,
+                    directory, forkPoint: { type: 'latest' }, effectiveCutoffSeqInclusive: 9, spawnNonce: 'native-fork',
+                    forkBackendResolution: { ok: true, catalogAgentId: 'codex', agentHintAgentId: 'codex',
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                        backendTargetV2, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                        replayFlavor: 'codex', metadataOverlay: {} },
+                    inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(metadata, backendTargetV2),
+                    spawnSession, stopSession: vi.fn(),
+                })).toMatchObject({ ok: false, errorDetail: expected });
             }
             expect(readCredential).not.toHaveBeenCalled();
             expect(forbiddenMutation).not.toHaveBeenCalled();

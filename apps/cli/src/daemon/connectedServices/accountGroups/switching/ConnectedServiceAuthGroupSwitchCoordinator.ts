@@ -234,6 +234,7 @@ function isLeaseResultCompletion<TServiceIdentity>(
 
 
 type ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> = Readonly<{
+    signal?: AbortSignal;
     modelId?: string | null;
     sessionId?: string;
     serviceId: TServiceIdentity;
@@ -1799,7 +1800,6 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
     }
 
     private async switchSelection(request: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> & Readonly<{
-        signal?: AbortSignal;
         memberStateOverridesByProfileId?: ReadonlyArray<ConnectedServiceAuthGroupMemberRuntimeStateOverride>;
     }>, trigger: 'classified_failure' | 'pre_turn'): Promise<ConnectedServiceAuthGroupSwitchResult> {
         const startedAtMs = this.deps.nowMs();

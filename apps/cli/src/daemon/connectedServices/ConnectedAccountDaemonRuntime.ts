@@ -43,6 +43,7 @@ import {
 import {
     revokeQualifiedConnectedAccount,
 } from './revokeQualifiedConnectedAccount';
+import { readSelectedConnectedAccountSecrets } from './readSelectedConnectedAccountSecrets';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
 import {
     revokeRevisionedLegacyConnectedAccount,
@@ -373,15 +374,8 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
         createAttemptId: params.createAttemptId ?? (() => `caa_${randomUUID()}`),
         createAccountId: params.createAccountId ?? (() => `ca_${randomUUID()}`),
         createSavedSecretResourceId: params.persistence.attempts.createSavedSecretResourceId ?? randomUUID,
-        readSelectedSecrets: async (selections, signal) => {
-            const secrets = params.persistence.configuration.secrets;
-            await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });
-            return Object.fromEntries(await Promise.all(Object.entries(selections).map(async ([fieldId, selection]) => {
-                const value = await secrets.read(selection.ref, { signal });
-                if (value === null) throw new Error('connected_account_credential_secret_unavailable');
-                return [fieldId, value];
-            })));
-        },
+        readSelectedSecrets: (selections, signal) =>
+            readSelectedConnectedAccountSecrets(params.persistence.configuration.secrets, selections, signal),
         now: params.now ?? Date.now,
         resolveExecutionMachine: params.resolveExecutionMachine,
         onBackgroundTransition: ({ response, service, settlementPhase }) => {
