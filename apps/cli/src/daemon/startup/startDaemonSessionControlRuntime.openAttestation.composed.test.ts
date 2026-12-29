@@ -551,7 +551,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(3) } }))
     .toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(readRequesterActionChoices(accountId)).toMatchObject(sendOff(3));
-  // Their Role changed while the Session ran. After it ends, the one it was started with doesn't come back; its limits stay.
+  // The guest's latest Role choice and the existing start limits survive the end of the Session.
   const limits = { allowedTools: null, unlistedTools: null, nativeSandbox: null, workspaceWrites: 'deny' as const, approvalProfileId: null, approvalProfileTeamOrGroupDerived: null };
   tracked.scopedSessionRequester = { ...tracked.scopedSessionRequester, limits,
     role: { roleId: 'own-guide', overrides: {}, sessionRoles: {}, notes: 'earlier-role-notes' },
@@ -564,12 +564,25 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   await writeSessionMarker({ ...kept, scopedSessionRequester: tracked.scopedSessionRequester });
   expect(await fixture.dispatch({ ...opening, requestId: 'own-role', ownerRuntimeFacts: { sessionRoles: { edit: {
     actionId: 'session.role.set', input: { sessionId, roleId: 'builder' } } } } })).toMatchObject({ ok: true, result: { status: 'recorded' } });
-  expect(tracked.scopedSessionRequester).toMatchObject({ limits });
-  expect(tracked.scopedSessionRequester).not.toHaveProperty('role');
   await removeSessionMarker(tracked.trackingKey);
   const stopped = await readKeptScopedSession(sessionId);
-  expect(stopped?.scopedSessionRequester.limits).toEqual(limits);
-  expect(JSON.stringify(stopped)).not.toContain('earlier-role-notes');
+  expect(stopped?.scopedSessionRequester).toMatchObject({ limits, role: { roleId: 'builder', notes: 'earlier-role-notes' } });
+  const { readKeptStartRole } = await import('../sessions/scopedSessionRole');
+  for (const edit of [
+    { actionId: 'session.notes.set', input: { sessionId, notes: 'changed notes' } },
+    { actionId: 'session.roles.override.clear', input: { sessionId, roleId: 'builder' } },
+  ] as const) {
+    const requester = stopped!.scopedSessionRequester;
+    tracked.scopedSessionRequester = { ...requester, role: { ...requester.role!,
+      overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } } };
+    await writeSessionMarker({ ...kept, scopedSessionRequester: tracked.scopedSessionRequester });
+    expect(await fixture.dispatch({ ...opening, requestId: edit.actionId, ownerRuntimeFacts: { sessionRoles: { edit } } }))
+      .toMatchObject({ ok: true, result: { status: 'recorded' } });
+    await removeSessionMarker(tracked.trackingKey);
+    const nextStart = await readKeptScopedSession(sessionId);
+    expect(readKeptStartRole(nextStart!.scopedSessionRequester)).toMatchObject({ roleId: 'builder', notes: '' });
+    expect(readKeptStartRole(nextStart!.scopedSessionRequester)?.overrides).toEqual({});
+  }
   tracked.scopedSessionRequester = undefined;
   tracked.requesterWorkAttributionV1 = attribution;
   row = { ...row, share: null, ownerMetadata: ownerLeaf };

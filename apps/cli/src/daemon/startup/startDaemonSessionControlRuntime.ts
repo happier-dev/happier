@@ -646,7 +646,7 @@ import { sendSessionContinuationMessage } from '@/daemon/connectedServices/conti
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 import { isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
-import { forgetStartRole } from '../sessions/scopedSessionRole';
+import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
@@ -15783,9 +15783,14 @@ export async function startDaemonSessionControlRuntime(
               return publication;
             };
             if (operation.ownerRuntimeFacts) {
-              // Only its person's own device can save the Role of such a Session, so nothing is published here.
               if (operation.ownerRuntimeFacts.sessionRoles && tracked.scopedSessionRequester && operation.request.sessionId === sessionId) {
-                await forgetStartRole(tracked);
+                // The requester writes owner metadata. Update the scoped start through its retained Role owner.
+                if (!await keepScopedSessionRole(tracked, operation.ownerRuntimeFacts.sessionRoles)) {
+                  return { ok: false as const, error: {
+                    code: 'agent_runtime_daemon_service_owner_runtime_publication_failed',
+                    message: 'Session Role could not be kept',
+                  } };
+                }
                 return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const } };
               }
               const opened = tracked.agentRuntimeDaemonServiceSessionOpenAttestation;

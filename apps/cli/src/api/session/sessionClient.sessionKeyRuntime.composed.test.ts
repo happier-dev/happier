@@ -269,18 +269,24 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(client.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('builder');
     });
 
-    // The computer keeps the Role its person started with. After a change that one is out of date, so the daemon must drop it.
-    it.each(['before', 'after'] as const)('tells its daemon about a Role changed %s the Agent opened', async changed => {
+    it.each(['before', 'after'] as const)('tells its daemon about a Role choice and a notes edit made %s the Agent opened', async changed => {
         const { client } = createGuestClient(cases[0]!, []);
         const told: unknown[] = [];
         const open = () => client.bindOwnerRuntimeFactsPublisher(async facts => { told.push(facts); });
         if (changed === 'after') open();
         await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
+        const edit = { actionId: 'session.notes.set', input: { sessionId: SESSION_ID, notes: 'updated notes' } } as const;
+        await expect(client.enqueueRegisteredSessionStateFieldMutation({ ...role('ui'), mutationId: 'changed-notes',
+            fieldId: 'intent.sessionRoles', op: { kind: 'set', value: { notes: 'updated notes', overrides: {}, sessionRoles: {} } },
+            sessionRoleEdit: edit })).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
         if (changed === 'before') open();
-        await vi.waitFor(() => expect(told).toEqual([{ sessionRoles: { edit: { actionId: 'session.role.set', input: { sessionId: SESSION_ID, roleId: 'builder' } } } }]));
+        await vi.waitFor(() => expect(told).toEqual([
+            { sessionRoles: { edit: { actionId: 'session.role.set', input: { sessionId: SESSION_ID, roleId: 'builder' } } } },
+            { sessionRoles: { edit } },
+        ]));
     });
 
-    it('keeps its Role when the daemon could not drop the one it keeps', async () => {
+    it('keeps its Role when the daemon could not store the change', async () => {
         const { client } = createGuestClient(cases[0]!, []);
         client.bindOwnerRuntimeFactsPublisher(async () => { throw new Error('daemon away'); });
         await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_not_saved' });

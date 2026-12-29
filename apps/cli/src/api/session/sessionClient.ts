@@ -11,6 +11,7 @@ import { bindToHostedSessionScope, onHostedSessionHandover, readHostedSessionSco
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { applySessionOwnerRuntimeFacts, applySessionRoleChange, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { SessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
@@ -890,7 +891,7 @@ export class ApiSessionClient extends EventEmitter {
     private ownerRuntimeFactsPublisher: PublishSessionOwnerRuntimeFacts | undefined;
     private followedApprovalProfile: SessionPersonChoicesV1['approvalProfile'];
     /** A Role change from before the daemon could be told; it still keeps the Role of the start. */
-    private roleChangedBeforeAgentOpen: SessionOwnerRuntimeFacts['sessionRoles'];
+    private readonly roleChangesBeforeAgentOpen: Array<NonNullable<SessionOwnerRuntimeFacts['sessionRoles']>> = [];
     private nativeUsageLimitReadiness: SessionRuntimeControls['checkUsageLimitRecoveryNow'] | null = null;
     readonly executionRuns: HappyMcpExecutionRunService;
     /** Existing native runtime accessor installed by applyRunnerMcpSessionContext. */
@@ -3222,10 +3223,22 @@ export class ApiSessionClient extends EventEmitter {
     /** The daemon route for owner facts this runner can't write itself; the runtime host provides it once the Agent is open. */
     bindOwnerRuntimeFactsPublisher(publish: PublishSessionOwnerRuntimeFacts): void {
         this.ownerRuntimeFactsPublisher = publish;
-        const changed = this.roleChangedBeforeAgentOpen;
-        this.roleChangedBeforeAgentOpen = undefined;
-        if (changed) void publish({ sessionRoles: changed }).catch(error => logger.warn(
-            '[API] The daemon could not drop the Role this Session started with', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) }));
+        const changes = this.roleChangesBeforeAgentOpen.splice(0);
+        if (changes.length === 0) return;
+        const opening = (async () => {
+            for (const change of changes) {
+                await publish({ sessionRoles: change }).catch(error => logger.warn(
+                    '[API] The daemon could not keep the Session Role', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) }));
+            }
+        })();
+        const afterOpening: PublishSessionOwnerRuntimeFacts = async facts => {
+            await opening;
+            return publish(facts);
+        };
+        this.ownerRuntimeFactsPublisher = afterOpening;
+        void opening.then(() => {
+            if (this.ownerRuntimeFactsPublisher === afterOpening) this.ownerRuntimeFactsPublisher = publish;
+        });
     }
 
     async publishRunHelperActivity(
@@ -5762,7 +5775,7 @@ export class ApiSessionClient extends EventEmitter {
     enqueueRegisteredSessionStateFieldMutation(mutation: RegisteredSessionStateFieldMutationV1): Promise<void> {
         const roleChange = this.canWriteOwnerMetadata() || mutation.op.kind !== 'set' ? null
             : mutation.sessionRoleEdit ? { edit: mutation.sessionRoleEdit }
-            : mutation.fieldId === 'intent.role' ? { edit: SessionRoleEditSchema.parse({ actionId: 'session.role.set',
+            : mutation.fieldId === 'intent.role' ? { edit: SessionRoleEditSchema.parse({ actionId: SESSION_ROLE_SET_ACTION_ID_V1,
                 input: { sessionId: this.sessionId, roleId: mutation.op.value } }) }
             : mutation.fieldId === 'intent.sessionRoles' ? { configuration: SessionRoleConfigurationV1Schema.parse(mutation.op.value) } : null;
         if (roleChange) return this.changeRoleWithoutOwnerKey(roleChange, mutation.source);
@@ -5789,10 +5802,10 @@ export class ApiSessionClient extends EventEmitter {
             // Only a person's call comes from a device that can save it.
             throw new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1);
         } else if (this.isSessionKeyRuntime()) {
-            // The daemon keeps the Role of the start, to start the Session again. It must not come back after this change.
-            if (!this.ownerRuntimeFactsPublisher) this.roleChangedBeforeAgentOpen = change;
+            // The daemon updates the retained Role used for reopening.
+            if (!this.ownerRuntimeFactsPublisher) this.roleChangesBeforeAgentOpen.push(change);
             else await this.ownerRuntimeFactsPublisher({ sessionRoles: change }).catch((error: unknown) => {
-                logger.warn('[API] The daemon could not drop the Role this Session started with', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) });
+                logger.warn('[API] The daemon could not keep the Session Role', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) });
                 throw new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1);
             });
         }

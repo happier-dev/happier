@@ -38,7 +38,7 @@ export type ScopedSessionRequester = Readonly<{
   /** Kept so this Machine can run the Session again: the signed start, the start values, and references to its picks. */
   start?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
   startValues?: Omit<RestrictedSessionStartValuesV1, 'creationSetup'>;
-  /** The Role the start chose. Only the start brings its text; a change while the Session runs removes it. */
+  /** The person's Role choice. Only the start supplies Role text. */
   role?: SessionRolesV1;
   /** Names the encrypted Session's key, which the Machine doesn't keep. */
   sessionKeyDigest?: string;

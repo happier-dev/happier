@@ -15,7 +15,7 @@ import * as z from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -1649,13 +1649,19 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
   });
 }
 
-/** Drops the Role the start of a scoped Session chose, which its running Session no longer has. */
-export async function forgetSessionMarkerRole(params: Readonly<{ trackingKey: SessionTrackingKey; sessionId: string }>): Promise<void> {
-  await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
+/** Keep the requester's live Role choice with their existing scoped start choices. */
+export async function updateSessionMarkerRole(params: Readonly<{
+  trackingKey: SessionTrackingKey;
+  sessionId: string;
+  update: (role: SessionRolesV1 | undefined) => SessionRolesV1;
+}>): Promise<SessionRolesV1 | undefined> {
+  return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
     const existing = await readSessionMarker(params.trackingKey);
-    if (!existing?.scopedSessionRequester?.role || existing.happySessionId !== params.sessionId) return;
-    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, scopedSessionRequester: { role: _role, ...scopedSessionRequester }, ...rest } = existing;
-    await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester });
+    if (!existing?.scopedSessionRequester || existing.happySessionId !== params.sessionId) return undefined;
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, scopedSessionRequester, ...rest } = existing;
+    const role = params.update(scopedSessionRequester.role);
+    await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester: { ...scopedSessionRequester, role } });
+    return role;
   });
 }
 
