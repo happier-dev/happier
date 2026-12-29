@@ -121,4 +121,26 @@ describe('difftastic run', () => {
             await result;
         }
     }, 15_000);
+
+    it('preserves UTF-8 characters split across output chunks in the RPC response', async () => {
+        const child = Object.assign(new ChildProcess(), {
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+        });
+        spawnMock.mockReturnValue(child);
+        const rpc = new RpcHandlerManager({ scopePrefix: 'fixture', encryptionMode: 'plain', logger: vi.fn() });
+        registerDifftasticHandler(rpc, process.cwd());
+
+        const result = rpc.invokeLocal(RPC_METHODS.DIFFTASTIC, { args: ['a.ts', 'b.ts'] });
+        await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledOnce());
+        const stdout = Buffer.from('left \u{1f642} right');
+        const stderr = Buffer.from('note \u20ac');
+        child.stdout.write(stdout.subarray(0, 7));
+        child.stderr.write(stderr.subarray(0, 6));
+        child.stdout.end(stdout.subarray(7));
+        child.stderr.end(stderr.subarray(6));
+        child.emit('close', 0);
+
+        await expect(result).resolves.toMatchObject({ success: true, exitCode: 0, stdout: stdout.toString(), stderr: stderr.toString() });
+    });
 });

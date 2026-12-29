@@ -48,8 +48,8 @@ export function registerDifftasticHandler(
             return {
                 success: true,
                 exitCode: result.exitCode,
-                stdout: result.stdout.toString(),
-                stderr: result.stderr.toString()
+                stdout: result.stdout,
+                stderr: result.stderr
             };
         } catch (error) {
             logger.debug('Failed to run difftastic:', error);
