@@ -497,6 +497,9 @@ implicit restore preserves that pin across credential kinds even when the Home r
 continues to refuse the unverified downgrade. Only an explicit custody write
 bound to `expectedCredentials` can reclassify that pin as historical.
 
+In 0.3 development, turning on Account encryption also clears legacy 0.2
+Automation Run failure text.
+
 Persisted `Account.encryptionMode` is the sole Account-mode authority. Neither
 `Account.publicKey === null` nor a non-null public key determines whether the Account
 is plain or E2EE. Public verification anchors may be retained without granting

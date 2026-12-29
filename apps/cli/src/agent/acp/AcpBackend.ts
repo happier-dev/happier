@@ -1169,9 +1169,8 @@ export class AcpBackend implements CatalogAcpBackend {
 	    // Handle stderr output via transport handler
 	    spawnedProcess.stderr.on('data', (data: Buffer) => {
 	      const text = data.toString();
-	      if (!text.trim()) return;
-
 	      stderrAppender?.append(text);
+	      if (!text.trim()) return;
       if (this.process !== spawnedProcess || this.disposed) return;
 
 	      // Build context for transport handler

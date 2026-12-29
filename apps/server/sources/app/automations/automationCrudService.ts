@@ -1650,9 +1650,8 @@ function automationMigrationDefinitionSource(
 }
 
 /**
- * The released V2 `errorMessage` remains a public compatibility string. Only
- * the strict current failure-detail envelope participates in Account private-
- * content migration, while retaining the same physical column.
+ * Only a current failure-detail envelope participates in private-content
+ * migration. Its column can also contain legacy V2 text.
  */
 function currentAutomationRunFailureDetailEnvelope(
     row: Pick<AutomationAccountEncryptionMigrationRunRow, "errorMessage">,
@@ -1692,8 +1691,7 @@ function automationRunMigrationCandidateWhere(
             { workflowCheckpointEnvelope: { not: null } },
             { resultEnvelope: { not: null } },
             { replyContextEnvelope: { not: null } },
-            // Released V2 public error text shares this column. The strict
-            // parser above remains the final private-content discriminator.
+            // Only a valid envelope makes this field a migration participant.
             { errorMessage: { not: null } },
             { summaryCiphertext: { not: null } },
         ],
@@ -3377,9 +3375,30 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     });
     if (runRows === null) return { status: "migration_incomplete" };
 
+    const finish = async (): Promise<AutomationAccountEncryptionMigrationResult> => {
+        if (accountFence.account.currentness.encryptionMode === "plain" && params.toMode === "e2ee") {
+            // Legacy text has no current reader or client conversion item.
+            const rowsWithFailureDetails = await params.tx.automationRun.findMany({
+                where: { accountId: params.accountId, errorMessage: { not: null } },
+                select: { id: true, errorMessage: true },
+            });
+            const cleared = await updateRowsFromValuesInTx(params.tx, {
+                table: "AutomationRun",
+                rows: rowsWithFailureDetails
+                    .filter(row => currentAutomationRunFailureDetailEnvelope(row) === null)
+                    .map(row => ({
+                        where: { id: row.id, accountId: params.accountId },
+                        set: { errorMessage: null },
+                    })),
+            });
+            if (!cleared) throw new AutomationAccountEncryptionMigrationConflictError();
+        }
+        return { status: "applied" };
+    };
+
     if (directive.action === "assert_empty") {
         return rows.length === 0 && runRows.length === 0
-            ? { status: "applied" }
+            ? await finish()
             : { status: "not_empty" };
     }
     if (directive.action === "clear") {
@@ -3390,7 +3409,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             rows,
         });
         return clearResult === "cleared"
-            ? { status: "applied" }
+            ? await finish()
             : { status: "not_empty" };
     }
     const directiveRuns = directive.runs;
@@ -3811,7 +3830,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         });
     }
 
-    return { status: "applied" };
+    return await finish();
 }
 
 /**
