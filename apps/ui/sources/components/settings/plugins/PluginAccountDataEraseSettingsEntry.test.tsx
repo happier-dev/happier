@@ -124,6 +124,17 @@ vi.mock('./detail/PluginDetailGenericSettingsSection', () => ({
 }));
 
 function createState() {
+    const installedPlugin = {
+        pluginId: 'example.installed-plugin',
+        title: 'Installed plugin',
+        description: null,
+        version: '1.0.0',
+        enabled: true,
+        source: { kind: 'npm', locator: 'example-installed-plugin' },
+        install: { mode: 'managed', manifestVersion: '2' },
+        compatibility: { status: 'compatible', diagnostics: [] },
+        diagnostics: [],
+    } satisfies InstalledPluginEntry;
     return {
         activeView: 'installed',
         administrationTargetSelection: createMachineAdministrationTargetSelectionFixture({
@@ -136,18 +147,10 @@ function createState() {
         executionServerId: null,
         executionMachineId: null,
         readOnlySnapshotNotice: null,
-        installedPlugins: [{
-            pluginId: 'example.installed-plugin',
-            title: 'Installed plugin',
-            description: null,
-            version: '1.0.0',
-            enabled: true,
-            source: { kind: 'npm', locator: 'example-installed-plugin' },
-            install: { mode: 'managed', manifestVersion: '2' },
-            compatibility: { status: 'compatible', diagnostics: [] },
-            diagnostics: [],
-        } satisfies InstalledPluginEntry],
+        installedPlugins: [installedPlugin],
+        installedPluginById: new Map([[installedPlugin.pluginId, installedPlugin]]),
         discoverSources: [],
+        discoverEntries: [],
         selectedDiscoverSourceId: null,
         discoverSearchText: '',
         pluginProjectionById: {},
