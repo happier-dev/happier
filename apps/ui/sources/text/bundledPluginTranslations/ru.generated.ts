@@ -10985,6 +10985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.notStarted.other": "не запущено: {count}",
   "plugins.triage.surface.bulk.settled.started.one": "запущено: {count}",
   "plugins.triage.surface.bulk.settled.started.other": "запущено: {count}",
+  "plugins.triage.surface.bulk.settled.startedTitled": "Запущена · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "не подтверждено: {count}",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "не подтверждено: {count}",
   "plugins.triage.surface.bulk.settled.unusable.one": "не удалось использовать: {count}",

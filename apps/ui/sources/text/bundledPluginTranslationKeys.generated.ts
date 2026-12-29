@@ -10983,6 +10983,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.settled.notStarted.other'
     | 'plugins.triage.surface.bulk.settled.started.one'
     | 'plugins.triage.surface.bulk.settled.started.other'
+    | 'plugins.triage.surface.bulk.settled.startedTitled'
     | 'plugins.triage.surface.bulk.settled.unconfirmed.one'
     | 'plugins.triage.surface.bulk.settled.unconfirmed.other'
     | 'plugins.triage.surface.bulk.settled.unusable.one'
@@ -22957,6 +22958,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.settled.notStarted.other",
   "plugins.triage.surface.bulk.settled.started.one",
   "plugins.triage.surface.bulk.settled.started.other",
+  "plugins.triage.surface.bulk.settled.startedTitled",
   "plugins.triage.surface.bulk.settled.unconfirmed.one",
   "plugins.triage.surface.bulk.settled.unconfirmed.other",
   "plugins.triage.surface.bulk.settled.unusable.one",

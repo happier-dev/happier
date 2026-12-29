@@ -10985,6 +10985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.notStarted.other": "{count} sense iniciar",
   "plugins.triage.surface.bulk.settled.started.one": "{count} iniciada",
   "plugins.triage.surface.bulk.settled.started.other": "{count} iniciades",
+  "plugins.triage.surface.bulk.settled.startedTitled": "Iniciada · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "{count} sense confirmar",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "{count} sense confirmar",
   "plugins.triage.surface.bulk.settled.unusable.one": "{count} no s’ha pogut fer servir",

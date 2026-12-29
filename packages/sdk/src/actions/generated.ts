@@ -523,6 +523,9 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.reachability.configure",
   "machines.reboot",
   "machines.remove",
+  "machines.repair.disable",
+  "machines.repair.reboot",
+  "machines.repair.restart",
   "machines.replacement.clear",
   "machines.replacement.set",
   "machines.resources.policy.set",
@@ -2778,6 +2781,12 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly reboot: (input: PublicActionInputById["machines.reboot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.reboot">>;
     readonly remove: (input: PublicActionInputById["machines.remove"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.remove">>;
+    readonly repair: Readonly<{
+      readonly disable: (input: PublicActionInputById["machines.repair.disable"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.disable">>;
+      readonly get: (input: PublicActionInputById["machines.repair.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.get">>;
+      readonly reboot: (input: PublicActionInputById["machines.repair.reboot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.reboot">>;
+      readonly restart: (input: PublicActionInputById["machines.repair.restart"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.restart">>;
+    }> ;
     readonly replacement: Readonly<{
       readonly clear: (input: PublicActionInputById["machines.replacement.clear"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.replacement.clear">>;
       readonly set: (input: PublicActionInputById["machines.replacement.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.replacement.set">>;
@@ -6508,6 +6517,12 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         reboot: (input: PublicActionInputById["machines.reboot"], options?: ActionExecutionOptions) => execute("machines.reboot", input, options),
         remove: (input: PublicActionInputById["machines.remove"], options?: ActionExecutionOptions) => execute("machines.remove", input, options),
+        repair: {
+          disable: (input: PublicActionInputById["machines.repair.disable"], options?: ActionExecutionOptions) => execute("machines.repair.disable", input, options),
+          get: (input: PublicActionInputById["machines.repair.get"], options?: ActionExecutionOptions) => execute("machines.repair.get", input, options),
+          reboot: (input: PublicActionInputById["machines.repair.reboot"], options?: ActionExecutionOptions) => execute("machines.repair.reboot", input, options),
+          restart: (input: PublicActionInputById["machines.repair.restart"], options?: ActionExecutionOptions) => execute("machines.repair.restart", input, options),
+        },
         replacement: {
           clear: (input: PublicActionInputById["machines.replacement.clear"], options?: ActionExecutionOptions) => execute("machines.replacement.clear", input, options),
           set: (input: PublicActionInputById["machines.replacement.set"], options?: ActionExecutionOptions) => execute("machines.replacement.set", input, options),

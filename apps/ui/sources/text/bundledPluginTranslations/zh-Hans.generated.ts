@@ -10985,6 +10985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.notStarted.other": "{count} 个未启动",
   "plugins.triage.surface.bulk.settled.started.one": "{count} 个已启动",
   "plugins.triage.surface.bulk.settled.started.other": "{count} 个已启动",
+  "plugins.triage.surface.bulk.settled.startedTitled": "已启动 · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "{count} 个未确认",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "{count} 个未确认",
   "plugins.triage.surface.bulk.settled.unusable.one": "{count} 个无法使用",

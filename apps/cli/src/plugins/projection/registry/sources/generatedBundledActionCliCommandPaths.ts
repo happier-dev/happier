@@ -3,6 +3,10 @@ import type { ActionCliCommandPathDeclaration } from '../../../../cli/actions/co
 export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDeclaration[] = Object.freeze(
 [
   {"actionId":"machines.alwaysOn.enrollment.set","path":["machines","always-on","enrollment","set"],"visibility":"canonical","pattern":["machines","always-on","enrollment","set"]},
+  {"actionId":"machines.repair.get","path":["machines","repair","get"],"visibility":"canonical","pattern":["machines","repair","get"]},
+  {"actionId":"machines.repair.restart","path":["machines","repair","restart"],"visibility":"canonical","pattern":["machines","repair","restart"]},
+  {"actionId":"machines.repair.reboot","path":["machines","repair","reboot"],"visibility":"canonical","pattern":["machines","repair","reboot"]},
+  {"actionId":"machines.repair.disable","path":["machines","repair","disable"],"visibility":"canonical","pattern":["machines","repair","disable"]},
   {"actionId":"machines.maintenance.get","path":["machines","maintenance","get"],"visibility":"canonical","pattern":["machines","maintenance","get"]},
   {"actionId":"machines.maintenance.set","path":["machines","maintenance","set"],"visibility":"canonical","pattern":["machines","maintenance","set"]},
   {"actionId":"machines.driveReach.get","path":["machines","drive-reach","get"],"visibility":"canonical","pattern":["machines","drive-reach","get"]},

@@ -10985,6 +10985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.notStarted.other": "{count} 件は未開始",
   "plugins.triage.surface.bulk.settled.started.one": "{count} 件を開始",
   "plugins.triage.surface.bulk.settled.started.other": "{count} 件を開始",
+  "plugins.triage.surface.bulk.settled.startedTitled": "開始しました · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "{count} 件は未確認",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "{count} 件は未確認",
   "plugins.triage.surface.bulk.settled.unusable.one": "{count} 件は使用できませんでした",

@@ -3,7 +3,7 @@ title: What ships in the box
 description: Every plugin Happier bundles — agents, model providers, voice engines, source control and channels — generated from their projected manifests.
 ---
 
-The 0.3 development source bundles 108 plugins. Each declares
+The 0.3 development source bundles 111 plugins. Each declares
 its contributions in a manifest that Happier can read for catalogs before
 loading plugin code.
 
@@ -190,6 +190,8 @@ Database workbenches and capture tools in the 0.3 development source.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
+| **BigQuery** | `happier.database.bigquery` | Read BigQuery queries from Database Workbench. |
+| **ClickHouse** | `happier.database.clickhouse` | Read ClickHouse queries from Database Workbench. |
 | **Database** | `happier.database` | — |
 
 ### Document previews
@@ -305,6 +307,7 @@ Single-purpose plugins that do not belong to a family.
 | Plugin | Id | What it does |
 | --- | --- | --- |
 | **App context** | `happier.app-context` | Attach captured app context and transcript annotations to an Agent message. |
+| **Asciinema** | `happier.asciinema` | Play terminal recordings from .cast files. |
 | **Bot templates** | `happier.bot.templates` | Ready-made Bots from Happier. |
 | **Channels** | `happier.channels` | Connects external conversations to Happier sessions and workflows. |
 | **Data Views** | `happier.analytics-views` | Read saved queries and place results on existing work boards. |
@@ -325,8 +328,8 @@ useful to know before you build on it.
 
 | Family | Plugins |
 | --- | --- |
-| `mcp` | 108 |
-| `ui` | 108 |
+| `mcp` | 111 |
+| `ui` | 111 |
 | `resources` | 92 |
 | `actions` | 59 |
 | `connectedAccountDescriptors` | 53 |
@@ -352,10 +355,10 @@ useful to know before you build on it.
 | `workflows` | 5 |
 | `composerAttachments` | 4 |
 | `executionRunProfiles` | 4 |
+| `openableContentViewers` | 4 |
 | `promptAssets` | 4 |
 | `scmHostingProviders` | 4 |
 | `languageServers` | 3 |
-| `openableContentViewers` | 3 |
 | `registrySources` | 3 |
 | `secretSources` | 3 |
 | `skills` | 3 |
@@ -363,6 +366,7 @@ useful to know before you build on it.
 | `composerControls` | 2 |
 | `composerReferences` | 2 |
 | `daemonDatabases` | 2 |
+| `databaseEngines` | 2 |
 | `healthCheckKinds` | 2 |
 | `machineRecipes` | 2 |
 | `scmBackends` | 2 |

@@ -216,6 +216,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "machines.provisioners.list",
     "machines.provisioners.options",
     "machines.reachability.inspect",
+    "machines.repair.get",
     "machines.resources.outcomes.read",
     "machines.resources.policy.get",
     "machines.roles.get",

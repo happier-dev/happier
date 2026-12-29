@@ -10985,6 +10985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.notStarted.other": "nieuruchomione: {count}",
   "plugins.triage.surface.bulk.settled.started.one": "uruchomione: {count}",
   "plugins.triage.surface.bulk.settled.started.other": "uruchomione: {count}",
+  "plugins.triage.surface.bulk.settled.startedTitled": "Uruchomiono · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "niepotwierdzone: {count}",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "niepotwierdzone: {count}",
   "plugins.triage.surface.bulk.settled.unusable.one": "nie można użyć: {count}",
