@@ -15,6 +15,7 @@ import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceCo
 import {
     VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET,
     VOICE_SETTINGS_PROVIDER_FOCUS_TARGET,
+    resolveVoiceSettingsRecoveryTarget,
 } from '@/voice/settings/voiceSettingsRouteFocus';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
@@ -214,7 +215,10 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
             return true;
         }
         if (recoveryAction === 'select_speech_engine') {
-            await navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
+            const recovery = resolveVoiceSurfaceRecovery(recoveryAction, params.errorReason);
+            await navigate(recovery?.kind === 'install_model'
+                ? resolveVoiceSettingsRecoveryTarget('install_model')
+                : buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
             return true;
         }
         if (recoveryAction === 'open_settings' || recoveryAction === 'open_settings_then_reconnect') {

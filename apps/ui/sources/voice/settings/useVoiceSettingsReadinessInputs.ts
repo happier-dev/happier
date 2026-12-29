@@ -5,8 +5,7 @@ import { useHappierVoiceReadiness } from '@/hooks/server/useHappierVoiceSupport'
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { useVoiceExecutionMachinePresentation, useVoiceExecutionMachineSelection } from '@/voice/credentials/useExecutionMachinePresentation';
 import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
-import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
+import { resolveLocalVoiceDaemonSpeechModels } from '@/voice/local/localVoiceSettings';
 import { useDaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
 import {
   resolveVoiceDaemonModelAvailabilityFromCatalogState,
@@ -24,15 +23,12 @@ type VoiceReadinessPurpose = 'conversation' | 'dictation';
 function useSelectedSpeechModels(voice: VoiceSettings, purpose: VoiceReadinessPurpose) {
   return React.useMemo(() => {
     const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings({ voice }) : null;
-    const { config } = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? voice);
-    const stt = parseLocalVoiceSttSettings(config.stt);
-    const tts = parseLocalVoiceTtsSettings(config.tts);
-    const requireStt = dictation?.source !== 'hosted' && stt.provider === 'local_neural'
-      && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution }).preferredExecution === 'daemon';
-    const requireTts = purpose === 'conversation' && tts.provider === 'local_neural'
-      && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon';
+    const daemonModels = resolveLocalVoiceDaemonSpeechModels(dictation?.settings.voice ?? voice, {
+      recognition: dictation?.source !== 'hosted',
+      synthesis: purpose === 'conversation',
+    });
     const nativeModels = purpose === 'conversation' ? resolveNativeConversationModels(voice, Platform.OS) : null;
-    return { selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts, nativeModels };
+    return { ...daemonModels, nativeModels };
   }, [purpose, voice]);
 }
 

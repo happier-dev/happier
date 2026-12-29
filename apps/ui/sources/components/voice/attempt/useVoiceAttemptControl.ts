@@ -32,6 +32,8 @@ import {
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useDaemonVoiceModelCatalogObservation } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useStorage, useActiveServerAccountScope, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
 import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -484,6 +486,13 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const startSessionId = startSessionAddress?.sessionId ?? null;
     const runtimePlatform = resolveCurrentVoiceRuntimePlatform(Platform.OS);
     const providerSettings = credentialEntry?.providerSettings ?? null;
+    const voiceExecutionMachine = useVoiceExecutionMachinePresentation();
+    const capturedAccount = providerId === 'local_conversation' ? captureActiveServerAccountScopeLifetime() : null;
+    const catalogAccount = capturedAccount && areServerAccountScopesEqual(currentAccountScope, capturedAccount.scope)
+        ? capturedAccount : null;
+    const { observed: daemonModelCatalog } = useDaemonVoiceModelCatalogObservation(
+        catalogAccount, catalogAccount ? voiceExecutionMachine.machineId : null, catalogAccount?.scope.serverId ?? null,
+    );
     const startAdmission = React.useMemo(() => resolveVoiceStartAdmission({
         bindingScope,
         // Start admission and recovery consume canonical capabilities, independent of container.
@@ -497,11 +506,12 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         // `null` for the global target: a global start binds no surface session by definition.
         startSessionId,
         voiceSettings: canonicalVoice,
+        daemonModelCatalog,
         credentialContext: { settings: { voiceSettingsV1, secrets: secrets ?? [] }, connectedPurposes,
             resolveSavedSecret: savedSecretReferences.resolve },
     }), [bindingScope, capabilities?.requiresVoiceAgentFeature, capabilities?.allowsGlobalStart,
         voiceAgentFeatureEnabled, runtimePlatform, providerId, providerSettings, providerRegistryRevision,
-        startSessionId, canonicalVoice, voiceSettingsV1, secrets, connectedPurposes, savedSecretReferences.resolve]);
+        startSessionId, canonicalVoice, daemonModelCatalog, voiceSettingsV1, secrets, connectedPurposes, savedSecretReferences.resolve]);
     /*
      * §2.2's middle rung. A provider the user selected but has not finished connecting refuses the
      * start and publishes no `errorRecoveryAction` — nothing failed, because nothing was ever
@@ -529,7 +539,6 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
      * Voice settings, which made the same failure offer different help depending on the surface.
      */
     const activeServerSnapshot = useActiveServerSnapshot();
-    const voiceExecutionMachine = useVoiceExecutionMachinePresentation();
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
     const agentRuntime = expectedAttempt ? snap.recoveryTarget?.agentRuntime ?? null : capabilities?.agentRuntime ?? null;
     // The recovery target consumes only these two ids, including from live attempt snapshots.

@@ -36,6 +36,16 @@ const durableFailureKinds = new Set<VoiceMachineErrorKind>([
     'provider_setup_required', 'authentication_required', 'unsupported_runtime', 'update_required', 'feature_unavailable',
 ]);
 
+const missingSpeechModelReasons = new Set<string>([
+    'daemon_voice_inference_model_not_installed', 'daemon_streaming_stt_model_not_installed',
+    'daemon_streaming_stt_pack_missing', 'local_neural_pack_missing', 'stt_model_not_installed', 'voice_missing',
+    'voice_inference_tts_voice_unavailable',
+]);
+
+export function isVoiceSpeechModelMissing(reason: string | null | undefined): boolean {
+    return !!reason && missingSpeechModelReasons.has(reason);
+}
+
 /** Positive, typed refusals and local failures already explain the end of the call. */
 function retainsVoiceFailureDuringMachineOutage(
     error: Pick<VoiceMachineError, 'kind' | 'reason' | 'providerError' | 'uxDiagnostic'>,
@@ -55,8 +65,8 @@ function retainsVoiceFailureDuringMachineOutage(
         || isHostedVoiceConversationStopCause(error.reason)
         || error.uxDiagnostic !== undefined
         || code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.MACHINE_REACH_DENIED
-        || code === 'model_not_installed' || code === 'voice_missing' || code === 'runtime_unavailable' || code === 'provider_unavailable'
-        || error.reason === 'daemon_streaming_stt_model_not_installed' || error.reason === 'daemon_voice_inference_model_not_installed'
+        || code === 'model_not_installed' || code === 'runtime_unavailable' || code === 'provider_unavailable'
+        || isVoiceSpeechModelMissing(code) || isVoiceSpeechModelMissing(error.reason)
         || error.providerError?.action === 'choose_model'
         || error.providerError?.action === 'load_model'
         || error.providerError?.action === 'enable_on_machine'
@@ -198,6 +208,8 @@ export function createVoiceMachineError(params: Readonly<{
             ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,
                 usageLimitResetAtMs: quota.data.usageLimitResetAtMs } } : {}),
         ...policy,
+        ...(isVoiceSpeechModelMissing(reason) || (kind === 'tts_failed' && reason === 'model_not_installed')
+            ? { recoveryAction: 'select_speech_engine' as const, retryPolicy: 'never' as const } : {}),
         ...(unsupportedBinding
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
         // These failures open Voice provider settings on every platform.

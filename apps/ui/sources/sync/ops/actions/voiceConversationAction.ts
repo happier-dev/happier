@@ -37,7 +37,9 @@ import { HappyError } from '@/utils/errors/errors';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { getDaemonVoiceModelCatalogObservation } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
+import { resolveVoiceExecutionMachineIdFromState } from '@/voice/settings/executionMachine';
 import { resolveVoiceConversationNavigationAddress } from '@/voice/binding/resolveVoiceConversationNavigationAddress';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -100,10 +102,16 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
         allowsGlobalStart: capabilities?.allowsGlobalStart === true, focusedSessionAddress: getFocusedSessionAddress(),
         focusedWindowSurface: getFocusedDesktopAppWindowSurface(), currentAccountId: state.profileScope?.accountId,
         lastFocusedSessionAddress: useVoiceTargetStore.getState().lastFocusedSessionAddress });
+    const account = providerId === 'local_conversation' ? captureActiveServerAccountScopeLifetime() : null;
+    const catalogMachineId = account && areServerAccountScopesEqual(account.scope, state.profileScope)
+        ? resolveVoiceExecutionMachineIdFromState(state) : null;
+    const daemonModelCatalog = account && catalogMachineId
+        ? getDaemonVoiceModelCatalogObservation(account, catalogMachineId).getSnapshot() : undefined;
     const admission = resolveVoiceStartAdmission({ bindingScope: idleTarget.kind,
         daemonLocalVoiceUnavailable: !voiceAgentEnabled, globalStartAuthorized: idleTarget.kind === 'global' && capabilities?.allowsGlobalStart === true,
         providerId, platform: resolveCurrentVoiceRuntimePlatform(Platform.OS), providerSettings: registry.get(providerId)?.providerSettings ?? null,
         registry, startSessionId: idleTarget.kind === 'session' ? idleTarget.sessionAddress?.sessionId ?? null : null, voiceSettings,
+        daemonModelCatalog,
         credentialContext: { settings: state.settings,
             connectedPurposes: getConnectedAccountCatalogValue(state.profileScope, 'purposes').value,
             resolveSavedSecret: ref => resolveSavedSecretReference(state.profileScope, state.settings.secrets, ref, { includeMaterial: false }) } });

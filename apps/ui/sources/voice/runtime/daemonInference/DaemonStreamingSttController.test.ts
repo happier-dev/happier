@@ -578,9 +578,9 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
   });
 
   it.each([
-    ['runtime_unavailable', 'settingsVoice.local.daemonInference.states.runtimeUnavailable'],
-    ['model_not_installed', 'voice.readiness.model_missing'],
-  ] as const)('presents the daemon startup refusal %s in the Voice card', async (errorCode, copyKey) => {
+    ['runtime_unavailable', 'settingsVoice.local.daemonInference.states.runtimeUnavailable', 'retry', 'user_action'],
+    ['model_not_installed', 'voice.readiness.model_missing', 'select_speech_engine', 'never'],
+  ] as const)('presents the daemon startup refusal %s in the Voice card', async (errorCode, copyKey, recoveryAction, retryPolicy) => {
     rpc.mockImplementation(async request => request.method === methods.start
       ? DaemonVoiceInferenceSttStreamStartResponseSchema.parse({ ok: false, errorCode, error: `daemon_voice_inference_${errorCode}`, retryable: false })
       : respond(request));
@@ -591,7 +591,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provider_error', phase: 'runtime', presentation: 'notice',
       reason: `daemon_streaming_stt_${errorCode}`, recoverable: true,
-      recoveryAction: 'retry', retryPolicy: 'user_action',
+      recoveryAction, retryPolicy,
     }));
     expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toMatchObject({ code: errorCode });
     expect(browser.micSession.getStream()).toBeNull();

@@ -368,8 +368,11 @@ describe('voice session lifecycle edge contracts', () => {
             await waitForTestEvent(controller.subscribe, controller.getSnapshot, snapshot => snapshot.status === 'disconnected' && !snapshot.canStop);
             expect(controller.getSnapshot()).toMatchObject({
                 status: 'disconnected', canStop: false, errorCode: 'provider_error',
-                errorMessage: 'daemon_voice_inference_model_not_installed', errorRecoveryAction: 'retry',
+                errorMessage: 'daemon_voice_inference_model_not_installed', errorRecoveryAction: 'select_speech_engine',
             });
+            const { resolveVoiceSurfaceRecovery } = await import('@/components/voice/surface/resolveVoiceSurfaceRecovery');
+            expect(resolveVoiceSurfaceRecovery('select_speech_engine', controller.getSnapshot().errorMessage))
+                .toMatchObject({ kind: 'install_model', labelKey: 'voice.readiness.actions.install_model' });
             const failure = controller.getSnapshot();
             expect(getVoiceAdapterRegistry().get('local_conversation')?.getSnapshot()).toEqual(failure);
             expect(coordinator.getSnapshot().leaseCount).toBeGreaterThan(0);

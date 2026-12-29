@@ -18,10 +18,6 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
-import {
-    getMachineContributionRegistryProjectionRevision,
-    subscribeMachineContributionRegistryProjectionInvalidation,
-} from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { createVoiceModelCancellationCommand } from '@/voice/settings/voiceModelCancellation';
 import { useCurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
@@ -32,8 +28,7 @@ import {
     type DaemonVoiceInferenceModelMachineScope,
 } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import {
-    createDaemonVoiceModelCatalogObservation,
-    getDaemonVoiceModelCatalogObservation,
+    useDaemonVoiceModelCatalogObservation,
     readDaemonVoiceModelCatalogFailure,
     readDaemonVoiceModelCatalogActionFailure,
     type DaemonVoiceModelCatalogObservationState,
@@ -107,17 +102,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     );
     const followsInventory = isLocalModels && client.followModelInventory !== undefined;
     const serverId = scope?.serverId ?? null;
-    const subscribeRevision = React.useCallback((listener: () => void) => machineId
-        ? subscribeMachineContributionRegistryProjectionInvalidation({ machineId, serverId }, listener)
-        : () => {}, [machineId, serverId]);
-    const readRevision = React.useCallback(() => machineId
-        ? getMachineContributionRegistryProjectionRevision({ machineId, serverId }) : 0, [machineId, serverId]);
-    const revision = React.useSyncExternalStore(subscribeRevision, readRevision, readRevision);
-    const observation = React.useMemo(() => account && machineId && !providedClient
-        ? getDaemonVoiceModelCatalogObservation(account, machineId, revision)
-        : createDaemonVoiceModelCatalogObservation({ account, machineId, revision }),
-    [account, machineId, revision, providedClient]);
-    const observed = React.useSyncExternalStore(observation.subscribe, observation.getSnapshot, observation.getSnapshot);
+    const { observation, observed } = useDaemonVoiceModelCatalogObservation(account, machineId, serverId, providedClient !== undefined);
     const machineScope = React.useMemo<DaemonVoiceInferenceModelMachineScope | undefined>(() => {
         return machineId ? { machineId } : undefined;
     }, [machineId]);
