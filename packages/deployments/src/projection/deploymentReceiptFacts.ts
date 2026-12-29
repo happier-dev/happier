@@ -85,16 +85,24 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         && active && active.id === input.receipt.predecessorDeploymentId
         && openedHistoryReceipts.get(latest)?.content.ownServer?.rollbackTarget?.deploymentId === active.id
         && active.operation !== 'teardown' && isDeploymentRollbackSourceEligibleV1(active.state) ? active : undefined;
-    const candidate = displaced ?? (usesPrevious ? previous : retained.find(row => row.id === input.receipt.id));
+    // Without a displaced incumbent to restore, retry the same release this rollback attempted.
+    const retryId = !displaced && input.receipt.state === 'failed' && input.receipt.operation === 'rollback'
+        ? input.receipt.rollbackOfDeploymentId : undefined;
+    const candidate = displaced ?? (retryId !== undefined
+        ? retained.find(row => row.id === retryId)
+        : usesPrevious ? previous : retained.find(row => row.id === input.receipt.id));
     const source = candidate?.source;
     const servingSource = active?.source;
     const sourceDistinct = areDeploymentSourceLabelsEqualV1(source, servingSource) === false;
     const imagesDistinct = candidate && active
         ? areDeploymentImageSetsDistinctV1(openedHistoryReceipts.get(candidate)?.content.images, openedHistoryReceipts.get(active)?.content.images)
         : false;
-    const distinct = candidate && source && (displaced || active && candidate.id !== active.id
+    const distinct = candidate && source && (retryId !== undefined || displaced || active && candidate.id !== active.id
         && (sourceDistinct || imagesDistinct)) ? { candidate, source } : null;
     const available = distinct && hasDeploymentReceiptContentV1(distinct.candidate);
+    const missingContent = retryId !== undefined
+        ? !available && (candidate !== undefined || input.complete && retryId !== input.runtime.activeDeploymentId) ? retryId : undefined
+        : distinct && !available ? distinct.candidate.id : undefined;
     const completeMachineHistory = input.placement === 'machine' && input.complete;
     const releasePruned = completeMachineHistory && released && active !== undefined
         && active.id !== input.receipt.id && lineage.has(input.receipt.targetLinkId) && candidate === undefined;
@@ -114,7 +122,7 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         || (input.runtime.activeDeploymentId !== undefined && !active)
         || (released && !replaced)
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
-            : !!active && !candidate));
+            : !candidate && (!!active || retryId !== undefined)));
     const targetReceipt = candidate && openedHistoryReceipts.get(candidate);
     const providerDeploymentId = targetReceipt && targetReceipt.content.platform?.observation.providerDeploymentId;
     return { needsOlderPages, facts: { previousVersion,
@@ -127,7 +135,7 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
         ...(automaticRecovery ? { automaticRecovery } : {}),
-        ...(distinct && !available ? { retainedRollbackContentMissing: distinct.candidate.id } : {}) } };
+        ...(missingContent ? { retainedRollbackContentMissing: missingContent } : {}) } };
 }
 
 /** Exact operands for the existing deployments.logs.read stage-log owner. */

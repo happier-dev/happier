@@ -568,8 +568,10 @@ export const DeploymentReceiptDetail = React.memo(
     const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && !laterReleaseServes && rollback !== null
       && target?.deploymentId !== missingRollbackContent ? target : null;
     const missingRecoveryBackup = migrationRan && migrationPolicy === 'restoreBackupAndRollbackCode' && !backupCopy;
+    const retryTarget = deployment.operation === 'rollback' && retainedTarget?.deploymentId === deployment.rollbackOfDeploymentId
+      ? retainedTarget : null;
     // History can offer the recorded incumbent when observation proves the failed replacement displaced it.
-    const codeTarget = (!target || target.deploymentId !== activeId || retainedTarget?.deploymentId === target.deploymentId)
+    const codeTarget = !retryTarget && (!target || target.deploymentId !== activeId || retainedTarget?.deploymentId === target.deploymentId)
       && facts.failure?.code !== 'deployment_migration_failed'
       && (!migrationRan || missingRecoveryBackup || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
       && deployment.state === 'failed' && !laterReleaseServes && rollback !== null && !restored ? retainedTarget : null;
@@ -587,9 +589,8 @@ export const DeploymentReceiptDetail = React.memo(
         : recoveryCode === 'skipped' ? t('projects.deployments.receipt.recoveryCodeSkipped')
           : recoveryCode === 'failed' ? t('projects.deployments.receipt.recoveryCodeFailed')
             : t('projects.deployments.receipt.recoveryCodeStatus', { status: deploymentStateLabel(recoveryCode) });
-    const retryRollbackTo = deployment.state === 'failed' && !laterReleaseServes && deployment.operation === 'rollback' && rollback !== null
-      && !rollbackTarget && deployment.rollbackOfDeploymentId !== missingRollbackContent
-      ? deployment.rollbackOfDeploymentId ?? null : null;
+    const retryRollbackTo = deployment.state === 'failed' && !laterReleaseServes && rollback !== null
+      && !rollbackTarget ? retryTarget?.deploymentId ?? null : null;
     const rollbackUnavailable = rollback !== null && !laterReleaseServes && !rollbackTarget && !retryRollbackTo && missingRollbackContent
       ? readDeploymentRefusalRecovery('deployment_content_unavailable')?.remedy : null;
     // Deploy again leads the failure when nothing better does; a phone already holds it in its pinned bar.

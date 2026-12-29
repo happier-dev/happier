@@ -548,20 +548,81 @@ it.each(['retained', 'serving'] as const)('goes back to a kept image release fro
   } finally { await screen.unmount(); controller.retire(); }
 });
 
+function projectOpenedRollbackHistory(
+  opened: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[],
+  pruned: readonly ReturnType<typeof createDeploymentReceiptHeaderV1>[] = [],
+) {
+  return projectDeploymentReceiptHistoryPageV1({
+    items: [...opened.map(row => row.deployment), ...pruned], nextCursor: null,
+  }, opened.map(({ deployment, content }) => {
+    if (!hasDeploymentReceiptContentV1(deployment)) throw new Error('Expected the opened receipt Artifact');
+    return { artifactId: deployment.contentArtifactId, header: createDeploymentReceiptArtifactHeaderV1('Staging', content),
+      revision: { headerVersion: deployment.contentHeaderVersion, bodyVersion: deployment.contentBodyVersion },
+      body: JSON.stringify(content) };
+  }));
+}
+
 describe('Receipt → failed rollback (PAGE-ACCEPT-85 D11)', () => {
-  it('leads with Roll back again to the same release and says no generic remedy when the cause has none', async () => {
+  it.each([
+    'incumbent still serves',
+    'source cleaned up',
+    'incumbent displaced',
+  ] as const)('reopens the failed rollback when %s', async scenario => {
     const base = createDeploymentReceiptDetailV1();
-    const failure = { code: 'deployment_failed_unclassified', phase: 'activate' as const };
-    const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure });
+    const retained = scenario !== 'source cleaned up';
+    const displaced = scenario === 'incumbent displaced';
+    const release = (id: string, requestedAtMs: number, version: string) => {
+      const sourceIntent = {
+        kind: 'stored' as const, document: `services: {app: {image: "example/app:${version}"}}`,
+        contentRevision: 1, composeDigest: digest(version), profiles: [], services: ['app'],
+      };
+      return createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+        id, contentArtifactId: `artifact-${id}`, state: 'succeeded', requestedAtMs,
+        startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2,
+      }), content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, sourceIntent }) });
+    };
+    const original = release('original', 1000, 'a');
+    const previous = release('previous', 1200, 'b');
+    const incumbent = release('incumbent', 1400, 'c');
+    const environment = createDeploymentEnvironmentDetailV1();
+    const runtime = environment.targetLinks[0]!.targetLink;
+    const member = runtime.members[0]!;
+    const content = DeploymentOwnServerContentV1Schema.parse({ ...original.content,
+      failure: displaced ? {
+        code: 'native_failed', phase: 'activate',
+        failureCause: { phase: 'deployment.native.compose.deployment_health_check_failed',
+          errorClass: 'Error', errorCode: 'deployment_health_check_failed', httpStatus: null },
+      } : { code: 'deployment_failed_unclassified', phase: 'activate' },
+      ...(displaced ? {
+        machineResults: [{ machineId: member.machineId, installationId: member.installationId,
+          steps: [], activation: 'failed', health: 'unhealthy', currentDeploymentId: incumbent.deployment.id }],
+        ownServer: { approvedInputBasis: {
+          v: 1, environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: runtime.id,
+          targetLinkRevision: 1, sourceIntent: original.content.sourceIntent, manifestFingerprint: 'manifest',
+          configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+          members: [{ machineId: member.machineId, installationId: member.installationId }], bindings: [], images: [],
+        }, rollbackTarget: { deploymentId: incumbent.deployment.id,
+          revision: { kind: 'stored', contentRevision: 1, composeDigest: digest('c') } } },
+      } : {}),
+    });
     const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
-      id: 'failed-rollback', state: 'failed', operation: 'rollback', rollbackOfDeploymentId: 'retained',
-      predecessorDeploymentId: 'retained', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
-    const detail = createDeploymentEnvironmentDetailV1();
+      id: 'failed-rollback', state: 'failed', operation: 'rollback', rollbackOfDeploymentId: original.deployment.id,
+      predecessorDeploymentId: incumbent.deployment.id, requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
+    const detail = { ...environment, content: { ...environment.content, retainPreviousDeployments: 2 },
+      targetLinks: environment.targetLinks.map(row => ({ ...row,
+        targetLink: { ...row.targetLink, activeDeploymentId: incumbent.deployment.id } })) };
+    const opened = [receipt, incumbent, previous, ...(retained ? [original] : [])];
+    const history = projectOpenedRollbackHistory(opened,
+      retained ? [] : [{ ...original.deployment, contentArtifactId: null }]);
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),
-      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
-      readReceipt: async () => ({ ok: true, value: receipt }),
+      listHistory: async () => ({ ok: true, value: history }),
+      readReceipt: async (_scope, _environment, id) => {
+        const value = opened.find(row => row.deployment.id === id);
+        if (!value) throw new Error(`Unexpected receipt ${id}`);
+        return { ok: true, value };
+      },
     } });
     // The Action owner's rollback is the boundary.
     const rollback = vi.fn(async () => ({ ok: true as const, deploymentId: 'again' }));
@@ -575,19 +636,23 @@ describe('Receipt → failed rollback (PAGE-ACCEPT-85 D11)', () => {
       </AccountNoticeInvestigationBoundary>,
     );
     try {
-      await act(async () => {
-        await Promise.race([
-          waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.failed'), node => node !== null),
-          new Promise(resolve => setTimeout(resolve, 5_000)),
-        ]);
-      });
+      await act(async () => { await controller.refreshDemanded(); });
       const banner = screen.findAll(node => node.props.testID === 'project-deployments.receipt.outcome.failed'
         && node.props.title !== undefined)[0]!;
       // The owner has no recovery for this cause, so its generic fallback is not shown as if it were one.
-      expect(String(banner.props.description ?? '')).not.toContain(readDeploymentFailureRecoveryV1('unknown_code').remedy);
-      await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
-      expect(rollback).toHaveBeenCalledWith(expect.objectContaining({ deploymentId: 'retained' }),
-        expect.objectContaining({ actionRequestId: expect.any(String) }));
+      if (!displaced) expect(String(banner.props.description ?? '')).not.toContain(readDeploymentFailureRecoveryV1('unknown_code').remedy);
+      if (retained) {
+        const version = (displaced ? 'c' : 'a').repeat(7);
+        const expected = displaced ? incumbent : original;
+        const offered = screen.getTextContent();
+        await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
+        expect(rollback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deploymentId: expected.deployment.id }),
+          expect.objectContaining({ actionRequestId: expect.any(String) }));
+        expect(offered).toContain(t('projects.deployments.rollbackTo', { version }));
+      } else {
+        expect(banner.props.description).toContain(readDeploymentFailureRecoveryV1('deployment_content_unavailable').remedy);
+        expect(screen.findByTestId('project-deployments.receipt.outcome.failed.action')).toBeNull();
+      }
     } finally { await screen.unmount(); controller.retire(); }
   });
 });
@@ -601,10 +666,14 @@ describe('Receipt → waiting for a rollback response', () => {
       id: 'failed-rollback', state: 'failed', operation: 'rollback', rollbackOfDeploymentId: 'retained',
       predecessorDeploymentId: 'retained', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
     const detail = createDeploymentEnvironmentDetailV1();
+    const retained = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: 'retained', contentArtifactId: 'artifact-retained', state: 'succeeded',
+      requestedAtMs: 1000, startedAtMs: 1001, settledAtMs: 1002 }), content: base.content });
+    const history = projectOpenedRollbackHistory([receipt, retained]);
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),
-      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      listHistory: async () => ({ ok: true, value: history }),
       readReceipt: async () => ({ ok: true, value: receipt }),
     } });
     // The Action owner's rollback is the boundary; it has not answered yet.
@@ -619,9 +688,7 @@ describe('Receipt → waiting for a rollback response', () => {
       </AccountNoticeInvestigationBoundary>,
     );
     try {
-      await act(async () => {
-        await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.failed'), node => node !== null);
-      });
+      await act(async () => { await controller.refreshDemanded(); });
       expect(screen.findByTestId('project-deployments.receipt.requestingRollback')).toBeNull();
       await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
       const banner = screen.findAll(node => node.props.testID === 'project-deployments.receipt.requestingRollback'
