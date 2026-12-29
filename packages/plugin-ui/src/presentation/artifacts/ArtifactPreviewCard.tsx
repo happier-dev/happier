@@ -74,15 +74,16 @@ function keepIndentation(line: string): string {
   return indent.length === 0 ? line : indent.replace(/\t/g, '  ').replace(/ /g, '\u00a0') + line.slice(indent.length);
 }
 function readMarkdownPreviewLines(markdown: string): readonly PreviewLine[] {
+  const inlineText = (text: string) => stripMarkdown(text, { preservePipes: true });
   const lines: PreviewLine[] = [];
   for (const raw of markdown.split('\n')) {
     const line = raw.trim();
     if (line.length === 0 || line.startsWith('```')) continue;
     const check = /^[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
-    if (check) lines.push({ kind: 'check', text: stripMarkdown(check[2]!), done: check[1] !== ' ' });
-    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: stripMarkdown(line.replace(/^#{1,6}\s+/, '')) });
-    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: stripMarkdown(line.replace(/^([-*]|\d+\.)\s+/, '')) });
-    else lines.push({ kind: 'text', text: stripMarkdown(line) });
+    if (check) lines.push({ kind: 'check', text: inlineText(check[2]!), done: check[1] !== ' ' });
+    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: inlineText(line.replace(/^#{1,6}\s+/, '')) });
+    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: inlineText(line.replace(/^([-*]|\d+\.)\s+/, '')) });
+    else lines.push({ kind: 'text', text: inlineText(line) });
     if (lines.length >= PREVIEW_LINES) break;
   }
   return lines;

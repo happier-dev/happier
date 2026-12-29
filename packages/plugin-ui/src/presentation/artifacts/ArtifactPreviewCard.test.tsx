@@ -66,6 +66,7 @@ describe('HappierArtifactPreviewCard visible structure', () => {
     ['# Setup\nUse `MY_APP_PORT` with _care_.\n- Keep MY_APP_HOST and **verify** it.',
       ['Setup', 'Use MY_APP_PORT with care.', '•', 'Keep MY_APP_HOST and verify it.']],
     ['… `MY_APP_PORT` and MY_APP_HOST are **required**.', ['… MY_APP_PORT and MY_APP_HOST are required.']],
+    ['Run READY_FLAG || RETRY_FLAG when needed.', ['Run READY_FLAG || RETRY_FLAG when needed.']],
   ] as const)('preserves identifiers in Markdown preview %s', async (text, expected) => {
     await act(async () => { tree = create(card({ kind: 'markdown', text })); });
     expect(previewBand().findAllByType('span').map(node => node.props.children)).toEqual(expected);
