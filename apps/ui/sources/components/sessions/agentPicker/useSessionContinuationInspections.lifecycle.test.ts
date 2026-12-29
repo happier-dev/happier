@@ -9,27 +9,16 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { publishSessionDraftPickerFixture } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionDraftPickerInspectionBoundary, publishSessionDraftPickerFixture, publishSessionDraftPickerMachine } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
 import { storage } from '@/sync/domains/state/storage';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
 
-const transport = vi.hoisted(() => ({ holdFirst: true, failureCode: null as string | null, calls: [] as { signal?: AbortSignal; method: string }[] }));
-// Transport is the external boundary; the hook and single/batch query adapters stay real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (request: { signal?: AbortSignal; method: string; payload: { selections?: unknown[] } }) => {
-        transport.calls.push(request);
-        if (transport.failureCode) return Promise.reject(Object.assign(new Error('discovery unavailable'), {
-            rpcErrorCode: transport.failureCode,
-        }));
-        if (transport.holdFirst && transport.calls.length === 1) return new Promise((_resolve, reject) => {
-            request.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-        });
-        return Promise.resolve({ v: 1, inspections: (request.payload.selections ?? [selection]).map(() => ({ type: 'available', protocolVersion: 1, sameSessionTransition: true })) });
-    },
-}));
+const transport = { holdFirst: true, failureCode: null as string | null, calls: [] as { signal?: AbortSignal | null }[] };
 
 const { useSessionContinuationInspections } = await import('./useSessionContinuationInspections');
 const selection: SessionAgentTransitionSelectionV1 = { v: 1, agentId: 'codex' };
@@ -42,9 +31,39 @@ beforeEach(async () => {
     const http = createHomeHubArtifactHttpBoundary('inspection-account');
     const session = createSessionFixture({ id: 'session-1', metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local' } });
     const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
-    account = await restoreServerAccountForTest({ serverUrl: 'https://inspection-lifecycle.test', accountId: 'inspection-account',
-        request: createSessionReadBatchFetchBoundary(async (input, init) => sessionHttp.handle(input, init) ?? http.request(input, init)) });
-    publishSessionDraftPickerFixture({ serverId: account.home.id, accountId: 'inspection-account' }, 'session-1');
+    const home = { serverUrl: 'https://inspection-lifecycle.test', serverIdentityId: 'srv_inspection_lifecycle', accountId: 'inspection-account' };
+    const features = createRootLayoutFeaturesResponse({
+        features: { sessions: { enabled: true, agentSwitching: { enabled: true } } },
+    });
+    const action = await createSessionDraftPickerInspectionBoundary({
+        ...home,
+        inspect(selections, signal) {
+            transport.calls.push({ signal });
+            if (transport.failureCode === 'RPC_METHOD_NOT_AVAILABLE') {
+                return selections.map(() => ({ status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } }));
+            }
+            if (transport.failureCode) return selections.map(() => ({ status: 'indeterminate' }));
+            if (transport.holdFirst && transport.calls.length === 1) return new Promise((_resolve, reject) => {
+                signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            });
+            return selections.map(() => ({
+                status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true },
+            }));
+        },
+    });
+    account = await restoreServerAccountForTest({
+        ...home,
+        credentials: { token: createAccountTokenForTests(home.accountId, { currentAccount: true }) },
+        request: createSessionReadBatchFetchBoundary(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(features);
+            return sessionHttp.handle(input, init) ?? await action.handle(url, init) ?? http.request(input, init);
+        }),
+    });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
+    publishSessionDraftPickerMachine(inspectionAccountScope(), action.machine);
+    publishSessionDraftPickerFixture(inspectionAccountScope(), 'session-1');
 });
 afterEach(async () => {
     await standardCleanup();
