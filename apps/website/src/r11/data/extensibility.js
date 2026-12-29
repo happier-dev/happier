@@ -1,7 +1,7 @@
 // Round 19 · Build & Extend Happier: everything a person can add, from a form in Settings to a full plugin, and how a plugin is made.
 // A live scene opens the chapters (../scenes/extensibility): the plug-in potato, the kitchen counter (#start), the wheel changed while the car
 // drives (#dev), the shape sorter (#types), the sandbag that jumps first (#tests), the real app with your pieces in yellow (#surface-map),
-// the pinball machine (#events) and the market street (#publish). The drawn app windows, the code and the lists follow them.
+// the pinball machine (#events), the shop counter with your agent behind it (#embed) and the market street (#publish). The drawn app windows, the code and the lists follow them.
 // Domain owners keep the full walkthroughs (Plugins, CLI & SDK, Actions, Workflows, Machines, Deployments, Design, Store).
 // Grounding: packages/protocol/src/plugins/contributions/{catalog,families,webhooks,events,ui/surfaceRegistry,ui/v2}.ts,
 // packages/protocol/src/workflows/workflowV1.ts (action leaf), packages/protocol/src/registries/registrySourcesV1.ts
@@ -12,6 +12,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { facts } from '../scenes/markup.js';
 import { bar, esc, highlight } from '../scenes/cli-sdk/parts.js';
 import * as canyon from '../scenes/extensibility/canyon.js';
+import * as counter from '../scenes/extensibility/counter.js';
 import * as kitchen from '../scenes/extensibility/kitchen.js';
 import * as map from '../scenes/extensibility/map.js';
 import * as pinball from '../scenes/extensibility/pinball.js';
@@ -302,7 +303,7 @@ const toolsHTML = () => `<div class="xt" data-xt>
   ${facts([
     ['From a plugin', `<code>mcp.servers</code> brings hosted or managed servers, and <code>mcp.discoverySources</code> finds more while Happier runs. Inline MCP Apps use the Session’s tool permissions. <a href="/features/plugins">MCP servers and the Store</a>`],
     ['From your editor', '<code>happier mcp serve</code> lists the Actions you enable in Settings → Actions. Your approval rules stay as they are. <a href="/features/cli-sdk">CLI, API and SDK</a>'],
-    ['From your own app', `Call <code>POST /v1/actions/:actionId</code> with a scoped API key, or embed a scoped Conversation on an allowed origin with its authorized controls. <a href="${DOCS}/extending/embed" rel="noopener">Embed a Session</a>`],
+    ['From your own app', `Call <code>POST /v1/actions/:actionId</code> with a scoped API key, or embed a scoped Conversation on an allowed origin with its authorized controls. <a href="#embed">See it on a website</a>, or read <a href="${DOCS}/extending/embed" rel="noopener">Embed a Session</a>`],
   ])}
 </div>`;
 
@@ -726,6 +727,41 @@ const templatesHTML = () => `<div class="xp" data-quiet>
   ])}
 </div>`;
 
+/* ── A chat with your agent on your own site (#embed) ─────────────────────────────────────────────────────────────── */
+// Words and choices from the app's Settings › Embeds (embedSettingsTranslations); the code is packages/embed (React) and embed.createCredential of the SDK.
+const EMBED_SHEET = `<div class="aui aui--sheet" aria-hidden="true"><div class="aui-body">
+  <div class="aui-sheet__h"><b>Ask the bakery</b><small>Let other apps show Happier chats, with only the access you choose.</small></div>
+  ${aGroup({ title: 'Where it can appear', rows: [aRow({ g: 'globe', title: 'https://rye.example.com' })] })}
+  ${aGroup({
+    title: 'What people can do',
+    rows: [
+      aRow({ title: 'Send messages', sub: 'Includes stopping the agent and attaching files.', right: aToggle(true) }),
+      aRow({ title: 'Approve', sub: 'Off: approvals come to you.', right: aToggle(false) }),
+      aRow({ title: 'Visitors may start this computer', sub: 'When off, messages wait until you start it.', right: aToggle(false) }),
+      aRow({ title: 'Models', right: aField('1 model') }),
+    ],
+  })}
+  ${aGroup({ title: 'Appearance', rows: [aRow({ title: 'Corners', right: '<span class="ed-seg aui-seg"><span>Sharp</span><span>Soft</span><span data-on>Round</span></span>' }), aRow({ title: 'Font family', right: aField('Georgia', { input: true }) })] })}
+</div></div>`;
+const EMBED_CODE = `// On your page
+<HappierSession
+  happierUrl="https://happier.example.com"
+  sessionId={order.sessionId}
+  title="Ask the bakery"
+  getCredential={getCredential}
+/>
+
+// On your server, once you know who is asking
+await happier.embed.createCredential({
+  sessionId, embedPublicKey, expiresInSeconds: 600,
+});`;
+const embedHTML = () => `${counter.html}${facts([
+  ['The real conversation', 'The messages, tool cards and approvals you know from Happier, in a frame on your page. Colours, fonts, text size and corners are yours.'],
+  ['You set the limits', 'Which sites may show it, which models are allowed, and whether visitors may write, start chats or approve. Anything else is refused, not just hidden.'],
+  ['A visitor isn’t you', 'A visitor’s message has at most the rights of somebody you shared the session with. Your settings, documents and other sessions stay out of reach.'],
+  ['Your computer is off?', 'The chat says so, and the message waits. If you allow it, a message starts your cloud computer.'],
+])}<div class="xs-wrap xe"><div class="xl__w"><h3>One page of choices, a few lines of code.</h3><p>Pick the sites, the limits and the look in the app, next to a live preview. It hands you the lines for your page and your server. The key stays on your server; browsers get one that opens only this chat, and only for a short time.</p>${codeBox('Your app', EMBED_CODE)}<p class="xs-links">${go(`${DOCS}/extending/embed`, 'Embed a session, step by step')}${go('/features/cli-sdk', 'The SDK')}</p></div><div class="xl__demo">${EMBED_SHEET}</div></div>`;
+
 /* ── 6. Your look and your design system (#look) ─────────────────────────────────────────────────────────────────── */
 // A DESIGN.md design system read into tokens (packages/plugins/design: registry design systems → evidence → blend),
 // drawn as a token specimen with the app's own swatch / type / spacing vocabulary.
@@ -1104,6 +1140,16 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'embed',
+      title: 'Your agent,<br>on your own website.',
+      lede: 'Put a real chat with your agent into your shop, your support page or your team’s dashboard. It wears your colours, and what matters still waits for your&nbsp;yes.',
+      html: embedHTML(),
+      mount: counter.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'look',
       label: 'Your look and your design system',
@@ -1187,6 +1233,14 @@ export default {
         [
           'Can I put a Happier session inside my own app?',
           'Yes. Embed a scoped Conversation on an allowed origin, with the controls authorized for that view. Your backend issues a short-lived token for it, and you choose which origins may frame it. See <a href="https://docs.happier.dev/extending/embed">Embed a scoped Conversation</a>.',
+        ],
+        [
+          'What can visitors of my site read and do in an embedded chat?',
+          'They read that one conversation, with its title, status and approval prompts, and they write in it if you allow that. The folder on your computer and the computer’s name are left out of what they see, though the conversation itself can mention them. The agent can work in that session for them, but it can’t change your settings, read your other sessions or commit in your name. Approving is a separate switch: set an Action to Ask first, and a visitor reads “Waiting for the owner” until you have said yes in Happier.',
+        ],
+        [
+          'Does an embedded chat work with end-to-end encryption?',
+          'Yes. Your server gets the keys of just the sessions you allow for the embed, never your account’s key, and hands each one on sealed for the frame it belongs to. Your server and the code on your page can therefore open those sessions: allow only the ones you would trust them with.',
         ],
         [
           'How do I start a plugin?',

@@ -8,19 +8,19 @@ const show = () => { document.body.innerHTML = renderEditorialHtml('actions', pa
 
 it('keeps every chapter a saved link points to, once', () => {
     show();
-    for (const id of ['every-action', 'catalog', 'approvals', 'answer', 'answer-shots', 'answer-card', 'answer-allowed', 'your-actions', 'make-one', 'shortcuts', 'hold', 'everywhere']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['every-action', 'catalog', 'approvals', 'approval-reviewer', 'answer', 'answer-shots', 'answer-card', 'answer-allowed', 'your-actions', 'make-one', 'shortcuts', 'hold', 'everywhere']) expect(document.getElementById(id), id).not.toBeNull();
     const ids = [...document.querySelectorAll('[id]')].map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
-async function settled(name: 'hoop' | 'dogs' | 'festival', host: string) {
+async function settled(name: 'hoop' | 'dogs' | 'festival' | 'cucumber', host: string) {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise(() => {}) } });
     vi.resetModules();
-    const { mount } = await { hoop: () => import('./hoop.js'), dogs: () => import('./dogs.js'), festival: () => import('./festival.js') }[name]();
+    const { mount } = await { hoop: () => import('./hoop.js'), dogs: () => import('./dogs.js'), festival: () => import('./festival.js'), cucumber: () => import('./cucumber.js') }[name]();
     show();
     const section = document.querySelector<HTMLElement>(host)!;
     mount(section);
@@ -55,4 +55,11 @@ it('gives a band only for a yes that lasts, and takes them all back', async () =
     expect(bands()).toBe(2);
     button(section, 'Cut the bands').click();
     expect(bands()).toBe(0);
+});
+
+it('sends every request to you once the reviewer is off', async () => {
+    const section = await settled('cucumber', '#approval-reviewer'), sw = section.querySelector<HTMLButtonElement>('[role="switch"]')!, line = () => section.querySelector('.cu__w')!.textContent;
+    expect([sw.getAttribute('aria-checked'), line()]).toEqual(['true', 'Small ones get a yes, one at a time. The ones that matter come to you.']);
+    sw.click();
+    expect([sw.getAttribute('aria-checked'), line()]).toEqual(['false', 'Without the reviewer, every single one comes to you.']);
 });

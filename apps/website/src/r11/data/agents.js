@@ -25,12 +25,14 @@ import { paintMarks } from '../engines/marks-r11.js';
 import { livePickerHTML, mountLivePicker } from '../engines/live-picker.js';
 import { reserveHTML } from '../engines/reserve.js';
 import * as build from '../scenes/agents/build.js';
+import * as can from '../scenes/agents/can.js';
 import * as cards from '../scenes/agents/cards.js';
 import * as constellation from '../scenes/agents/constellation.js';
 import * as desk from '../scenes/agents/desk.js';
 import * as fold from '../scenes/agents/fold.js';
 import * as hang from '../scenes/agents/hang.js';
 import * as knit from '../scenes/agents/knit.js';
+import * as lake from '../scenes/agents/lake.js';
 import * as mirror from '../scenes/agents/mirror.js';
 import * as pouch from '../scenes/agents/pouch.js';
 import * as river from '../scenes/agents/river.js';
@@ -423,6 +425,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'maker-clouds',
+      title: 'In their maker’s cloud.<br>In your list.',
+      lede: 'Start Codex, Cursor, Devin, Factory Droid or Kilo on their maker’s own computers, from your desk or your phone, and go on in the same&nbsp;thread.',
+      html: `${lake.html}<div class="lke-f">${facts([
+        ['No computer needed', 'Cursor, Devin and Factory Droid start through your Home with the account you connected, even when all your computers are off. Codex and Kilo start through one of yours.'],
+        ['The maker reads along', 'It runs there, so its maker can read what you send. If it starts through your Home, your Home can read it too: you’re asked before the first one, and the session says it isn’t end-to-end encrypted.'],
+        ['Yours is offered first', 'If one of your own computers can start it, Happier suggests that one. Happier’s copy of the conversation then stays encrypted.'],
+        ['One thread, two places', 'Your next message goes to the same agent. Open the session at its maker’s whenever you like, for instance to answer a question it asks there.'],
+      ])}</div>`,
+      mount: lake.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'how-agents-work',
       title: 'Many machines.<br>Still one thread.',
       lede: 'Delegate sub-tasks to agents on your other machines, steer them while they work, and review every result in the same conversation.',
@@ -484,7 +501,7 @@ export default {
       html: `${scanner.html}${facts([
         ['Always yours', 'Pushes, deploys, network calls, credential requests, destructive commands, writes outside the workspace and user questions wait in Needs you: on your desktop notch, in iOS Live Activities and on your phone.'],
         ['It looks, it can’t touch', 'The reviewer has no tools. It reads a redacted copy of the request and answers allow once or escalate, never anything permanent.'],
-        ['Off until you turn it on', 'Find Approval reviewer in Settings → Subagents. It stays inside your configured ceiling, every decision is recorded in the transcript, and you can still answer first.'],
+        ['Off until you turn it on', 'Find Approval reviewer in Settings → Subagents (<a href="/features/actions#approval-reviewer">what it does all day</a>). It stays inside your configured ceiling, every decision is recorded in the transcript, and you can still answer first.'],
         ['One place for what is waiting', 'Follow a session as Important or Quiet. Workers report to their lead once, when they finish, and Cmd-Shift-J jumps to the next session that needs you.'],
       ])}`,
       mount: scanner.mount,
@@ -559,7 +576,7 @@ export default {
             'Drop screenshots, logs, GitHub issues, and Sentry errors directly into the composer',
             'Reuse the same Skills and prompt templates across every installed agent',
           ] },
-        { id: 'bulk-compose', label: 'Bulk compose', icon: 'chat', pic: { r11: 'agents/bulk-compose', size: WINDOW, crop: [990, 140, 1596, 1340], alt: 'One message sent to six sessions: two not sent with Retry, one waiting for approval, one restarting, two sent and one skipped, with Retry failed.' }, title: 'Message and update dozens of sessions at once.', text: 'Select multiple sessions across different agents, send one follow-up or switch models and permissions in bulk, and retry any failed row individually.',
+        { id: 'bulk-compose', label: 'Bulk compose', icon: 'chat', pic: { r11: 'agents/bulk-compose-ok', size: WINDOW, crop: [990, 140, 1596, 1340], alt: 'One message sent to six sessions: two not sent with Retry, one waiting for approval, one restarting, two sent and one skipped, with Retry failed.' }, title: 'Message and update dozens of sessions at once.', text: 'Select multiple sessions across different agents, send one follow-up or switch models and permissions in bulk, and retry any failed row individually.',
           points: [
             'Select dozens of sessions across different agents and machines at once',
             'Send one follow-up or update models and permission modes in a single pass',
@@ -603,6 +620,14 @@ export default {
         { label: `${NAMED_AGENTS.length} coding agents`, items: AGENT_WALL },
         { label: `${REVIEW_ENGINES.length} review engines, and any ACP-compatible CLI`, items: REVIEW_WALL },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'which-agent',
+      title: 'Which agent can do&nbsp;what.',
+      lede: 'They differ, and Happier shows you what the one you picked can do. No tick isn’t always a no: your message then waits for the next turn, and a fork starts from a replay of the conversation.',
+      html: `${can.html}<p class="can__n">All 19 can lead a session of their own or lend a hand in somebody else’s. Some need a recent version of the agent.</p>`,
     },
 
     {
@@ -758,7 +783,7 @@ export default {
       title: 'Questions about agents',
       items: [
         ['Which coding agents work with Happier?', `Happier bundles ${NAMED_AGENTS.length} coding agents: Claude Code, Codex, Antigravity, OpenCode, Cursor CLI, GitHub Copilot, Grok, Devin, Factory Droid, Auggie, Qwen Code, Kimi, Kiro, Kilo, CodeBuddy, FX, Pi, Oh My Pi and Muse among them, plus ${REVIEW_ENGINES.length} review engines: CodeRabbit, DeepSec, RoboRev and Clawpatch. Custom ACP adds any other ACP-compatible CLI.`],
-        ['Can I run vendor cloud agents like Codex Cloud, Cursor Cloud, Devin or Droid?', 'Yes. Pick an agent environment, start and follow up in the same cloud thread with supported controls, or open the vendor view. Codex and Kilo run through your connected machine, while supported Cursor, Devin and Droid cloud sessions can run through your Home directly, and eligible Grok or Auggie accounts work where supported. Encrypted Accounts are offered an online computer of their own first, or can consent once per connected account to run unencrypted through the Home and vendor.'],
+        ['Can I run vendor cloud agents like Codex Cloud, Cursor Cloud, Devin or Droid?', 'Yes. Pick an agent environment, start and follow up in the same cloud thread with supported controls, or open the vendor view. Codex and Kilo run through your connected machine, while supported Cursor, Devin and Droid cloud sessions can run through your Home directly, and eligible Grok or Auggie accounts work where supported. Encrypted Accounts are offered an online computer of their own first, or can consent once per connected account to run unencrypted through the Home and vendor. <a href="#maker-clouds">See them in one list</a>.'],
         ['Do I pay Happier for model tokens?', 'No. Happier does not resell tokens or proxy your model requests. Each agent runs on your machine with the subscription, sign-in or API key you already have, or with a provider you connect such as OpenRouter, Ollama or LM Studio.'],
         ['Can I ask the agent something without interrupting it?', 'Yes. Type /btw and your question. The answer appears in a small panel above the composer while the main turn keeps running, and nothing is added to the main chat. With the session’s own agent it forks the conversation, so it knows the work so far; it uses read-only tools by default. Continue it as a side chat or add the answer to your next message. <a href="/features/sessions#side-questions">See side questions</a>.'],
         ['Can I switch from Claude Code to Codex mid-conversation?', 'Yes. Pick another agent in the Agent picker and send your next message. The session keeps its id, transcript and permissions, the new agent gets a recap, and switching back resumes the original agent’s own session.'],

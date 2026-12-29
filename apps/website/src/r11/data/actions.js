@@ -21,6 +21,7 @@ import {
 } from '../generated/actions-catalog.js';
 import { facts } from '../scenes/markup.js';
 import * as bar from '../scenes/actions/bar.js';
+import * as cucumber from '../scenes/actions/cucumber.js';
 import * as dogs from '../scenes/actions/dogs.js';
 import * as festival from '../scenes/actions/festival.js';
 import * as hammock from '../scenes/actions/hammock.js';
@@ -1448,6 +1449,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'approval-reviewer',
+      title: 'A second agent clears<br>the harmless requests.',
+      lede: 'Your agents ask before they edit a file or run a command. Let the Approval reviewer answer the routine ones while you’re&nbsp;away.',
+      html: cucumber.html + facts([
+        ['One yes, one request', 'It allows this one, once. It never changes a rule, a permission or a mode for the next time.'],
+        ['Some it never sees', 'Passwords, the network, pushes, destructive commands and files outside the workspace are always yours. So are Happier’s own Actions, and anything it isn’t sure about.'],
+        ['You can be faster', 'Every request still reaches you right away, and the first answer counts. Afterwards you can read who gave it.'],
+        ['Off until you want it', 'Switch it on for all your sessions or for one. An agent can ask you for it, but only you can say yes. <a href="https://docs.happier.dev/sessions/approval-reviewer" rel="noopener">How it decides</a>'],
+      ]),
+      mount: cucumber.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'answer',
       title: 'Say yes once.<br>Or every&nbsp;time.',
       lede: 'Approve or deny with the details in front of you, and choose what happens next time in this session: ask again, allow it on this one machine, or&nbsp;always.',
@@ -1565,7 +1581,7 @@ export default {
         ],
         [
           'Can something answer routine requests for me?',
-          'For an agent’s own tool permissions, you can turn on the Approval reviewer in Settings › Subagents. It can allow one routine request at a time and leaves anything touching credentials, the network, pushes, destructive commands or files outside the workspace to you. It never answers Action requests: those always come to you.',
+          'For an agent’s own tool permissions, you can turn on the Approval reviewer in Settings › Subagents. It can allow one routine request at a time and leaves anything touching credentials, the network, pushes, destructive commands or files outside the workspace to you. It never answers Action requests: those always come to you. <a href="#approval-reviewer">See it at work</a>.',
         ],
         [
           'Do plugins get Actions too?',
