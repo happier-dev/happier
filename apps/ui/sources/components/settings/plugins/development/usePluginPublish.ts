@@ -342,7 +342,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         if (value) {
             // A missing or failed public lookup cannot resolve an awaiting stage receipt.
             if (result?.status === 'awaiting_maintainer' && (value.status === 'missing' || value.status === 'failed')) {
-                if (value.status === 'failed') setError(value.code ?? 'publication_action_failed');
+                if (value.status === 'failed') setError(('diagnostics' in value ? value.diagnostics[0]?.code : value.code) ?? 'publication_action_failed');
                 return outcome;
             }
             if (value.status === 'published') setPublished(value);
