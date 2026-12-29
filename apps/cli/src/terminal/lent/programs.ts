@@ -1,7 +1,7 @@
 import type { SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
-import type { LenderFrame, LentProgram } from './frames';
+import type { LentProgramFrame, LentProgram } from './frames';
 
 /**
  * A program running in a terminal that belongs to the command a person typed. That command starts it,
@@ -34,7 +34,7 @@ export function useLentTerminal(start: StartProgram): void {
   startProgram = start;
 }
 
-export function receiveLentProgram(frame: Exclude<LenderFrame, { type: 'command' | 'resize' }>): void {
+export function receiveLentProgram(frame: LentProgramFrame): void {
   const program = programs.get(frame.id);
   if (!program) return;
   if (frame.type === 'program_started') {
@@ -65,7 +65,8 @@ export async function startLentTerminalProgram(command: string, args: readonly s
   programs.set(id, program);
   const env = options.env ?? process.env;
   startProgram(id, {
-    command, args, cwd: options.cwd === undefined ? process.cwd() : String(options.cwd),
+    command, args, windowsHide: options.windowsHide, windowsVerbatimArguments: options.windowsVerbatimArguments,
+    cwd: options.cwd === undefined ? process.cwd() : String(options.cwd),
     env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
   });
   await program.started.promise;

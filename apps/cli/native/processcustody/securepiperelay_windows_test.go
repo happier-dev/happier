@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/user"
@@ -74,5 +75,61 @@ func TestSecurePipeListenerUsesUserOnlyDACLAndWitnessesExactClientPID(t *testing
 	}
 	if clientPID != os.Getpid() {
 		t.Fatalf("client PID = %d, want %d", clientPID, os.Getpid())
+	}
+}
+
+func TestTerminalRelayForwardsDeclineBeforePeerExits(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf(`\\.\pipe\happier-session-target-lent-test-%d`, os.Getpid())
+	pipe, err := winio.ListenPipe(name, securePipeListenerConfig(current.Uid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
+	tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	secret := make([]byte, securePipeRelaySecretBytes)
+	go func() {
+		if connection, acceptErr := pipe.Accept(); acceptErr == nil {
+			serveSecurePipeConnection(connection, tcp.Addr().String(), secret, true)
+		}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	borrower, err := winio.DialPipeContext(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer borrower.Close()
+	if err := tcp.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	lender, err := tcp.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lender.Close()
+	if err := lender.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	preamble := make([]byte, len(securePipeRelayMagic)+4+securePipeRelayNonceBytes+32)
+	if _, err := io.ReadFull(lender, preamble); err != nil {
+		t.Fatalf("read connected peer witness: %v", err)
+	}
+
+	// The borrower closes without sending acceptance, but its process remains alive.
+	if err := borrower.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lender.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("declined offer must end without waiting for the peer process: %v", err)
 	}
 }

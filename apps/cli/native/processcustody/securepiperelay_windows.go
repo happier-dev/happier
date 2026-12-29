@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +17,7 @@ import (
 	"sync"
 
 	winio "github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 )
 
 type fileDescriptor interface {
@@ -61,24 +64,42 @@ func securePipeRelayPreamble(secret []byte, peerPID int) ([]byte, error) {
 	return append(authenticated, mac.Sum(nil)...), nil
 }
 
-func relayOpaqueBytes(pipe net.Conn, loopback *net.TCPConn) {
+func relayPipeBytes(pipe net.Conn, loopback *net.TCPConn, peerProcess windows.Handle, peerPID int) {
 	defer pipe.Close()
 	defer loopback.Close()
 	var copies sync.WaitGroup
 	copies.Add(2)
-	copyHalf := func(destination io.Writer, source io.Reader) {
+	go func() {
 		defer copies.Done()
-		_, _ = io.Copy(destination, source)
-		if half, ok := destination.(closeWriter); ok {
+		_, _ = io.Copy(pipe, loopback)
+		if half, ok := pipe.(closeWriter); ok {
 			_ = half.CloseWrite()
 		}
-	}
-	go copyHalf(loopback, pipe)
-	go copyHalf(pipe, loopback)
+	}()
+	go func() {
+		defer copies.Done()
+		var source io.Reader = pipe
+		var accepted bool
+		if peerProcess != 0 {
+			// The terminal borrower sends this first JSONL frame when it takes the offer.
+			// A refused offer closes its pipe without an acceptance and can leave the host alive.
+			expected := []byte(fmt.Sprintf("{\"type\":\"accepted\",\"pid\":%d}\n", peerPID))
+			buffered := bufio.NewReader(pipe)
+			frame, err := buffered.Peek(len(expected))
+			accepted = err == nil && bytes.Equal(frame, expected)
+			source = buffered
+		}
+		_, _ = io.Copy(loopback, source)
+		if accepted {
+			// The pipe can close before the borrower writes its exit receipt.
+			_, _ = windows.WaitForSingleObject(peerProcess, windows.INFINITE)
+		}
+		_ = loopback.CloseWrite()
+	}()
 	copies.Wait()
 }
 
-func serveSecurePipeConnection(connection net.Conn, target string, secret []byte) {
+func serveSecurePipeConnection(connection net.Conn, target string, secret []byte, waitForPeerExit bool) {
 	descriptor, ok := connection.(fileDescriptor)
 	if !ok {
 		_ = connection.Close()
@@ -88,6 +109,15 @@ func serveSecurePipeConnection(connection net.Conn, target string, secret []byte
 	if err != nil {
 		_ = connection.Close()
 		return
+	}
+	var peerProcess windows.Handle
+	if waitForPeerExit {
+		peerProcess, err = windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(peerPID))
+		if err != nil {
+			_ = connection.Close()
+			return
+		}
+		defer windows.CloseHandle(peerProcess)
 	}
 	preamble, err := securePipeRelayPreamble(secret, peerPID)
 	if err != nil {
@@ -110,7 +140,7 @@ func serveSecurePipeConnection(connection net.Conn, target string, secret []byte
 		_ = connection.Close()
 		return
 	}
-	relayOpaqueBytes(connection, loopback)
+	relayPipeBytes(connection, loopback, peerProcess, peerPID)
 }
 
 func securePipeRelayCommand(args []string) error {
@@ -158,6 +188,6 @@ func securePipeRelayCommand(args []string) error {
 		if acceptErr != nil {
 			return fmt.Errorf("accept secured workspace-sync named pipe: %w", acceptErr)
 		}
-		go serveSecurePipeConnection(connection, target, secret)
+		go serveSecurePipeConnection(connection, target, secret, options.waitForPeerExit)
 	}
 }

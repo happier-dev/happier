@@ -36,6 +36,7 @@ export function createOwnerOnlyLocalEndpoint(input: Readonly<{
   windowsPipePrefix: OwnerOnlyLocalPipePrefix;
   platform?: NodeJS.Platform;
   startWindowsRelay?: ProcessCustodySecurePipeRelayStart;
+  windowsWaitForPeerExit?: true;
 }>): OwnerOnlyLocalEndpoint {
   const isWindows = (input.platform ?? process.platform) === 'win32';
   const startWindowsRelay = input.startWindowsRelay ?? startProcessCustodySecurePipeRelay;
@@ -53,6 +54,7 @@ export function createOwnerOnlyLocalEndpoint(input: Readonly<{
         if (windowsRelay) throw new Error('owner-only named-pipe relay is already listening');
         windowsRelay = await startWindowsRelay({
           pipeName: path,
+          ...(input.windowsWaitForPeerExit ? { waitForPeerExit: true } : {}),
           onConnection: (socket, peerPid) => {
             peerPids.set(socket, peerPid);
             server.emit('connection', socket);

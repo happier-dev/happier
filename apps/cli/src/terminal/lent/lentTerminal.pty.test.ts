@@ -20,9 +20,9 @@ const TYPED = `
   import { announceAgentStart, runOnWarmProcess, startServiceAhead } from './src/terminal/lent/lender.ts';
   for (const args of [['claude', '--print', 'question'], ['claude', '--prompt=x'], ['session', 'list'], ['codex', '--json'], ['claude', 'typed-argument']]) announceAgentStart(args);
   const args = process.argv.slice(2);
-  const code = await runOnWarmProcess(args);
+  const code = await runOnWarmProcess(args, process.argv[1] === 'relay' ? 'relay' : undefined);
   if (code === null) {
-    startServiceAhead(args, async () => { console.log('SERVICE STARTS'); });
+    await startServiceAhead(args, async () => { console.log('SERVICE STARTS'); });
     console.log('OWN PROCESS');
   }
   process.exit(code ?? 0);
@@ -32,14 +32,18 @@ const WARM = `
   import { readOfferedCommand, runBorrowedCommand } from './src/terminal/lent/borrower.ts';
   import { startLentTerminalProgram } from './src/terminal/lent/programs.ts';
   import { once } from 'node:events';
+  import { isatty as isTTY } from 'node:tty';
   process.once('message', async socketPath => {
     const offered = await readOfferedCommand(socketPath);
     process.send({ lent: offered !== null });
     if (!offered) return;
     await runBorrowedCommand(offered, async () => {
       console.log('ARGS ' + process.argv.slice(2).join(' '));
+      const relayed = !isTTY(1);
+      if (relayed) console.log('DESCRIPTORS STAY WITH SERVICE');
       console.log('PLACE ' + process.cwd() + ' ' + process.env.ONLY_IN_SHELL + ' ' + process.env.ONLY_IN_SERVICE);
       console.log('SIZE ' + process.stdout.columns);
+      process.stderr.write('TTY ' + process.stdin.isTTY + ' ' + process.stdout.isTTY + ' ' + process.stderr.isTTY + ' ' + process.stdout.getColorDepth() + '\\n');
       process.stdout.on('resize', () => console.log('RESIZED ' + process.stdout.columns));
       process.on('SIGINT', () => console.log('INTERRUPTED'));
       const { promptInput } = await import('./src/terminal/prompts/promptInput.ts');
@@ -52,8 +56,21 @@ const WARM = `
       process.stdin.pause();
       process.stdin.setRawMode(false);
       console.log('KEY ' + key);
-      const agent = await startLentTerminalProgram('/bin/sh', ['-c', 'echo "AGENT $PPID"; read line; echo "GOT $line"; exit 7'], { stdio: 'inherit' });
+      const unexpectedInput = data => console.log('BORROWER STOLE ' + data);
+      if (relayed) {
+        const reading = once(process.stdin, 'resume');
+        process.stdin.on('data', unexpectedInput);
+        process.stdin.resume();
+        await reading;
+      }
+      const body = 'echo "AGENT $PPID"; read line; echo "GOT $line"; ';
+      const onEnd = relayed ? "trap 'echo AGENT INTERRUPTED; exit 7' INT; echo WAITING; read line" : 'exit 7';
+      const agent = await startLentTerminalProgram('/bin/sh', ['-c', body + onEnd], { stdio: 'inherit' });
       const [exitCode] = await once(agent, 'exit');
+      if (relayed) {
+        process.stdin.off('data', unexpectedInput);
+        process.stdin.pause();
+      }
       console.log('ENDED ' + exitCode + ' ' + (agent.pid > 0));
       process.exitCode = 5;
     });
@@ -64,7 +81,7 @@ const WARM = `
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function startTerminal(shellOnly: Record<string, string> = {}, { args = ['claude', 'typed-argument'], running = true, signedIn = true } = {}) {
+async function startTerminal(transport: 'device' | 'relay', shellOnly: Record<string, string> = {}, { args = ['claude', 'typed-argument'], running = true, signedIn = true } = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'happier-lent-')));
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   const base = { PATH: process.env.PATH!, HOME: home, HAPPIER_HOME_DIR: home, TERM: 'xterm-256color', LANG: 'C.UTF-8' };
@@ -99,7 +116,7 @@ async function startTerminal(shellOnly: Record<string, string> = {}, { args = ['
   if (running) await writeFile(join(home, 'servers', 'one', 'daemon.state.json'), JSON.stringify({ pid: process.pid, startedAt: 1,
     httpPort: (service.address() as AddressInfo).port, startedWithCliVersion: packageJson.version, controlToken: 'token' }));
   let screen = '';
-  const typed = spawn(process.execPath, [...source, TYPED, 'entry', ...args], { cwd: cliRoot, name: 'xterm-256color', cols: 90, rows: 30,
+  const typed = spawn(process.execPath, [...source, TYPED, transport, ...args], { cwd: cliRoot, name: 'xterm-256color', cols: 90, rows: 30,
     env: { ...base, ONLY_IN_SHELL: 'shell', ...shellOnly } });
   cleanups.push(() => { try { typed.kill('SIGKILL'); } catch { /* It has ended. */ } });
   typed.onData(chunk => { screen += chunk; });
@@ -108,15 +125,16 @@ async function startTerminal(shellOnly: Record<string, string> = {}, { args = ['
   return { typed, warm, exit, shows, screen: () => screen, servicePipe, readyReports };
 }
 
-describe.skipIf(process.platform === 'win32')('a typed command that runs in a warm process', () => {
+describe.skipIf(process.platform === 'win32').each(['device', 'relay'] as const)('a typed command in a warm process (%s)', (transport) => {
   it('has the shell\'s terminal, keys, size, signals, programs and exit code', { timeout: 120_000 }, async () => {
-    const { typed, exit, shows, screen, servicePipe, readyReports } = await startTerminal();
+    const { typed, exit, shows, screen, servicePipe, readyReports } = await startTerminal(transport);
     await shows('ARGS claude typed-argument');
     // Only the start a person waits for says so, and before anything else.
     expect(screen()).toMatch(/^Starting claude…\r\n/u);
     expect(screen().match(/Starting/gu)).toHaveLength(1);
     await shows(`PLACE ${cliRoot.replace(/\/$/u, '')} shell undefined`);
     await shows('SIZE 90');
+    await shows('TTY true true true 8');
     typed.resize(70, 20);
     await shows('RESIZED 70');
     await shows('FOLDER? ');
@@ -131,9 +149,17 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
     await shows(`AGENT ${typed.pid}`);
     typed.write('hello\r');
     await shows('GOT hello');
+    if (transport === 'relay') {
+      await shows('WAITING');
+      typed.write('\x03');
+      await shows('AGENT INTERRUPTED');
+      expect(screen().match(/^INTERRUPTED\r?$/gmu)).toHaveLength(1);
+      expect(screen()).not.toContain('BORROWER STOLE');
+    }
     await shows('ENDED 7 true');
     expect(await exit).toBe(5);
     expect(servicePipe.join('')).toBe('');
+    if (transport === 'relay') expect(screen()).toContain('DESCRIPTORS STAY WITH SERVICE');
     // The service hears once that the Agent runs, not before the command got that far.
     expect(readyReports).toHaveLength(1);
     expect(readyReports[0]).toContain('KEY x');
@@ -141,17 +167,17 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
 
   it.each(['--prompt', '--prompt=one fixture message'])('goes the same way for %s', { timeout: 120_000 }, async flag => {
     const args = flag === '--prompt' ? [flag, 'one fixture message'] : [flag];
-    const { shows } = await startTerminal({}, { args });
+    const { shows } = await startTerminal(transport, {}, { args });
     await shows(`ARGS ${args.join(' ')}\r\n`);
   });
 
   it.each([['session', 'list'], ['machines', 'list']])('goes the same way for %s %s', { timeout: 120_000 }, async (...args) => {
-    const { shows } = await startTerminal({}, { args });
+    const { shows } = await startTerminal(transport, {}, { args });
     await shows(`ARGS ${args.join(' ')}\r\n`);
   });
 
   it.each([[['session', 'list', '--json']], [['session', 'stop', 'one']]])('keeps %j in its own process', { timeout: 120_000 }, async args => {
-    const { exit, screen } = await startTerminal({}, { args });
+    const { exit, screen } = await startTerminal(transport, {}, { args });
     expect(await exit).toBe(0);
     expect(screen()).toContain('OWN PROCESS');
   });
@@ -171,7 +197,7 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
     { starts: false, when: 'the shell keeps the service from starting by itself', shellOnly: { HAPPIER_SESSION_AUTOSTART_DAEMON: '0' } },
     { starts: false, when: 'the shell brings its own token', shellOnly: { HAPPIER_TOKEN: 'fixture' } },
   ])('without a service, starts it beside its own process ($starts) when $when', { timeout: 120_000 }, async ({ starts, when, shellOnly, ...input }) => {
-    const { exit, screen } = await startTerminal(shellOnly, { ...input, running: false });
+    const { exit, screen } = await startTerminal(transport, shellOnly, { ...input, running: false });
     expect(await exit).toBe(0);
     expect(screen()).toContain('OWN PROCESS');
     expect(screen().includes('SERVICE STARTS')).toBe(starts);
@@ -181,13 +207,13 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
     const folder = join(await realpath(await mkdtemp(join(tmpdir(), 'happier-lent-'))), 'long'.repeat(30));
     cleanups.push(() => rm(join(folder, '..'), { recursive: true, force: true }));
     if (kind === 'long') await mkdir(folder);
-    const { exit, screen } = await startTerminal({ TMPDIR: folder });
+    const { exit, screen } = await startTerminal(transport, { TMPDIR: folder });
     expect(await exit).toBe(0);
     expect(screen()).toContain('OWN PROCESS');
   });
 
   it('ends with the typed command, as a closed window ends it', { timeout: 120_000 }, async () => {
-    const { typed, warm, shows } = await startTerminal();
+    const { typed, warm, shows } = await startTerminal(transport);
     await shows('FOLDER? ');
     const ended = once(warm, 'exit');
     typed.kill('SIGKILL');
@@ -195,14 +221,14 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
   });
 
   it('reports the signal that ended it before an Agent ran, as the shell reads it', { timeout: 120_000 }, async () => {
-    const { typed, exit, shows } = await startTerminal();
+    const { typed, exit, shows } = await startTerminal(transport);
     await shows('FOLDER? ');
     process.kill(typed.pid, 'SIGTERM');
     expect(await exit).toBe(143);
   });
 
   it('runs by itself when the shell sets something the warm process read differently', { timeout: 120_000 }, async () => {
-    const { exit, shows } = await startTerminal({ HAPPIER_ONLY_IN_THIS_SHELL: '1' });
+    const { exit, shows } = await startTerminal(transport, { HAPPIER_ONLY_IN_THIS_SHELL: '1' });
     await shows('OWN PROCESS');
     expect(await exit).toBe(0);
   });

@@ -13,10 +13,9 @@ import { hasAmbientCliApiTokenEnv } from '@/auth/cliApiTokenEnvironmentCore';
 import { isHomeSelectionFlag } from '@/cli/commands/shared/argvFlags';
 import { argvBeforeOptionTerminator, isRootPromptFlag } from '@/cli/processArgs';
 import { DAEMON_CONTROL_TOKEN_HEADER, LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH, resolveDaemonControlTimeoutMs } from '@/daemon/controlTokenHeader';
-import { applyDaemonAutostartEnvForInvocation, shouldAutoStartDaemonAfterAuth } from '@/daemon/daemonAutostartPolicy';
 import { readLightweightDaemonStateSync, resolveLightweightDaemonStateLocation } from '@/daemon/lightweightLocalState';
 
-import { onFrame, sendFrame, type BorrowerFrame, type LenderFrame, type LentProgram } from './frames';
+import { onFrame, sendFrame, type BorrowerFrame, type LenderFrame, type LentCommand, type LentProgram } from './frames';
 
 const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
@@ -50,8 +49,6 @@ export function announceAgentStart(args: readonly string[]): void {
 
 /** The terminal device all three standard streams belong to, or null. */
 function readTerminalDevice(): string | null {
-  // A console on Windows has no device another process can open.
-  if (process.platform === 'win32' || ![0, 1, 2].every(fd => isatty(fd))) return null;
   const { rdev } = fstatSync(0);
   if (fstatSync(1).rdev !== rdev || fstatSync(2).rdev !== rdev) return null;
   const directory = process.platform === 'linux' ? '/dev/pts' : '/dev';
@@ -68,8 +65,7 @@ function readTerminalDevice(): string | null {
 type Service = Readonly<{ httpPort: number; controlToken: string }>;
 
 /** This computer's running service, when it is the same version. */
-function readService(): Service | null {
-  const location = resolveLightweightDaemonStateLocation();
+function readService(location: Awaited<ReturnType<typeof resolveLightweightDaemonStateLocation>>): Service | null {
   const read = location && readLightweightDaemonStateSync(location);
   const state = read && read.ok ? read.state : null;
   if (!state?.httpPort || !state.controlToken || state.startedWithCliVersion !== packageJson.version) return null;
@@ -81,10 +77,12 @@ function readService(): Service | null {
  * now instead, and what the command loads after that wait loads during it. Someone who still has to sign in, or a
  * command that names its own Home or token, settles that first.
  */
-export function startServiceAhead(args: readonly string[], start = startServiceAndLoadSessionStart): void {
-  if (!startsAgent(args) || ![0, 1, 2].every(fd => isatty(fd)) || readService()) return;
-  const location = resolveLightweightDaemonStateLocation();
+export async function startServiceAhead(args: readonly string[], start = startServiceAndLoadSessionStart): Promise<void> {
+  if (!startsAgent(args) || ![0, 1, 2].every(fd => isatty(fd))) return;
+  const location = await resolveLightweightDaemonStateLocation();
+  if (readService(location)) return;
   if (!location || !existsSync(join(dirname(location.daemonStateFile), 'access.key'))) return;
+  const { applyDaemonAutostartEnvForInvocation, shouldAutoStartDaemonAfterAuth } = await import('@/daemon/daemonAutostartPolicy');
   const env = { ...process.env };
   applyDaemonAutostartEnvForInvocation({ args: [...args], env });
   if (!shouldAutoStartDaemonAfterAuth({ env, isDaemonProcess: false, startedBy: 'terminal' })) return;
@@ -101,7 +99,7 @@ async function startServiceAndLoadSessionStart(): Promise<void> {
   await (await import('./commandPreload')).preloadTypedCommand();
 }
 
-function postToService(service: Service, path: string, input: Readonly<Record<string, string>>): Promise<boolean> {
+function postToService(service: Service, path: string, input: Readonly<Record<string, string>>): Promise<number | undefined> {
   const body = JSON.stringify(input);
   return new Promise(resolve => {
     const outgoing = request({
@@ -110,75 +108,132 @@ function postToService(service: Service, path: string, input: Readonly<Record<st
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), [DAEMON_CONTROL_TOKEN_HEADER]: service.controlToken },
     }, response => {
       response.resume();
-      resolve(response.statusCode === 200);
+      resolve(response.statusCode);
     });
-    outgoing.once('error', () => resolve(false));
+    outgoing.once('error', () => resolve(undefined));
     outgoing.end(body);
   });
 }
 
 /**
  * Runs this command line in a process of the running service that has the code loaded already, and
- * lends it this terminal: the warm process writes to the terminal itself, and every program it wants
- * in the terminal is started here, as a child of the command the person typed.
+ * lends it this terminal. Programs that need the terminal start here, as children of the typed command.
  *
  * Returns the command's exit code, or null when nothing was started and the caller runs the command itself.
  */
-export async function runOnWarmProcess(args: readonly string[]): Promise<number | null> {
+export async function runOnWarmProcess(
+  args: readonly string[],
+  transport: 'relay' | 'device' = process.platform === 'win32' ? 'relay' : 'device',
+): Promise<number | null> {
   if (!startsAgent(args) && !listsSessionsOrMachines(args)) return null;
-  const tty = readTerminalDevice();
-  if (tty === null) return null;
-  const service = readService();
+  if (![0, 1, 2].every(fd => isatty(fd))) return null;
+  const relayed = transport === 'relay';
+  const tty = relayed ? null : readTerminalDevice();
+  if (!relayed && tty === null) return null;
+  const service = readService(await resolveLightweightDaemonStateLocation());
   if (!service) return null;
-  // mkdtemp creates the directory for this user only (0700); the socket and the exit code live in it.
   let directory: string;
   try { directory = mkdtempSync(join(tmpdir(), 'happier-t-')); } catch { return null; }
-  const exitCodeFile = join(directory, 'exit');
-  const socketPath = join(directory, 's');
   const server = createServer();
+  const connected = new Promise<Socket>(resolve => server.once('connection', resolve));
+  let removePipe: (() => Promise<void>) | undefined;
   try {
-    // A temporary folder with a long name leaves no room for a socket in it.
-    const listening = await new Promise<boolean>(resolve => {
-      server.once('error', () => resolve(false));
-      server.listen(socketPath, () => resolve(true));
-    });
-    if (!listening) return null;
-    const connected = new Promise<Socket>(resolve => server.once('connection', resolve));
-    const socket = await Promise.race([connected, postToService(service, LEND_TERMINAL_PATH, { socketPath }).then(accepted => accepted ? connected : null)]);
+    let socketPath = join(directory, 's');
+    try {
+      if (process.platform === 'win32') {
+        const [{ createOwnerOnlyLocalEndpoint }, { randomUUID }] = await Promise.all([
+          import('@/utils/ipc/ownerOnlyLocalEndpoint'), import('node:crypto'),
+        ]);
+        const endpoint = createOwnerOnlyLocalEndpoint({
+          endpointPath: `\\\\.\\pipe\\happier-session-target-lent-${randomUUID()}`,
+          windowsPipePrefix: 'happier-session-target-',
+          windowsWaitForPeerExit: true,
+        });
+        socketPath = endpoint.endpointPath;
+        removePipe = () => endpoint.remove();
+        await endpoint.listen(server);
+      } else {
+        // mkdtemp uses 0700 on Unix: the socket and exit file live in that directory.
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(socketPath, resolve);
+        });
+      }
+    } catch { return null; }
+    const admission = postToService(service, LEND_TERMINAL_PATH, { socketPath });
+    const socket = await Promise.race([connected, admission.then(status => status === 200 ? connected : null)]);
     if (!socket) return null;
-    return await lend(socket, { tty, args, exitCodeFile, onReady: () => { void postToService(service, LENT_TERMINAL_READY_PATH, {}); } });
+    const command: LentCommand = {
+      args, cwd: process.cwd(), exitCodeFile: join(directory, 'exit'),
+      env: Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+      ...(tty === null ? { tty, terminal: { ...terminalSize(), colorDepth: process.stdout.getColorDepth() } } : { tty, umask: process.umask() }),
+    };
+    // The connected borrower settles the offer over the pipe, even if the HTTP reply is lost.
+    return await lend(socket, command, () => { void postToService(service, LENT_TERMINAL_READY_PATH, {}); });
   } finally {
     server.close();
-    rmSync(directory, { recursive: true, force: true });
+    // Cleanup cannot replace an admitted command's result.
+    await removePipe?.().catch(() => undefined);
+    try { rmSync(directory, { recursive: true, force: true }); } catch { /* The command has settled. */ }
   }
 }
 
-function lend(socket: Socket, input: Readonly<{ tty: string; args: readonly string[]; exitCodeFile: string; onReady: () => void }>): Promise<number | null> {
+function terminalSize() {
+  const { columns, rows } = process.stdout;
+  return { columns, rows };
+}
+
+function lend(socket: Socket, command: LentCommand, onReady: () => void): Promise<number | null> {
+  const relayed = command.tty === null;
+  const signals = process.platform === 'win32' ? ['SIGINT'] as const : FORWARDED_SIGNALS;
   const programs = new Set<ChildProcess>();
   let borrowerPid: number | null = null;
   let reportedReady = false;
   let codeWithoutOwn = 1;
   const forward = (signal: NodeJS.Signals): void => {
+    if (relayed && signal === 'SIGINT' && programs.size > 0) return; // The console delivers it to the Agent.
     if (borrowerPid === null) return process.exit(128 + constants.signals[signal]);
     codeWithoutOwn = 128 + constants.signals[signal];
+    if (relayed && signal === 'SIGINT') return sendFrame<LenderFrame>(socket, { type: 'interrupt' });
     try { process.kill(borrowerPid, signal); } catch { /* It has ended: its connection closes next. */ }
   };
-  const resize = (): void => { sendFrame<LenderFrame>(socket, { type: 'resize' }); };
+  const resize = (): void => { sendFrame<LenderFrame>(socket, relayed ? { type: 'resize', size: terminalSize() } : { type: 'resize' }); };
+  let inputMode = { reading: false, raw: false };
+  const sendInput = (bytes: Buffer) => sendFrame<LenderFrame>(socket, { type: 'input', bytes: bytes.toString('base64') });
+  const applyInputMode = (ownsInput = programs.size === 0 && !socket.destroyed) => {
+    if (!relayed) return;
+    const raw = ownsInput && inputMode.raw;
+    if (process.stdin.isRaw !== raw) process.stdin.setRawMode(raw);
+    process.stdin.off('data', sendInput);
+    if (ownsInput && inputMode.reading) {
+      process.stdin.on('data', sendInput);
+      process.stdin.resume();
+    } else process.stdin.pause();
+  };
+  const programEnded = (child: ChildProcess) => {
+    programs.delete(child);
+    applyInputMode();
+  };
   const startProgram = (id: number, program: LentProgram): void => {
-    const child = spawn(program.command, [...program.args], { cwd: program.cwd, env: { ...program.env }, stdio: 'inherit' });
+    // Release the console before the child can select its own input mode.
+    applyInputMode(false);
+    const child = spawn(program.command, [...program.args], {
+      cwd: program.cwd, env: { ...program.env }, stdio: 'inherit',
+      windowsHide: program.windowsHide, windowsVerbatimArguments: program.windowsVerbatimArguments,
+    });
     programs.add(child);
     child.once('spawn', () => {
       sendFrame<LenderFrame>(socket, { type: 'program_started', id, pid: child.pid! });
       // The Agent runs: the service may start its next warm process without slowing this one.
-      if (!reportedReady) input.onReady();
+      if (!reportedReady) onReady();
       reportedReady = true;
     });
     child.once('error', (error: NodeJS.ErrnoException) => {
-      programs.delete(child);
+      programEnded(child);
       sendFrame<LenderFrame>(socket, { type: 'program_failed', id, message: error.message, ...(error.code ? { code: error.code } : {}) });
     });
     child.once('exit', (exitCode, signal) => {
-      programs.delete(child);
+      programEnded(child);
       sendFrame<LenderFrame>(socket, { type: 'program_exited', id, exitCode, signal });
     });
   };
@@ -186,24 +241,33 @@ function lend(socket: Socket, input: Readonly<{ tty: string; args: readonly stri
     onFrame<BorrowerFrame>(socket, frame => {
       if (frame.type === 'accepted') borrowerPid = frame.pid;
       else if (frame.type === 'start_program') startProgram(frame.id, frame.program);
+      else if (frame.type === 'output' && relayed) process[frame.stream].write(Buffer.from(frame.bytes, 'base64'));
+      else if (frame.type === 'input_mode' && relayed) {
+        inputMode = frame;
+        applyInputMode();
+      }
     });
-    for (const signal of FORWARDED_SIGNALS) process.on(signal, forward);
-    process.on('SIGWINCH', resize);
+    for (const signal of signals) process.on(signal, forward);
+    if (relayed) process.stdout.on('resize', resize);
+    else process.on('SIGWINCH', resize);
+    // The Windows pipe helper's accepted TCP socket permits half-close.
+    if (relayed) socket.once('end', () => socket.end());
     socket.on('error', () => { /* The close that follows decides. */ });
     socket.once('close', () => {
-      for (const signal of FORWARDED_SIGNALS) process.removeListener(signal, forward);
-      process.removeListener('SIGWINCH', resize);
+      for (const signal of signals) process.removeListener(signal, forward);
+      if (relayed) process.stdout.off('resize', resize);
+      else process.removeListener('SIGWINCH', resize);
+      if (relayed && programs.size === 0) applyInputMode();
       if (borrowerPid === null) return resolve(null);
       // The process that ran the command is gone, so nobody follows these programs any more.
-      for (const child of programs) child.kill('SIGHUP');
+      for (const child of programs) child.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGHUP');
       let exitCode = Number.NaN;
-      try { exitCode = Number(readFileSync(input.exitCodeFile, 'utf8')); } catch { /* It ended without one. */ }
-      resolve(Number.isInteger(exitCode) ? exitCode : codeWithoutOwn);
+      try { exitCode = Number(readFileSync(command.exitCodeFile, 'utf8')); } catch { /* It ended without one. */ }
+      const code = Number.isInteger(exitCode) ? exitCode : codeWithoutOwn;
+      if (!relayed) return resolve(code);
+      // A Windows console write is asynchronous. Let the displayed output finish before exiting.
+      process.stdout.write('', () => process.stderr.write('', () => resolve(code)));
     });
-    sendFrame<LenderFrame>(socket, { type: 'command', command: {
-      args: input.args,
-      env: Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-      cwd: process.cwd(), umask: process.umask(), tty: input.tty, exitCodeFile: input.exitCodeFile,
-    } });
+    sendFrame<LenderFrame>(socket, { type: 'command', command });
   });
 }
