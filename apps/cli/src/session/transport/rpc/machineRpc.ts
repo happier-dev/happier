@@ -51,6 +51,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -230,14 +231,17 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       && sameStrictJsonValue(packet.externalActionExecution.authorization.binding, root.binding)
       && sameStrictJsonValue(packet.originalActionEnvelope, params.context.originalActionEnvelope)
       && params.context.verifyMachineAdmissionCurrent && await params.context.verifyMachineAdmissionCurrent()) return null;
-    const result = SessionSpawnNewResultV1Schema.safeParse(await callExactMachineRpc({ credentials: requester.credentials,
+    const reply = await callExactMachineRpc({ credentials: requester.credentials,
       serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request: parsed.data,
       requestOrigin: REQUESTER_SPAWN_ORIGIN,
       authorityCeiling: 'account_automation', timeoutMs: null, requireCurrentMachine: true, requiredMachineKind: 'persistent',
       externalAction: { context: params.context, effectActionId: 'session.spawn_new',
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
-      ...(signal ? { signal } : {}) }));
-    return result.success ? { ok: true, result: result.data }
+      ...(signal ? { signal } : {}) });
+    const result = SessionSpawnNewResultV1Schema.safeParse(reply);
+    if (result.success) return { ok: true, result: result.data };
+    const failure = readActionFailureEnvelope(reply);
+    return failure ? projectMachineActionRpcFailure(failure)
       : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
   }
   const profilePromise = runWithServerHttpBaseUrl(params.serverUrl,

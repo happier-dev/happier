@@ -678,13 +678,14 @@ describe('admitted requester Action projection', () => {
       const preparedTarget = { ok: true, directory: launch.directory.path, directoryKind: 'path', directoryCreationRequired: false, checkout: null } as const;
       const birth = { type: 'success', sessionId: 'reviewer-session', executionTarget: launch.executionTarget, disposition: 'created',
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } as const;
+      let spawnReply: unknown = birth;
       const requests: SocketRpcRequestPayload[] = [];
       const preflightMethod = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
       channel.server.on('connection', socket => {
         socket.on(SOCKET_RPC_EVENTS.CALL, (payload: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
           requests.push(payload);
           if (payload.method === `model-machine:${preflightMethod}`) ack({ ok: true, result: preparedTarget });
-          else if (payload.method === `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`) ack({ ok: true, result: birth });
+          else if (payload.method === `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`) ack({ ok: true, result: spawnReply });
           else ack({ ok: false, error: 'Unexpected reviewer request' });
         });
       });
@@ -724,6 +725,11 @@ describe('admitted requester Action projection', () => {
         `model-machine:${preflightMethod}`, `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`,
       ]);
       expect(requests[1]?.params).toEqual(spawn);
+
+      const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null };
+      spawnReply = { ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause };
+      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: spawn.creationKey, sessionCreationTag, admittedInput, actionCaller,
+        context: { ...context, sessionCreationPreparedTarget: preflight.preparedTarget } })).resolves.toEqual(spawnReply);
 
       expect(await verify()).toBe(true);
       expect(await verify({ ...spawn, initialInput: { text: 'unreviewed work' } })).toBe(false);
