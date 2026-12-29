@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -38,7 +39,7 @@ export function HostedDataViewPicker(props: Readonly<{
         setLoading(true);
         void callWorkflowAction({
             actionId: 'artifact.list',
-            input: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, ...(nextCursor ? { cursor: nextCursor } : {}) },
+            input: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ...(nextCursor ? { cursor: nextCursor } : {}) },
             parseResult: ArtifactActionOutputSchemasV1['artifact.list'].parse,
             accountLifetime: lifetime,
             signal: controller.signal,

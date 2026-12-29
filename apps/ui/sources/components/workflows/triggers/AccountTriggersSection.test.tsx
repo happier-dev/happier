@@ -3196,7 +3196,7 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
-    it('can retry loading hosted Data Views without clearing the chooser search', async () => {
+    it('keeps Show more and Retry while searching hosted Data Views', async () => {
         const { HostedDataViewPicker } = await import('./HostedDataViewPicker');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
@@ -3237,11 +3237,14 @@ describe('Account Workflow Library and settings', () => {
         const screen = await renderAccountScreen(<HostedDataViewPicker testID="view-retry" selected={null} onChange={onChange} />);
         const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'view-retry')!;
         await act(async () => menu().props.onOpenChange(true));
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('common.retry'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.section.showMore'));
         const search = () => screen.root.findAll(node => typeof node.type === 'string'
             && node.props.placeholder === 'common.search' && typeof node.props.onChangeText === 'function')[0]!;
         await act(async () => search().props.onChangeText('Revenue'));
-        expect(screen.getTextContent()).toContain('common.retry');
+        expect(screen.getTextContent()).toContain('workflows.triggers.section.showMore');
+        expect(screen.getTextContent()).not.toContain(title);
+        await screen.pressByTestIdAsync('view-retry-continue');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('common.retry'));
         expect(failedContinuations).not.toHaveLength(0);
         fail = false;
         await screen.pressByTestIdAsync('view-retry-continue');
