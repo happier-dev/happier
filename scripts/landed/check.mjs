@@ -618,7 +618,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
   if (moved || removed.length) tell({ events: removed });
   const integrationNode = file => NODE_TEST.test(file) && isIntegrationTestFile(file);
   const waiting = Object.keys(entry.open).filter(waits);
-  leave(waiting.filter(integrationNode), 'needs the Node integration runner', 'change');
+  leave(waiting.filter(integrationNode), STACK_ONLY, 'change');
   const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && isTest(file) ? [file] : []);
   const ran = new Set();
   // The usual setup leaves integration tests out. A package names the setups for them, one after the other, in its own script.
@@ -717,12 +717,12 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
         if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed', 'unbuilt'].includes(status)) skipped.add(`${file} ${fullName}`);
-        if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
+        if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], SKIPPED, 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
         if (!lost) {
           seen.add(file);
           if (suite.assertionResults.every(({ status }) => ['passed', 'failed'].includes(status))) { if (same(file)) delete entry.open[file]; }
-          else leave([file], 'ran in part, some of its cases did not run', 'part');
+          else leave([file], IN_PART, 'part');
         }
         const outside = [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
@@ -735,7 +735,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
     if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
     const next = leftOut.length && setups[setup + 1] && { ...one, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
-    else leave(leftOut, 'the configuration leaves it out', 'change');
+    else leave(leftOut, LEFT_OUT, 'change');
     const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
     tell({ events, now: [] });
@@ -902,11 +902,23 @@ export const row = ({ file, text, by: commit, known, times = 1 }) => [`${text}${
 const WAITS = 'waits for its turn';
 const AGENTS = 'code of an Agent changed, they run again';
 const CONTRACTS = 'contracts with the database, all run again every six hours';
+// What a worker can run of these files has run. They aren't open: only an edit brings them back.
+const STACK_ONLY = 'needs the Node integration runner';
+const LEFT_OUT = 'the configuration leaves it out';
+const SKIPPED = 'skipped, no test of it ran';
+const IN_PART = 'ran in part, some of its cases did not run';
+const ELSEWHERE = {
+  [STACK_ONLY]: 'GitHub runs them, workflow "CI — Tests", job "Stack Tests"',
+  [LEFT_OUT]: 'they run where their package has a setup for them; the scripts in its package.json name it',
+  [SKIPPED]: 'they run where the program, account, platform or switch is there that their own condition names',
+  [IN_PART]: 'the other cases run where the program, platform or switch is there that their own condition names',
+};
 /** How many test files landed and did not run yet, and since when. */
 export function untried({ open = {} } = {}) {
   const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
   return since.length ? `${since.length} edited test files wait for their turn, three quarters of a round are the last landed and a quarter the oldest; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
 }
+const elsewhere = ({ open = {} } = {}) => Object.entries(open).filter(([, { reason }]) => ELSEWHERE[reason]);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 const standsStill = ({ since, reason }) => `standing still since ${clock(since)}, ${reason.replace(/\s*\n\s*/gu, ' | ')}`;
@@ -960,7 +972,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.unbuilt ? [entry.unbuilt] : [], ...entry?.notRun ?? []];
     gaps.push(own);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
-    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== WAITS);
+    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== WAITS && !ELSEWHERE[reason]);
     if (untried(entry)) own.push(`tests: ${untried(entry)}`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
@@ -977,6 +989,8 @@ export function render(state, { running = {}, landing, note, restart }) {
     const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet`);
     out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
     out.push(...parts.map(part => `  - ${part}`));
+    const settled = elsewhere(entry).length;
+    if (settled) out.push(`  - not open here: ${settled} test files, listed below with who runs the rest`);
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
     // An error counts where its file lives, and once, as in the lists by Lane.
@@ -1010,6 +1024,12 @@ export function render(state, { running = {}, landing, note, restart }) {
   };
   byLane('New at this revision', all.filter(failure => failure.fresh));
   if (gaps.flat().length) out.push('', '## Not run', ...gaps.flat().map(gap => `- not run: ${gap}`));
+  const settled = elsewhere(state.tests);
+  if (settled.length) out.push('', `## Not open here: another setup runs the rest of these test files (${settled.length})`);
+  for (const [reason, files] of Map.groupBy(settled, ([, one]) => one.reason)) {
+    out.push(`- ${reason}: ${ELSEWHERE[reason]} (${files.length})`);
+    for (const [folder, own] of Map.groupBy(files, ([file]) => packageOf(file))) out.push(`  - ${folder}: ${own.map(([file]) => posix.relative(folder, file)).join(', ')}`);
+  }
   const older = all.filter(failure => !failure.fresh);
   const near = older.filter(laneOf);
   // What the last reading of each package changed. A Lane without errors stays for as long as it has a change to show.

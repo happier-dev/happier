@@ -713,7 +713,7 @@ test('integration tests run with the setups the package names for them, and what
   commit('test: add three', 'TWO');
   const { failures, page } = await tests();
   assert.deepEqual(Object.keys(failures), ['packages/a/src/two.integration.test.ts is two'], 'the second setup ran');
-  assert.match(page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/three\.integration\.test\.ts/u);
+  assert.match(page, /- the configuration leaves [^\n]*\n  - packages\/a: src\/three\.integration\.test\.ts/u);
   assert.doesNotMatch(page, /src\/one/u);
 });
 
@@ -766,9 +766,9 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   commit('test: skip one, add two and three', 'THREE');
   const open = await tests();
   assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
-  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors /u);
-  assert.match(open.page, /not run: tests of packages\/a: skipped[^\n]*: src\/one\.test\.ts/u);
-  assert.match(open.page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/two\.integration\.test\.ts/u);
+  assert.match(open.page, /\*\*tests\*\*: NOT GREEN at [^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors [^\n]*\n  - not open here: 2 test files/u);
+  assert.match(open.page, /- skipped, [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
+  assert.match(open.page, /- the configuration leaves [^\n]*\n  - packages\/a: src\/two\.integration\.test\.ts/u);
   assert.doesNotMatch(open.page, /three/u);
 
   file('one', "it('is one', () => expect(value).toBe(1));");
@@ -801,8 +801,9 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   file('one', "it('is one', () => expect(value).toBe(1)); it.skip('is two', () => expect(value).toBe(2));");
   commit('test: add one', 'TWO');
   const open = await tests();
-  assert.match(open.page, /NOT COMPLETE at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 errors\n/u);
-  assert.match(open.page, /not run: tests of packages\/a: ran in part, some of its cases did not run: src\/one\.test\.ts/u);
+  assert.match(open.page, /\*\*tests\*\*: green at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 errors\n  - not open here: 1 test files, listed below with who runs the rest\n/u);
+  assert.doesNotMatch(open.page, /not run: tests of packages\/a/u);
+  assert.match(open.page, /## Not open here[^\n]*\n(?:[^#][^\n]*\n|\n)*- ran in part, some of its cases did not run: [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
   assert.doesNotMatch(open.page, /wait for their turn/u);
   write('notes.md', 'x\n');
   commit('docs: note', 'THREE');
@@ -820,7 +821,7 @@ test('a case that needs a built package did not run, and an older failure of it 
   commit('test: start the built one', 'THREE');
   const open = await tests();
   assert.deepEqual(open.failures, {});
-  assert.match(open.page, /ran in part, some of its cases did not run: src\/one\.test\.ts/u);
+  assert.match(open.page, /ran in part, some of its cases did not run: [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
   file('two', "it('uses a helper program', () => { throw new Error('tests require native preparation of the target artifacts (missing)'); }); it('is one', () => expect(value).toBe(1));");
   commit('test: use a helper program', 'FOUR');
   assert.deepEqual((await tests()).failures, {});
