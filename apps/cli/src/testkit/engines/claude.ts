@@ -3,6 +3,13 @@ import { readFileSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, vi } from 'vitest';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import type {
+  PluginProtocolClientHandle,
+  PluginProtocolClientKind,
+  PluginProtocolClientSpec,
+  PluginProtocolClientSpecByKind,
+} from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { buildActivationPolicy } from '@/plugins/runtime/lifecycle/activation/policy';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
@@ -191,22 +198,28 @@ export const withClaudeEngine = (
       ...(name === 'ExitPlanMode' || name === 'AskUserQuestion' ? { requires_user_interaction: true } : {}) } });
     return await readPermissionAnswer(id);
   };
-  const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {
+  function spawn<K extends PluginProtocolClientKind>(
+    request: PluginProtocolClientSpecByKind<K>,
+    options?: Parameters<typeof base.clients.spawn>[1],
+  ): Promise<PluginProtocolClientHandle<K>>;
+  async function spawn(request: PluginProtocolClientSpec, options?: Parameters<typeof base.clients.spawn>[1]) {
+    if (request.kind !== 'jsonStream') throw new Error('Expected Claude to launch with stream JSON');
     args = request.launch.args ?? [];
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
     turnRunning = started = false;
-    const client = await base.clients.spawn(request as never);
+    const client = await base.clients.spawn<'jsonStream'>(request, options);
     running += 1;
     void client.wait().then(() => { running -= 1; });
-    return { ...client, client: { ...client.client, async write(value: unknown) {
-      const record = value as WireRecord;
-      if (initializationRefusal !== null && record.type === 'control_request' && record.request?.subtype === 'initialize') {
+    return { ...client, client: { ...client.client, async write(value: Parameters<typeof client.client.write>[0]) {
+      if (initializationRefusal !== null && isRecord(value) && value.type === 'control_request'
+        && isRecord(value.request) && value.request.subtype === 'initialize') {
         await sdk.exitWith({ exitCode: 47, signal: null, stderr: initializationRefusal });
         return;
       }
-      await client.client.write(value as Parameters<typeof client.client.write>[0]);
+      await client.client.write(value);
     } } };
-  }) as typeof base.clients.spawn } };
+  }
+  const exec = { ...base, clients: { ...base.clients, spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
   const readEffectivePermissionMode = () => {
     let currentMode = flag(args, '--permission-mode');

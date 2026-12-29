@@ -129,8 +129,11 @@ describe('CLI Action failure presentation', () => {
       snapshot: { v: 1, machineId: 'machine', updatedAt: 1, targets: [] },
     }, { actionId });
     if (!start) throw new Error('Expected a failed Start');
-    const move = { ok: false as const, error: reasonCode, errorCode: reasonCode, details: { establishmentFailure } };
-    for (const [result, id] of [[start, actionId], [move, 'projects.service.relocate']] as const) {
+    const failures: Array<[Parameters<typeof normalizeActionExecuteResult>[0], string]> = [
+      [{ ...start, ok: false, error: start.errorCode }, actionId],
+      [{ ok: false, error: reasonCode, errorCode: reasonCode, details: { establishmentFailure } }, 'projects.service.relocate'],
+    ];
+    for (const [result, id] of failures) {
       const failure = normalizeActionExecuteResult(result);
       if (failure.ok) throw new Error('Expected a failed Action');
       expect(projectCliActionFailure(failure)).toMatchObject({ code: reasonCode, details: { establishmentFailure } });

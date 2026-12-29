@@ -1,3 +1,4 @@
+import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/general';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -432,7 +433,7 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
       savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true, machineAdmission: f.admission,
         snapshot: createWithheldRequesterAccountSettings(credentials, 0), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true }),
       resolveActionRequesterContext: async () => ({ machineAdmission: f.admission, verifyMachineAdmissionCurrent: async () => true }),
-      machineAdmissionTransport: async request => { onMessage(request.sessionId, request); return { status: 'accepted', localId: request.localId }; },
+      machineAdmissionTransport: async request => { onMessage(request.sessionId, SessionPendingEnqueueByMachineRequestV1Schema.parse(request)); return { status: 'accepted', localId: request.localId }; },
       machineActionDirectTargetTransport: { machineId, invoke: async method => {
         if (method in answers) return answers[method];
         throw new Error(`Unexpected Machine boundary: ${method}`);
@@ -1209,6 +1210,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         const replacement = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => 'alice' });
         const resume = (credentials: StoredCredentials) => runWithServerHttpBaseUrl('http://home.test', () =>
           createProductionFreshWorkflowSessionConversation({ credentials, serverId, machineId, originRunId: runId, workDepth: 0,
+            machineAdmissionTransport: async () => { throw new Error('Recovery cannot send a first input'); },
             sessionStartup: input => runObservedWorkflowSessionStartup(input, {
               serverId, machineId, rpcContext: {},
               observeExecution: async () => { throw new Error('Recovery cannot admit a second startup'); },
@@ -1216,7 +1218,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
               observeOperation: ({ operationId }) => replacement.handlers.getV2({ operationId }),
               cancelOperation: async () => {}, cleanupOnFailure: async () => {},
             }),
-          })({ selection: {}, workspace: { machineId, directory: process.cwd() }, creationKey,
+          })({ selection: {}, workspace: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() }, creationKey,
             retainedStartupOperation: { key: 'startup', serverId, machineId, operationId: snapshot.operationId },
             retainedStartupOperationSnapshot: snapshot }));
         if (sessionId) {

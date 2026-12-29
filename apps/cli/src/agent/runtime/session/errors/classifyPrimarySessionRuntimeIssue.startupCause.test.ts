@@ -26,7 +26,7 @@ describe('native startup failure cause retention', () => {
       const code = 'project_setup_step_failed';
       const error = new PluginError({ code, message: 'Setup failed', details: {
         kind: 'finiteCommand', phase: 'setup', step: 0, ...outcome,
-      }, failureCause: { phase: 'dispatch', errorClass: 'PluginError', errorCode: code, httpStatus: null } });
+      }, failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } });
       const issue = classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', startupPhase: 'client_start', error,
       });

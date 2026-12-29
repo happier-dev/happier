@@ -1407,10 +1407,11 @@ it.each([
       const appearances = findings.flatMap(comment => (comment.appearances ?? []).map(appearance => appearance.runId));
       expect(new Set(appearances).size).toBe(2);
     }
+    const fixReviewId = started.reviewRound.reviewId;
     const fixInThisSession = async () => {
       const finding = await acceptFinding(findings);
       const applied = ReviewFindingsApplyResultV1Schema.parse(await act('review.apply', {
-        sessionId, reviewId: started.reviewRound.reviewId, commentIds: [finding.id],
+        sessionId, reviewId: fixReviewId, commentIds: [finding.id],
       }));
       console.info('Review Fix result', applied.status);
       expect(applied).toMatchObject({ status: 'accepted' });

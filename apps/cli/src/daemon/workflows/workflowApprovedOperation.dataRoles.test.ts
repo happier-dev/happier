@@ -1,4 +1,5 @@
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { describe, expect, it } from 'vitest';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -6,6 +7,7 @@ import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/ac
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareWorkflowApprovedOperationSnapshot } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -30,7 +32,7 @@ describe('Workflow reviewed data-role child custody', () => {
   it.each(['neon', 'supabase'] as const)('reopens the actual %s declaration and issues only its exact child in Plain and E2EE Runs', async provider => {
     const pluginId = `happier.deploy.${provider}`;
     const action = { pluginId, localId: 'branches-create' };
-    const qualified = `${pluginId}/actions/branches-create`;
+    const qualified = formatQualifiedPluginActionId(action);
     const declaration = (provider === 'neon' ? neon : supabase).contributes.actions?.find(action => action.id === 'branches-create');
     if (!declaration) throw new Error('fixture_action_missing');
     const credentialRef = { service: { pluginId, localId: provider }, accountId: 'connected-account' };
@@ -100,7 +102,7 @@ describe('Workflow reviewed data-role child custody', () => {
             const approvedOperation = readHostReviewedChildOperationV1(issued, qualified, input);
             const decision = resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: qualified,
               spec: getActionSpec('action.invoke'), input, context: issued, defaultConfirmation: true,
-              settings: { v: 1, actions: savedAsk ? { [qualified]: { approvalRequiredSurfaces: ['agent'] } } : {} },
+              settings: normalizeActionsSettingsV1({ v: 1, actions: savedAsk ? { [qualified]: { approvalRequiredSurfaces: ['agent'] } } : {} }),
               reviewAdmitted: isHostAdmittedReviewedChildPolicyV1(approvedOperation, qualified, input), approvedOperation });
             return { ok: true, result: decision.required };
           })).toEqual({ ok: true, result: savedAsk });

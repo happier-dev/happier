@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeServerClient } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeServerClient';
 import { createOpenCodeServerTransport } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/transport';
@@ -65,11 +66,11 @@ describe('OpenCode native transcript order', () => {
       const event = dialect === 'v2' ? { type, location: { directory: '/repo' }, data } : { type, properties: data };
       stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     };
-    const transport = createOpenCodeServerTransport({ managedService: managedServiceHandle({ baseUrl, request: async request => {
+    const transport = createOpenCodeServerTransport({ managedService: managedServiceHandle({ baseUrl, request: async (request): Promise<ManagedServiceResponse> => {
       const { pathname } = new URL(request.pathAndQuery, baseUrl);
       if (pathname === '/api/event' || pathname === '/event') {
         return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
-          body: new ReadableStream({ start(controller) { stream = controller; publish('server.connected'); } }) };
+          body: new ReadableStream<Uint8Array>({ start(controller) { stream = controller; publish('server.connected'); } }) };
       }
       const messageId = pathname.split('/message/')[1];
       if (messageId) messageReads.push(messageId);

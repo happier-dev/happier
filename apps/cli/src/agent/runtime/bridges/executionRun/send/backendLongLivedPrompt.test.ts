@@ -39,7 +39,9 @@ function sendBackendLongLivedRun(args: Parameters<typeof sendToBackend>[0] & Pic
           causalPermissionAuthority: args.params.causalPermissionAuthority,
           actionRequestAttributionV1: args.params.actionRequestAttributionV1,
         },
-        voiceAgentManager: new VoiceAgentManager({ createRuntime: args.createRuntime }),
+        voiceAgentManager: new VoiceAgentManager({
+          createRuntime: () => { throw new Error('Expected to resume the backend Run'); },
+        }),
       }),
     } : {}),
   });

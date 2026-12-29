@@ -933,11 +933,11 @@ describe('ApiMachineClient machine admission transport', () => {
     sourceReceiver = makeReceiver(fixture.sourceRef.machineId, fixture.controller.installationId, parentKey, fixture.credentials);
     if (ownSource && !copyExpected) {
       const registerSourceHandler = sourceReceiver.registerHandler.bind(sourceReceiver);
-      vi.spyOn(sourceReceiver, 'registerHandler').mockImplementation((method, handler, options) => {
+      vi.spyOn(sourceReceiver, 'registerHandler').mockImplementation((method, handler) => {
         registerSourceHandler(method, (params, context) => {
           if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN) sourceHandlerEntered = true;
           return handler(params, context);
-        }, options);
+        });
       });
     }
     const chosenTarget = makeReceiver(fixture.targetChildRef.machineId, fixture.targetChildInstallationId, targetKey, chosenCredentials);

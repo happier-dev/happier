@@ -443,7 +443,11 @@ describe('Session-owned question answer return', () => {
             const credentials: StoredCredentials = { token: guestSignIn, encryption: mode === 'plain' ? null : encryption,
                 requesterSessionCredentialScope: { serverId: 'guest-home', serverHttpBaseUrl: home, requesterSession: { sessionId,
                     attribution: { accountId: 'bob', serverId: 'guest-home', machineId: computerId, installationId: 'anas-installation' } } } };
-            const sent: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
+            const sent: Array<
+                SessionPendingEnqueueByMachineRequestV1
+                | (Omit<SessionPendingExecutionRunEnqueueByMachineRequestV2, 'requestedAction'>
+                    & Pick<ReturnType<typeof SessionExecutionRunPendingEnqueueRequestV1Schema.parse>, 'requestedAction'>)
+            > = [];
             const accountPending: Array<{ localId: string; content: unknown; targetMachineId?: string }> = [];
             vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
                 if (options.wake) {

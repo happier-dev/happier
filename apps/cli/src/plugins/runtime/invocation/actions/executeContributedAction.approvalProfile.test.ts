@@ -271,8 +271,7 @@ it.each([
             audience: 'agent', mode: 'ask_first' }],
         } : null,
         readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:blank',
-          profile: { id: 'profile:blank', name: 'Blank', actions: {} }, access: 'owner',
-          revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
+          profile: { id: 'profile:blank', name: 'Blank', actions: {} } }], profileId),
         invokeContributedAction: createCommittedContributedActionInvoker({
           acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
         }),
@@ -366,8 +365,7 @@ async function profileAskHarness(action: Readonly<{ pluginId: string; localId: s
   };
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => normalizeActionsSettingsV1(undefined),
     readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:ask', profile: { id: 'profile:ask', name: 'Ask first',
-      actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } }, access: 'owner',
-      revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
+      actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } } }], profileId),
     invokeContributedAction: createCommittedContributedActionInvoker({ daemonHoldsApprovalWaiter: true,
       acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
       requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,

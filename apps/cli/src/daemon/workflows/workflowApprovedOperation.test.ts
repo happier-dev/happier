@@ -386,7 +386,7 @@ describe('Workflow approved operation private custody', () => {
       readApprovalProfile: id => bindApprovalProfileV1([{ id: 'ask-rollout',
         profile: ApprovalProfileV1Schema.parse({ id: 'ask-rollout', name: 'Ask before rollout',
           actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
-        access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }], id),
+      }], id),
       machineSetupUpdatesRollout: async ({ context }) => {
         starts++;
         // This is the same root consent producer used by combined Run start.

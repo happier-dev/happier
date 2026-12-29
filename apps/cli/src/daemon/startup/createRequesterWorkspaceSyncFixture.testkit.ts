@@ -115,9 +115,13 @@ import { PROJECT_WORKER_COPY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/
 import { ActionIdSchema, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, isWorkspaceSyncRelationshipControlActionId, isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { projectRequesterActionChoicesV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionRuntimeContext } from '../sessionEncryption/createRequesterSessionRuntimeContext';
+import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
+import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
+import type { TrackedSessionMap } from '../sessions/sessionTrackingKey';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
 
@@ -400,9 +404,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       'workspace.sync.relationship.terminate': ['cli'], 'workspace.sync.relationship.flush': ['cli'],
     } },
   } : {};
-  const guestAgentSettings: ActionsSettingsV1 = options.guestAgentPolicy === 'allow'
+  const guestAgentSettings = normalizeActionsSettingsV1(options.guestAgentPolicy === 'allow'
     ? { v: 1, actions: {}, approvalWaivedSurfaces: { 'workspace.sync.relationship.create': ['agent'] } }
-    : { v: 1, actions: { 'workspace.sync.relationship.create': { approvalRequiredSurfaces: ['agent'] } } };
+    : { v: 1, actions: { 'workspace.sync.relationship.create': { approvalRequiredSurfaces: ['agent'] } } });
   const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: options.allowRelationshipAction
     ? { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
       'workspace.sync.relationship.create': ['ui'], ...controlSettings.actionsSettingsV1?.approvalWaivedSurfaces,
@@ -1259,17 +1263,42 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       boundary: { serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
       verifyMachineAdmissionCurrent: isCurrent,
       ...(accountMode === 'e2ee' ? { actionChoices: projectRequesterActionChoicesV1(guestAgentSettings, 1) } : {}),
-      machineAdmission: { actorAccountId: 'member-a', custodianAccountId: sourceCustodianAccountId, machineId: installed.machineId,
-        installationId: installed.installation.installationId, role, encryptionMode: sourceResourceMode },
+      machineAdmission: { actorAccountId: 'member-a', custodianAccountId: sourceCustodianAccountId, role },
     }) : null;
     if (options.guestAgentPolicy && !prepared) throw new Error('Missing guest Session bootstrap');
-    if (prepared) onTestFinished(() => prepared.cleanupOnFailure());
-    const requesterRuntime = prepared ? { bootstrap: prepared.admitted, isCurrent: prepared.admitted.isCurrent,
-      readAccountSettingsSnapshot: () => {
-        const snapshot = prepared.admitted.savedSecretOperationContext.readSnapshot();
-        if (!snapshot) throw new Error('Missing guest Settings');
-        return snapshot;
-      } } : null;
+    let requesterRuntime: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
+    if (prepared) {
+      onTestFinished(() => prepared.cleanupOnFailure());
+      const { happyHomeDir, activeServerDir } = configuration;
+      const registry = new ConnectedServiceRuntimeRegistry();
+      const trackedSessions: TrackedSessionMap = new Map();
+      const materialized = join(installed.directory, 'requester-connected-services');
+      const processEnv = { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' };
+      const resolveQualifiedConnectedAccountV4Support = (): 'indeterminate' => 'indeterminate';
+      const host = await createRequesterSessionControlRuntimeFixture({
+        happyHomeDir, activeServerDir, serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
+        machineId: installed.machineId, custodianAccountId: sourceCustodianAccountId,
+        credentials: installed.bootstrap.credentials, connectedServicesMaterializationBaseDir: materialized,
+        registry, trackedSessions, getRequester: () => requesterRuntime, resolveQualifiedConnectedAccountV4Support, processEnv,
+      });
+      onTestFinished(async () => {
+        try {
+          await requesterRuntime?.dispose();
+        } finally {
+          await host.dispose();
+        }
+      });
+      requesterRuntime = await createRequesterSessionRuntimeContext({
+        bootstrap: prepared.admitted, bootstrapOwnership: 'borrowed',
+        providerAccountUsageStore: host.runtime.resolveProviderAccountUsageStore(prepared.admitted.attribution),
+        activeServerDir, connectedServicesMaterializationBaseDir: materialized, resolveQualifiedConnectedAccountV4Support,
+        coordinatorInput: { machineId: installed.machineId, machineIdProvider: () => installed.machineId,
+          runtimeId: 'requester-workspace-sync', happyHomeDir, logger: { debug() {}, info() {}, warn() {} }, processEnv,
+          trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+          connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
+      });
+      if (!requesterRuntime) throw new Error('Missing guest Session runtime');
+    }
     const sessionCredentials = prepared?.admitted.credentials ?? await installTerminalSignIn();
     const execute = createDaemonSessionAccountActionExecutor({ machineId: installed.machineId, serverId: installed.serverId,
       serverHttpBaseUrl: installed.serverHttpBaseUrl, token: sessionCredentials.token, credentials: sessionCredentials,
