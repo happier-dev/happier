@@ -138,23 +138,6 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
         }>('../../../../../cli/src/testkit/http/axiosAdapter');
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: 'http://managed-report.test' });
         try {
-            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.managed.acquire'),
-                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: controller.machineId,
-                    envelope: { v: 1, requestId, target: { kind: 'machine', machineId: controller.machineId }, input } } });
-            expect(issued.statusCode, issued.body).toBe(200);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
-            const { createManagedMachineControllerClient } = await vi.importActual<{
-                createManagedMachineControllerClient(input: unknown, options: unknown, action: string): ControllerClient;
-            }>('../../../../../cli/src/machines/managed/acquire');
-            const { createResolvedContributionRegistry } = await vi.importActual<{
-                createResolvedContributionRegistry(input: unknown): unknown;
-            }>('../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry');
-            const client = createManagedMachineControllerClient({ token, serverUrl: 'http://managed-report.test', homeId, controller,
-                externalActionMachineRequestPrivateKey: keys.secretKey,
-                runtimeRegistry: { contributes: createResolvedContributionRegistry({ machineProvisioners: [{ pluginId: manifest.id,
-                    identity: { pluginId: manifest.id, localId: definition.id }, definition }] }) } },
-                { requestId, context: { surface: 'cli', externalActionExecutionAuthorization: authorization,
-                    externalActionTarget: authorization.binding.target } }, 'machines.managed.acquire');
             // Only native process execution is substituted; the actual Lima leaf
             // produces the resource consumed by the CLI and declared server schema.
             const { createLimaProvider } = await vi.importActual<{
@@ -199,9 +182,27 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                 size: { cpuCores: launch.choices.cpus, memoryBytes: launch.choices.memoryGiB * 2 ** 30,
                     diskBytes: launch.choices.diskGiB * 2 ** 30 }, image: { id: launch.choices.image },
             } });
-            // The configurator admits one-off acquisitions with reviewed facts, so the
+            // The configurator signs and admits one-off acquisitions with reviewed facts, so the
             // row retains its native declaration after the controller retires.
-            const admissionBody = { input: withdrawal === 'controller-retired' ? { ...input, reviewedFacts: configurationFacts } : input,
+            const admittedInput = withdrawal === 'controller-retired' ? { ...input, reviewedFacts: configurationFacts } : input;
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.managed.acquire'),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: controller.machineId,
+                    envelope: { v: 1, requestId, target: { kind: 'machine', machineId: controller.machineId }, input: admittedInput } } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            const { createManagedMachineControllerClient } = await vi.importActual<{
+                createManagedMachineControllerClient(input: unknown, options: unknown, action: string): ControllerClient;
+            }>('../../../../../cli/src/machines/managed/acquire');
+            const { createResolvedContributionRegistry } = await vi.importActual<{
+                createResolvedContributionRegistry(input: unknown): unknown;
+            }>('../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry');
+            const client = createManagedMachineControllerClient({ token, serverUrl: 'http://managed-report.test', homeId, controller,
+                externalActionMachineRequestPrivateKey: keys.secretKey,
+                runtimeRegistry: { contributes: createResolvedContributionRegistry({ machineProvisioners: [{ pluginId: manifest.id,
+                    identity: { pluginId: manifest.id, localId: definition.id }, definition }] }) } },
+                { requestId, context: { surface: 'cli', externalActionExecutionAuthorization: authorization,
+                    externalActionTarget: authorization.binding.target } }, 'machines.managed.acquire');
+            const admissionBody = { input: admittedInput,
                 continuationPresent: false, requestId };
             const admitted = await client.post('/v1/machines/managed/controller/admit', admissionBody, ManagedAdmissionOutputV1Schema);
             expect(admitted).toMatchObject({ replayed: false, machine: { allocation: 'unsubmitted' } });
