@@ -356,6 +356,30 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         expect(screen.findByTestId('settings-embed-permission-modes')).toBeTruthy();
     });
 
+    it('uses the remembered Session agent when enabling new Embed chats', async () => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const { parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        storage.getState().applyMachines([createMachineFixture({ id: 'own-computer', activeAt: Date.now() })],
+            true, { sourceServerId: harness.scope.serverId });
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        const creationSwitch = () => screen.findByTestId('settings-embed-sessions-switch')!;
+        const agentPicker = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === 'settings-embed-agent-trigger')!;
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        const otherAgent = agentPicker().props.items.find((item: { id: string }) => item.id !== agentPicker().props.selectedId);
+        expect(otherAgent).toBeDefined();
+        await act(async () => {
+            creationSwitch().props.onValueChange(false);
+            rememberLastUsedBackendSelection(harness.scope, { lastUsedBackendTarget: parseBackendTargetKeyV2(otherAgent!.id) });
+        });
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        expect(agentPicker().props.selectedId).toBe(otherAgent!.id);
+    }, 180_000);
+
     it.each(['e2ee', 'plain'] as const)('offers a shared computer for new Embed chats according to the Account mode (%s)', async (mode) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode });
         const { storage } = await import('@/sync/domains/state/storageStore');
