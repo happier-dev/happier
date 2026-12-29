@@ -2,7 +2,7 @@ import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../back
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
-import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { isManagedSessionStartChoiceSourceV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1, type SessionStartRowV1 } from './resolveSessionStartV1.js';
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
@@ -155,7 +155,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       configuration: configuration ?? undefined,
       permissionMode: fields.permissionMode,
       // An inherited profile stays with its source: a Team's may only tighten the member's own approvals.
-      approvalProfileId: decision.managed.approvalProfileId.source === 'explicit' ? fields.approvalProfileId : undefined,
+      approvalProfileId: isManagedSessionStartChoiceSourceV1(decision.managed.approvalProfileId.source) ? fields.approvalProfileId : undefined,
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,

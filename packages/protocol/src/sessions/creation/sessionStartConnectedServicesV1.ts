@@ -140,7 +140,7 @@ function selectSetupAccounts(
   const { preset, row } = layers ?? {};
   const purposes = openPurposes(declared, overrides, preset, row);
   const choices = new Map([...choicesByPurpose(row, purposes), ...choicesByPurpose(preset, purposes)]);
-  return { purposes, choices };
+  return { purposes, choices, presetPurposes: choicesByPurpose(preset, purposes) };
 }
 
 function resolveResourceSelection(
@@ -177,7 +177,7 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
   const refusals = new Map<string, TeamRefusal>();
   const revisions = new Map<string, TeamCredentialResourceCatalogEntryV1>();
   const { facts } = input;
-  const { purposes, choices } = selectSetupAccounts(facts?.purposes ?? [], input.layers, input.overrides);
+  const { purposes, choices, presetPurposes } = selectSetupAccounts(facts?.purposes ?? [], input.layers, input.overrides);
   const own = input.overrides?.useOwnAccountForPurpose;
   const ownKey = own && qualifiedPurposeKey(own);
   let personalChoice: ManagedConnectedServiceDefaultV1 | undefined;
@@ -233,7 +233,11 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
       resolved.push(native);
     }
   }
-  return { bindings: resolved, complete(decisions: readonly ManagedDefaultDecision<ManagedConnectedServiceDefaultV1>[],
+  const sourceFor = (binding: ManagedConnectedServiceDefaultV1) => {
+    const key = qualifiedPurposeKey(binding.purpose);
+    return key === ownKey ? 'request' : presetPurposes.has(key) ? 'preset' : 'crew-row';
+  };
+  return { bindings: resolved, sourceFor, complete(decisions: readonly ManagedDefaultDecision<ManagedConnectedServiceDefaultV1>[],
     composerPurposes: ReadonlySet<string>) {
     if (conflict) return { ok: false as const,
       refusal: { code: 'connected_account_selection_conflict' as const, purpose: conflict.purpose } };
@@ -245,13 +249,14 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
       if (!value) continue;
       const key = qualifiedPurposeKey(value.purpose);
       if (own && key === ownKey) {
-        if (source !== 'explicit' || composerPurposes.has(key)) return { ok: false as const,
+        if (source !== 'request' || composerPurposes.has(key)) return { ok: false as const,
           refusal: { code: 'permission_denied' as const, purpose: own } };
         chosen.push(value);
         continue;
       }
       if (!choices.has(key) || composerPurposes.has(key)) continue;
-      if (source === 'explicit') {
+      const fromSetup = source === 'preset' || source === 'crew-row';
+      if (fromSetup) {
         const refusal = refusals.get(key);
         if (refusal) return { ok: false as const, refusal: { code: refusal, purpose: value.purpose,
           ...(choices.get(key)?.account === 'team' ? { recovery: USE_OWN_ACCOUNT_RECOVERY } : {}),
@@ -264,7 +269,7 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
         });
       }
       // A locked Team choice is materialized by the existing policy credential owner.
-      if (source === 'explicit' || !value.teamResource) chosen.push(value);
+      if (fromSetup || !value.teamResource) chosen.push(value);
     }
     const projected = projectAgentConnectedAccountPurposeDefaultsToSessionBindings(chosen);
     const native: ConnectedServiceBindingsV2['bindingsByServiceId'] = {};

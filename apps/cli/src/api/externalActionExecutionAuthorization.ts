@@ -2681,7 +2681,7 @@ async function prepareOriginalAccountAction(
       }));
       if (snapshot.source !== 'network') return SCOPED_RUN_DEFAULTS_UNAVAILABLE;
       const { connectedServicesByAgentTargetKey: _services, ...memberDefaults } = readSessionSpawnMemberDefaults(agent.target, {
-        agentId: resolveExecutionRunRuntimeBackendId(agent.target), accountSettings: snapshot.settings,
+        agentId: resolveExecutionRunRuntimeBackendId(agent.target), accountSettings: snapshot.settings, rawAccountSettings: snapshot.rawSettings,
       });
       runManagedDefaults = await loadScopedRunManagedDefaultsV1({
         projectContext: readRecord(input.input).projectContext, memberDefaults,

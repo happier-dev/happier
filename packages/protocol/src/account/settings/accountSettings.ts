@@ -727,6 +727,7 @@ export function accountCatalogDefinition<TSchema extends z.core.$ZodType, TMutat
         // missing input. Definitions may opt out of malformed-value recovery when their value is
         // authoritative state that must never be reinterpreted as the default.
         schema: lazyZodSchema(() => prepared.schema),
+        mutationSchema,
         parseMutationValue: (value: unknown) => parseValue(mutationSchema, value),
         resolveMutationChoices: () => {
             const { def, values } = mutationSchema._zod;
@@ -2436,6 +2437,11 @@ const ACCOUNT_SETTING_CANDIDATES = {
         z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
         { afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS },
         'autonomous exchange check-in',
+    ),
+    coordinationHelperQuietReport: accountPreference(
+        z.strictObject({ afterMinutes: z.nullable(z.int().check(z.positive())) }),
+        Object.freeze({ afterMinutes: 10 }),
+        'report about a quiet helper',
     ),
     coordinationCoordinatorRoleId: accountPreference(z.string().check(z.minLength(1)), 'orchestrator', 'new coordinator role'),
     coordinationCoordinatorKeep: accountPreference(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'new coordinator placement'),

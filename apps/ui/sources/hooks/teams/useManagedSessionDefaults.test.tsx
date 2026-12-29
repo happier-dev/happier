@@ -64,6 +64,26 @@ describe('managed Session Team context', () => {
 });
 
 describe('personal managed Session defaults', () => {
+    it('updates the Member choice when the raw Account stores or clears the built-in value', async () => {
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        const serverId = await homes.addHome({ name: 'Raw Settings Home', serverUrl: 'https://raw-settings.example', accountId: 'nora' });
+        const scope = { serverId, accountId: 'nora' };
+        homes.answer(serverId, path, { body: { homeDefaults: null } });
+        const hook = await renderHook(() => useManagedSessionDefaults({ serverId, teamId: null, agentTargetKey }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().read.status).toBe('ready'));
+            expect(hook.getCurrent().read.context.memberDefaults?.settings).toBeUndefined();
+            await act(async () => retainAccountSettingsRawSnapshot(scope, 1, {
+                coordinationHelperQuietReport: { afterMinutes: 10 },
+            }));
+            expect(hook.getCurrent().read.context.memberDefaults?.settings).toEqual({
+                coordinationHelperQuietReport: { afterMinutes: 10 },
+            });
+            await act(async () => retainAccountSettingsRawSnapshot(scope, 2, {}));
+            expect(hook.getCurrent().read.context.memberDefaults?.settings).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it('retains equal Project refresh identities while publishing permission, context and defaults changes', async () => {
         const serverId = await homes.addHome({ name: 'Project Home', serverUrl: 'https://project-defaults.example', accountId: 'nora' });
         const sourcePath = 'GET /v1/projects/sources/source-app';

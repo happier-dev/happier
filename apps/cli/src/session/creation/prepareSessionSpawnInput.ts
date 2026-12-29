@@ -240,6 +240,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       creationMachineApprovalProfileId: memberSnapshot?.settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId],
       ...(memberSnapshot && resolvedAgent ? { memberDefaults: readSessionSpawnMemberDefaults(agentTarget, {
         agentId: resolvedAgent.agentId, sessionSource: readSessionStartSourceV1(input), accountSettings: memberSnapshot.settings,
+        rawAccountSettings: memberSnapshot.rawSettings,
         purposeCatalog: memberSnapshot.connectedPurposeCatalog,
       }) } : {}),
     });
@@ -277,10 +278,10 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       : null;
     // The reviewed child already names this Machine in executionTarget. Keep
     // its operand intact when defaults only repeat that same explicit choice.
-    const retainsReviewedMachineTarget = selected.placement.source === 'explicit' && !input.sessionPlacement
+    const retainsReviewedMachineTarget = selected.placement.source === 'request' && !input.sessionPlacement
       && readHostAdmittedReviewedChildRoleV1(context, SESSION_SPAWN_NEW_ACTION_ID_V1, input) !== null;
     const exactInput = admitSessionSpawnNewActionInputV2({ ...authoredInput, executionTarget,
-      ...(selected.placement.source === 'explicit' && input.sessionPlacement
+      ...(selected.placement.source === 'request' && input.sessionPlacement
         ? { sessionPlacement: input.sessionPlacement }
         : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),
       ...(connectedServices ? { connectedServices } : {}),

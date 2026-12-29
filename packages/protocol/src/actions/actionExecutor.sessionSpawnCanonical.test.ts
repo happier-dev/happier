@@ -2331,6 +2331,57 @@ describe('session.spawn_new canonical execution', () => {
     }));
   });
 
+  it('uses the Preset quiet choice on a Session Action and the Project choice after clearing it', async () => {
+    const profileId = 'project-preset';
+    const target = canonicalInput.agentTarget;
+    const key = buildBackendTargetKeyV2(target);
+    const record = (afterMinutes?: number) => ProfileRecordV1Schema.parse({
+      v: 1, id: profileId, enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Release', createdAt: 1, updatedAt: 1,
+        ...(afterMinutes === undefined ? {} : { settings: { coordinationHelperQuietReport: { afterMinutes } } }),
+      } },
+    });
+    let row = { record: record(20), revision: 1 };
+    const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+      readCatalog: () => ({
+        status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
+        referenceGuardRevision: row.revision, diagnostics: [], records: [row],
+      }),
+      writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+      deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+    }) });
+    const projectDefaults = { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } };
+    const decisions: unknown[] = [];
+    const births: unknown[] = [];
+    const executor = createActionExecutor({
+      profileActionExecute,
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const projected = projectSessionSpawnStartV1(input, { documents, managed: { projectDefaults },
+          routingFor: candidate => candidate === key ? { target, key } : undefined });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        decisions.push(projected.quietReport);
+        return { input: { ...projected.input, executionTarget: canonicalInput.executionTarget },
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } };
+      },
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const context = { surface: 'cli' as const, authority: 'present_user' as const };
+    const first = await executor.execute('session.spawn_new', { ...canonicalInput, profileId }, context);
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { type: 'pending' } });
+    row = { record: record(), revision: 2 };
+    await expect(executor.execute('session.spawn_new', { ...canonicalInput, creationKey: 'next-start', profileId }, context)).resolves
+      .toMatchObject({ ok: true, result: { type: 'pending' } });
+    expect(births).toHaveLength(2);
+    expect(decisions).toEqual([
+      expect.objectContaining({ status: 'available', source: 'preset', value: { afterMinutes: 20 } }),
+      expect.objectContaining({ status: 'available', source: 'project', value: { afterMinutes: 5 } }),
+    ]);
+  });
+
   it('starts with the original Preset permission and prompt choices after directory approval', async () => {
     const profileId = 'project-preset';
     const target = canonicalInput.agentTarget;

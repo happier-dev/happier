@@ -14,7 +14,7 @@ import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal'
 import { createRequesterAccountContextRetiredError, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
-import { readProjectAccountRows, readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows, readProjectSessionDefaults, type ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { projectUsageOptionFacts, resolveUsageProjectTitles } from '@happier-dev/protocol/usage/usageFilterOptions';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -70,6 +70,7 @@ export function canReadPrivateSessionDefaults(credentials: StoredCredentials, co
 export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
   context?: ActionExecutorContext;
+  sessionCustody?: ProjectAccountSessionCustody;
   /** A detached Run can already hold the creating Account via admitted machine bootstrap. */
   requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
@@ -114,7 +115,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     accountId: requester.authorization.binding.accountId,
     serverHttpBaseUrl: requester.serverHttpBaseUrl,
     isCurrent: () => requester.isCurrent(),
-  } } : privateAccountAvailable ? { credentials: input.credentials } : undefined;
+  } } : privateAccountAvailable || input.sessionCustody
+    ? { credentials: input.credentials, sessionCustody: input.sessionCustody } : undefined;
   const teamAvailable = privateAccountAvailable
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.get'));
   const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable

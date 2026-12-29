@@ -23,6 +23,7 @@ type AuthoringInput = ReturnType<typeof SessionSpawnNewMachineActionInputV2Schem
 type PreparationPorts = Readonly<{
     createLoader(context: ActionExecutorContext): ManagedSessionDefaultsContextLoaderV1;
     readSettings(): Promise<Settings>;
+    readRawSettings?: () => Promise<Readonly<Record<string, unknown>>>;
     readDefaultSubagentsCrewId?: () => Settings['defaultSubagentsCrewId'];
     /** A Project's name as this device lists it. */
     readProjectTitle?: (project: QualifiedProjectKeyV1) => string | null;
@@ -50,12 +51,14 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
         const captured = context.sessionCreationDefaults;
         const retained = readSessionSpawnConfigurationSource(request) === 'retained';
-        const settings = captured || retained ? null : await ports.readSettings();
+        const [settings, rawSettings] = captured || retained ? [null, undefined] : await Promise.all([
+            ports.readSettings(), ports.readRawSettings?.(),
+        ]);
         const loaded = captured ?? (retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
             : await loadManagedSessionDefaultsContextV1({ ...request.projectContext, primaryTeamId: request.primaryTeamId,
                 sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
                     subject.kind === 'account' ? [] : [subject.teamId]))],
-                memberDefaults: settings ? projectAccountManagedSessionDefaults(settings) : undefined,
+                memberDefaults: settings ? projectAccountManagedSessionDefaults(settings, rawSettings) : undefined,
                 policyDefaults: getOrganizationPolicySessionDefaults(readOrganizationPolicy()),
             }, ports.createLoader(context)));
         const projectStart = retained || (captured && context.externalActionExecutionAuthorization)
@@ -112,7 +115,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const prepared = { ...input, executionTarget,
             ...(input.primaryTeamId === undefined && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
             ...(acquiredTarget && input.sessionPlacement?.kind === 'managed' ? { sessionPlacement: input.sessionPlacement }
-                : !acquiredTarget && selected.placement.source === 'explicit' && authoredPlacement ? { sessionPlacement: authoredPlacement }
+                : !acquiredTarget && selected.placement.source === 'request' && authoredPlacement ? { sessionPlacement: authoredPlacement }
                     : placement ? { sessionPlacement: placement } : {}),
         };
         if (!retained) openDefaultRoster?.(async () =>

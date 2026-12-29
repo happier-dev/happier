@@ -2004,10 +2004,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const [{ createUiManagedSessionDefaultsContextLoader }, { projectAccountManagedSessionDefaults }] = await Promise.all([
                 import('@/sync/api/projects/projectSessionDefaultsActions'), import('@/sync/ops/teams/managedSessionDefaults'),
             ]);
-            const settings = settingsParse((await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw);
+            const { raw } = await readExternalActionRequesterSettingsSnapshot(account, params.signal);
+            const settings = settingsParse(raw);
             const home = createHomeDomainActionExecutorForScope(account.accountLifetime.scope, undefined, undefined, account);
             runManagedDefaults = await loadScopedRunManagedDefaultsV1({
-                projectContext: readRecord(params.input).projectContext, memberDefaults: projectAccountManagedSessionDefaults(settings),
+                projectContext: readRecord(params.input).projectContext, memberDefaults: projectAccountManagedSessionDefaults(settings, raw),
                 creationMachineApprovalProfileId: receivingMachineId ? settings.actionsSettingsV1?.machineApprovalProfiles?.[receivingMachineId] : undefined,
             }, createUiManagedSessionDefaultsContextLoader(account, home, { signal: params.signal }));
             account.assertCurrent();

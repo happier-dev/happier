@@ -97,7 +97,7 @@ export function resolveAgentConnectedServicesDefaultBindings(
         if (serviceId in bindingsByServiceId || activeServiceIds && !activeServiceIds.has(serviceId)) continue;
         const decision = decisionsByPurpose.get(qualifiedPurposeKey(entry.purpose));
         if (!decision?.value) continue;
-        const explicit = decision.source === 'explicit' ? input.explicitBindings?.[serviceId] : undefined;
+        const explicit = (decision.source === 'explicit' || decision.source === 'request') ? input.explicitBindings?.[serviceId] : undefined;
         const selected = explicit && explicit.source !== 'connected'
             ? explicit
             : projectAgentConnectedAccountPurposeDefaultsToSessionBindings([decision.value])?.bindingsByServiceId[serviceId];

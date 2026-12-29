@@ -1132,6 +1132,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           sessionSource: selectedRuntimeSource?.descriptor.agent.source === 'cloud'
             || birthContext?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
           get accountSettings() { return defaultsCustody?.settingsWithheld ? null : defaultsSettings; },
+          rawAccountSettings: defaultsCustody?.settingsWithheld ? undefined : defaultsSnapshot?.rawSettings,
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,

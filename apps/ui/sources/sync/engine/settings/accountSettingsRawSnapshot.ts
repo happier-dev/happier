@@ -4,6 +4,7 @@ import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccount
 import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import type { ServerFetch } from '@/sync/http/client';
+import { publishStoragePaths, subscribeStoragePaths } from '@/sync/domains/state/storageSubscriptions';
 
 type RetainedRawSettings = Readonly<{
     version: number;
@@ -57,6 +58,13 @@ export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, ve
         ...(writeSupport ? { remoteAlertPolicyWriteSupported: writeSupport } : {}),
         ...(lastTransition ? { lastTransition } : {}),
     });
+    publishStoragePaths(['rawAccountSettings', key], nextRaw, previous?.raw, { kind: 'settings', scope },
+        (_path, next, prior) => Object.is(next, prior) || sameStrictJsonValue(next, prior));
+}
+
+export function subscribeRawAccountSettingsKeys(scope: AccountSettingsScope, keys: readonly string[], listener: () => void): () => void {
+    const scopeKey = accountSettingsScopeKeySuffix(scope);
+    return subscribeStoragePaths(keys.map(key => ['rawAccountSettings', scopeKey, key]), listener);
 }
 
 /** Exact top-level raw keys changed on an observed consecutive N-1 -> N transition; undefined across gaps. */

@@ -4930,6 +4930,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(accountContext && homeDomainAction ? { prepareSessionSpawnNewInput: createUiPrepareSessionSpawnNewInput({
       createLoader: context => createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context),
       readSettings: async () => readAccountSettingsSnapshot(),
+      readRawSettings: async () => (captured?.rawSettingsBaseline ?? await accountContext.readRawSettingsSnapshot()).raw,
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
       readDefaultSubagentsCrewId: () => readAccountSettingsSnapshot().defaultSubagentsCrewId,
       readProjectTitle: project => readProjectTitle(readCurrentProjectAccountRows(storage.getState()), project),

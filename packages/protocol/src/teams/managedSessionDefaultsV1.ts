@@ -10,6 +10,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { SessionMachinePlacementV1Schema, SessionPresetPlacementV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { LeveledSettingChoicesV1Schema } from './leveledSettingsV1.js';
 
 export const ManagedSessionPlacementV1Schema = lazyZodSchema(() => z.union([
   SessionMachinePlacementV1Schema,
@@ -40,6 +41,7 @@ export const ManagedSessionDefaultsV1Schema = lazyZodSchema(() => z.strictObject
   permissionModeByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, asProtocolZod(AgentPermissionIntentV1Schema))),
   modelByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, z.union([SessionModelSelectionV1Schema, SessionModelSelectionV2Schema]))),
   connectedServicesByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, z.readonly(z.array(ManagedConnectedServiceDefaultV1Schema)))),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
 }).check(z.superRefine((defaults, context) => {
   for (const [key, model] of Object.entries(defaults.modelByAgentTargetKey ?? {})) {
     if (key !== model.ref.agentTargetKey) context.addIssue({ code: 'custom', path: ['modelByAgentTargetKey', key], message: 'Model Agent target must match its key' });

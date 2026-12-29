@@ -140,6 +140,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       agentId,
       // Another person's encrypted Settings and accounts stay closed here; their own device named what this Run uses.
       accountSettings: operationContext?.settingsWithheld ? null : accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
+      rawAccountSettings: operationContext?.settingsWithheld ? undefined : accountSettingsContext?.rawSettings,
       purposeCatalog: accountSettingsContext?.connectedPurposeCatalog,
       ...(!operationContext?.settingsWithheld && !(params.modelSelection && 'source' in params.modelSelection) ? { readPurposeCatalog: () => operationContext
         ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext, signal: params.signal })

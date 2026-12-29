@@ -6,7 +6,7 @@ import { ProjectSessionDefaultsContextSelectionV1Schema, type ProjectSessionDefa
 export { ProjectSessionDefaultsContextSelectionV1Schema, type ProjectSessionDefaultsContextSelectionV1 } from './projectSessionDefaultsSelectionV1.js';
 import { ProjectSessionDefaultsLeafV1Schema } from './projectSessionDefaultsStorageV1.js';
 import { ManagedSessionDefaultsContextV1Schema, buildManagedSessionDefaultsContext, resolveManagedSessionDefaultsTeamId,
-  type ManagedSessionDefaultsContext, type ManagedSessionDefaultsV1, type ManagedDefaultsV1 } from '../teams/managedDefaults.js';
+  type ManagedSessionDefaultsContext, type ManagedSessionDefaultsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsReadFailuresV1 } from '../teams/managedDefaults.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { resolveSessionProjectKeyV1 } from '../workspaces/workspaceRefResolutionV1.js';
@@ -102,17 +102,20 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
   creationMachineApprovalProfileId?: string | null;
 }>, deps: ManagedSessionDefaultsContextLoaderV1): Promise<ProjectSessionDefaultsGetOutputV1> {
   const unavailableDefaults: ActionExecuteFailure[] = [];
-  async function readOptional<T>(read: () => Promise<T>): Promise<T | null> {
+  const readFailures: ManagedSessionDefaultsReadFailuresV1 = {};
+  async function readOptional<T>(source: keyof ManagedSessionDefaultsReadFailuresV1, read: () => Promise<T>): Promise<T | null> {
     try { return await read(); }
     catch (error) {
-      unavailableDefaults.push(parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'defaults_unavailable',
-        error: 'defaults_unavailable', effectAttempted: false });
+      const failure = parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'defaults_unavailable',
+        error: 'defaults_unavailable', effectAttempted: false };
+      readFailures[source] = ActionExecuteFailureSchema.parse(failure);
+      unavailableDefaults.push(failure);
       return null;
     }
   }
   const [personalDefaultsRow, sourceRead] = await Promise.all([
-    input.projectRef && deps.readPersonalDefaults ? readOptional(() => deps.readPersonalDefaults!(input.projectRef!)) : null,
-    input.sourceRef ? readOptional(async () => {
+    input.projectRef && deps.readPersonalDefaults ? readOptional('personal-project', () => deps.readPersonalDefaults!(input.projectRef!)) : null,
+    input.sourceRef ? readOptional('project', async () => {
       const value = await deps.readSource(input.sourceRef!);
       if (!value.ok) {
         const failure = ActionExecuteFailureSchema.safeParse(value);
@@ -130,19 +133,19 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
   } : null;
   const primaryTeamId = resolveManagedSessionDefaultsTeamId({ primaryTeamId: input.primaryTeamId,
     sharedTeamIds: input.sharedTeamIds, projectSourceDefaults });
-  const team = primaryTeamId && deps.readTeam ? await readOptional(async () => {
+  const team = primaryTeamId && deps.readTeam ? await readOptional('team', async () => {
     const value = await deps.readTeam!(primaryTeamId);
     if ('ok' in value) throw createActionExecuteFailureError(value);
     return value;
   }) : null;
-  const home = !team && deps.readHome ? await readOptional(deps.readHome) : null;
+  const home = !team && deps.readHome ? await readOptional('home', deps.readHome) : null;
   const context = buildManagedSessionDefaultsContext({ team: team ?? undefined, home: home?.homeDefaults,
     policy: input.policyDefaults, memberDefaults: input.memberDefaults,
     creationMachineApprovalProfileId: input.creationMachineApprovalProfileId,
     personalDefaultsRow: personalDefaultsRow?.defaults ?? null, projectSourceDefaults,
     primaryTeamId, sharedTeamIds: input.sharedTeamIds });
   const crewAttachments = sourceRead?.source.attachments?.filter(attachment => attachment.purpose === 'crew');
-  return { context, personalDefaultsRow, sourceDefaultsRow, source,
+  return { context: unavailableDefaults.length ? { ...context, readFailures } : context, personalDefaultsRow, sourceDefaultsRow, source,
     ...(crewAttachments?.length ? { crewAttachments } : {}),
     ...(sourceRead?.source.audience?.length ? { sourceAudience: sourceRead.source.audience } : {}),
     // The Source owner decides defaults authority once; metadata management never implies it.

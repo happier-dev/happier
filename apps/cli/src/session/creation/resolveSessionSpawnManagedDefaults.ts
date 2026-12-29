@@ -18,7 +18,7 @@ import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/co
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -148,6 +148,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   sandboxTypeSupportsNativeSandbox?: boolean;
   nativeSandboxAvailable?: boolean;
   accountSettings: unknown;
+  rawAccountSettings?: Readonly<Record<string, unknown>>;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
@@ -277,9 +278,13 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
     ? accountSettings as Readonly<Record<string, unknown>> : {};
   // Without readable Settings the member defaults captured by the requester's own client stand.
-  const memberDefaults = accountSettings === null ? undefined : readSessionSpawnMemberDefaults(input.agentTarget, {
-    agentId: params.agentId, accountSettings: settings, purposeCatalog, sessionSource: params.sessionSource,
+  const localMemberDefaults = accountSettings === null ? undefined : readSessionSpawnMemberDefaults(input.agentTarget, {
+    agentId: params.agentId, accountSettings: settings, rawAccountSettings: params.rawAccountSettings,
+    purposeCatalog, sessionSource: params.sessionSource,
   });
+  const memberDefaults = localMemberDefaults && params.rawAccountSettings === undefined
+    ? { ...localMemberDefaults, settings: captured.context.memberDefaults?.settings }
+    : localMemberDefaults;
   const creationMachineApprovalProfileId = tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
     ?.machineApprovalProfiles?.[input.executionTarget.machineId];
   const capturedContext = connectedServicesDefaultWarning && captured.context.memberDefaults
@@ -365,6 +370,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   return {
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
+    quietReport: resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' }),
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,

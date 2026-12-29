@@ -392,10 +392,11 @@ describe('accepted Workflow selection bindings', () => {
       } });
   });
 
-  it('freezes a Session Preset Role and merged capabilities before a Workflow starts the leaf', async () => {
+  it.each(['current', 'legacy'] as const)('freezes a Session Preset Role with a %s Agent key before a Workflow starts the leaf', async format => {
     const roleId = 'docs-reviewer';
+    const roleKey = format === 'legacy' ? 'backend:codex' : buildBackendTargetKeyV2(agentTarget);
     const role = RoleArtifactV1Schema.parse({ name: 'Docs reviewer', instructions: roleInstructionsFromTextV1('Review the docs'),
-      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'review-model' }, automations: [afterTurn],
+      engine: { agentTargetKey: roleKey, modelId: 'review-model' }, automations: [afterTurn],
       runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
     const profile = { ...LaunchProfileV2Schema.parse({ ...emptyProfile('docs'), startsAs: { kind: 'role', roleId },
       capabilitySelection: { skills: { forceIncludeSkillIds: ['writing', 'omit'] } }, automations: [afterTurn],
