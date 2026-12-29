@@ -58,7 +58,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { WORKFLOW_STARTER_EXAMPLES_V1, type WorkflowStarterExampleSelection, type WorkflowStarterExampleV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
-import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { sameArtifactOwnerV1, type ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -1701,9 +1701,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     const handleSave = React.useCallback(async (caller?: WorkflowActionCallerContext, asCopy = false, operation?: WorkflowActionOperation): Promise<WorkflowDraftMutationResultV1 | ActionApprovalRequestCreatedResult> => {
         const snapshot = snapshotRef.current;
-        // Try again on a failed Copy keeps that Copy, rather than saving back
-        // into the source Artifact. Once acknowledged, Copy starts a new intent.
-        const copying = asCopy || pendingDefinitionCreatesRef.current.copy !== null;
+        // A retained create can only continue at its original destination.
+        const pendingForSelectedOwner = (pending: PendingWorkflowDefinitionCreate | null) => {
+            if (pending === null) return null;
+            const owner = pending.input.owner;
+            const matches = owner === undefined || createOwner === undefined
+                ? owner === createOwner : sameArtifactOwnerV1(owner, createOwner);
+            return matches ? pending : null;
+        };
+        // Try again on a failed Copy continues that Copy at the same destination.
+        const pendingCopy = pendingForSelectedOwner(pendingDefinitionCreatesRef.current.copy);
+        const copying = asCopy || pendingCopy !== null;
+        const createIntent = copying ? 'copy' : 'save';
+        const retainedCreate = copying ? pendingCopy : pendingForSelectedOwner(pendingDefinitionCreatesRef.current.save);
         if (!canManagePersonalTriggers || (copying && !canEditDefinition)) return { status: 'refused', reason: 'workflow_draft_read_only' };
         if (!copying && (triggerRecoveryIssue !== null || saveConflict !== null)) return { status: 'refused', reason: 'save_conflict' };
         if (snapshot === null) return { status: 'unavailable' };
@@ -1734,8 +1744,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             let preparedDraft;
             let eventProjection = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers };
             try {
-                const createIntent = copying ? 'copy' : 'save';
-                const retainedCreate = pendingDefinitionCreatesRef.current[createIntent];
                 if (!caller && createOwner && (copying || !persisted) && !retainedCreate) {
                     const authored = buildWorkflowDefinitionCandidate(draft);
                     const reviewed = await prepareTeamArtifactDraft({
@@ -1816,7 +1824,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     persisted = await saveWorkflowEditorDefinition({ draft, description, definition: validation.normalizedDefinition,
                         ...(eventProjection.intendedTriggers === undefined ? {} : { intendedTriggers: eventProjection.intendedTriggers }),
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
-                        pendingCreate: pendingDefinitionCreatesRef.current[createIntent],
+                        pendingCreate: retainedCreate,
                         retainCreate: (pending) => { pendingDefinitionCreatesRef.current[createIntent] = pending; },
                         owner: createOwner, copying, onStoreCopySaved, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
                         ...(operation === undefined ? {} : { operation }), isCurrent,
@@ -1952,7 +1960,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
                 // A concurrent save keeps the local document and says so; it is
                 // never resolved by last-writer-wins or a silent merge.
-                if (lifetime.isCurrent() && isWorkflowDefinitionConflictError(error) && persisted !== null && pendingDefinitionCreatesRef.current.copy === null) {
+                if (lifetime.isCurrent() && isWorkflowDefinitionConflictError(error) && persisted !== null && !copying) {
                     try {
                         const current = await getWorkflowDefinition({ definitionId: persisted.definitionId, accountLifetime });
                         if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
@@ -2626,6 +2634,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const discardDepartingDraft = React.useCallback(() => {
         const baseline = savedDraftRef.current ?? initialDraftBaselineRef.current;
         const before = snapshotRef.current;
+        pendingDefinitionCreatesRef.current = { save: null, copy: null };
         void clearDeviceDraft();
         if (baseline === null && isInPlaceImport) {
             // The import replaced the previous source, so reopen this tab with a blank draft.

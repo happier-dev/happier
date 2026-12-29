@@ -9,6 +9,12 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { renderScreen as renderHostScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import {
+    ArtifactCreateHttpResponseV1Schema,
+    ArtifactReadBatchHttpResponseV1Schema,
+    ArtifactHttpReadV1Schema,
+    type ArtifactHttpReadV1,
+} from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
@@ -119,7 +125,7 @@ import {
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -195,6 +201,8 @@ let restoreActionExecutorLoader: (() => void) | undefined;
 let editorAccount: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let editorHomeRequest: Parameters<typeof restoreServerAccountForTest>[0]['request'];
 const workflowRouteTeam = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+    capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+const workflowOtherTeam = teamSummaryFixture({ id: 'ops-team', name: 'Ops Team',
     capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
 let runActionBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 const editorCredentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
@@ -320,6 +328,7 @@ async function renderScreen(element: React.ReactElement, {
         </PaneWrapper></RealModalProvider></AuthProvider>,
         createNodeMock: options.createNodeMock ?? ((node) => ({
             focus: () => focusPromptSpy(node.props), blur: () => {}, setNativeProps: () => {}, scrollTo: () => {},
+            offsetTop: 0, offsetHeight: 40,
             getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
             // The test renderer has no DOM descendants for the vendor recycler to query.
             querySelector: () => null,
@@ -582,6 +591,11 @@ beforeEach(async ({ onTestFinished }) => {
     clearDaemonMergedProjectionCacheForTests();
     restoreActionExecutorLoader = await installRealActionExecutorModuleLoader();
     const features = createRootLayoutFeaturesResponse();
+    const projectTeamArtifact = <TRow extends Pick<ArtifactHttpReadV1, 'owner' | 'ownerAccountId' | 'access'>,>(row: TRow) => {
+        if (row.owner?.kind !== 'team') return row;
+        // The Account-backed test store tracks the reader internally. Home returns a Team owner without an Account owner.
+        return { ...row, ownerAccountId: undefined, access: 'admin' as const };
+    };
     editorHomeRequest = async (input, init) => {
         const runResponse = await runActionBoundary?.handle(new URL(String(input)), init);
         if (runResponse) return runResponse;
@@ -598,7 +612,7 @@ beforeEach(async ({ onTestFinished }) => {
         if (automationResponse) return automationResponse;
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path.startsWith('/v1/features')) return Response.json(features);
-        if (path === '/v1/teams/list') return Response.json({ items: [workflowRouteTeam], nextCursor: null });
+        if (path === '/v1/teams/list') return Response.json({ items: [workflowRouteTeam, workflowOtherTeam], nextCursor: null });
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
@@ -612,7 +626,13 @@ beforeEach(async ({ onTestFinished }) => {
             machine: createMachineFixture({ id: decodeURIComponent(path.slice('/v1/machines/'.length)), accessClass: 'full' }),
         }) });
         if (path.startsWith('/v1/artifacts') || path.startsWith('/v3/automations')) {
-            if (path === '/v1/artifacts/read' && init?.method === 'POST') return (await editorArtifacts.handle(path, init))!;
+            if (path === '/v1/artifacts/read' && init?.method === 'POST') {
+                const response = (await editorArtifacts.handle(path, init))!;
+                if (!response.ok) return response;
+                const batch = ArtifactReadBatchHttpResponseV1Schema.parse(await response.json());
+                return Response.json({ ...batch, items: batch.items.map(item => item.ok
+                    ? { ...item, artifact: projectTeamArtifact(item.artifact) } : item) });
+            }
             if (/^\/v1\/artifacts\/[^/]+\/access\/grants$/.test(path)) return (await editorArtifacts.handle(path, init))!;
             const artifactId = /^\/v1\/artifacts\/([^/]+)$/.exec(path)?.[1];
             const method = init?.method ?? 'GET';
@@ -626,10 +646,19 @@ beforeEach(async ({ onTestFinished }) => {
                 }
             }
             if (path === '/v1/artifacts' && method === 'POST') {
-                const { request } = readArtifactMutation(JSON.parse(String(init?.body)));
-                await definitionActions.create(WorkflowDefinitionCreateRequestV1Schema.parse(request));
+                const { mutation, request: authored } = readArtifactMutation(JSON.parse(String(init?.body)));
+                const request = WorkflowDefinitionCreateRequestV1Schema.parse({ ...authored, owner: mutation.owner });
+                await definitionActions.create(request);
                 if (refuseArtifactCreate) return Response.json({ error: 'Artifact write denied' }, { status: 403 });
-                const response = (await editorArtifacts.handle(path, init))!;
+                let response = (await editorArtifacts.handle(path, init))!;
+                if (response.ok && request.owner?.kind === 'team') {
+                    const receipt = ArtifactCreateHttpResponseV1Schema.parse(await response.json());
+                    if (receipt.created) {
+                        const stored = requireDefined(editorArtifacts.read(receipt.id), 'Expected the committed Team Artifact');
+                        editorArtifacts.replaceStoredRow({ ...stored, owner: request.owner });
+                    }
+                    response = Response.json(projectTeamArtifact({ ...receipt, owner: receipt.created ? request.owner : receipt.owner }));
+                }
                 if (loseArtifactCreateAcknowledgement) {
                     loseArtifactCreateAcknowledgement = false;
                     refuseArtifactRead = true;
@@ -661,7 +690,12 @@ beforeEach(async ({ onTestFinished }) => {
             // never the previous Account's local persistence fixture.
             if (artifactId?.startsWith('00000000-0000-4000-8000-100')
                 && getStorage().getState().profileScope?.accountId === 'account-a') {
-                return (await editorArtifacts.handle(path, init))!;
+                const response = (await editorArtifacts.handle(path, init))!;
+                if (method !== 'GET' || !response.ok) return response;
+                const stored = editorArtifacts.read(artifactId);
+                if (stored?.owner?.kind !== 'team') return response;
+                const row = projectArtifactBoundaryReadRow(stored);
+                return Response.json(ArtifactHttpReadV1Schema.parse(projectTeamArtifact(row)));
             }
             // A derived id (UUID version 8, such as a Workflow's public copy) exists only once something stored it.
             if (artifactId && method === 'GET' && /^[0-9a-f]{8}-[0-9a-f]{4}-8/.test(artifactId)) {
@@ -835,6 +869,83 @@ describe('unresolved editor create identity (FIX194)', () => {
         expect(stored.metadata.description).toBe('New description after uncertain save');
         expect(stored.definition.blocks[0]).toMatchObject({ document: { text: 'New prompt after uncertain save' } });
         expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.dirty).toBe(false);
+    });
+
+    it.each([
+        { destination: 'yours', losesReply: false },
+        { destination: workflowOtherTeam.id, losesReply: false },
+        { destination: 'yours', losesReply: true },
+        { destination: workflowOtherTeam.id, losesReply: true },
+    ])('saves to the newly selected owner ($destination, lost reply: $losesReply)', async ({ destination, losesReply }) => {
+        const serverId = editorAccount!.home.id;
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }) } });
+        const source = { ...newSource('Original Team draft'), teamCreation: { serverId, teamId: workflowRouteTeam.id } };
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+
+        refuseArtifactCreate = !losesReply;
+        loseArtifactCreateAcknowledgement = losesReply;
+        await saveDirectlyFromUi();
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'failed' });
+        const originalId = createdDefinitionId();
+        expect(definitionActions.create.mock.lastCall?.[0].owner).toEqual({ kind: 'team', teamId: workflowRouteTeam.id });
+        expect(createdRows().map(row => row.id)).toEqual(losesReply ? [originalId] : []);
+
+        await screen.pressByTestIdAsync('workflow-editor:create-owner.trigger');
+        const option = `workflow-editor:create-owner:${destination}`;
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+        await screen.pressByTestIdAsync(option);
+        const owner = destination === 'yours' ? undefined : { kind: 'team', teamId: destination };
+        await waitForHomeGovernance(() => expect(readBodyProps()?.createOwnerField).toMatchObject({ props: { owner } }));
+        const first = readBodyProps()!.draftStore.get();
+        await act(async () => readBodyProps()!.onChange({ ...first, name: 'New destination draft',
+            blocks: first.blocks.map(block => block.kind === 'step'
+                ? { ...block, document: { ...block.document, text: 'Prompt for the new destination' } } : block) }));
+        refuseArtifactCreate = false;
+        refuseArtifactRead = false;
+        await saveDirectlyFromUi();
+        expect(definitionActions.create.mock.lastCall?.[0].owner).toEqual(owner);
+        const destinationId = createdDefinitionId();
+        expect(destinationId).not.toBe(originalId);
+        expect(definitionActions.create.mock.lastCall?.[0]).toMatchObject({ metadata: { title: 'New destination draft' } });
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' });
+        expect(createdRows().map(row => row.id)).toEqual(losesReply ? [originalId, destinationId] : [destinationId]);
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        await screen.unmount();
+
+        if (losesReply) {
+            const original = await expectStored(originalId, 'Original Team draft');
+            expect(original.definition.blocks[0]).toMatchObject({
+                document: { text: first.blocks[0]?.kind === 'step' ? first.blocks[0].document.text : undefined },
+            });
+        }
+        const stored = await expectStored(destinationId, 'New destination draft');
+        expect(stored.definition.blocks[0]).toMatchObject({ document: { text: 'Prompt for the new destination' } });
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: destinationId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('New destination draft'));
+        await reopened.unmount();
+    });
+
+    it('retires a refused create when discarding from a retained tab', async () => {
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={newSource('Retained draft')} />);
+        refuseArtifactCreate = true;
+        await saveDirectlyFromUi();
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'failed' });
+        const discardedId = createdDefinitionId();
+
+        let left = false;
+        await act(async () => { void runGuardedNavigation(() => { left = true; }); });
+        await pressAlertButton('destructive');
+        expect(left).toBe(true);
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'After Discard' }));
+        refuseArtifactCreate = false;
+        await saveDirectlyFromUi();
+
+        const newId = createdDefinitionId();
+        expect(newId).not.toBe(discardedId);
+        expect(createdRows().map(row => row.id)).toEqual([newId]);
+        await expectStored(newId, 'After Discard');
+        await screen.unmount();
     });
 
     it('a deliberate Copy has a separate retained create identity from an unresolved first Save', async () => {
