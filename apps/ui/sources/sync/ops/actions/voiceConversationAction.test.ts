@@ -118,9 +118,10 @@ async function pressVoiceControl(screen: RenderScreenResult, testID: string) {
     // Use RN's public onPress port; the installed browser adapter's onClick expects a DOM event.
     await pressTestInstanceAsync(screen.findAllByTestId(testID).find(node => typeof node.props.onPress === 'function'), testID);
 }
-afterEach(async () => { await standardCleanup(); await resetVoiceSessionRuntimeStateForTests();
+afterEach(async () => { await standardCleanup();
     platformBoundary.os = 'web';
     for (const cleanup of runtimeCleanup.splice(0).reverse()) await cleanup();
+    await resetVoiceSessionRuntimeStateForTests();
     const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
     voiceConversationRuntimeMachine.reset();
     resetServerFeaturesClientForTests(); vi.restoreAllMocks(); });
@@ -314,6 +315,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         });
     runtimeCleanup.push(async () => { activationRelease.resolve(undefined); await activation; unpublish(); });
     const lifecycle = createVoiceSessionLifecycleController({ captureAdmission: createVoiceCaptureAdmissionController() });
+    runtimeCleanup.push(() => lifecycle.dispose());
     setVoiceSessionLifecycleController(lifecycle);
     acknowledgeVoiceSessionRuntimeReady(true);
     lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
@@ -1742,21 +1744,30 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
     });
 
     it('retries the failed attempt at its captured target and acknowledges failure without a clean End', async () => {
-        const { lifecycle, expectedAttempt, invoke, fail } = await createHarness();
+        const { lifecycle, invoke, fail, serverId } = await createHarness();
         try {
+            const activeVoice = (await invoke('ui.voice_global.get', {})).voice;
+            expect(activeVoice.attemptId).toEqual(expect.any(String));
             fail();
             await vi.waitFor(() => expect(lifecycle.getSnapshot().errorRecoveryAction).toBe('retry'));
             useVoiceTargetStore.getState().setLastFocusedSessionAddress({ serverId: 'other-home', sessionId: 'other-session' });
             const failedVoice = (await invoke('ui.voice_global.get', {})).voice;
-            expect(failedVoice).toMatchObject({ attemptId: expectedAttempt, canDismissFailedAttempt: true,
+            expect(failedVoice).toMatchObject({ attemptId: activeVoice.attemptId, canDismissFailedAttempt: true,
                 presentation: { surfaceState: 'error', failureKind: 'provider_error', failureMessage: expect.any(String),
                     recovery: { action: 'retry', label: expect.any(String), icon: 'arrow-clockwise' } } });
-            expect((await invoke('ui.voice_global.recover', { expectedAttempt })).status).toBe('completed');
-            expect(lifecycle.getSnapshot()).toMatchObject({ sessionId: 'session-original', status: 'connected' });
-            const replacement = getVoiceSessionAttemptId()!;
+            const retry = await invoke('ui.voice_global.recover', { expectedAttempt: failedVoice.attemptId });
+            expect(retry).toMatchObject({ status: 'completed', voice: { attemptId: expect.any(String), status: 'connected',
+                target: { kind: 'session', sessionAddress: { serverId, sessionId: 'session-original' } } } });
+            expect(retry.voice.attemptId).not.toBe(failedVoice.attemptId);
             fail();
             await vi.waitFor(() => expect(lifecycle.getSnapshot().errorRecoveryAction).toBe('retry'));
-            expect((await invoke('ui.voice_global.dismiss', { expectedAttempt: replacement, kind: 'failed' })).status).toBe('completed');
+            const failedRetry = (await invoke('ui.voice_global.get', {})).voice;
+            expect(failedRetry).toMatchObject({ attemptId: retry.voice.attemptId, canDismissFailedAttempt: true });
+            await expect(invoke('ui.voice_global.recover', { expectedAttempt: failedVoice.attemptId }))
+                .resolves.toMatchObject({ status: 'unavailable', code: 'stale_voice_attempt' });
+            await expect(invoke('ui.voice_global.dismiss', { expectedAttempt: failedVoice.attemptId, kind: 'failed' }))
+                .resolves.toMatchObject({ status: 'unavailable', code: 'stale_voice_attempt' });
+            expect((await invoke('ui.voice_global.dismiss', { expectedAttempt: failedRetry.attemptId, kind: 'failed' })).status).toBe('completed');
             expect((await invoke('ui.voice_global.get', {})).voice).toMatchObject({ canDismissFailedAttempt: false, canDismissEnded: false });
         } finally { await lifecycle.dispose(); }
     });
