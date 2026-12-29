@@ -105,10 +105,20 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         await report('after another tab saved the opt-out');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
 
-        saveAccountSettings(active, settingsParse({}), 15);
+        // Another tab already saved a newer choice when this App receives an older push late.
+        saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), 15);
         await push(14, 14, false);
-        expect(storage.getState().settingsVersion).toBe(14);
         expect(loadAccountSettings(active).version).toBe(15);
+        await report('after a late push behind the saved opt-out');
+        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
+        await push(15, 15, true);
+
+        saveAccountSettings(active, settingsParse({}), 17);
+        await push(16, 16, true);
+        await report('after a late push behind the saved opt-in');
+        expect(events.splice(0)).toEqual(['$screen', 'message_sent']);
+        expect(sentry.captureException).toHaveBeenCalledTimes(1);
+        sentry.captureException.mockClear();
 
         applySettingsLocalDelta({
             expectedSettingsScope: active, delta: { analyticsOptOut: true, crashReportsOptOut: true },
@@ -116,8 +126,13 @@ it('honors the next telemetry events after a contiguous Account settings push', 
             setPendingSettings: next => { pending = next; }, schedulePendingSettingsFlush: () => {},
         });
         expect(pending).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
-        await push(16, 16, false);
+        await push(18, 18, false);
         await report('while local opt-out is pending');
+        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
+
+        saveAccountSettings(active, settingsParse({}), 20);
+        await push(19, 19, false);
+        await report('while local opt-out is pending behind another tab');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
     } finally {
         storage.getState().clearSettingsScope();

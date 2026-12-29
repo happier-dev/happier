@@ -2173,7 +2173,7 @@ export async function handleUpdateContainer(params: {
                 storage.getState().applySettings(settings, version, accountUpdate.remoteAlertPolicyStatus);
             },
             applySettingsForScope: (scope, settings, version) =>
-                shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus) : undefined,
+                shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus, params.getPendingSettings?.()) : undefined,
             getLocalSettings: () => storage.getState().settings,
             getPendingSettings: params.getPendingSettings,
             log,

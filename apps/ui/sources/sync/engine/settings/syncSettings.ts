@@ -424,9 +424,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     }
 
     function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number,
-        remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus']): void {
+        remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus'], pendingSettings?: Partial<Settings>): void {
         if (settingsScope) {
-            storage.getState().applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus);
+            storage.getState().applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus, pendingSettings);
             return;
         }
         storage.getState().applySettings(nextSettings, nextVersion, remoteAlertPolicyStatus);
@@ -677,7 +677,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             ? applySettings(parsedSettings, remainingServerPending)
             : parsedSettings;
         const nextSettings = mergedWithPending;
-        applySettingsForCapturedScope(nextSettings, params.version, params.remoteAlertPolicyStatus);
+        applySettingsForCapturedScope(nextSettings, params.version, params.remoteAlertPolicyStatus, remainingServerPending);
         return nextSettings;
     }
 
