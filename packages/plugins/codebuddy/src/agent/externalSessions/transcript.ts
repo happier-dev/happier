@@ -2,7 +2,7 @@ import { open, stat, type FileHandle } from 'node:fs/promises';
 import { parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
 import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, getFileBoundaryWitnessRanges, hashFileBoundaryWitness, readFileHandleRange, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl, JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { fitAgentExternalSessionsTranscriptPage, isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
+import { AgentExternalSessionTranscriptRawRecordSchema, fitAgentExternalSessionsTranscriptPage, isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, isRecord } from './source.js';
 
@@ -274,7 +274,17 @@ function project(value: unknown, position: number): ProjectedRecord | null {
   const createdAtMs = isRecord(value) ? parseTimestampMs(value.timestamp) ?? 0 : 0;
   const unsupported = () => ({ item: createExternalSessionUnsupportedTranscriptItem({ agentId: 'codebuddy', id: `${id}:unsupported`, createdAtMs }), partial: true });
   if (!isRecord(value) || value.version !== undefined || value.schemaVersion !== undefined) return unsupported();
-  if (facts.has(String(value.type)) || value.type === 'reasoning' || value.type === 'function_call') return null;
+  if (facts.has(String(value.type)) || value.type === 'reasoning') return null;
+  if (value.type === 'function_call') {
+    if (typeof value.callId !== 'string' || typeof value.name !== 'string' || typeof value.arguments !== 'string') return unsupported();
+    let input: unknown;
+    try { input = JSON.parse(value.arguments); } catch { return unsupported(); }
+    const raw = AgentExternalSessionTranscriptRawRecordSchema.safeParse({
+      role: 'agent', content: { type: 'acp', agentId: 'codebuddy',
+        data: { type: 'tool-call', callId: value.callId, name: value.name, input } },
+    });
+    return raw.success ? { partial: false, item: { id, createdAtMs, messageRole: 'event', raw: raw.data } } : unsupported();
+  }
   const role = value.type === 'message' && value.role === 'user' ? 'user' : value.type === 'message' && value.role === 'assistant' ? 'agent' : null;
   const tool = value.type === 'function_call_result' || value.type === 'function_call_output';
   if (!role && !tool) {

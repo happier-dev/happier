@@ -1,6 +1,7 @@
 import type { BigIntStats } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, createStreamingFileAppendWitness, readJsonlFileForwardLines, resumeStreamingFileAppendWitness, type JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -191,13 +192,24 @@ function projectGeminiMessage(
       const tool = message.toolCalls[t];
       if (!isRecord(tool) || typeof tool.id !== 'string') { partial = true; continue; }
       if (hasUnknownKeys(tool, TOOL_CALL_ALLOWED_KEYS)) partial = true;
+      const toolCreatedAt = parseTimestampMs(typeof tool.timestamp === 'string' ? tool.timestamp : null) || createdAt;
+      if (typeof tool.name === 'string') {
+        const raw = AgentExternalSessionTranscriptRawRecordSchema.safeParse({
+          role: 'agent', content: { type: 'acp', agentId: 'gemini',
+            data: { type: 'tool-call', callId: tool.id, name: tool.name, input: tool.args ?? {} } },
+        });
+        if (raw.success) items.push({ id: `${id}:call:${tool.id}`, createdAtMs: toolCreatedAt, messageRole: 'event', raw: raw.data });
+        else partial = true;
+      } else {
+        partial = true;
+      }
       if (tool.result === undefined || tool.result === null) continue;
       const output = parts(tool.result, true);
       partial ||= output.partial;
       if (output.text) {
         items.push({
           id: `${id}:tool:${tool.id}`,
-          createdAtMs: parseTimestampMs(typeof tool.timestamp === 'string' ? tool.timestamp : null) || createdAt,
+          createdAtMs: toolCreatedAt,
           raw: {
             role: 'agent',
             content: {
@@ -227,6 +239,8 @@ function countGeminiMessageItems(message: Record<string, unknown>): { count: num
       const tool = message.toolCalls[t];
       if (!isRecord(tool) || typeof tool.id !== 'string') { partial = true; continue; }
       if (hasUnknownKeys(tool, TOOL_CALL_ALLOWED_KEYS)) partial = true;
+      if (typeof tool.name === 'string') count += 1;
+      else partial = true;
       if (tool.result === undefined || tool.result === null) continue;
       const output = partsHasText(tool.result, true);
       partial ||= output.partial;

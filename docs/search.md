@@ -398,6 +398,11 @@ rollout without requiring its native control socket. This preview does not
 establish complete history: its pages are truncated and have no tail cursor;
 ordinary full-history linking, import and follow keep their existing reader.
 
+Linked native history uses the tool call's native identifier to join the call
+and result in the transcript. CodeBuddy, Gemini and legacy Auggie history pages
+carry the tool name and input on the call, including when its result appears on
+a different page.
+
 For historical bare Agent guidance, the native candidate invocation binds the
 reader derived from the same current Agent catalog used for injection
 (`providerPromptBehaviorRegistry.ts`). The SDK's scoped reader serves native

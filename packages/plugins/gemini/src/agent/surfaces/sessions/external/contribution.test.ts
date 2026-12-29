@@ -121,8 +121,11 @@ describe('Gemini v0.64 native conversation reader', () => {
       }, { ...user('tool-echo', ''), content: [response] }, gemini('a2', 'SAYMSGAANSWER.')]));
       const page = await reader.pageTranscript({ ...request, remoteSessionId: sessionId, direction: 'older' });
       if (!page.ok) throw new Error(page.code);
-      expect(page.value.items.map(item => item.id)).toEqual(['u1', 'a1', `a1:tool:${id}`, 'a2']);
-      expect(page.value.items[2]?.raw.content).toMatchObject({ data: { type: 'tool-result', output } });
+      expect(page.value.items.map(item => item.id)).toEqual(['u1', 'a1', `a1:call:${id}`, `a1:tool:${id}`, 'a2']);
+      expect(page.value.items[2]?.raw.content).toMatchObject({
+        data: { type: 'tool-call', callId: id, name: 'read_file', input: { file_path: '/repo/sample.txt' } },
+      });
+      expect(page.value.items[3]?.raw.content).toMatchObject({ data: { type: 'tool-result', callId: id, output } });
       expect(page.value.truncated).not.toBe(true);
     } finally { await kit.dispose(); }
   });
@@ -158,7 +161,7 @@ describe('Gemini v0.64 native conversation reader', () => {
       const page = await reader.pageTranscript({ ...request, remoteSessionId: sessionId, direction: 'older' });
       expect(page.ok).toBe(true);
       if (!page.ok) return;
-      expect(page.value.items.map(item => item.id)).toEqual(['u1', 'a1', 'tools:tool:call']);
+      expect(page.value.items.map(item => item.id)).toEqual(['u1', 'a1', 'tools:call:call', 'tools:tool:call']);
       for (const item of page.value.items) {
         expect(AgentExternalSessionTranscriptRawRecordSchema.safeParse(item.raw).success).toBe(true);
         const role = item.raw.role === 'user' ? 'user' : resolveTranscriptBodySemanticEvent({ protocol: 'acp', body: item.raw.content })?.role;
@@ -209,7 +212,8 @@ describe('Gemini v0.64 native conversation reader', () => {
       expect(page).toMatchObject({ ok: true, value: { hasMore: true, nextCursor: expect.any(String), tailCursor: expect.any(String) } });
       if (!page.ok) return;
       const older = await reader.pageTranscript({ ...request, maxItems: 1, remoteSessionId: sessionId, direction: 'older', cursor: page.value.nextCursor! });
-      expect(older).toMatchObject({ ok: true, value: { items: [{ id: 'a1' }], hasMore: true } });
+      expect(page.value.items).toMatchObject([{ id: 'tools:tool:call' }]);
+      expect(older).toMatchObject({ ok: true, value: { items: [{ id: 'tools:call:call' }], hasMore: true } });
       const first = await reader.pageTranscript({ ...request, maxItems: 1, remoteSessionId: sessionId, direction: 'newer' });
       expect(first).toMatchObject({ ok: true, value: { items: [{ id: 'u1' }], hasMore: true } });
       if (first.ok) expect(await reader.pageTranscript({ ...request, maxItems: 1, remoteSessionId: sessionId,

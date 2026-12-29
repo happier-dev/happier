@@ -41,6 +41,24 @@ async function setup() {
 }
 
 describe('CodeBuddy native conversation reader', () => {
+  it('recovers the tool call on an older page than its result', async () => {
+    const t = await setup();
+    const items = [];
+    let cursor: string | undefined;
+    do {
+      const page = await t.page(cursor, 1);
+      if (!page.ok) throw new Error(page.code);
+      items.unshift(...page.value.items);
+      cursor = page.value.nextCursor ?? undefined;
+    } while (cursor);
+    expect(items.filter(item => item.messageRole === 'event')).toMatchObject([
+      { id: 'call1', raw: { content: { data: { type: 'tool-call', callId: 'call-1', name: 'Read',
+        input: { path: 'tool-metadata-only' } } } } },
+      { id: 'result1', raw: { content: { data: { type: 'tool-result', callId: 'call-1',
+        output: 'A settled tool output.' } } } },
+    ]);
+  });
+
   it('browses by latest activity across one-row pages, including ties', async () => {
     const t = await setup();
     const older = join(t.project, 'a-old.jsonl');
@@ -165,7 +183,7 @@ describe('CodeBuddy native conversation reader', () => {
     }
     expect(await t.list('tool-metadata-only')).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
     const page = await t.page(undefined, 10);
-    expect(page).toMatchObject({ ok: true, value: { items: [{ id: 'u1', messageRole: 'user' }, { id: 'a1' }, { id: 'result1' }], nextCursor: null } });
+    expect(page).toMatchObject({ ok: true, value: { items: [{ id: 'u1', messageRole: 'user' }, { id: 'a1' }, { id: 'call1' }, { id: 'result1' }], nextCursor: null } });
     if (page.ok) for (const item of page.value.items) expect(AgentExternalSessionTranscriptRawRecordSchema.safeParse(item.raw).success).toBe(true);
   });
 
@@ -254,8 +272,8 @@ describe('CodeBuddy native conversation reader', () => {
 
   it('pages older items and reads appends, rejecting rewrites and branch rewinds', async () => {
     const t = await setup();
-    const recent = await t.page();
-    expect(recent).toMatchObject({ ok: true, value: { items: [{ id: 'a1' }, { id: 'result1' }], nextCursor: expect.any(String), tailCursor: expect.any(String) } });
+    const recent = await t.page(undefined, 3);
+    expect(recent).toMatchObject({ ok: true, value: { items: [{ id: 'a1' }, { id: 'call1' }, { id: 'result1' }], nextCursor: expect.any(String), tailCursor: expect.any(String) } });
     if (!recent.ok || !recent.value.nextCursor || !recent.value.tailCursor) throw new Error('Missing transcript cursors');
     expect(await t.page(recent.value.nextCursor)).toMatchObject({ ok: true, value: { items: [{ id: 'u1' }], nextCursor: null } });
     const appended = { id: 'a2', parentId: 'result1', type: 'message', role: 'assistant', content: 'fresh append needle', timestamp: 1788851510000 };
