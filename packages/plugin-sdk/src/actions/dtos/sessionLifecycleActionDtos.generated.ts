@@ -33,6 +33,7 @@ export type SessionLifecycleActionInputById = {
             type: 'resume-session';
             sessionId: string;
             directory: string;
+            sessionEncryptionMode?: 'e2ee' | 'plain' | undefined;
             agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
             backendTarget?: string | undefined | ActionDtoShape_b219889d3bedadb8 | ActionDtoShape_35e92ee22845f27a | ActionDtoShape_2e9ff5b125192bee | ActionDtoShape_4b14909fff008046;
             resume?: string | undefined;

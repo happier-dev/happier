@@ -185,6 +185,7 @@ export type DiscoveryActionResultById = {
             title?: string | undefined;
             machineLabel?: string | undefined;
         }[] | undefined;
+        executionRunListIncomplete?: true | undefined;
         modelCatalog?: undefined | {
             nativeModels: readonly {
                 value: string;
