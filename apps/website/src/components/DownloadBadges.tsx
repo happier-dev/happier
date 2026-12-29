@@ -378,7 +378,10 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                             target="_blank"
                             rel="noreferrer"
                             role="menuitem"
-                            onClick={() => setAndroidOpen(false)}
+                            onClick={(event) => {
+                                setAndroidOpen(false);
+                                if (event.detail === 0) androidOpenerRef.current?.focus();
+                            }}
                             className="flex flex-col gap-0.5 rounded-xl px-3 py-2 transition-colors hover:bg-[var(--card)]"
                             style={{ color: 'var(--fg)' }}
                         >

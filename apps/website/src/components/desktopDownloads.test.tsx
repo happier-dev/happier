@@ -60,6 +60,29 @@ describe('desktop download links', () => {
         }
     });
 
+    it('returns focus to the Android opener after keyboard activation', async () => {
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(
+                <LocaleProvider locale="en" path="/download"><DownloadBadges /></LocaleProvider>,
+            ));
+            const openers = container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]');
+            const opener = openers[0]!;
+            await act(async () => opener.click());
+            const asset = document.querySelector<HTMLAnchorElement>('a[role="menuitem"][href$=".apk"]')!;
+            expect(asset).toBeInstanceOf(HTMLAnchorElement);
+            asset.focus();
+            asset.addEventListener('click', event => event.preventDefault(), { once: true });
+            await act(async () => asset.click());
+            expect(document.querySelector('[role="menu"]')).toBeNull();
+            expect(document.activeElement).toBe(opener);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it('includes both installer verification recipes before platform detection', () => {
         const container = document.createElement('div');
         container.innerHTML = renderToStaticMarkup(<InstallCommand showVerification />);
