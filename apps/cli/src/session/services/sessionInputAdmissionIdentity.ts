@@ -3,6 +3,7 @@ import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/c
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isOwnHomeMcpSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -17,9 +18,7 @@ export { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 export function isOwnHomeMcpSessionSendV1(
   binding: ExternalActionExecutionAuthorizationV1['binding'] | undefined,
 ): boolean {
-  return binding?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
-    && binding.homeMcp === true && 'grant' in binding && binding.grant.oauth !== undefined
-    && binding.accountId === binding.custodianAccountId;
+  return binding?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOwnHomeMcpSessionBindingV1(binding);
 }
 
 export function rejectMissingOrArchivedSessionInputV1() {

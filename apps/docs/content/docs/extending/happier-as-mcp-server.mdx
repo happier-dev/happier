@@ -64,6 +64,11 @@ Your own Machine must be online to prepare the message, and an encrypted Account
 encrypted content** for the connection. A connection limited to chosen Sessions must also include that Machine. The Session receives the message under
 your name through its Pending queue.
 
+On these builds, your assistant can also check `session_status_get` for a Session
+shared with you for **View** access. Keep one of your own computers allowed by
+the connection online. On an encrypted Account, turn on **Allow encrypted content**
+for the connection.
+
 To read Run summaries for saved Workflows on an unreleased 0.3 Home, call
 `action_execute` with `actionId: "workflow.run.summaries"` and
 `input: { sourceArtifactIds, recent: 3 }`. Omit `machineId`. Both stdio and

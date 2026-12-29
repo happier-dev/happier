@@ -3,7 +3,7 @@ import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedM
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1, isOwnHomeMcpSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
@@ -26,8 +26,7 @@ import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol
 import { ExecutionRunLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { isOwnHomeMcpSessionSendV1 } from '@/session/services/sessionInputAdmissionIdentity';
-import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isHomeMcpRequesterMachineSessionActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -1227,13 +1226,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   trace('target_resolution.end');
   const sendInput = readRecord(decodedInput);
-  const sharedInputTarget = !target && sharedSession && reconciliation.target?.kind === 'session'
-    && root && root.accountId === input.currentAccountId && isOwnHomeMcpSessionSendV1(root)
+  const sharedHomeTarget = !target && sharedSession && reconciliation.target?.kind === 'session'
+    && root && root.accountId === input.currentAccountId && isOwnHomeMcpSessionBindingV1(root)
+    && isHomeMcpRequesterMachineSessionActionIdV1(root.actionId)
     && (root.accountEncryptionMode === 'plain' || ownAccountAdmission?.assistant === true)
-    && typeof sendInput.message === 'string' && sendInput.recipient === undefined
-    && (sendInput.reply === undefined || sendInput.reply === 'none')
+    && (root.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1
+      || (typeof sendInput.message === 'string' && sendInput.recipient === undefined
+        && (sendInput.reply === undefined || sendInput.reply === 'none')))
     ? reconciliation.target : undefined;
-  if (sharedInputTarget) target = sharedInputTarget;
+  if (sharedHomeTarget) target = sharedHomeTarget;
   if (!target) {
     return prepare({
       v: 1,

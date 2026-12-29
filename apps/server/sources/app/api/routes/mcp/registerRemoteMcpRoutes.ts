@@ -701,6 +701,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
         return formatMcpToolError(mappedCode, {
             ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
+            ...(mappedCode === "machine_offline" ? { message: "Bring one of your allowed computers online and try again." } : {}),
             ...(mappedCode === "target_required" && machineSelectable ? { retryWith: "machineId" } : {}),
             ...(result.credentialScopeDiagnostic
                 ? { credentialScopeDiagnostic: result.credentialScopeDiagnostic }

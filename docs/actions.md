@@ -10685,6 +10685,11 @@ without access to the owner's Machine metadata or worker. Omitted ingress declar
 publisher routing. Agent self-Session confirmation and exact Session API-token
 targets remain unchanged; optional live status refresh stays best effort.
 
+For `session.status.get`, Home MCP also uses the Session recipient's authorized
+online Machine, as it does for Send. The Machine reads the requester's Session
+projection. The connection's Machine grant limits placement, and Session access
+is checked on the next call after withdrawal.
+
 In 0.3 development, `session.usageLimit.consumeResetCredit` requires the person who owns
 both the Session and its Machine to approve spending a reset credit from their native Codex login.
 Supply the fingerprint of the current usage-limit issue. Read it from matching

@@ -25,7 +25,7 @@ import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/act
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isHomeMcpRequesterMachineSessionActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DISCUSSION_CREATE_ACTION_ID_V1, isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
@@ -816,7 +816,7 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
       credentials: { token: input.credentials.token },
     });
     if (!locality) {
-      if (isSharedSession && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) onSharedSession();
+      if (isSharedSession && isHomeMcpRequesterMachineSessionActionIdV1(actionId)) onSharedSession();
       return null;
     }
     onAdmittedSessionMachine?.(localityRecord.machineId);

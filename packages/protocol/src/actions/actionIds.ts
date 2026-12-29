@@ -369,6 +369,11 @@ export const SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1 = 'session.pending.
 export const SESSION_PENDING_WITHDRAW_ACTION_ID_V1 = 'session.pending.withdraw' as const;
 export const SESSION_UPDATE_POST_ACTION_ID_V1 = 'session.update.post' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
+
+/** Session Actions that Home may prepare on the recipient's own computer. */
+export function isHomeMcpRequesterMachineSessionActionIdV1(actionId: string): boolean {
+  return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_STATUS_GET_ACTION_ID_V1;
+}
 export const SESSION_INPUT_RESULT_GET_ACTION_ID_V1 = 'session.input.result.get' as const;
 export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;

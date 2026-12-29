@@ -18,6 +18,14 @@ export function readForeignRetainedSessionTranscriptTargetV1(binding: ExternalAc
     && isOriginalExternalActionCustody(binding) && !binding.nativeCredentialSpawnChild) return binding.target;
 }
 
+/** Home's signed proof that an OAuth call uses its own Account's computer. */
+export function isOwnHomeMcpSessionBindingV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+): boolean {
+  return binding?.homeMcp === true && 'grant' in binding && binding.grant.oauth !== undefined
+    && binding.accountId === binding.custodianAccountId;
+}
+
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
 
 export type ExternalActionBindingAuthorityProjectionV1 = Readonly<{
