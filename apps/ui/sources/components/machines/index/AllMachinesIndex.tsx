@@ -652,7 +652,12 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         const description = (item: MachineIndexItem) => item.reason
             ?? (item.attentionReason ? describeMachineAttentionWord(item.attentionReason) : item.presence);
         return {
-        glyph: (item) => <MachineIndexMark item={item} />,
+        glyph: (item, layout) => {
+            const mark = <MachineIndexMark item={item} />;
+            // A fitted cell can be empty until its first reading. The row's mark has an extent from first layout.
+            const hasMetricColumn = view === 'list' && metrics.some(metric => layout?.shownColumnKeys?.has(metric));
+            return hasMetricColumn ? <MachineIndexMeter item={item} enabled>{mark}</MachineIndexMeter> : mark;
+        },
         title: (item) => item.titleParts.name,
         titleSuffix: (item) => item.titleParts.hint ? `· ${item.titleParts.hint}` : null,
         titleSuffixOnTitleLine: (item) => item.titleParts.hint !== null,
@@ -835,7 +840,7 @@ function singleMetricList(metric: MachineSummaryMetric): readonly MachineSummary
     return cached;
 }
 
-/** The table, phone line and card anchor live demand to their actual metric band. */
+/** Anchor live demand to the measured part of the row or card that presents resources. */
 const MachineIndexMeter = React.memo(function MachineIndexMeter(props: Readonly<{ item: MachineIndexItem; enabled: boolean; fill?: boolean; children: React.ReactNode }>) {
     const ref = React.useRef<View>(null);
     const { serverId, machineId } = machineKeyOf(props.item);
@@ -870,7 +875,7 @@ const MachineMetricCell = React.memo(function MachineMetricCell(props: Readonly<
         : quiet !== null ? (props.first ? <Text numberOfLines={2} style={stylesheet.quiet}>{quiet}</Text> : null)
         : <MachineSummaryStrip testID={`machines.index.metric.${props.item.key}.${props.metric}`}
             availability={availability} style={props.style} metrics={singleMetricList(props.metric)} layout="cells" />;
-    return props.first ? <MachineIndexMeter item={props.item} enabled>{content}</MachineIndexMeter> : content;
+    return content;
 });
 
 /** Where it runs, or whose it is: "macOS", "Ben's machine". */

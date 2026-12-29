@@ -383,6 +383,101 @@ it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns,
   }
 });
 
+it.each([
+  { layout: 'unfocused split pane', width: 720, phone: false },
+  { layout: 'phone stack', width: 390, phone: true },
+])('reads all visible CPU figures in a $layout only while the page is shown', async ({ width, phone }) => {
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const { RouteModalPortalScope } = await import('@/components/navigation/RouteModalPortalScope');
+  const { MachineSummaryStrip } = await import('@/components/machines/summary/MachineSummaryStrip');
+  const { Dimensions } = await import('react-native');
+  const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, fontScale: 1, scale: 1 });
+  const { uiMachineSummaryMetrics, machinesIndexViewV1 } = storage.getState().localSettings;
+  const fleet = [
+    { serverId: 'srv_a', id: 'CPU-A', busyPct: 12 },
+    { serverId: 'srv_a', id: 'CPU-B', busyPct: 92 },
+    { serverId: 'srv_b', id: 'CPU-Birch', busyPct: 41 },
+  ];
+  const inventory = (serverId: string) => fleet.filter(entry => entry.serverId === serverId)
+    .map(entry => machine(entry.id, entry.id, `${entry.id}.local`));
+  vitalsRpc.mockImplementation(async ({ machineId, method, signal }) => {
+    if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+      return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+    }
+    if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+      const answer = createDeferred<unknown>();
+      signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+      return answer.promise;
+    }
+    return { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+      cpu: { reported: true, busyPct: fleet.find(entry => entry.id === machineId)?.busyPct ?? 0 },
+      memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+      network: { reported: false, reason: 'unavailable' } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+  });
+  pageViewport.useRealScroller = true;
+  onTestFinished(async () => {
+    pageViewport.useRealScroller = false;
+    dimensions.mockRestore();
+    vitalsRpc.mockReset();
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, machinesIndexViewV1 }));
+  });
+  await setMachines([
+    { serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: inventory('srv_a') },
+    { serverId: 'srv_b', serverName: 'Home B', status: 'idle', machines: inventory('srv_b') },
+  ], { currentAccount: true });
+  await primeFeatures();
+  await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'], machinesIndexViewV1: 'list' }));
+
+  const destination = { kind: 'settings', params: { pageId: 'machines' } } as const;
+  const navigation = { push: routerPushSpy, replace: routerReplaceSpy, back: () => {} };
+  const page = (visible: boolean) => <DestinationInstanceHost tabId="machines" pathname="/settings/machines" ref={destination}
+    navigation={navigation} phone={phone} stackOwned={phone} focused={phone && visible} visible={visible}>
+    <RouteModalPortalScope><MachinesSettingsView /></RouteModalPortalScope>
+  </DestinationInstanceHost>;
+  const content = { getBoundingClientRect: () => ({ top: 0, left: 0, width, height: 900 }) };
+  const screen = await renderScreen(page(false), {
+    createNodeMock: element => {
+      if (element.type === 'ScrollView') return { getInnerViewRef: () => content };
+      const child: unknown = element.props.children;
+      // The DOM boundary reports an empty, shrink-to-content metric cell at zero width before its first sample.
+      const emptyCell = React.isValidElement<{ layout?: string; availability?: unknown }>(child)
+        && child.type === MachineSummaryStrip && child.props.layout === 'cells' && !child.props.availability;
+      return { getBoundingClientRect: () => ({ top: 100, left: 0, width: emptyCell ? 0 : width, height: 32 }) };
+    },
+  });
+  const metric = ({ serverId, id }: typeof fleet[number]) => screen.tree.findHostByTestId(phone
+    ? `machines.index.columns.machine:${serverId}:${id}` : `machines.index.metric.machine:${serverId}:${id}.cpu`);
+  const reads = () => vitalsRpc.mock.calls.map(([call]) => call).filter(call =>
+    call.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT || call.method === RPC_METHODS.MACHINES_VITALS_GET
+    || call.method === RPC_METHODS.DAEMON_VITALS_WATCH);
+  await act(async () => {
+    const stage = screen.tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+      && typeof node.props.onLayout === 'function')[0]!;
+    const scroller = screen.tree.findAll(node => node.type === 'ScrollView' && typeof node.props.onLayout === 'function')[0]!;
+    const layout = { nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } } };
+    scroller.props.onLayout(layout);
+    stage.props.onLayout(layout);
+  });
+  await flushHookEffects();
+  expect(reads(), phone ? 'covered phone page' : 'hidden workspace tab').toEqual([]);
+
+  await screen.update(page(true));
+  await waitForHomeGovernance(() => {
+    for (const entry of fleet) expect(metric(entry), `CPU shown for ${entry.id}`).toBeTruthy();
+  });
+  await waitForHomeGovernance(() => {
+    const admissions = reads().filter(call => call.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT)
+      .map(call => `${call.serverId}:${call.machineId}`);
+    expect(admissions.sort(), 'one source admission for each shown Machine').toEqual(fleet.map(({ serverId, id }) => `${serverId}:${id}`));
+    for (const entry of fleet) {
+      const value = metric(entry)?.findAll(node => typeof node.type === 'string' && node.props.children === `${entry.busyPct}%`);
+      expect(value?.length, `CPU figure for ${entry.id}`).toBeGreaterThan(0);
+    }
+  });
+  await screen.unmount();
+});
+
 it('shows a first reading failure once in the Machines column and each index layout until Retry succeeds', async () => {
   const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
   const { resolveMachineResourceKey } = await import('@/sync/domains/machines/resources/machineRpc');
