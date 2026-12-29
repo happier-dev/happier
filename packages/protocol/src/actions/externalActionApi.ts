@@ -16,7 +16,7 @@ import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1, ReviewCommentPublicationPlanV1Sche
 import { digestReviewCommentPublicationSelectionV1 } from '../reviews/comments/publicationTransport.js';
 import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
-import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMachinePresetStructureV1.js';
 import { SessionPresetControllerAcquisitionV1Schema, SessionPresetHomeAcquisitionV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
@@ -119,13 +119,14 @@ import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../feat
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
+import { ExternalActionInstallationRecipientV1Schema } from './externalActionInstallationRecipientV1.js';
+export { ExternalActionInstallationRecipientV1Schema };
 export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
 import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../projects/projectAccountRowsV1.js';
 import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema } from '../machines/identity/machineInstallationBindingV1.js';
 import { EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
@@ -2490,18 +2491,6 @@ export function isExternalActionManagedWakeRootV1(root: Pick<ExternalActionExecu
     && (root.target.kind === 'machine' ? root.target.machineId === root.machineId
       : root.machineRuntimeDemand === 'required' && root.target.kind === 'session');
 }
-
-export const ExternalActionInstallationRecipientV1Schema = lazyZodSchema(() => z.strictObject({
-  installationId: ExternalActionTargetIdV1Schema,
-  installationPublicKey: MachineInstallationPublicKeySchema,
-  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-  installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
-  /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
-  accessClass: z.optional(MachineAccessClassV1Schema),
-  /** Signed binding of these keys, or a cold computer's from the arm that enrolled it; the sealer verifies it before sealing. */
-  installationBinding: z.optional(z.union([MachineInstallationStoredBindingSchema, MachineInstallationBindingV2Schema])),
-  custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
-}));
 
 /** Authorization material: usable only together with the selected Machine's request signature. */
 export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{

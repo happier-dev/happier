@@ -8,7 +8,7 @@ import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
-import { ExternalActionInstallationRecipientV1Schema } from '../../actions/externalActionApi.js';
+import { ExternalActionInstallationRecipientV1Schema } from '../../actions/externalActionInstallationRecipientV1.js';
 import { SessionFollowSourcesErrorCodeV1Schema, SessionFollowSourcesErrorResponseSchema } from './sessionFollowSourcesApi.js';
 
 const SessionIdZodSchema = asProtocolZod(SessionIdSchema);
