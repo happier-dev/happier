@@ -145,7 +145,7 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     if (!parsedAuthorization.success) throw new Error('invalid_execution_authorization_response');
                     const authorization = parsedAuthorization.data;
                     const executionAuthorization = 'authentication' in authorization.binding ? sealExternalActionRequesterAccountContextV1({ authorization,
-                        credentials: { token, encryption: null }, purpose: { kind: 'external_action' },
+                        credentials: { token }, purpose: { kind: 'external_action' },
                         ...(await readAuthorizationRecipientV1(authorization))!, randomBytes,
                         invocation: { caller: { kind: 'host' }, surface: 'ui', authority } }) : authorization;
                     const response = await fetch(`${home.baseUrl}/v1/actions/${actionId}`, { method: 'POST', headers,
