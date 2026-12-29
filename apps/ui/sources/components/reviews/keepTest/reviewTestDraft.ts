@@ -46,6 +46,12 @@ export function readReviewTestSteps(captured: Captured, steps: readonly ReviewTr
   });
 }
 
+/** Each run looks whether the step came out as the tester expected: by its recorded check, or by the Agent that does it. */
+export function isStepChecked(item: ReviewTestStep, decisions: ReviewTestDecisions): boolean {
+  if (item.open) return decisions[item.key] === 'agent' && Boolean(item.step.expected);
+  return item.checks > 0 && item.step.verification !== 'self_reported';
+}
+
 /** Whether anything of the scenario is left to replay or decide. */
 export function canKeepReviewTest(captured: Captured): boolean {
   return captured.definition !== null && (captured.definition.blocks.length > 1 || captured.unresolved.length > 0);
@@ -115,14 +121,16 @@ function agentStep(item: ReviewTestStep, id: string, secret: boolean, agentId: A
  * The definition the person saves: the captured one with their decisions. A step given to an Agent is done by it whole,
  * so its order holds; a step left out is gone whole. Every later step continues from the one before it.
  */
-export function buildReviewTestDefinition(params: Readonly<{
+export function buildReviewTest(params: Readonly<{
   definition: WorkflowDefinitionV1;
   steps: readonly ReviewTestStep[];
   decisions: ReviewTestDecisions;
   /** The app's address (a whole URL); empty asks for it at each run. */
   address: string;
   agentId: AgentId | null;
-}>): WorkflowDefinitionV1 {
+}>): Readonly<{ definition: WorkflowDefinitionV1;
+  /** The step of the report that each block replays, by the block's id. */
+  stepOf: ReadonlyMap<string, string> }> {
   const { address, agentId, decisions, definition, steps } = params;
   const kept: WorkflowDefinitionV1['blocks'] = [];
   const defaults = new Map<string, WorkflowInputDefinition['default']>();
@@ -134,6 +142,7 @@ export function buildReviewTestDefinition(params: Readonly<{
     ? input(name)
     : { kind: 'result', producer: { blockId: 'open_app', scope: { kind: 'current' } },
       path: ['open_page', 'events', 'last', field] });
+  const stepOf = new Map<string, string>();
   let usesSecret = false;
   let previous: WorkflowActionLeafV1['input'][string] | null = null;
   steps.forEach((item, index) => {
@@ -143,11 +152,13 @@ export function buildReviewTestDefinition(params: Readonly<{
       if (decision === 'leave_out') return;
       const id = `agent_${index + 1}`;
       usesSecret ||= decision === 'secret';
+      stepOf.set(id, item.key);
       kept.push(agentStep(item, id, decision === 'secret', agentId, browser));
       previous = { kind: 'result', producer: { blockId: id, scope: { kind: 'current' } }, path: ['navigationGeneration'] };
       return;
     }
     item.leaves.forEach((leaf, at) => {
+      stepOf.set(leaf.id, item.key);
       kept.push(previous ? { ...leaf, input: { ...leaf.input, navigationGeneration: previous } } : leaf);
       previous = { kind: 'result', producer: { blockId: leaf.id, scope: { kind: 'current' } }, path: ['navigationGenerationAfter'] };
       const url = recordedUrl(item.step, at);
@@ -167,5 +178,5 @@ export function buildReviewTestDefinition(params: Readonly<{
   if (kept.some(block => block.kind === 'step' && block.execution?.participant)) {
     inputs.push({ name: 'agent', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
   }
-  return { ...definition, inputs, blocks: [...definition.blocks.filter(block => block.kind !== 'action'), ...kept] };
+  return { definition: { ...definition, inputs, blocks: [...definition.blocks.filter(block => block.kind !== 'action'), ...kept] }, stepOf };
 }

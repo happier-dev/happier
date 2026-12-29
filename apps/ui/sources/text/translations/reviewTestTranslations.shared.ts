@@ -53,6 +53,30 @@ export type ReviewTestCopy = Readonly<{
     runTest: string;
     openInEditor: string;
     loading: string;
+    /** Trying the steps before they are saved. */
+    try: (params: Count) => string;
+    tryAgain: string;
+    tryFirst: string;
+    trying: (params: Readonly<{ step: number; total: number }>) => string;
+    tryingMany: (params: Readonly<{ done: number; total: number }>) => string;
+    worked: (params: Readonly<{ steps: number; time: string }>) => string;
+    workedMany: (params: Readonly<{ worked: number; total: number }>) => string;
+    /** The test stops where the tester saw the app fail. */
+    failsLikeReview: (params: Readonly<{ step: number }>) => string;
+    /** It stops somewhere else, so the test or the state of the app needs a look. */
+    stopsAt: (params: Readonly<{ step: number }>) => string;
+    notTried: string;
+    worksNow: string;
+    /** Stands like `check` before what the page showed instead. */
+    seen: string;
+    notOnPage: string;
+    stepFailed: string;
+    testerGotPast: (params: Readonly<{ address: string | null }>) => string;
+    notOpened: string;
+    checkApp: (params: Readonly<{ address: string }>) => string;
+    saveAnyway: string;
+    stop: string;
+    openRun: string;
 }>;
 
 export function createReviewTestTranslations(copy: ReviewTestCopy) {

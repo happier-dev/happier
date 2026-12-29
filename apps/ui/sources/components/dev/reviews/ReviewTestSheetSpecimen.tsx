@@ -6,11 +6,14 @@ import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/
 import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 
 import { momentKey, ReviewTestSheetView, type ReviewTestClient, type ReviewTestSheetProps } from '@/components/reviews/keepTest/ReviewTestSheet';
+import type { ReviewTestTrial, ReviewTestTrials, ReviewTestTry, ReviewTestTryStep } from '@/components/reviews/keepTest/useReviewTestTrials';
 import { projectTryItExpectations, readTryItMoment, type TryItTester } from '@/components/reviews/tryIt/reviewTryItReport';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { describeWorkflowInvocationLifecycle } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 
@@ -61,7 +64,10 @@ const onSimulator = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...
 
 type Answer = 'saved' | 'pending' | Refusal;
 type Refusal = keyof typeof REFUSALS;
-type Scene = Readonly<{ testers: readonly TryItTester[]; onlyKey?: string; account?: true; pictures?: false; capture?: 'loading' | Refusal; answer?: Answer }>;
+type Scene = Readonly<{ testers: readonly TryItTester[]; onlyKey?: string; account?: true; pictures?: false; capture?: 'loading' | Refusal; answer?: Answer;
+  /** What trying a test comes to, by its place in the list; it passes where nothing is said. */
+  tried?: readonly Tried[] }>;
+type Tried = 'passed' | 'running' | 'waits' | 'reviewed' | 'elsewhere' | 'gone' | 'unopened' | 'refused';
 const SCENES: Readonly<Record<string, Scene>> = {
   one: { testers: testers({ story: 'passed' }), onlyKey: 'save' },
   many: { testers: testers({ story: 'passed' }) },
@@ -80,26 +86,72 @@ const SCENES: Readonly<Record<string, Scene>> = {
   'read-gone': { testers: testers({ story: 'passed' }), capture: 'gone' },
   'read-no-access': { testers: testers({ story: 'passed' }), capture: 'no-edit' },
   ready: { testers: testers({ story: 'passed' }, withoutKeys) },
+  trying: { testers: testers({ story: 'passed' }), onlyKey: 'save', tried: ['running'] },
+  waits: { testers: testers({ story: 'passed' }), onlyKey: 'save', tried: ['waits'] },
+  reviewed: { testers: testers({}, withoutKeys), onlyKey: 'rename', tried: ['reviewed'] },
+  fixed: { testers: testers({}, withoutKeys), onlyKey: 'rename' },
+  elsewhere: { testers: testers({ story: 'passed' }), onlyKey: 'save', tried: ['elsewhere'] },
+  gone: { testers: testers({ story: 'passed' }), onlyKey: 'save', tried: ['gone'] },
+  unopened: { testers: testers({ story: 'passed' }), onlyKey: 'save', tried: ['unopened'] },
+  refused: { testers: testers({ story: 'passed' }), onlyKey: 'save', tried: ['refused'] },
+  'trying-many': { testers: testers({ story: 'passed' }, withoutKeys), tried: ['passed', 'running'] },
+  'tried-many': { testers: testers({ story: 'passed' }, withoutKeys), tried: ['passed', 'elsewhere'] },
   nothing: { testers: testers({ story: 'passed' }, onSimulator), onlyKey: 'rename' },
 };
 
 const REFUSALS = { taken: ['currentness_conflict', { errorCode: 'expected_file_absent' }], 'no-edit': ['permission_denied', undefined],
   unreachable: ['machine_unreachable', undefined], gone: ['review_not_found', undefined] } as const;
 /** The refusal as the Action client hands it over. */
-const refuse = (refusal: Refusal): never => {
-  const [errorCode, details] = REFUSALS[refusal];
-  throw new WorkflowActionError({ message: errorCode, rawCode: errorCode, rawDetails: details, actionFailure: { ok: false, error: errorCode, errorCode, ...(details ? { details } : {}) } });
+const refusal = (kind: Refusal): WorkflowActionError => {
+  const [errorCode, details] = REFUSALS[kind];
+  return new WorkflowActionError({ message: errorCode, rawCode: errorCode, rawDetails: details, actionFailure: { ok: false, error: errorCode, errorCode, ...(details ? { details } : {}) } });
 };
+const refuse = (kind: Refusal): never => { throw refusal(kind); };
 const never = () => new Promise<never>(() => {});
+
+const STEP_MS = [1400, 2100, 900, 1600, 1200];
+/** A try as it stands on its way, or as it ended, after `reached` steps. */
+function specimenTrial(tried: ReviewTestTry, came: Tried): ReviewTestTrial {
+  const keys = [...new Set(tried.stepOf.values())];
+  const all = came === 'passed';
+  const reached = all ? keys.length : came === 'unopened' ? 0 : came === 'reviewed' ? keys.length - 2 : came === 'elsewhere' ? 1 : Math.min(2, keys.length - 1);
+  const live = came === 'running' || came === 'waits';
+  const steps = keys.map((key, index): [string, ReviewTestTryStep] => [key, { ms: STEP_MS[index % STEP_MS.length]!,
+    mark: index < reached ? 'passed' : index > reached || came === 'unopened' ? live ? 'waiting' : 'not_run' : live ? 'running' : 'failed' }]);
+  const failed = !all && !live && came !== 'unopened';
+  return { runId: 'specimen', outcome: live ? null : all ? 'passed' : failed ? 'failed' : 'unfinished', steps: new Map(steps), failedStep: failed ? keys[reached]! : null,
+    seen: came === 'reviewed' ? '1,284 transactions' : came === 'elsewhere' ? '4 transactions' : null, reason: null, notOpened: came === 'unopened', notOnPage: came === 'gone',
+    waits: came === 'waits' ? { label: describeWorkflowInvocationLifecycle('waiting_for_approval').label, stepKey: keys[reached]! } : null,
+    ms: steps.reduce((total, [, step]) => total + (step.mark === 'passed' || step.mark === 'failed' ? step.ms : 0), 0) };
+}
+
+/** Trying, with its end already there: only what the scene leaves running still runs. */
+const specimenTrials = (scene: Scene): ReviewTestClient['useTrials'] => function useSpecimenTrials() {
+  const [tries, setTries] = React.useState<readonly ReviewTestTry[]>([]);
+  return React.useMemo((): ReviewTestTrials => {
+    const came = (index: number): Tried => scene.tried?.[index] ?? 'passed';
+    const at = tries.findIndex((_, index) => came(index) === 'running' || came(index) === 'waits');
+    const refused = tries.length > 0 && came(0) === 'refused';
+    return { current: at < 0 ? null : tries[at]!.id, waiting: new Set(at < 0 ? [] : tries.slice(at + 1).map(({ id }) => id)),
+      of: id => {
+        const index = tries.findIndex(item => item.id === id);
+        return index < 0 || refused || at >= 0 && index > at ? null : specimenTrial(tries[index]!, came(index));
+      },
+      start: setTries, stop: () => setTries([]), forget: id => setTries(current => current.filter(item => item.id !== id)),
+      problem: refused ? resolveWorkflowProblemPresentation(refusal('unreachable')) : null };
+  }, [tries]);
+};
 
 function specimenClient(scene: Scene): ReviewTestClient {
   return {
+    useTrials: specimenTrials(scene),
     capture: async request => {
       if (scene.capture === 'loading') return never();
       if (scene.capture) return refuse(scene.capture);
       const { drafts } = captureWorkflowReviewV1({ kind: 'review', ...request }, scene.testers[0]!.report);
       return { drafts, prepareEditorEntry: () => null };
     },
+    allocate: async () => 'specimen-test',
     save: async ({ to }) => {
       const answer = scene.answer ?? 'saved';
       if (answer === 'pending') return never();

@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useReviewWorkflowCapture } from '@/components/workflows/authoring/useReviewWorkflowCapture';
 import { WorkflowRepositoryTarget } from '@/components/workflows/library/WorkflowRepositorySection';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WorkflowStartRefusal } from '@/components/workflows/run/WorkflowStartRefusal';
 import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
 import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
 import { Typography } from '@/constants/Typography';
@@ -33,11 +34,10 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
-import { randomUUID } from '@/platform/randomUUID';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { allocateWorkflowDefinitionId, createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
@@ -46,18 +46,21 @@ import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { readAppAddress } from '../start/ReviewTryItApp';
+import { formatReviewTryItAddress } from '../start/reviewTryItDraft';
 import { readAttempt, tryItExpectationTitle, useTryItPictures } from '../tryIt/ReviewTryItOutline';
 import { useTryItRecordingMedia } from '../tryIt/ReviewTryItPlayer';
 import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/reviewTryItReport';
 import { TryItVerdictGlyph } from '../tryIt/tryItVerdict';
 import {
-  buildReviewTestDefinition, canKeepReviewTest, readReviewTestAddress, readReviewTestSteps,
+  buildReviewTest, canKeepReviewTest, isStepChecked, readReviewTestAddress, readReviewTestSteps,
   type ReviewTestDecision, type ReviewTestDecisions, type ReviewTestStep,
 } from './reviewTestDraft';
-import { ReviewTestPicture, ReviewTestSteps } from './ReviewTestSteps';
+import { formatTryTime, ReviewTestPicture, ReviewTestSteps, ReviewTestTryGlyph, type ReviewTestStop } from './ReviewTestSteps';
+import { useReviewTestTrials, type ReviewTestTrial, type ReviewTestTryMark } from './useReviewTestTrials';
 
 type Capture = NonNullable<Awaited<ReturnType<ReturnType<typeof useReviewWorkflowCapture>>>>;
 type Place = 'repository' | 'account';
@@ -75,8 +78,8 @@ type TestDraft = Readonly<{
   editorIndex: number;
   steps: readonly ReviewTestStep[];
   keepable: boolean;
-  /** The same Home definition however often Save is pressed. */
-  definitionId: string;
+  /** Reserved by the first save to the Home, and the same however often Save is pressed. */
+  definitionId: string | null;
   selected: boolean;
   name: string;
   address: string;
@@ -112,12 +115,16 @@ export type ReviewTestDestination = Readonly<{ kind: 'repository'; project: Work
 /** What the sheet asks of the Home and the Machine. */
 export type ReviewTestClient = Readonly<{
   capture: ReturnType<typeof useReviewWorkflowCapture>;
+  /** The identity of a new Workflow of the Home. */
+  allocate: (signal: AbortSignal) => Promise<string>;
   save: (test: Readonly<{ title: string; definition: WorkflowDefinitionV1; to: ReviewTestDestination }>, signal: AbortSignal) => Promise<SavedTest>;
+  /** A hook: how the steps are tried before they are saved. */
+  useTrials: typeof useReviewTestTrials;
 }>;
 
 function useReviewTestClient(lifetime: ServerAccountScopeLifetime): ReviewTestClient {
   const capture = useReviewWorkflowCapture(lifetime.scope.serverId);
-  return React.useMemo((): ReviewTestClient => ({ capture, save: async ({ definition, title, to }, signal) => {
+  return React.useMemo((): ReviewTestClient => ({ capture, useTrials: useReviewTestTrials, allocate: signal => allocateWorkflowDefinitionId(lifetime, undefined, signal), save: async ({ definition, title, to }, signal) => {
     if (to.kind === 'account') {
       const { definitionId, revision } = await createWorkflowDefinition({ definitionId: to.definitionId, definition, metadata: { title }, accountLifetime: lifetime, signal });
       return { kind: 'account', definitionId, revision };
@@ -136,9 +143,42 @@ const keptSteps = (draft: TestDraft) => draft.steps.filter(step => draft.decisio
 /** What each run of the test measures: the recorded checks it replays. */
 const recordedChecks = (draft: TestDraft) => keptSteps(draft).reduce((total, step) => total + (step.open ? 0 : step.checks), 0);
 const filePath = (draft: TestDraft) => `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${draft.fileName}`;
-const definitionOf = (draft: TestDraft): WorkflowDefinitionV1 => buildReviewTestDefinition({ definition: draft.captured.definition!, steps: draft.steps,
+const testOf = (draft: TestDraft) => buildReviewTest({ definition: draft.captured.definition!, steps: draft.steps,
   decisions: draft.decisions, address: addressUrl(draft) ?? '', agentId: draft.result.tester.agentId });
+const definitionOf = (draft: TestDraft): WorkflowDefinitionV1 => testOf(draft).definition;
 const agentSteps = (draft: TestDraft) => Object.values(draft.decisions).filter(decision => decision === 'agent' || decision === 'secret').length;
+/** The tester saw it fail, and the test says so for as long as it does: a check covers every step that failed. */
+const provesFailure = (draft: TestDraft) => {
+  const failed = draft.steps.filter(item => item.step.verdict === 'failed');
+  return failed.length > 0 && failed.every(item => isStepChecked(item, draft.decisions));
+};
+
+const stepNumber = (draft: TestDraft, key: string) => draft.steps.findIndex(step => step.key === key) + 1;
+/** The test stops where the tester saw it fail: it proves what the Review found. */
+const failsAsReviewed = (draft: TestDraft, trial: ReviewTestTrial) => trial.failedStep !== null
+  && draft.steps.some(({ key, step }) => key === trial.failedStep && step.verdict === 'failed');
+/** The steps were tried, and what came of it is about the app and not about the test. */
+const isProven = (draft: TestDraft, trial: ReviewTestTrial | null) => trial !== null && (trial.outcome === 'passed' || trial.outcome === 'failed' && failsAsReviewed(draft, trial));
+const trialMark = (trial: ReviewTestTrial): ReviewTestTryMark => trial.outcome === null ? 'running' : trial.outcome === 'unfinished' ? 'not_run' : trial.outcome;
+
+function trialWords(draft: TestDraft, trial: ReviewTestTrial): string {
+  const steps = [...trial.steps.values()];
+  if (trial.waits) return trial.waits.label;
+  switch (trial.outcome) {
+    case 'passed': return t('reviewTests.worked', { steps: steps.length, time: formatTryTime(trial.ms) });
+    case 'failed': return t(failsAsReviewed(draft, trial) ? 'reviewTests.failsLikeReview' : 'reviewTests.stopsAt', { step: stepNumber(draft, trial.failedStep!) });
+    case 'unfinished': return t('reviewTests.notTried');
+    case null: return t('reviewTests.trying', { step: Math.min(steps.length, steps.filter(step => step.mark === 'passed').length + 1), total: steps.length });
+  }
+}
+
+/** What the person reads at the step that stopped: what the page showed, or why the step couldn't be done and what helps. */
+function readStop(draft: TestDraft, trial: ReviewTestTrial | null): ReviewTestStop | null {
+  if (trial?.outcome !== 'failed' || trial.failedStep === null) return null;
+  const why = trial.seen ? null : trial.notOnPage ? t('reviewTests.notOnPage') : trial.reason ?? t('reviewTests.stepFailed');
+  return { stepKey: trial.failedStep, seen: trial.seen, lines: [why, failsAsReviewed(draft, trial) ? null
+    : t('reviewTests.testerGotPast', { address: draft.address.trim() ? formatReviewTryItAddress(draft.address) : null })].filter(line => line !== null) };
+}
 
 /** The tester whose steps become the test: the one on screen, else one for whom it worked. */
 function testedBy(expectation: TryItExpectation, props: Pick<ReviewTestSheetProps, 'attempt' | 'onlyKey' | 'preferredReviewerId'>): TryItResult {
@@ -181,7 +221,7 @@ function useTestDrafts(props: ReviewTestSheetProps, capture: ReviewTestClient['c
         ids.add(id);
         const keepable = canKeepReviewTest(captured);
         return [{ id, expectation, result, captured, openEditor: item.captured.prepareEditorEntry, editorIndex: item.index, keepable,
-          steps: readReviewTestSteps(captured, result.steps), definitionId: randomUUID(), name, fileName, address: readReviewTestAddress(result.steps),
+          steps: readReviewTestSteps(captured, result.steps), definitionId: null, name, fileName, address: readReviewTestAddress(result.steps),
           selected: keepable && (chosen.length === 1 || result.verdict === 'passed'), decisions: {}, nameTaken: false, saved: null }];
       }));
     }, error => { if (!controller.signal.aborted) setProblem(resolveWorkflowProblemPresentation(error)); });
@@ -227,6 +267,8 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const navigateToProjectOpen = useNavigateToProjectOpen();
   const { drafts, problem: readProblem, retry, single, update } = useTestDrafts(props, client.capture);
   const { folder, needsProject, project, setTarget, target } = useTestProject(props.checkout, lifetime.scope);
+  const { useTrials } = client;
+  const trials = useTrials({ project: project ?? folder, lifetime });
   const [chosenPlace, setPlace] = React.useState<Place | null>(null);
   const place: Place = chosenPlace ?? (props.checkout && !needsProject ? 'repository' : 'account');
   const [opened, setOpened] = React.useState<string | null>(null);
@@ -266,8 +308,15 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
         const title = draft.name.trim();
         const definition = definitionOf(draft);
         try {
-          const saved = await client.save({ title, definition, to: place === 'repository' && project ? { kind: 'repository', project, path: filePath(draft) }
-            : { kind: 'account', definitionId: draft.definitionId } }, controller.signal);
+          let to: ReviewTestDestination;
+          if (place === 'repository' && project) to = { kind: 'repository', project, path: filePath(draft) };
+          else {
+            const definitionId = draft.definitionId ?? await client.allocate(controller.signal);
+            if (!current()) return;
+            update(draft.id, { definitionId });
+            to = { kind: 'account', definitionId };
+          }
+          const saved = await client.save({ title, definition, to }, controller.signal);
           if (!current()) return;
           update(draft.id, { saved });
         } catch (error) {
@@ -285,6 +334,22 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     }
   });
   const onSave = useEventCallback(() => { void save(); });
+
+  // The steps are tried before they are saved. A test that fails as the tester saw it is as good as one that passes.
+  const unproven = pending.filter(draft => !isProven(draft, trials.of(draft.id)));
+  const trying = trials.current !== null;
+  const locked = saving || trying;
+  // Once pressed, trying is no longer owed: a start form closed without an answer leaves saving open too.
+  const [attempted, setAttempted] = React.useState(false);
+  const triedAll = !trying && (trials.problem !== null || unproven.length > 0 && unproven.every(draft => trials.of(draft.id) !== null));
+  const canTry = blocked === null && unproven.length > 0;
+  const tryThem = useEventCallback((drafts: readonly TestDraft[]) => {
+    setAttempted(true);
+    trials.start(drafts.map(draft => ({ id: draft.id, title: draft.name.trim() || tryItExpectationTitle(draft.expectation), ...testOf(draft) })));
+  });
+  const onTry = useEventCallback(() => { if (canTry) tryThem(unproven); });
+  const onTryAgain = useEventCallback(() => tryThem(pending));
+  const change = (draft: TestDraft, next: Partial<TestDraft>) => { trials.forget(draft.id); update(draft.id, next); };
 
   const goTo = (route: unknown) => { onClose(); router.push(route as never); };
   const openTest = (saved: SavedTest) => {
@@ -311,40 +376,69 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const runOnly = useEventCallback(() => { if (onlySaved) runTest(onlySaved); });
   const savedCount = selected.length - pending.length;
   const canSave = keepable.length > 0;
-  const status = !canSave || done || saving ? null : savedCount > 0 ? t('reviewTests.savedSome', { saved: savedCount, total: selected.length }) : blocked;
+  const status = !canSave || done || locked ? null : savedCount > 0 ? t('reviewTests.savedSome', { saved: savedCount, total: selected.length }) : blocked;
+  const proven = unproven.length === 0;
+  const phone = useDeviceType() === 'phone';
+  const stop = trying ? { onPress: trials.stop, testID: 'review-test:stop' } : null;
   const footer = React.useMemo(() => done
     ? <ModalCardFooterActions cancel={{ onPress: onClose, title: t('common.done'), testID: 'review-test:done' }}>
       {onlySaved ? <RoundButton display="secondary" testID={`review-test:open:${onlySaved.id}`} title={t('reviewTests.openTest')} onPress={openOnly} /> : null}
       {onlySaved ? <RoundButton testID="review-test:run" title={t('reviewTests.runTest')} onPress={runOnly} /> : null}
     </ModalCardFooterActions>
-    : <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'review-test:cancel', disabled: saving, ...(canSave || !drafts ? {} : { title: t('common.close') }) }}
-      status={status} statusTestID="review-test:status">
-      {canSave ? <RoundButton testID="review-test:save" title={t('reviewTests.save', { count: Math.max(1, pending.length) })} loading={saving} disabled={!ready} onPress={onSave} /> : null}
-    </ModalCardFooterActions>, [canSave, done, drafts, onClose, onSave, onlySaved, openOnly, pending.length, ready, runOnly, saving, status]);
+    : <ModalCardFooterActions cancel={stop ? phone ? undefined : { ...stop, title: t('reviewTests.stop') }
+      : { onPress: onClose, testID: 'review-test:cancel', disabled: saving, ...(canSave || !drafts ? {} : { title: t('common.close') }) }}
+      status={status} statusTestID="review-test:status"
+      note={canSave && !attempted ? t('reviewTests.tryFirst') : null}
+      // A phone sheet has no place for a second action but the line above its one button.
+      noteAction={stop && phone ? { ...stop, label: t('reviewTests.stop') } : locked || blocked !== null || !attempted ? null : proven ? { label: t('reviewTests.tryAgain'), onPress: onTryAgain, testID: 'review-test:again' }
+        : ready ? { label: t('reviewTests.saveAnyway'), onPress: onSave, testID: 'review-test:save-anyway' } : null}>
+      {!canSave ? null : proven && pending.length > 0 ? <RoundButton testID="review-test:save" title={t('reviewTests.save', { count: pending.length })} loading={saving} disabled={!ready} onPress={onSave} />
+        : <RoundButton testID="review-test:try" title={triedAll ? t('reviewTests.tryAgain') : t('reviewTests.try', { count: Math.max(1, unproven.length) })}
+          loading={trying} disabled={!canTry} onPress={onTry} />}
+    </ModalCardFooterActions>, [attempted, blocked, canSave, canTry, done, drafts, locked, onClose, onSave, onTry, onTryAgain, onlySaved, openOnly, pending.length, phone, proven, ready, runOnly, saving, status, stop?.onPress, triedAll, trying, unproven.length]);
   const agents = selected.reduce((count, draft) => count + agentSteps(draft), 0);
   const unchecked = selected.length > 0 && selected.every(draft => recordedChecks(draft) === 0);
+  // A test of something that failed says that first: whether it can be saved green isn't the question.
+  const failing = single && keepable[0] && provesFailure(keepable[0]) ? t(trials.of(keepable[0].id)?.outcome === 'passed' ? 'reviewTests.worksNow' : 'reviewTests.failsNow') : null;
   const chrome = React.useMemo(() => sheetChrome(done ? 'saved' : 'draft', done ? t('reviewTests.saved', { count: selected.length }) : t('reviewTests.title', { count: single ? 1 : 2 }),
-    canSave && undecided === 0 ? joinHappierFacts(t('reviewTests.subtitle', { agents }), unchecked ? t('reviewTests.noChecks') : null) : null, footer), [agents, canSave, done, footer, selected.length, single, unchecked, undecided]);
+    canSave && (undecided === 0 || failing) ? joinHappierFacts(failing ?? t('reviewTests.subtitle', { agents }), undecided === 0 && unchecked ? t('reviewTests.noChecks') : null) : null, footer), [agents, canSave, done, failing, footer, selected.length, single, unchecked, undecided]);
   useModalCardChrome(props.setChrome, chrome);
 
   const pictureOf = (draft: TestDraft) => (item: ReviewTestStep) => {
     const moment = readTryItMoment(draft.result.tester.report, item.step);
     return moment ? pictures.get(momentKey(moment.recording.recordingId, moment.atMs)) : undefined;
   };
-  const body = (draft: TestDraft) => <ReviewTestSteps steps={draft.steps} decisions={draft.decisions} disabled={saving || draft.saved !== null}
-    address={draft.address} onAddress={address => update(draft.id, { address })} pictureOf={pictureOf(draft)}
-    onDecide={(stepKey, decision: ReviewTestDecision | undefined) => update(draft.id, { decisions: { ...draft.decisions, [stepKey]: decision } })} />;
+  const body = (draft: TestDraft) => <ReviewTestSteps steps={draft.steps} decisions={draft.decisions} disabled={locked || draft.saved !== null}
+    tried={trials.of(draft.id)?.steps ?? null} stop={readStop(draft, trials.of(draft.id))} waits={trials.of(draft.id)?.waits ?? null}
+    address={draft.address} onAddress={address => change(draft, { address })} pictureOf={pictureOf(draft)}
+    onDecide={(stepKey, decision: ReviewTestDecision | undefined) => change(draft, { decisions: { ...draft.decisions, [stepKey]: decision } })} />;
   const nameField = (draft: TestDraft) => <HappierField label={t('common.name')} theme={pluginTheme}>
-    <FieldTextInput testID="review-test:name" accessibilityLabel={t('common.name')} value={draft.name} editable={!saving && draft.saved === null}
+    <FieldTextInput testID="review-test:name" accessibilityLabel={t('common.name')} value={draft.name} editable={!locked && draft.saved === null}
       onChangeText={name => update(draft.id, { name })} />
   </HappierField>;
   const fileField = (draft: TestDraft) => <HappierField label={t('reviewTests.fileName')} aside={`${WORKFLOW_REPOSITORY_DIRECTORY_V1}/`} theme={pluginTheme} issue={draft.nameTaken ? t('reviewTests.nameTaken') : undefined}>
     <FieldTextInput testID={`review-test:file:${draft.id}`} accessibilityLabel={`${t('reviewTests.fileName')}: ${draft.name}`} monospace autoCapitalize="none"
-      value={draft.fileName} editable={!saving && draft.saved === null}
+      value={draft.fileName} editable={!locked && draft.saved === null}
       onChangeText={fileName => update(draft.id, { fileName, nameTaken: false })} />
   </HappierField>;
-  const editorLink = (draft: TestDraft) => draft.saved || saving ? null : <View style={styles.link}><TextLinkButton testID={`review-test:edit:${draft.id}`} size="body"
+  const editorLink = (draft: TestDraft) => draft.saved ? null : <View style={styles.link}><TextLinkButton testID={`review-test:edit:${draft.id}`} size="body" disabled={locked}
     label={t('reviewTests.openInEditor')} onPress={() => editDraft(draft)} /></View>;
+
+  /** How trying it stands, on the line of the steps it is about. */
+  const trialOf = (draft: TestDraft) => {
+    const trial = trials.of(draft.id);
+    return trial && <View style={styles.trial} testID="review-test:tried" accessibilityLiveRegion="polite">
+      <ReviewTestTryGlyph mark={trialMark(trial)} />
+      <Text variant="meta" style={trial.outcome === 'failed' ? styles.failed : styles.quiet}>{trialWords(draft, trial)}</Text>
+      {trial.waits ? <TextLinkButton testID="review-test:open-run" size="meta" label={t('reviewTests.openRun')} onPress={() => goTo(createWorkflowRunRoute(trial.runId, lifetime.scope.serverId))} /> : null}
+    </View>;
+  };
+  /** The steps couldn't be tried, which says nothing about the app: why, and where that is put right. */
+  const trialProblem = (draft: TestDraft) => {
+    const trial = trials.of(draft.id);
+    return trial?.outcome === 'unfinished' ? <SurfaceStateCard testID={`review-test:not-tried:${draft.id}`} size="line" kind="error" title={trial.notOpened ? t('reviewTests.notOpened') : trial.reason ?? t('reviewTests.notTried')}
+      reason={!trial.notOpened ? undefined : draft.address.trim() ? t('reviewTests.checkApp', { address: formatReviewTryItAddress(draft.address) }) : trial.reason ?? undefined} /> : null;
+  };
 
   let content: React.ReactNode;
   if (readProblem) {
@@ -374,9 +468,9 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       {project && !choosingCheckout ? <View style={styles.checkout} testID="review-test:checkout">
         <Icon name="folder" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
         <Text variant="body" style={[styles.words, styles.primary]}>{joinHappierFacts(leafFolderName(project.directory) ?? project.directory, machineNames[project.machineId])}</Text>
-        <View><TextLinkButton testID="review-test:change-checkout" size="row" label={t('reviewTests.changeDecision')} disabled={saving}
+        <View><TextLinkButton testID="review-test:change-checkout" size="row" label={t('reviewTests.changeDecision')} disabled={locked}
           accessibilityLabel={`${t('reviewTests.changeDecision')}: ${t('workflows.destination.repository.checkout')}`} onPress={() => setChoosingCheckout(true)} /></View>
-      </View> : <WorkflowRepositoryTarget testID="review-test:project" target={target} lifetime={lifetime} onLeave={onClose} onChange={next => { if (!saving) setTarget(next); }} />}
+      </View> : <WorkflowRepositoryTarget testID="review-test:project" target={target} lifetime={lifetime} onLeave={onClose} onChange={next => { if (!locked) setTarget(next); }} />}
       {needsProject ? <SurfaceStateCard testID="review-test:needs-project" size="line" kind="empty" title={t('projects.scripts.editor.target.personalUnavailable')}
         action={{ label: t('projects.actions.addProject'), onPress: addProject }} /> : null}
       {single && selected[0] ? fileField(selected[0]) : null}
@@ -389,19 +483,22 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     const only = single ? keepable[0]! : null;
     content = <>
       {only ? <>
-        {only.result.verdict === 'failed' ? <Text variant="body" style={styles.fails}>{t('reviewTests.failsNow')}</Text> : null}
         {nameField(only)}
-        <HappierField label={t('reviewTests.steps')} theme={pluginTheme}><View style={styles.list}>{body(only)}</View></HappierField>
+        <HappierField label={t('reviewTests.steps')} theme={pluginTheme} labelAction={trialOf(only)}><View style={styles.list}>{body(only)}</View></HappierField>
+        {trialProblem(only)}
         {editorLink(only)}
-      </> : <HappierField label={t('reviewTests.tests')} theme={pluginTheme}><View style={styles.list}>
-        {drafts.map((draft, index) => <TestRow key={draft.id} draft={draft} ruled={index > 0} open={opened === draft.id} disabled={saving} picture={lastPicture(draft, pictureOf(draft))}
+      </> : <HappierField label={t('reviewTests.tests')} theme={pluginTheme} labelAction={pending.some(draft => trials.of(draft.id) !== null) ? <Text variant="meta" testID="review-test:tried" accessibilityLiveRegion="polite" style={styles.quiet}>
+        {t(trying ? 'reviewTests.tryingMany' : 'reviewTests.workedMany', { done: pending.filter(draft => trials.of(draft.id)?.outcome).length,
+          worked: pending.filter(draft => trials.of(draft.id)?.outcome === 'passed').length, total: pending.length })}</Text> : null}><View style={styles.list}>
+        {drafts.map((draft, index) => <TestRow key={draft.id} draft={draft} ruled={index > 0} open={opened === draft.id} disabled={locked} trial={trials.of(draft.id)} next={trials.waiting.has(draft.id)} picture={lastPicture(draft, pictureOf(draft))}
           onSelect={() => update(draft.id, { selected: !draft.selected })} onOpen={() => setOpened(opened === draft.id ? null : draft.id)}>
-          <View style={styles.opened}>{nameField(draft)}{place === 'repository' ? fileField(draft) : null}<View style={styles.list}>{body(draft)}</View>{editorLink(draft)}</View>
+          <View style={styles.opened}>{nameField(draft)}{place === 'repository' ? fileField(draft) : null}<View style={styles.list}>{body(draft)}</View>{trialProblem(draft)}{editorLink(draft)}</View>
         </TestRow>)}
       </View></HappierField>}
+      <WorkflowStartRefusal refusal={trials.problem} testID="review-test:try-problem" />
       {selected.length > 0 ? <HappierField label={t('reviewTests.keepIn', { count: selected.length })} theme={pluginTheme}>
         <HappierRadioChoiceList<Place> presentation="rows" theme={pluginTheme} accessibilityLabel={t('reviewTests.keepIn', { count: selected.length })} value={place}
-          options={places} disabled={saving} onChange={setPlace} />
+          options={places} disabled={locked} onChange={setPlace} />
       </HappierField> : null}
       {problem ? <SurfaceStateCard testID="review-test:problem" size="line" kind="error" accessibilitySemantics="alert" title={problem.title} reason={problem.message} /> : null}
     </>;
@@ -435,8 +532,9 @@ const lastPicture = (draft: TestDraft, pictureOf: (step: ReviewTestStep) => stri
 
 /** One of several: whether it is kept, and what it would do. */
 function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boolean; disabled: boolean; picture: string | undefined;
+  trial: ReviewTestTrial | null; next: boolean;
   onSelect: () => void; onOpen: () => void; children: React.ReactNode }>) {
-  const { draft, open } = props;
+  const { draft, open, trial } = props;
   const { theme } = useUnistyles();
   const count = undecidedSteps(draft);
   const kept = keptSteps(draft);
@@ -457,10 +555,11 @@ function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boole
           {!draft.keepable ? <Text variant="meta" style={styles.quiet}>{whyNot(draft)}</Text>
             : draft.nameTaken ? <Text variant="meta" style={styles.attention}>{t('reviewTests.nameTaken')}</Text>
             : count > 0 ? <Text variant="meta" style={styles.attention}>{t('reviewTests.needsDecision', { count })}</Text>
+              : trial ? <Text variant="meta" testID={`review-test:tried:${draft.id}`} style={trial.outcome === 'failed' ? styles.failed : styles.quiet}>{trialWords(draft, trial)}</Text>
               : <Text variant="meta" style={styles.quiet}>{t('reviewTests.summary', { steps: kept.length, checks })}</Text>}
-          {draft.keepable && draft.result.verdict === 'failed' ? <Text variant="meta" style={styles.quiet}>{t('reviewTests.failsNow')}</Text> : null}
+          {draft.keepable && !trial && provesFailure(draft) ? <Text variant="meta" style={styles.quiet}>{t('reviewTests.failsNow')}</Text> : null}
         </View>
-        <TryItVerdictGlyph verdict={draft.result.verdict} />
+        {trial || props.next ? <ReviewTestTryGlyph mark={trial ? trialMark(trial) : 'waiting'} /> : <TryItVerdictGlyph verdict={draft.result.verdict} />}
         {draft.keepable ? <DisclosureCaret expanded={open} density="row" /> : null}
       </HappierPressable>
     </View>
@@ -537,7 +636,8 @@ const styles = StyleSheet.create(theme => ({
   primary: { color: theme.colors.text.primary },
   quiet: { color: theme.colors.text.secondary },
   attention: { color: theme.colors.state.attention.textForeground },
-  fails: { color: theme.colors.text.secondary, textAlign: 'center' },
+  failed: { color: theme.colors.state.danger.textForeground },
+  trial: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1, marginVertical: -theme.space.s2 },
   path: { ...Typography.mono(), color: theme.colors.text.secondary },
   detail: { gap: theme.space.s12 },
   checkout: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
