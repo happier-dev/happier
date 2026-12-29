@@ -153,6 +153,7 @@ import {
   revokeConversationBindingPrincipals,
 } from './bindingTransition.js';
 import {
+  applyConversationBindingAudienceRevocation,
   isChannelStateJsonRecord as isJsonRecord,
   asChannelStateRow,
   ownChannelStateValue as own,
@@ -5183,6 +5184,7 @@ async function mutateConversationBinding(
 
   const requestedInputMode = updateInput.inputMode ?? current.binding.inputMode;
   const requestedEndpoint = audience?.endpoint ?? current.binding.endpoint;
+  const allowedPrincipalIds = audience?.allowedPrincipalIds ?? current.binding.allowedPrincipalIds;
   let target = current.binding.target;
   if (
     updateInput.target !== undefined
@@ -5196,7 +5198,7 @@ async function mutateConversationBinding(
     const verifiedTarget = await resolveBindingTargetForPersistence(
       updateInput.target ?? current.binding.target,
       context,
-      audience?.allowedPrincipalIds ?? current.binding.allowedPrincipalIds,
+      allowedPrincipalIds,
     );
     if (verifiedTarget.kind === 'notVerified') {
       if (operation === 'channels_binding_set_enabled') {
@@ -5209,13 +5211,19 @@ async function mutateConversationBinding(
     }
     target = verifiedTarget;
   }
+  const retained = applyConversationBindingAudienceRevocation({
+    allowedPrincipalIds,
+    target,
+    revokedPrincipalIds: updateInput.revokedPrincipalIds,
+    operation,
+  });
   const transition = transitionConversationBinding({
     current: current.binding,
     requested: {
       ...current.binding,
       endpoint: requestedEndpoint,
-      target,
-      allowedPrincipalIds: audience?.allowedPrincipalIds ?? current.binding.allowedPrincipalIds,
+      target: retained.target,
+      allowedPrincipalIds: retained.allowedPrincipalIds,
       allowBotSenders: updateInput.allowBotSenders ?? current.binding.allowBotSenders,
       ...(updateInput.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: updateInput.defaultApprovalProfileId }),
       inputMode: requestedInputMode,

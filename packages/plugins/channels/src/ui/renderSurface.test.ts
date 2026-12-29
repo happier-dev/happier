@@ -6536,7 +6536,8 @@ describe('Channels mounted binding editor', () => {
     }
   });
 
-  it('re-resolves arbitrary provider identities through the guarded editor update', async () => {
+  it.each(['replacement', 'revocation'] as const)('saves the chosen audience through the guarded editor update (%s)', async (change) => {
+    const revocation = change === 'revocation';
     const privateBinding = {
       v: 1,
       id: 'binding-1',
@@ -6557,8 +6558,10 @@ describe('Channels mounted binding editor', () => {
           newSession: { kind: 'off' as const },
         },
       },
-      allowedPrincipalIds: ['provider-principal-private-4'],
-      allowBotSenders: false,
+      allowedPrincipalIds: revocation
+        ? ['external-reviewer-7', 'external-reviewer-8']
+        : ['provider-principal-private-4'],
+      allowBotSenders: revocation,
       inputMode: 'directMentionsOnly' as const,
       inboundDebounceMs: 0,
       linkPreviewPolicy: 'suppress' as const,
@@ -6595,7 +6598,7 @@ describe('Channels mounted binding editor', () => {
         },
       }],
     }, 'e');
-    const externalEndpoint = {
+    const externalEndpoint = revocation ? privateBinding.endpoint : {
       kind: 'githubPullRequest' as const,
       audience: 'shared' as const,
       id: 'external-provider/fork#72',
@@ -6668,37 +6671,41 @@ describe('Channels mounted binding editor', () => {
         name: `${externalPrincipal.label}: ${externalPrincipal.id}`,
         state: { checked: false },
       }));
-      await enterTextByAccessibleLabel('Person’s name or ID', 'another reviewer');
-      await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
-      await fixture.press(await fixture.getByRole('checkbox', { name: 'Another reviewer: external-reviewer-8', state: { checked: false } }));
+      if (!revocation) {
+        await enterTextByAccessibleLabel('Person’s name or ID', 'another reviewer');
+        await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
+        await fixture.press(await fixture.getByRole('checkbox', { name: 'Another reviewer: external-reviewer-8', state: { checked: false } }));
+      }
       await fixture.press(await fixture.getByRole('button', {
         name: 'Continue',
       }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
       expect(document.body.textContent).toContain(`${externalPrincipal.label} (external-reviewer-7)`);
-      expect(document.body.textContent).toContain('Another reviewer (external-reviewer-8)');
+      if (!revocation) expect(document.body.textContent).toContain('Another reviewer (external-reviewer-8)');
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
 
       await vi.waitFor(() => {
         expect(updateInputs).toEqual([{
           bindingId: 'binding-1',
           expectedRevision: 1,
-          audienceSelection: {
-            expectedConnectionRevision: 1,
-            endpointSelection: {
-              query: 'fork pull request',
-              selected: {
-                kind: 'githubPullRequest',
-                audience: 'shared',
-                id: 'external-provider/fork#72',
+          ...(revocation ? { revokedPrincipalIds: ['external-reviewer-8'] } : {
+            allowBotSenders: false,
+            audienceSelection: {
+              expectedConnectionRevision: 1,
+              endpointSelection: {
+                query: 'fork pull request',
+                selected: {
+                  kind: 'githubPullRequest',
+                  audience: 'shared',
+                  id: 'external-provider/fork#72',
+                },
+              },
+              principalSelection: {
+                query: 'reviewer',
+                selected: [{ id: 'external-reviewer-7', kind: 'human' }, { id: 'external-reviewer-8', kind: 'human', query: 'another reviewer' }],
               },
             },
-            principalSelection: {
-              query: 'reviewer',
-              selected: [{ id: 'external-reviewer-7', kind: 'human' }, { id: 'external-reviewer-8', kind: 'human', query: 'another reviewer' }],
-            },
-          },
-          allowBotSenders: false,
+          }),
           inboundDebounceMs: 0,
           linkPreviewPolicy: 'suppress',
           senderFeedback: 'off',

@@ -33,6 +33,7 @@ import {
     ConversationResolvedPrincipalCandidatesV1ProtocolSchema,
 } from '../provider/resolution.js';
 import {
+    ConversationAllowedPrincipalIdsV1ProtocolSchema,
     ConversationBindingTargetV1ProtocolSchema,
     ConversationBindingV1ProtocolSchema,
     ConversationInboundDebounceMsV1ProtocolSchema,
@@ -363,6 +364,7 @@ export const ConversationBindingReadResultV1JsonSchema: PluginJsonSchema =
 const conversationBindingUpdateFieldsV1 = {
     bindingId: ConversationBindingIdV1ProtocolSchema,
     expectedRevision: collectionRowRevision,
+    revokedPrincipalIds: ConversationAllowedPrincipalIdsV1ProtocolSchema.optional(),
     target: mutableBindingPolicyFieldsV1.target.optional(),
     defaultApprovalProfileId: mutableBindingPolicyFieldsV1.defaultApprovalProfileId.optional(),
     inputMode: mutableBindingPolicyFieldsV1.inputMode.optional(),

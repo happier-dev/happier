@@ -14729,9 +14729,14 @@ describe('present-user confirmation for daemon-target Actions', () => {
     });
 
     it.each([
-        ['a press on its active page, narrowing', true, { enabled: false }, 0],
-        ['a press on its active page, letting bots speak', true, { enabled: false, allowBotSenders: true }, 1],
-        ['a request from its page while inactive, narrowing', false, { enabled: false }, 1],
+        ['a press on its active page, narrowing', true, { revokedPrincipalIds: ['person-2'] }, 0],
+        ['a press on its active page, letting bots speak', true, { revokedPrincipalIds: ['person-2'], allowBotSenders: true }, 1],
+        ['a request from its page while inactive, narrowing', false, { revokedPrincipalIds: ['person-2'] }, 1],
+        ['a press on its active page, choosing a replacement audience', true, { audienceSelection: {
+            expectedConnectionRevision: 4,
+            endpointSelection: { query: 'room', selected: { kind: 'shared', audience: 'shared', id: 'room' } },
+            principalSelection: { query: 'person', selected: [{ id: 'person-3', kind: 'human' }] },
+        } }, 1],
     ] as const)('admits a Channels Save through the mounted host handoff (%s)', async (_label, active, change, prompts) => {
         const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
             import('../../../../../../packages/plugins/channels/src/manifest'),
@@ -14741,8 +14746,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         if (!normalized.ok) throw new Error('Channels manifest must ingest');
         const identity = { pluginId: normalized.manifest.id, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate };
         const declared = normalized.manifest.contributes.actions.find(entry => entry.id === identity.localId);
-        if (!declared) throw new Error('Expected the Channels binding update declaration');
-        clientActionSchemasByQualifiedId.set(`${identity.pluginId}/${identity.localId}`, { inputSchema: { type: 'object' } });
+        if (!declared?.inputSchema) throw new Error('Expected the Channels binding update input schema');
+        clientActionSchemasByQualifiedId.set(`${identity.pluginId}/${identity.localId}`, { inputSchema: declared.inputSchema });
         onTestFinished(() => { clientActionSchemasByQualifiedId.delete(`${identity.pluginId}/${identity.localId}`); });
         const resolved = PluginProjectedActionV2Schema.parse({
             ...resolveDaemonTargetAction(identity), scopes: ['global'], dangerLevel: declared.dangerLevel,

@@ -277,11 +277,12 @@ Messages from a linked conversation appear in the session's transcript, and the
 agent's replies go back to the conversation. Channels does not keep a separate
 copy of the conversation to read.
 
-In unreleased development source, your click to save a binding change confirms
-that change in place; the default policy does not ask you to approve it again.
-Agent/MCP and automated UI binding changes keep the ordinary Ask policy,
-whether they widen or narrow access. Trusted plugin calls follow the host's
-plugin policy. An explicit Ask preference still applies.
+In unreleased development source, saving an existing binding after removing
+allowed senders confirms that change in place under the default policy. Adding
+or replacing senders, moving the binding to another conversation, or allowing
+more messages still asks for confirmation. Agent, CLI, MCP, and automated UI
+binding changes keep the ordinary Ask policy. Trusted plugin calls follow the
+host's plugin policy. An explicit Ask preference still applies.
 
 ## Getting connected
 

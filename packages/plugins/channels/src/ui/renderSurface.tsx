@@ -111,6 +111,7 @@ import {
   type PluginUiAccountCollectionForDefinition,
 } from '@happier-dev/plugin-ui';
 import {
+  areConversationEndpointIdentitiesEqual,
   CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
@@ -5019,11 +5020,15 @@ function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingE
   };
 }
 
-/** Who may speak, sent only when the person changed it: the confirmation reads the input, not the saved row. */
-function changedBindingSpeakers(draft: BindingEditorDraft, saved: ConversationBindingV1) {
+function removedBindingPrincipalIds(saved: ConversationBindingV1, draft: BindingEditorDraft) {
+  return saved.allowedPrincipalIds.filter((principalId) => !draft.allowedPrincipalIds.includes(principalId));
+}
+
+/** The confirmation reads the input, so unchanged settings are omitted. */
+function changedBindingSpeakers(draft: BindingEditorDraft, saved: ConversationBindingV1, resolvingAudience = false) {
   return {
     // A newly chosen bot needs `allowBotSenders` beside it, changed or not.
-    ...(draft.audienceSelection === undefined && draft.allowBotSenders === saved.allowBotSenders
+    ...(!resolvingAudience && draft.allowBotSenders === saved.allowBotSenders
       ? {} : { allowBotSenders: draft.allowBotSenders }),
     ...(draft.inputMode === saved.inputMode ? {} : { inputMode: draft.inputMode }),
   };
@@ -8436,14 +8441,21 @@ function BindingEditJourney(props: Readonly<{
 
   const submit = React.useCallback(async () => {
     if (detail === undefined || draft === undefined || debounceMs === undefined || saveLocked || submittingRef.current) return;
+    const selection = draft.audienceSelection;
+    const removalOnly = selection !== undefined
+      && areConversationEndpointIdentitiesEqual(selection.endpointSelection.selected, detail.binding.endpoint)
+      && draft.allowedPrincipalIds.length < detail.binding.allowedPrincipalIds.length
+      && draft.allowedPrincipalIds.every((principalId) => detail.binding.allowedPrincipalIds.includes(principalId));
     const input = ConversationBindingUpdateInputV1Schema.safeParse({
       bindingId: detail.binding.id,
       expectedRevision: detail.revision,
       ...(draft.targetChanged ? { target: draft.target } : {}),
-      ...(draft.audienceSelection === undefined ? {} : { audienceSelection: draft.audienceSelection }),
+      ...(selection === undefined ? {} : removalOnly
+        ? { revokedPrincipalIds: removedBindingPrincipalIds(detail.binding, draft) }
+        : { audienceSelection: selection }),
       ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
         ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
-      ...changedBindingSpeakers(draft, detail.binding),
+      ...changedBindingSpeakers(draft, detail.binding, selection !== undefined && !removalOnly),
       inboundDebounceMs: debounceMs,
       linkPreviewPolicy: draft.linkPreviewPolicy,
       senderFeedback: draft.senderFeedback,
@@ -9788,12 +9800,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       }
       target = parsed.data;
     }
-    // Revocation is derived from the retained audience rather than tracked as a
-    // second draft field, so the request can never name a sender this binding
-    // did not already allow.
-    const revokedPrincipalIds = detail.binding.allowedPrincipalIds.filter(
-      (principalId) => !draft.allowedPrincipalIds.includes(principalId),
-    );
+    const revokedPrincipalIds = removedBindingPrincipalIds(detail.binding, draft);
     const settled = await operation.execute({
       bindingId: props.bindingId,
       expectedRevision: detail.revision,

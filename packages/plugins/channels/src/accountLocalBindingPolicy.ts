@@ -1549,7 +1549,7 @@ function readAccountResolvableConversationBindingTarget(input: Readonly<{
  * upholds that owner's cross-field invariant; this only turns its two typed
  * refusals into the operation's own error vocabulary.
  */
-function readAccountResolvableConversationBindingAudience(input: Readonly<{
+export function applyConversationBindingAudienceRevocation(input: Readonly<{
   allowedPrincipalIds: readonly string[];
   target: ConversationBindingTargetV1;
   revokedPrincipalIds: readonly string[] | undefined;
@@ -1643,7 +1643,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
     current: current.binding.target,
     operation: input.operation,
   });
-  const audience = readAccountResolvableConversationBindingAudience({
+  const audience = applyConversationBindingAudienceRevocation({
     allowedPrincipalIds: current.binding.allowedPrincipalIds,
     target: requestedTarget,
     revokedPrincipalIds: input.revokedPrincipalIds,
