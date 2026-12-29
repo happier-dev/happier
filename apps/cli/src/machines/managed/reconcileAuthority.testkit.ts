@@ -355,6 +355,7 @@ export async function createReconcileAuthorityHarness(options: HarnessOptions = 
         isCurrent: unexpectedClientOperation,
         isOriginCurrent: unexpectedClientOperation,
         reportBoundSessionSetup: unexpectedClientOperation,
+        reportScheduledCreationRefusal: unexpectedClientOperation,
         submit: unexpectedClientOperation,
         submitIntent: unexpectedClientOperation,
         preparePendingAcquireBoundReport: unexpectedClientOperation,
