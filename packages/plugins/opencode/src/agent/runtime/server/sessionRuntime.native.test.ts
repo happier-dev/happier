@@ -3,11 +3,13 @@ import {
   AgentSessionRuntimeEventSchema,
   type AgentSessionInputFilesService,
   type AgentSessionProviderBinding,
+  type AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 
 import { readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
+import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
@@ -1225,6 +1227,26 @@ describe('createOpenCodeSessionRuntime', () => {
     }
   });
 
+  const imageTurn = {
+    inputIds: ['input-image'],
+    input: {
+      text: 'Inspect this',
+      structuredInput: {
+        v: 1,
+        imageInputs: [{
+          id: 'image-verified',
+          kind: 'localImage',
+          path: '.happier/uploads/messages/message-1/screen.png',
+          mimeType: 'image/png',
+          sha256: 'a'.repeat(64),
+          sizeBytes: 123,
+          provenance: { kind: 'sessionAttachmentUpload' },
+        }],
+      },
+    },
+    delivery: { kind: 'newTurn', turnId: 'turn-image' },
+  } satisfies AgentSessionSendRequest;
+
   it.each([
     { id: 'vendor/selected', imageInput: 'unknown' },
     { id: 'vendor/selected', imageInput: 'unsupported' },
@@ -1245,28 +1267,11 @@ describe('createOpenCodeSessionRuntime', () => {
       },
     });
 
-    const outcome = await runtime.send({
-      inputIds: ['input-image'],
-      input: {
-        text: 'Inspect this',
-        structuredInput: {
-          v: 1,
-          imageInputs: [{
-            id: 'image-verified',
-            kind: 'localImage',
-            path: '.happier/uploads/messages/message-1/screen.png',
-            mimeType: 'image/png',
-            sha256: 'a'.repeat(64),
-            sizeBytes: 123,
-            provenance: { kind: 'sessionAttachmentUpload' },
-          }],
-        },
-      },
-      delivery: { kind: 'newTurn', turnId: 'turn-image' },
-    });
+    const outcome = await runtime.send(imageTurn);
 
     if (imageInput === 'unsupported') {
       expect(outcome).toMatchObject({ status: 'rejected', retryable: false, diagnostic: {
+        message: 'The selected model does not accept image attachments.',
         details: { failureCause: { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } },
       } });
       expect(operations.sendTurnPrompt).not.toHaveBeenCalled();
@@ -1287,5 +1292,26 @@ describe('createOpenCodeSessionRuntime', () => {
         ],
       }),
     );
+  });
+
+  it('refuses a Run image with the same typed reason when the selected model has no image input', async () => {
+    const { operations } = createOperationsFixture();
+    const runtime = createOpenCodeExecutionRunConversation({
+      operations,
+      executionRunId: 'run-image',
+      modelImageInput: 'unsupported',
+      disposeOperations: operations.resetOrDisposeRuntime,
+    });
+
+    await expect(runtime.send(imageTurn)).resolves.toMatchObject({
+      status: 'rejected',
+      retryable: false,
+      diagnostic: {
+        message: 'The selected model does not accept image attachments.',
+        details: { failureCause: { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } },
+      },
+    });
+    expect(operations.sendTurnPrompt).not.toHaveBeenCalled();
+    await runtime.dispose();
   });
 });

@@ -3603,19 +3603,33 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)).toHaveLength(0);
     });
-    it('keeps an uploaded attachment from being silently dropped when resuming an attached Run', async () => {
+    it('sends the issued attachment handle and keeps the Run draft if the upload is unavailable', async () => {
         runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
             finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
         publishMarker('succeeded');
+        sendReply = async () => ({
+            ok: false, errorCode: 'session_structured_input_resolution_unavailable',
+            error: 'Send the recovery message without the attachment.',
+        });
         await mount(); await loaded();
         await screen.pressByTestIdAsync('session-run-details-resume');
+        const draft = 'Review the upload';
+        const input = screen.findAllByTestId('session-composer-input')
+            .find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => input.props.onChangeText(draft));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
         const { buildSessionAttachmentIngressMeta } = await import('@/components/sessions/attachments/uploadAttachmentDraftsToSession');
+        const handle = { v: 1, sessionId: 's1', id: 'upload-1' } as const;
         await act(async () => screen.findByType(AgentInput).props.onSend({
-            inputTextOverride: 'Review the upload',
-            structuredInputMetaOverrides: buildSessionAttachmentIngressMeta([{ attachmentHandle: { v: 1, sessionId: 's1', id: 'upload-1' } }]),
+            inputTextOverride: draft,
+            structuredInputMetaOverrides: buildSessionAttachmentIngressMeta([{ attachmentHandle: handle }]),
         }));
-        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(0);
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toEqual([
+            expect.arrayContaining([expect.objectContaining({ message: draft, resume: true,
+                structuredInput: { v: 1, sessionAttachments: [handle] } })]),
+        ]);
         expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'Send the recovery message without the attachment.');
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
     });
     it('says the retained host loss once, with the localized reason above the Run result', async () => {
         const code = 'execution_run_host_lost';

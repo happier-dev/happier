@@ -1207,7 +1207,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const sendWithResume = promotedSideQuestion || composingResumeInput;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !sendWithResume) throw new Error(t('common.unavailable'));
-        if (hasRawSessionAttachmentSelectionV1(submission.metaOverrides)) {
+        if ((props.sessionId === null || !composingResumeInput) && hasRawSessionAttachmentSelectionV1(submission.metaOverrides)) {
             throw new Error(EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1.error);
         }
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
@@ -1233,7 +1233,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         submission.onOutboundHandoff();
         if (props.sessionId !== null) void load();
-    }, [actionScopeIsCurrent, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
+    }, [actionScopeIsCurrent, composingResumeInput, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);

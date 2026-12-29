@@ -188,6 +188,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
     /** Exact owning Session's current-generation Composer contribution resolvers. */
     resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
     resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
+    resolveSessionAttachment?: Parameters<typeof import('@/session/attachments/projectRawIngressSessionAttachmentsV1').projectRawIngressSessionAttachmentsV1>[0]['resolveSessionAttachment'];
     /** Parent hidden Voice Session's Account-Follow context seam. */
     prepareAccountVoiceFollowContext?: (input: Readonly<{
         executionRunId: string;

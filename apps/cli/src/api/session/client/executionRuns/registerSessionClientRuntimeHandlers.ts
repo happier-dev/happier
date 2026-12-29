@@ -636,6 +636,8 @@ export function registerSessionClientRuntimeHandlers(
             get resolveComposerAttachmentForDispatch() {
                 return readRuntimeCallback(() => params.sessionRuntimeControls?.resolveComposerAttachmentForDispatch);
             },
+            resolveSessionAttachment: (handle: Parameters<typeof sessionHandlersRegistration.resolveSessionAttachment>[0]) =>
+                sessionHandlersRegistration.resolveSessionAttachment(handle),
             prepareRunTeamCredentialProviderBinding: async ({ runId, agentId, selection: explicitSelection }: Readonly<{
                 runId: string;
                 agentId: string;

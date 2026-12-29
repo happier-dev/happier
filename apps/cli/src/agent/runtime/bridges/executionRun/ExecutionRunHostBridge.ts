@@ -29,8 +29,13 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
-import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
+import {
+  HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
+  hasRawSessionAttachmentSelectionV1,
+  readAdmittedHappierStructuredInputV1FromMeta,
+} from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { admitSessionStructuredInputV1, readAdmittedSessionMediaInputForDispatchV1, SessionStructuredInputAdmissionError } from '@/session/services/admitSessionStructuredInputV1';
+import { projectRawIngressSessionAttachmentsV1 } from '@/session/attachments/projectRawIngressSessionAttachmentsV1';
 
 import {
   type ExecutionRunHostRuntime,
@@ -4973,6 +4978,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         let prompt = params.message;
         let structuredInput = params.structuredInput;
         const host = this.sessionInteractionHost;
+        const authoredMeta = structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {};
         if (run.sessionId !== null && structuredInput) {
           if (structuredInput.imageInputs?.some(image => image.kind === 'localImage' && image.provenance?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND)) {
             return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
@@ -4985,9 +4991,24 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             host, signal, requesterAccountId, referenceAuthorization,
           );
           try {
+            let attachments: ReturnType<typeof readSessionAttachmentDescriptorsV1> = [];
+            if (hasRawSessionAttachmentSelectionV1(authoredMeta)) {
+              const resolveSessionAttachment = host.resolveSessionAttachment;
+              if (!resolveSessionAttachment) return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
+              const projected = projectRawIngressSessionAttachmentsV1({
+                sessionId: run.sessionId, text: params.message, meta: authoredMeta, resolveSessionAttachment,
+              });
+              const admitted = admitSessionStructuredInputV1({
+                ...projected, admissionPolicy: { allowedLocalImagePaths: projected.allowedLocalImagePaths },
+              });
+              structuredInput = admitted.structuredInput ?? undefined;
+              attachments = readSessionAttachmentDescriptorsV1(admitted.meta);
+            }
             const resolved = await resolveStructuredInputProviderDispatchContext({
               ...context,
               structuredInput,
+              attachments,
+              uploadWorkspace: host.session.getMetadataSnapshot()?.path ?? this.cwd,
               signal,
               ...(composerAttachments ? { composerAttachments: { ...composerAttachments, localId: localInputId } } : {}),
             });
@@ -4995,6 +5016,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             structuredInput = resolved.structuredInput ?? undefined;
           } catch (error) {
             if (!signal.aborted) {
+              if (error instanceof SessionStructuredInputAdmissionError && error.code === 'session_structured_input_session_attachment_invalid') {
+                return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
+              }
               const refusal = projectExecutionRunError(error, { runId, requestId: params.actionRequestId ?? requester?.requestRef });
               return { ok: false, errorCode: refusal.code, error: refusal.message,
                 ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) };

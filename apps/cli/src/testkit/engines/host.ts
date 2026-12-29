@@ -861,6 +861,7 @@ export async function startRun(
     attached?: ReturnType<typeof createRunParentSession>;
     exposeDrafts?: true;
     resolveComposerAttachmentForDispatch?: import('@/agent/runtime/turns/prepareSessionInputForProviderDispatch').ComposerAttachmentDispatchResolver;
+    resolveSessionAttachment?: Parameters<typeof import('@/session/attachments/projectRawIngressSessionAttachmentsV1').projectRawIngressSessionAttachmentsV1>[0]['resolveSessionAttachment'];
     ioMode?: 'request_response' | 'streaming' }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
@@ -931,6 +932,7 @@ export async function startRun(
     ...(session && permissionHandler ? { getPermissionRequestStore: readAskStore, sessionInteractionHost: {
       session, machineId, permissionHandler, readOwnerAccountCredentials: async () => makeCredentials(accountId),
       resolveComposerAttachmentForDispatch: runOptions?.resolveComposerAttachmentForDispatch,
+      resolveSessionAttachment: runOptions?.resolveSessionAttachment,
       readAppliedChildSelection: async () => ({ status: 'applied' as const,
         backendTarget: { kind: 'builtInAgent' as const, agentId: agent.id }, modelId: engine.model, connectedServices: null }),
     } } : {}),

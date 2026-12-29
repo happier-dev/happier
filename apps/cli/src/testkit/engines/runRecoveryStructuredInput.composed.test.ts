@@ -4,6 +4,9 @@ import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 import { buildMentionRefForKindV1, MENTION_KIND_V1, type HappierStructuredInputV1 } from '@happier-dev/protocol';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
+import { withClaudeEngine } from '@/testkit/engines/claude';
 import { withCodexEngine } from '@/testkit/engines/codex';
 import { createRunParentSession, startRun } from '@/testkit/engines/host';
 
@@ -12,7 +15,7 @@ vi.mock('node:fs', async importOriginal => {
     return createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>());
 });
 
-const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64');
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQazwCAAI8AWyGmJYeAAAAAElFTkSuQmCC', 'base64');
 const sha256 = createHash('sha256').update(pixel).digest('hex');
 const quote = 'The quoted review detail';
 
@@ -84,7 +87,74 @@ it.each(['succeeded', 'failed'] as const)('sends a mention, a review quote and a
     });
 }, 60_000);
 
-it.each(['missing screenshot', 'unreadable upload'] as const)('refuses an attachment (%s) before the vendor sees the recovery message', async unavailable => {
+it('sends a screenshot once to Claude when a finished Session Run is resumed', async () => {
+    await withClaudeEngine(async engine => {
+        const attached = createRunParentSession(engine);
+        const sessionId = attached.session.sessionId;
+        const path = join(engine.cwd, `.happier/uploads/artifacts/${sessionId}/capture/screen.png`);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, pixel);
+        const run = await startRun(engine, 'First turn', { attached, bounded: 'resumable' });
+        try {
+            await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+            await engine.vendor.say('First response');
+            await engine.vendor.finishTurn();
+            await run.outcome();
+            await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } }));
+            const sent = await run.sendAppRun('Please check the screenshot', true, {
+                localInputId: 'claude-resume-with-screenshot',
+                structuredInput: { v: 1, browserContext: screenshot(sessionId) },
+            });
+            expect(sent.ok, sent.ok ? undefined : JSON.stringify(sent)).toBe(true);
+            const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: pixel.toString('base64') } };
+            await vi.waitFor(() => {
+                const messages = engine.vendor.processes.flatMap(process => process.written);
+                expect(JSON.stringify(messages).split(JSON.stringify(image))).toHaveLength(2);
+            });
+            await engine.vendor.say('Screenshot received');
+            await engine.vendor.finishTurn();
+            await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'succeeded' }));
+        } finally {
+            await run.dispose();
+        }
+    });
+}, 60_000);
+
+it('sends an issued file reference when a finished Session Run is resumed', async () => {
+    await withCodexEngine(async engine => {
+        const attached = createRunParentSession(engine);
+        const uploads = new TransferSessionStore({ ttlMs: 60_000, expiryTrigger: 'owner' });
+        const displayPath = '.happier/uploads/release-notes.txt';
+        const filePath = join(engine.cwd, displayPath);
+        const notes = 'Release notes';
+        await mkdir(dirname(filePath), { recursive: true });
+        await writeFile(filePath, notes);
+        const handle = uploads.issueAttachment({ uploadId: 'release-notes', sessionId: attached.session.sessionId,
+            filePath, displayPath, name: 'release-notes.txt', sizeBytes: Buffer.byteLength(notes) });
+        const run = await startRun(engine, 'First turn', {
+            attached, bounded: 'resumable', resolveSessionAttachment: handle => uploads.getIssuedAttachment(handle),
+        });
+        try {
+            await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+            await engine.vendor.say('First response');
+            await engine.vendor.finishTurn();
+            await run.outcome();
+            const structuredInput = readHappierStructuredInputV1FromMeta({
+                [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, sessionAttachments: [handle] },
+            });
+            expect(await run.sendAppRun('Please check the file', true, {
+                localInputId: 'resume-with-file', structuredInput: structuredInput ?? undefined,
+            })).toMatchObject({ ok: true });
+            await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+            expect(JSON.stringify(engine.vendor.permissionRequests('turn/start').at(-1)?.input)).toContain(filePath);
+        } finally {
+            await run.dispose();
+            await uploads.dispose();
+        }
+    });
+}, 60_000);
+
+it.each(['missing screenshot', 'unreadable upload', 'missing issued file'] as const)('refuses an attachment (%s) before the vendor sees the recovery message', async unavailable => {
     await withCodexEngine(async engine => {
         const attached = createRunParentSession(engine);
         const run = await startRun(engine, 'First turn', { attached, bounded: 'resumable' });
@@ -97,7 +167,11 @@ it.each(['missing screenshot', 'unreadable upload'] as const)('refuses an attach
                 localInputId: 'unavailable-attachment',
                 structuredInput: (unavailable === 'missing screenshot'
                     ? { v: 1, browserContext: screenshot(attached.session.sessionId) }
-                    : { v: 1, imageInputs: [{ id: 'upload', kind: 'localImage', path: 'image.png', mimeType: 'image/png',
+                    : unavailable === 'missing issued file'
+                      ? { ...readHappierStructuredInputV1FromMeta({ [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+                          v: 1, sessionAttachments: [{ v: 1, sessionId: attached.session.sessionId, id: 'upload-1' }],
+                      } }), v: 1 }
+                      : { v: 1, imageInputs: [{ id: 'upload', kind: 'localImage', path: 'image.png', mimeType: 'image/png',
                         sha256, sizeBytes: pixel.length, provenance: { kind: 'sessionAttachmentUpload' } }] }) satisfies HappierStructuredInputV1,
             };
             expect(await run.sendAppRun('Please check the attachment', true, submission)).toMatchObject(unavailable === 'missing screenshot'
@@ -105,6 +179,7 @@ it.each(['missing screenshot', 'unreadable upload'] as const)('refuses an attach
                 : { ok: false, errorCode: 'session_structured_input_resolution_unavailable',
                     error: 'Send the recovery message without the attachment.' });
             expect(engine.vendor.prompts).toHaveLength(1);
+            expect(run.readRunTranscriptSources().rows.some(row => row.localId === submission.localInputId)).toBe(false);
         } finally {
             await run.dispose();
         }
