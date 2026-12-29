@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPageSectionContext, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -11,6 +12,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -1419,26 +1421,30 @@ function SessionInfoContent({
       {/* A plugin section is a section of this inspector: its loading, empty and error states are one line. */}
       {sessionInfoSections.map(({ section, policy }) => (
         <ItemGroup key={section.id} surface="none">
-          <SurfaceStateSizeProvider size="line">
-            <PluginInlineSurfaceHost
-              placement={section.placement}
-              inlineMount={{
-                role: 'sessionInfoSection',
-                presentation: 'content',
-              }}
-              sessionId={session.id}
-              machineId={pluginRuntime.machineId}
-              serverId={pluginRuntime.serverId}
-              pluginUiProjection={pluginRuntime.pluginUiProjection}
-              platform={pluginRuntime.platform}
-              projectionInteractionEnabled={
-                pluginRuntime.phase === 'current' &&
-                pluginRuntime.interactionEnabled === true &&
-                policy.enabled
-              }
-              policyContext={pluginPolicyContext}
-            />
-          </SurfaceStateSizeProvider>
+          <BareSectionContent>
+            <HappierPageSectionContext.Provider value={PLUGIN_ROWS_ON_SECTION_EDGE}>
+              <SurfaceStateSizeProvider size="line">
+                <PluginInlineSurfaceHost
+                  placement={section.placement}
+                  inlineMount={{
+                    role: 'sessionInfoSection',
+                    presentation: 'content',
+                  }}
+                  sessionId={session.id}
+                  machineId={pluginRuntime.machineId}
+                  serverId={pluginRuntime.serverId}
+                  pluginUiProjection={pluginRuntime.pluginUiProjection}
+                  platform={pluginRuntime.platform}
+                  projectionInteractionEnabled={
+                    pluginRuntime.phase === 'current' &&
+                    pluginRuntime.interactionEnabled === true &&
+                    policy.enabled
+                  }
+                  policyContext={pluginPolicyContext}
+                />
+              </SurfaceStateSizeProvider>
+            </HappierPageSectionContext.Provider>
+          </BareSectionContent>
         </ItemGroup>
       ))}
 
@@ -1550,6 +1556,9 @@ function SessionInfoContent({
     </SessionInfoSectionSummaryProvider>
   );
 }
+
+/** A plugin's rows stand on the section's own edge, like the App's rows around them. */
+const PLUGIN_ROWS_ON_SECTION_EDGE: HappierPageSection = { rowDividerColor: 'transparent', rowInsetPx: 0 };
 
 const stylesheet = StyleSheet.create((theme) => ({
   content: {
