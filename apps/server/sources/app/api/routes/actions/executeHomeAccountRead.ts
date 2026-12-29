@@ -185,17 +185,19 @@ async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRe
     if (result.ok && selection.projection === 'findPreview' && selection.machineId === undefined
         && selection.previewRepository && selection.findPreview) {
         const { readHostedNativePreviewsForRepository } = await import('@/app/deployments/hostedDeploymentFindPreview');
-        const nativePreviews = await readHostedNativePreviewsForRepository({
+        const preview = await readHostedNativePreviewsForRepository({
             serverId: selection.serverId,
             ...(selection.projectSourceId ? { projectSourceId: selection.projectSourceId } : {}),
             repository: selection.previewRepository,
             findPreview: selection.findPreview,
+            includeNativePreviewCandidates: selection.includeNativePreviewCandidates,
+            previewBrokerJob: selection.previewBrokerJob,
             requesterAccountId: request.userId,
             requestId: request.id,
             authentication,
             signal: context.signal ?? new AbortController().signal,
         });
-        return deploymentReadResult({ ...result, nativePreviews });
+        return 'nativePreviews' in preview ? deploymentReadResult({ ...result, ...preview }) : preview;
     }
     return deploymentReadResult(result);
 }

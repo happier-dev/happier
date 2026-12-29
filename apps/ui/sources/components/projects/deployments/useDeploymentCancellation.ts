@@ -3,11 +3,13 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { createDeploymentActions } from './deploymentActions';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
+import { readHostedDeploymentTarget } from './deploymentPresentation';
 import { useDeploymentPress } from './deploymentActionOutcome';
 
 /** Receipt and removal recovery share the server's cancellation facts and the same Stop Action. */
 export function useDeploymentCancellation(input: Readonly<{
     receipt: DeploymentReceiptPresentationV1 | null;
+    environment?: Parameters<typeof readHostedDeploymentTarget>[0];
     cancel: ReturnType<typeof createDeploymentActions>['cancel'] | null;
     review: DeploymentReviewHandle;
     onOpenReceipt: (deploymentId: string) => void;
@@ -30,8 +32,10 @@ export function useDeploymentCancellation(input: Readonly<{
         const { cancel, receipt } = input;
         if (!cancel || !receipt || !canCancel) return;
         input.onRequest?.();
+        const hostedCredential = readHostedDeploymentTarget(input.environment ?? null, receipt.deployment.targetLinkId)?.hostedCredential;
         void press.press(() => cancel({ environmentId: receipt.deployment.environmentId,
-            deploymentId: receipt.deployment.id, expectedReceiptRevision: receipt.deployment.revision }),
+            deploymentId: receipt.deployment.id, expectedReceiptRevision: receipt.deployment.revision,
+            ...(hostedCredential ? { hostedCredential } : {}) }),
             { openReceipt: false, controlKey: receipt.deployment.id });
     };
     const pressCancel = () => {

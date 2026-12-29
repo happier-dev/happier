@@ -59,7 +59,7 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
         if (rawBody.byteLength > PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 || rawBody.toString('base64') !== rawBodyBase64) {
             return reply.code(400).send(brokerUnavailable());
         }
-        const envelope = await store.readActiveWebhookEnvelope({ ...scope, resourceRevision }, { provider, routeId, endpointId, endpointRevision })
+        const envelope = await store.readActiveCredentialEnvelope({ ...scope, resourceRevision }, { provider, routeId, endpointId, endpointRevision })
             .catch(() => null);
         if (envelope === null) return reply.code(503).send(brokerUncertain());
         const secret = envelope && await openPrivateBrokerCredentialV1(settings.key, { ...scope, resourceRevision }, envelope);

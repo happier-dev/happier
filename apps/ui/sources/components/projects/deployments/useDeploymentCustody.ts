@@ -1,5 +1,7 @@
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { loadAppConfig } from '@/sync/runtime/appConfig';
+import { inspectUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -17,10 +19,18 @@ export function useDeploymentCustody(serverId: string, enabled: boolean) {
   // The client identifies Cloud by the configured endpoint, independently of the Home's offer.
   const cloudHome = configuredHomeUrls.some(url => typeof url === 'string' && isHappierCloudHomeOrigin(url));
   const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: enabled && activeHome && !cloudHome });
-  return { activeHome, configuredHomeUrls, cloudHome, custody, brokerOnly: cloudHome || custody === 'broker' };
+  const installedPin = loadAppConfig().happierCloudBrokerPin;
+  const installedCustody = inspectUiDeploymentBrokerCustody({ homeId: profile?.serverIdentityId,
+    endpointUrl: activeHome ? activeServer.runtimeOrigin ?? activeServer.serverUrl : profile?.serverUrl, configuredHomeUrls }, installedPin);
+  const signedSavedSecrets = installedCustody.kind !== 'none';
+  const grantPin = installedCustody.kind === 'bound' ? installedCustody.pin
+    : installedPin && !('proofLifetimeMs' in installedPin) && cloudHome && configuredHomeUrls.some(url => url && isHappierCloudHomeOrigin(url)
+      && new URL(url).origin === installedPin.homeOrigin) ? installedPin : null;
+  return { activeHome, cloudHome, custody, grantPin, signedSavedSecrets,
+    legacyBrokerOnly: !signedSavedSecrets && (cloudHome || custody === 'broker') };
 }
 
-/** A Home with a private Broker sends only what the Broker takes; every other platform deploys from a Machine. */
-export function deploymentNeedsMachine(brokerOnly: boolean, target: Readonly<{ pluginId: string; targetKind: string }> | null): boolean {
-  return brokerOnly && target !== null && !requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
+/** The legacy Broker pilot supports Vercel. */
+export function deploymentNeedsMachine(legacyBrokerOnly: boolean, target: Readonly<{ pluginId: string; targetKind: string }> | null): boolean {
+  return legacyBrokerOnly && target !== null && !requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
 }

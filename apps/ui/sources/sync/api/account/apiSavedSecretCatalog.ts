@@ -30,7 +30,7 @@ function catalogProviderDeclarations(scope: ServerAccountScope) {
 
 import type { SavedSecretResourceMaterialSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import type { HostedWorkerSecretConsentV1, SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { isHostedDeploymentSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 export type SavedSecretCatalogReadResult =
     | Readonly<{ ok: true; resources: readonly SavedSecretResourceMaterialV1[] }>
@@ -47,7 +47,7 @@ export async function readSavedSecretCatalogMetadataInContext(
 ): Promise<Readonly<{ ok: true; resources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const query = new URLSearchParams();
-    if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', 'true');
+    if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', String(selection.includeHostedWorkerConsents));
     if (selection?.automationScopesResourceId) query.set('automationScopesResourceId', selection.automationScopesResourceId);
     if (selection?.sharedWithTeamId) query.set('sharedWithTeamId', selection.sharedWithTeamId);
     const encoded = query.toString();
@@ -110,8 +110,8 @@ export async function readSavedSecretCatalogLabelsInContext(
 export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
 
 /**
- * The person's own saved secrets their Home may read for one hosted worker purpose (`always_on`/`api_deploy` for a
- * platform deploy). Consents are owner-only metadata the Home discloses on request; recipients never see them.
+ * The person's own saved secrets consented for one hosted worker purpose. Broker deployment choices use the
+ * Home's custody-scoped consent projection. Recipients never see the owner's consents.
  */
 export async function readHostedWorkerSecretChoices(
     scope: ServerAccountScope,
@@ -121,7 +121,13 @@ export async function readHostedWorkerSecretChoices(
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
-        const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents: true });
+        let includeHostedWorkerConsents: SharedSavedSecretListInputV1['includeHostedWorkerConsents'] = true;
+        if (isHostedDeploymentSavedSecretConsentV1(consent)) {
+            const { resolveUiDeploymentBrokerCustody } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+            const custody = await resolveUiDeploymentBrokerCustody(context, signal);
+            includeHostedWorkerConsents = custody.kind === 'none' ? true : 'broker';
+        }
+        const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents });
         if (!read.ok) return read;
         return { ok: true, choices: read.resources.flatMap(entry => {
             if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null

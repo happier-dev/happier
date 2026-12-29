@@ -1,3 +1,4 @@
+import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
@@ -8,6 +9,7 @@ import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Sch
   type SavedSecretResourceEnvelopeCensusRecipientV1 } from './savedSecretCatalogV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
 import { HostedWorkerSecretPurposeV1Schema, SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import {
@@ -236,7 +238,8 @@ export const AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema = laz
 export type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 = z.infer<typeof AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema>;
 
 export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  includeHostedWorkerConsents: z.optional(z.literal(true)),
+  // The Broker deployment picker asks for consent projected only from Broker-held rows.
+  includeHostedWorkerConsents: z.optional(z.union([z.literal(true), z.literal('broker')])),
   automationScopesResourceId: z.optional(ResourceIdSchema),
   sharedWithTeamId: z.optional(GrantIdSchema),
   cursor: z.optional(ResourceIdSchema),
@@ -247,7 +250,9 @@ export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictOb
 export type SharedSavedSecretListInputV1 = z.infer<typeof SharedSavedSecretListInputV1Schema>;
 /** Value-free chooser by qualified reference or exact pin by owned standalone resource ID. */
 export const SharedHostedCredentialListInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+  z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    brokerCredentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
+  }).check(z.refine(input => input.brokerCredentialRevision === undefined || input.purpose === 'cloud_session')),
   z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, resourceId: ResourceIdSchema }),
 ]));
 export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -550,6 +555,8 @@ export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strict
   referenceCensus: SavedSecretReferenceCensusV1Schema,
   /** Automatic cleanup preserves current grants and their potentially opaque recipient bindings. */
   onlyIfUnshared: z.optional(z.literal(true)),
+  brokerWithdrawal: z.optional(BrokerJobV1Schema),
+  removeWithoutBrokerWithdrawal: z.optional(z.literal(true)),
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 

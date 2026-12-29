@@ -1,5 +1,6 @@
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
@@ -112,12 +113,12 @@ import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolve
 import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DeploymentImageResolutionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, privateDeploymentReview, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, hostedDeploymentReview, privateDeploymentReview, readHostedDeploymentTarget, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DEFAULT_COMPOSE_PATH, readMissingComposeFileText } from './deploymentRailpackRecovery';
-import { findWizardEnvironment, readWizardEnvironment, readWizardEnvironmentDeploy, type WizardEnvironmentMatch } from './findWizardEnvironment';
+import { findWizardEnvironment, readWizardEnvironment, type WizardEnvironmentMatch } from './findWizardEnvironment';
 import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -195,7 +196,8 @@ type AuthoredEnvironment = Readonly<Pick<Parameters<Actions['updateEnvironment']
 type SavedDraft = Readonly<{ saved: SavedEnvironment & Readonly<{ projectSourceId: string }>; createdProject: boolean;
   authored: AuthoredEnvironment;
   /** Its place, once linked, and the platform choice it was linked with. */
-  link: Readonly<{ id: string; revision?: number; provider: PreparedPlatformTargetLink | null }> | null;
+  link: Readonly<{ id: string; revision?: number; provider: PreparedPlatformTargetLink | null;
+    hostedBrokerEntry?: HostedDeploymentBrokerEntryV1 }> | null;
   /** A deploy of it has a receipt, so the next one's card tells the two apart. */
   attempted?: true;
   registrySignIn?: Readonly<{ host: string; selection: SharedSavedSecretReferenceSelectionV1 }> }>;
@@ -258,7 +260,12 @@ async function deployCreatedEnvironment(input: Readonly<{
   controllerMachineId: string | null;
   /** The broker credential identifies the provider Git integration without a Machine. */
   hostedCredential?: DeploymentHostedCredentialPin;
+  hostedBrokerEntry?: HostedDeploymentBrokerEntryV1;
+  hostedRequest?: NonNullable<ReturnType<typeof readHostedDeploymentTarget>>;
   hostedProvider?: Extract<PreparedPlatformTargetLink, { kind: 'existing' }>['provider'];
+  hostedTarget?: string;
+  environmentRevision: number;
+  projectSource?: ProjectSourceV1 | null;
   projectSourceId?: string;
   targetLinkRevision?: number;
   platform: boolean;
@@ -268,15 +275,21 @@ async function deployCreatedEnvironment(input: Readonly<{
   confirm: NonNullable<Parameters<Actions['deploy']>[2]>;
   onDispatch: () => void;
 }>): Promise<DeploymentActionOutcome> {
-  const { hostedCredential } = input;
+  const hostedCredential = input.hostedRequest?.hostedCredential ?? input.hostedCredential;
   if (input.controllerMachineId === null && hostedCredential) {
     return runDeploymentAction(() => {
       input.onDispatch();
       const branch = input.ref ?? undefined;
       return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, hostedCredential,
-        ...(branch !== undefined ? { branch } : {}), ...privateDeploymentReview({ projectSourceId: input.projectSourceId,
-          environmentId: input.environmentId, targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.targetLinkRevision,
-          hostedCredential, provider: input.hostedProvider }, { operation: 'vercel.deploy', branch }),
+        ...(branch !== undefined ? { branch } : {}),
+        ...(input.hostedRequest ?? {
+          ...(input.hostedBrokerEntry ? { hostedBrokerEntry: input.hostedBrokerEntry } : {}),
+          ...privateDeploymentReview({ projectSourceId: input.projectSourceId, environmentId: input.environmentId,
+            targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.targetLinkRevision,
+            hostedCredential, provider: input.hostedProvider }, { operation: 'vercel.deploy', branch }),
+          ...hostedDeploymentReview({ hostedCredential, claim: input.hostedProvider, target: input.hostedTarget,
+            source: input.projectSource, environmentRevision: input.environmentRevision, targetLinkRevision: input.targetLinkRevision }),
+        }),
       }, undefined, input.confirm);
     }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
   }
@@ -898,8 +911,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const backupChoicePending = requestedBackupServices.some(service => !(service in nativeRestores));
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const { brokerOnly } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime));
-    const platformHomeDeployEligible = onPlatform && !folderDefinition && !props.copyFrom && !deploymentNeedsMachine(brokerOnly, platformTarget)
+    const { legacyBrokerOnly } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime));
+    const platformHomeDeployEligible = onPlatform && !folderDefinition && !props.copyFrom && !deploymentNeedsMachine(legacyBrokerOnly, platformTarget)
       && Boolean(props.actions?.createHosted)
       && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
         && source.owner.accountId === props.lifetime?.scope.accountId))
@@ -1302,6 +1315,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         const savedLink = registrySignIn?.draft.link ?? revising?.link;
         let runtimeTargetLinkId: string | null = savedLink?.id ?? null;
         let runtimeTargetLinkRevision: number | undefined = savedLink?.revision;
+        let hostedBrokerEntry = savedLink?.hostedBrokerEntry;
         // What the press saved, for Back after its first deploy fails; the place it chose stays the Environment's.
         const keepSavedDraft = (environment: SavedEnvironment, link: SavedDraft['link']) => {
           const { projectSourceId } = environment;
@@ -1388,8 +1402,11 @@ export const DeploymentEnvironmentDraft = React.memo(
           if (retryLink) setRefusal(null);
           runtimeTargetLinkId = linked.targetLinkId;
           runtimeTargetLinkRevision = 'targetLinkRevision' in linked ? linked.targetLinkRevision : undefined;
+          hostedBrokerEntry = 'hostedBrokerEntry' in linked ? linked.hostedBrokerEntry : undefined;
+          createdEnvironment = { ...createdEnvironment, revision: linked.revision };
           keepSavedDraft(createdEnvironment, { id: linked.targetLinkId, provider: platformProvider,
-            ...(runtimeTargetLinkRevision !== undefined ? { revision: runtimeTargetLinkRevision } : {}) });
+            ...(runtimeTargetLinkRevision !== undefined ? { revision: runtimeTargetLinkRevision } : {}),
+            ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}) });
         }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
         // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).
@@ -1432,9 +1449,10 @@ export const DeploymentEnvironmentDraft = React.memo(
                 : resolveSource(),
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             projectSourceId: createdEnvironment.projectSourceId, targetLinkRevision: runtimeTargetLinkRevision,
+            environmentRevision: createdRevision, projectSource: resolvedPastedSource ?? source,
             controllerMachineId, platform: onPlatform, sourceMethod,
             ...(place.kind === 'home' ? { hostedCredential: readPreparedPlatformHostedCredential(platformProvider) ?? undefined,
-              hostedProvider: platformProvider?.kind === 'existing' ? platformProvider.provider : undefined } : {}),
+              hostedBrokerEntry, hostedTarget: platformTarget?.key, hostedProvider: platformProvider?.kind === 'existing' ? platformProvider.provider : undefined } : {}),
             // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
             confirm: (request) => {
               const { actionId, input, preview } = request;
@@ -1523,11 +1541,18 @@ export const DeploymentEnvironmentDraft = React.memo(
       const wizardAbort = new AbortController();
       wizardAbortRef.current = wizardAbort;
       try {
-        const environment = await readWizardEnvironmentDeploy(props.lifetime, existing, { signal: wizardAbort.signal });
+        const detail = await readWizardEnvironment(props.lifetime, existing, { signal: wizardAbort.signal });
+        if (!detail.content) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
+        const { environment, content: { definition } } = detail;
+        const ref = definition.kind === 'repository' ? definition.ref : null;
+        const projectSource = [source, attachProjectRead.source?.source].find(candidate => candidate?.id === existing.projectSourceId);
+        const hostedRequest = readHostedDeploymentTarget(detail, existing.targetLinkId,
+          { operation: 'vercel.deploy', branch: ref ?? undefined }, { source: projectSource });
         let sentDeploy = false;
         const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
-          environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, ref: environment.ref,
-          controllerMachineId: environment.controllerMachineId, platform: onPlatform, sourceMethod: undefined,
+          environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, ref, environmentRevision: environment.revision,
+          controllerMachineId: environment.controllerMachineId, hostedRequest: hostedRequest ?? undefined,
+          platform: onPlatform, sourceMethod: undefined,
           // That Environment's own ref, controller, delivery and credential were never on Setup: its review always asks in
           // place, as the after-Create review did before R6 D4 (SEC-BATCH-6 M1).
           confirm: (request) => {

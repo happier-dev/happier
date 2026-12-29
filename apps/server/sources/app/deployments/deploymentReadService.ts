@@ -54,7 +54,11 @@ import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/external
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readOwnedHostedDeploymentEntryMaterialsInTx, readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
+import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx,
     type ArtifactListItemForCaller } from '@/app/artifacts/artifactAccessService';
@@ -339,12 +343,29 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
     }) };
 }
 
+/** Carry the exact credential material already available to its signed-in Account owner. */
+export async function projectHostedDeploymentBrokerEntryInTx(tx: Tx, actorAccountId: string,
+    authentication: DeploymentAuthentication, principal: DeploymentTargetLinkProviderContentV1['credentialPrincipal'],
+): Promise<HostedDeploymentBrokerEntryV1 | undefined> {
+    if (authentication.authenticationAuthority !== 'present_user' || principal?.kind !== 'account'
+        || principal.accountId !== actorAccountId || principal.target.kind !== 'hosted') return;
+    const pin = principal.target.hostedCredential;
+    const materials = await readOwnedHostedDeploymentEntryMaterialsInTx(tx, actorAccountId,
+        { ...authentication, authenticationAuthority: authentication.authenticationAuthority }, [pin]);
+    const entryMaterial = materials.get(pin.resourceId);
+    if (!entryMaterial || !('resourceId' in entryMaterial) || !entryMaterial.storedContent?.broker) return;
+    const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: accountEncryptionCurrentnessSelect });
+    const accountCurrentness = account && projectAccountEncryptionCurrentnessFromRow(account);
+    if (accountCurrentness) return { entryMaterial, accountCurrentness };
+}
+
 /** Header reads acquire only demanded Artifact heads; clients own all private body opening. */
 export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentGetInputV1,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
     registryRead?: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'],
     includeArtifacts?: true,
+    includeHostedBrokerEntry?: true,
 ) {
     const registryEnvironment = registryRead?.environmentId === input.environmentId ? registryRead : undefined;
     const acceptedEnvironment = acceptedEnvironmentRead(acceptedRead, input.environmentId);
@@ -532,6 +553,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         ? { ...databasePolicy, principals: [] }
         : databasePolicy;
     let artifacts: ReturnType<typeof projectArtifactHttpRead>[] | undefined;
+    let hostedBrokerEntry: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['hostedBrokerEntry'];
     if (includeArtifacts) {
         const runtimeTargetHeader = targetLinks.find(link => link.id === loaded.row.runtimeTargetLinkId);
         const runtimeArtifactId = runtimeTargetHeader?.contentArtifactId;
@@ -549,7 +571,16 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
             const header = admittedArtifactHeaders.get(artifactId);
             if (header) selectedHeaders.set(artifactId, header);
         }
-        artifacts = (await readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders)).map(projectArtifactHttpRead);
+        const bodies = await readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders);
+        artifacts = bodies.map(projectArtifactHttpRead);
+        if (includeHostedBrokerEntry && authentication.authenticationAuthority === 'present_user' && !loaded.linkGrantOnly
+            && !acceptedOrRegistryRead && loaded.row.controllerMachineId === null && runtimeTargetHeader?.role === 'runtime'
+            && hasDeploymentArtifactContentV1(runtimeTargetHeader)) {
+            const artifact = bodies.find(row => row.id === runtimeTargetHeader.contentArtifactId);
+            const opened = artifact && projectPlainDeploymentStoredContent(artifact, runtimeTargetHeader, readDeploymentTargetLinkArtifactV1);
+            if (opened?.ok) hostedBrokerEntry = await projectHostedDeploymentBrokerEntryInTx(tx, actorAccountId, authentication,
+                opened.content?.credentialPrincipal);
+        }
     }
     const result = { ok: true as const,
         environment: projectDeploymentEnvironmentHeader(visibleRow, input.serverId, loaded.admission,
@@ -563,7 +594,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         ...(!loaded.linkGrantOnly && pending.pendingDeploy ? { pendingDeploy: pending.pendingDeploy } : {}),
         ...(!loaded.linkGrantOnly && 'pendingAdmission' in pending && pending.pendingAdmission ? { pendingAdmission: pending.pendingAdmission } : {})
     } satisfies DeploymentEnvironmentGetResultV1;
-    return artifacts === undefined ? result : { ...result, artifacts };
+    return artifacts === undefined ? result : { ...result, artifacts, ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}) };
 }
 
 export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,

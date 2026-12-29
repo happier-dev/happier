@@ -17319,6 +17319,7 @@ const de: SecretsSettingsCopy = {
     sharingNote: "Ihre Geräte behalten eine eigene Kopie. Beenden verhindert neue Kopien, holt aber keine zurück, die sie schon haben.",
     deleteSecret: "Secret löschen",
     deleteNoteShared: "Löschen entfernt es endgültig, auch für alle, mit denen du es geteilt hast. Was es noch verwendet, muss vorher auf ein anderes Secret umgestellt werden.",
+    deleteBrokerWithdrawalUnavailable: "Happier kann diesen Schlüssel nicht widerrufen oder diese Anmeldung beenden. Erledige das beim Anbieter. Hier wird nur das gespeicherte Secret gelöscht.",
     deleteVaultItemStays: "Der Eintrag bleibt in deinem Tresor.",
     usedByTitle: "Verwendet von",
     usedByEmpty: "Noch nicht verwendet",

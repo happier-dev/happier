@@ -1,8 +1,50 @@
 import { describe, expect, it } from 'vitest';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { getActionSpec } from './actionSpecs.js';
 
+const savedSecretDeleteOperands = {
+  expectedSettingsVersion: 1,
+  referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 1, rows: [] } },
+};
+
 describe('Saved Secret approval operands', () => {
+  it.each(['secrets.shared.delete', 'secrets.shared.update'] as const)(
+    'retains the executable withdrawal for %s while omitting it from review and observation', actionId => {
+      const brokerWithdrawal = {
+        press: {
+          request: {
+            v: 1, brokerId: 'broker', homeId: 'home', issuedAt: 1, expiresAt: 2,
+            operationId: '8b868a24-a230-4bfd-a72a-2cb1ece99ef7',
+            entries: [{ entryDigest: 'A'.repeat(43) }],
+            actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+            inputDigest: 'A'.repeat(43), requester: { accountId: 'account', sessionId: null },
+          },
+          signature: 'retainedWithdrawalSignature',
+        },
+        input: { kind: 'saved-secret-withdrawal' },
+      };
+      const spec = getActionSpec(actionId);
+      const actionArgs = spec.inputSchema.parse({
+        resourceId: 'shared-key', expectedRevision: 1, brokerWithdrawal,
+        ...(actionId === 'secrets.shared.update' ? {
+          displayName: 'Key', kind: 'token',
+          storedContent: { t: 'plain', v: { v: 1, name: 'Key', kind: 'token', value: 'replacement' } },
+        } : savedSecretDeleteOperands),
+      });
+
+      expect(actionArgs).toHaveProperty('brokerWithdrawal', brokerWithdrawal);
+      expect(spec.projectObservationInput?.(actionArgs)).toMatchObject({ resourceId: 'shared-key' });
+      expect(spec.projectObservationInput?.(actionArgs)).not.toHaveProperty('brokerWithdrawal');
+      const presentation = describeApprovalActionFields({ actionId, actionArgs });
+      expect(presentation.unrepresentable).toBeNull();
+      expect(presentation.rows).toContainEqual(expect.objectContaining({
+        path: 'resourceId', reference: { kind: 'savedSecret', id: 'happier:shared-secret:v1:shared-key' },
+      }));
+      expect(JSON.stringify(presentation)).not.toContain('retainedWithdrawalSignature');
+    },
+  );
+
   it('reads every declared secret reference in binding rows while preserving binding context and literal values', () => {
     const first = 'happier:shared-secret:v1:first';
     const second = 'happier:shared-secret:v1:second';
@@ -28,7 +70,7 @@ describe('Saved Secret approval operands', () => {
 
   it.each([
     ['secrets.shared.grants.set', { resourceId: 'shared-key', expectedRevision: 1, accountGrants: ['account-1'], teamGrants: [], groupGrants: [] }],
-    ['secrets.shared.delete', { resourceId: 'shared-key', expectedRevision: 1 }],
+    ['secrets.shared.delete', { resourceId: 'shared-key', expectedRevision: 1, ...savedSecretDeleteOperands }],
     ['secrets.shared.reveal', { ref: 'happier:shared-secret:v1:shared-key', expectedRevision: 1 }],
     ['secrets.shared.recipients.list', { resourceId: 'shared-key' }],
   ] as const)('names the shared secret %s is about', (actionId, operands) => {

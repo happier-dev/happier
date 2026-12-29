@@ -1,3 +1,6 @@
+import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
+import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
+import { BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, BrokerJobV1Schema } from '../broker/brokerJobV1.js';
 import { isLiveDeploymentContentRowV1 } from './deploymentArtifactContentReferenceV1.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { InputOptionSchema } from '../inputs/inputFields.js';
@@ -100,7 +103,7 @@ import { ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { isDeploymentChildEffectActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from './deploymentActionIdsV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
-import { DeploymentDeployIntentInputV1Schema } from './deploymentDeployIntentV1.js';
+import { DeploymentDeployIntentInputV1Schema, HostedDeploymentBrokerEntryV1Schema } from './deploymentDeployIntentV1.js';
 
 import { DeploymentPromoteIntentInputV1Schema } from './deploymentPromoteIntentV1.js';
 export { DeploymentPromoteIntentInputV1Schema, type DeploymentPromoteIntentInputV1 } from './deploymentPromoteIntentV1.js';
@@ -116,7 +119,7 @@ import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestI
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 
 
-import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetFindPreviewPullRequestRefV1Schema, DeploymentTargetFindPreviewResultV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetDataInputV1Schema, DeploymentTargetFindPreviewPullRequestRefV1Schema, DeploymentTargetFindPreviewResultV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
@@ -313,6 +316,7 @@ export const DeploymentHostedTargetLinkInputV1Schema = lazyZodSchema(() => z.saf
     targetKind: DeploymentIdentifierV1Schema,
     role: z.literal('runtime'),
     hostedProvider: z.strictObject({ t: z.literal('plain'), v: DeploymentTargetLinkProviderContentV1Schema }),
+    includeHostedBrokerEntry: z.optional(z.literal(true)),
     title: z.optional(z.string()),
   },
 ));
@@ -395,9 +399,11 @@ export type DeploymentTeardownProofV1 = z.infer<typeof DeploymentTeardownProofV1
 export const DeploymentCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, environmentId: DeploymentIdentifierV1Schema, deploymentId: DeploymentIdentifierV1Schema,
   expectedReceiptRevision: DeploymentRevisionV1Schema,
+  hostedCredential: z.optional(DeploymentHostedCredentialPinV1Schema),
+  brokerJob: z.optional(BrokerJobV1Schema),
 }));
 export const DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 = "x-happier-deployment-stop-accepted";
-export const DeploymentCancelTransitionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentCancelInputV1Schema, {
+export const DeploymentCancelTransitionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentCancelInputV1Schema, { hostedCredential: true }), {
   kind: z.literal('cancel'),
 }));
 export type DeploymentCancelInputV1 = z.infer<typeof DeploymentCancelInputV1Schema>;
@@ -433,9 +439,10 @@ export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.pipe
     { message: 'Pending intent belongs to the accepted Action operation.' })),
   z.transform(input => bindDeploymentReceiptOperation(input)),
 ));
-export const DeploymentHostedDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedDeployIntentInputV1Schema, { brokerReview: true }), {
+export const DeploymentHostedDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedDeployIntentInputV1Schema, { brokerReview: true, hostedReview: true }), {
   actionOperationId: z.optional(DeploymentIdentifierV1Schema),
   brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
+  brokerJob: z.optional(BrokerJobV1Schema),
 }));
 export type DeploymentHostedDeployAdmissionInputV1 = z.infer<typeof DeploymentHostedDeployAdmissionInputV1Schema>;
 export const DeploymentDeployStorageInputV1Schema = lazyZodSchema(() => z.union([
@@ -448,9 +455,10 @@ export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.pi
   }).check(z.refine(hasDeploymentReceiptOperation)),
   z.transform(input => bindDeploymentReceiptOperation(input)),
 ));
-export const DeploymentHostedRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedRollbackIntentInputV1Schema, { brokerReview: true }), {
+export const DeploymentHostedRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedRollbackIntentInputV1Schema, { brokerReview: true, hostedReview: true }), {
   actionOperationId: z.optional(DeploymentIdentifierV1Schema),
   brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
+  brokerJob: z.optional(BrokerJobV1Schema),
 }));
 export type DeploymentHostedRollbackAdmissionInputV1 = z.infer<typeof DeploymentHostedRollbackAdmissionInputV1Schema>;
 export const DeploymentRollbackStorageInputV1Schema = lazyZodSchema(() => z.union([
@@ -473,6 +481,8 @@ export type DeploymentMachineUnavailableV1 = z.infer<typeof DeploymentMachineUna
 export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
   z.extend(ArtifactQuotaExceededV1Schema, { ok: z.literal(false) }),
   DeploymentInvalidV1Schema,
+  z.strictObject({ ok: z.literal(false), error: z.literal('broker_credential_owner_required'),
+    errorCode: z.literal('broker_credential_owner_required') }),
   z.strictObject({ ...ActionExecuteFailureSchema.shape,
     errorCode: z.literal('unsupported_action'), error: z.literal('unsupported_action'),
     effectAttempted: z.literal(false), details: DeploymentTeardownRefusalDetailsV1Schema,
@@ -737,23 +747,38 @@ function isValidHostedTargetProjectSelection(input: Readonly<{
   if (!hasOneDeploymentProjectV1(input.projectSourceId, input.newProject)) return false;
   return input.newProject === undefined || (input.environmentId === undefined && input.newProject.repository !== undefined);
 }
+const hostedTargetProjectSelection = () => z.refine<Parameters<typeof isValidHostedTargetProjectSelection>[0]>(isValidHostedTargetProjectSelection,
+  { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' });
 export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() =>
-  deploymentTargetHostedCheckBaseFields.check(z.refine(isValidHostedTargetProjectSelection,
-    { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' })));
+  deploymentTargetHostedCheckBaseFields.check(hostedTargetProjectSelection()));
 export type DeploymentTargetHostedCheckInputV1 = z.infer<typeof DeploymentTargetHostedCheckInputV1Schema>;
-export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
+const hostedTargetOptionsFields = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
   fieldPath: DeploymentIdentifierV1Schema,
   query: z.optional(z.string()),
   cursor: z.optional(z.string()),
-}).check(z.refine(isValidHostedTargetProjectSelection,
-  { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' })));
+}));
+export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() =>
+  hostedTargetOptionsFields.check(hostedTargetProjectSelection()));
 export type DeploymentTargetHostedOptionsInputV1 = z.infer<typeof DeploymentTargetHostedOptionsInputV1Schema>;
+export const DeploymentHostedTargetReadV1Schema = lazyZodSchema(() => z.union([
+  z.extend(deploymentTargetHostedCheckBaseFields, { brokerJob: z.optional(BrokerJobV1Schema) }).check(hostedTargetProjectSelection()),
+  z.extend(hostedTargetOptionsFields, { brokerJob: z.optional(BrokerJobV1Schema) }).check(hostedTargetProjectSelection()),
+]));
+export type DeploymentHostedTargetReadV1 = z.infer<typeof DeploymentHostedTargetReadV1Schema>;
+const appHostedTargetCheck = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
+  brokerReview: z.optional(z.strictObject({
+    repository: ScmHostingRepositoryIdentityV1Schema,
+    environmentRevision: z.optional(DeploymentRevisionV1Schema),
+    inspectActionId: DeploymentIdentifierV1Schema,
+    purpose: DeploymentIdentifierV1Schema,
+  })),
+}).check(hostedTargetProjectSelection()));
 export const DeploymentTargetHostedOptionsResultV1Schema = lazyZodSchema(() => z.strictObject({
   options: z.readonly(z.array(InputOptionSchema)),
   nextCursor: z.optional(z.string()),
 }));
 export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.union([
-  machineDeploymentTargetCheck, DeploymentTargetHostedCheckInputV1Schema,
+  machineDeploymentTargetCheck, appHostedTargetCheck,
   z.extend(deploymentTargetCheckFields, { brokerInspection: SignedPrivateBrokerOperationV1Schema, controllerMachineId: z.null() }),
 ]));
 export type DeploymentTargetCheckInputV1 = z.infer<typeof DeploymentTargetCheckInputV1Schema>;
@@ -785,6 +810,7 @@ export function projectDeploymentTargetLinkFailureV1(actionId: string, value: un
 
 export const DeploymentTargetLinkResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, targetLinkId: DeploymentIdentifierV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
+    hostedBrokerEntry: z.optional(HostedDeploymentBrokerEntryV1Schema),
     productionBranchOutcome: z.optional(DeploymentTargetProductionBranchOutcomeV1Schema),
     createdResourceName: z.optional(DeploymentTextV1Schema),
     failureObserver: z.optional(z.union([
@@ -894,6 +920,7 @@ export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.unio
     runtimeReinstall: z.optional(DeploymentRuntimeReinstallV1Schema),
     controller: z.optional(DeploymentControllerAvailabilityV1Schema),
     targetLinks: z.array(DeploymentTargetLinkHeaderV1Schema), pendingDeploy: z.optional(DeploymentPendingDeployV1Schema),
+    hostedBrokerEntry: z.optional(HostedDeploymentBrokerEntryV1Schema),
     /** Opened by the Account host after the exact Environment read. */
     targetLinkCoordinates: z.optional(z.array(z.strictObject({
       targetLinkId: DeploymentIdentifierV1Schema, providerIdentity: DeploymentTargetProviderIdentityV1Schema,
@@ -906,7 +933,8 @@ export const DeploymentEnvironmentGetResultV1ProtocolSchema = lazyDefinition(() 
 export type DeploymentEnvironmentGetResultV1 = z.infer<typeof DeploymentEnvironmentGetResultV1Schema>;
 /** Person-class Home Environment read transport. Agent Actions continue to use the metadata contract. */
 export const DeploymentEnvironmentGetWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
-  DeploymentEnvironmentGetInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
+  DeploymentEnvironmentGetInputV1Schema, { includeArtifacts: z.optional(z.literal(true)),
+    includeHostedBrokerEntry: z.optional(z.literal(true)) },
 ));
 /** The opted-in Account Environment read returns only this Environment's authorized Artifact bytes. */
 export const DeploymentEnvironmentGetWithArtifactsResultV1Schema = lazyZodSchema(() => z.union([
@@ -964,7 +992,21 @@ export const DeploymentNativePreviewLookupInputV1Schema = lazyZodSchema(() => z.
   { message: 'Native preview lookup requires pullRequests or headBranch and headSha.' },
 )));
 export type DeploymentNativePreviewLookupInputV1 = z.infer<typeof DeploymentNativePreviewLookupInputV1Schema>;
-export const DeploymentNativePreviewLinkResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentNativePreviewBrokerCandidateV1Schema = lazyZodSchema(() => z.strictObject({
+  entryDigest: BrokerEntrySuccessV1Schema.shape.entryDigest,
+  target: DeploymentTargetHostedCheckInputV1Schema.shape.target,
+  operands: z.omit(DeploymentTargetDataInputV1Schema, { credentialRef: true }),
+}));
+export type DeploymentNativePreviewBrokerCandidateV1 = z.infer<typeof DeploymentNativePreviewBrokerCandidateV1Schema>;
+
+export const DeploymentNativePreviewBrokerInputV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('findPreview'),
+  repository: ScmHostingRepositoryIdentityV1Schema,
+  selector: DeploymentNativePreviewLookupInputV1Schema,
+  candidates: z.array(DeploymentNativePreviewBrokerCandidateV1Schema).check(z.minLength(1)),
+}));
+
+const DeploymentNativePreviewLinkCompletedV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     environmentId: DeploymentIdentifierV1Schema,
     targetLinkId: DeploymentIdentifierV1Schema,
@@ -976,7 +1018,23 @@ export const DeploymentNativePreviewLinkResultV1Schema = lazyZodSchema(() => z.u
     failure: ActionExecuteFailureSchema,
   }),
 ]));
+export type DeploymentNativePreviewLinkCompletedV1 = z.infer<typeof DeploymentNativePreviewLinkCompletedV1Schema>;
+export const DeploymentNativePreviewLinkCandidateV1Schema = lazyZodSchema(() => z.strictObject({
+  environmentId: DeploymentIdentifierV1Schema,
+  targetLinkId: DeploymentIdentifierV1Schema,
+  repository: ScmHostingRepositoryIdentityV1Schema,
+  selector: DeploymentNativePreviewLookupInputV1Schema,
+  candidate: DeploymentNativePreviewBrokerCandidateV1Schema,
+  entryMaterial: SavedSecretResourceMaterialV1Schema,
+}));
+export const DeploymentNativePreviewLinkResultV1Schema = lazyZodSchema(() => z.union([
+  DeploymentNativePreviewLinkCompletedV1Schema,
+  DeploymentNativePreviewLinkCandidateV1Schema,
+]));
 export type DeploymentNativePreviewLinkResultV1 = z.infer<typeof DeploymentNativePreviewLinkResultV1Schema>;
+export const DeploymentNativePreviewBrokerSuccessV1Schema = lazyZodSchema(() => z.extend(BrokerJobSuccessV1Schema, {
+  result: z.array(DeploymentNativePreviewLinkCompletedV1Schema),
+}));
 export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, projectSourceId: z.optional(DeploymentIdentifierV1Schema), machineId: z.optional(DeploymentIdentifierV1Schema),
   // Services, Source moves, and exact preview reads can request retained Environments.
@@ -999,6 +1057,10 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   /** Exact PR head coordinates for read-only native provider preview lookup (projection: 'findPreview'). */
   findPreview: z.optional(DeploymentNativePreviewLookupInputV1Schema),
+  /** Opt in to receiving candidates for the Account's Broker-held preview credentials. */
+  includeNativePreviewCandidates: z.optional(z.literal(true)),
+  /** Signed repeat of that lookup on the Action POST transport. */
+  previewBrokerJob: z.optional(BrokerJobV1Schema),
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }).check(z.refine(input => input.includeDeleted !== true || input.projectSourceId !== undefined
     || input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
@@ -1021,7 +1083,11 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   z.refine(input => (input.projection === 'findPreview') === (input.findPreview !== undefined)
     && (input.projection !== 'findPreview' || (input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
       && input.environmentIds === undefined)),
-    { message: 'Native preview lookup requires projection: findPreview with exact previewRepository, previewPullRequestIds, and findPreview head coordinates.' })));
+    { message: 'Native preview lookup requires projection: findPreview with exact previewRepository, previewPullRequestIds, and findPreview head coordinates.' }),
+  z.refine(input => (input.includeNativePreviewCandidates !== true
+    || (input.projection === 'findPreview' && input.machineId === undefined))
+    && (input.previewBrokerJob === undefined || input.includeNativePreviewCandidates === true),
+    { message: 'A signed native preview repeat requires the Home preview candidate projection.' })));
 /** Person-class Home inventory transport. Agent Actions continue to use the metadata contract. */
 export const DeploymentEnvironmentListWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DeploymentEnvironmentListInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
@@ -1085,6 +1151,7 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
         coverage: z.ZodMiniOptional<z.ZodMiniEnum<{ "complete": "complete"; "partial": "partial" }>>;
         nativePreviewAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         nativePreviews: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentNativePreviewLinkResultV1Schema>>;
+        nativePreviewAccountCurrentness: z.ZodMiniOptional<typeof AccountEncryptionCurrentnessResponseSchema>;
     }, z.core.$strict>,
     typeof DeploymentActionFailureV1Schema,
 ]> = lazyZodSchema(() => z.union([
@@ -1113,7 +1180,9 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     /** True when the admitted requester can read at least one standard Environment runtime link supporting findPreview for the exact previewRepository. */
     nativePreviewAvailable: z.optional(z.literal(true)),
     /** Per-link typed findPreview results when projection: 'findPreview' is requested. */
-    nativePreviews: z.optional(z.array(DeploymentNativePreviewLinkResultV1Schema)) }),
+    nativePreviews: z.optional(z.array(DeploymentNativePreviewLinkResultV1Schema)),
+    /** Account identity for opening the owner material returned by an opted-in Preview read. */
+    nativePreviewAccountCurrentness: z.optional(AccountEncryptionCurrentnessResponseSchema) }),
   DeploymentActionFailureV1Schema,
 ]));
 /** The opted-in Account inventory returns only the selected page's authorized Artifact bytes. */

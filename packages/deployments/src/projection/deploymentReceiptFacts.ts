@@ -9,6 +9,8 @@ import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deploym
 import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { areDeploymentSourceLabelsEqualV1, projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
+import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+
 type Version = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }>;
 export function deploymentRevisionLabelV1(revision: DeploymentReviewRevisionV1): string {
     return deploymentRevisionShortLabelV1(revision);
@@ -107,9 +109,13 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         || (released && !replaced)
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
             : !!active && !candidate));
+    const targetReceipt = candidate && openedHistoryReceipts.get(candidate);
+    const providerDeploymentId = targetReceipt && targetReceipt.content.platform?.observation.providerDeploymentId;
     return { needsOlderPages, facts: { previousVersion,
         retainedPreviousCount: completeMachineHistory ? retained.length : null,
-        retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
+        retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source,
+            ...(providerDeploymentId ? { hostedPrior: { environmentId: distinct.candidate.environmentId,
+                deploymentId: distinct.candidate.id, expectedRevision: distinct.candidate.revision, providerDeploymentId } } : {}) } : null,
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
         ...(automaticRecovery ? { automaticRecovery } : {}),
@@ -153,7 +159,7 @@ export type DeploymentReceiptFactsV1 = Readonly<{
         code: DeploymentReceiptHeaderV1['state'];
     }>;
     retainedPreviousCount: number | null;
-    retainedRollbackTarget: Version | null;
+    retainedRollbackTarget: (Version & Readonly<{ hostedPrior?: NonNullable<HostedDeploymentReviewV1['priorDeployment']> }>) | null;
     /** Complete Machine history places this previous receipt outside the retention policy. */
     releasePruned?: true;
     /** Exact previous release that would be offered for rollback if it still had its definition. */

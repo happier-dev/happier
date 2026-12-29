@@ -18,7 +18,7 @@ import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentInputV1, type DeploymentHostedRollbackIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { DeploymentDeployIntentInputV1, DeploymentHostedDeployIntentInputV1, DeploymentHostedRollbackIntentInputV1, HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
@@ -69,11 +69,13 @@ export type DeploymentUiLinkInput = (Omit<DeploymentTargetLinkIntentInputV1, 'se
     | (Omit<DeploymentTargetLinkCreateIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>)
     | (Omit<DeploymentHostedTargetLinkInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>);
 export type PreparedRollback = Omit<DeploymentRollbackInputV1, 'serverId'>;
+/** Owner material is consumed by this native invocation before Action input is assembled. */
+type HostedDeploymentUiEntry = Readonly<{ hostedBrokerEntry?: HostedDeploymentBrokerEntryV1 }>;
 /** Only the controller authors teardown candidates, including native resource inventory. */
 export type DeploymentUiTeardownInput = DeploymentTeardownActionInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type DeploymentUiRollbackInput = (Pick<PreparedRollback, 'environmentId' | 'deploymentId' | 'restoreBackupId'> & Readonly<{ requestKey?: string }>)
-    | Omit<DeploymentHostedRollbackIntentInputV1, 'serverId'>;
+    | (Omit<DeploymentHostedRollbackIntentInputV1, 'serverId'> & HostedDeploymentUiEntry);
 /** A restore step's operands; the Action owner checks them against the retained capture receipt. */
 export type DeploymentUiRestoreInput = DeploymentBackupRestoreInputV1 extends infer T ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type DeploymentUiBindingsInput = Omit<DeploymentBindingsPatchInputV1, 'serverId'>;
@@ -109,7 +111,7 @@ export type DeploymentUiPreparedConfigurationDefaults =
 export type DeploymentUiDeployInput =
     | Omit<DeploymentDeployInputV1, 'serverId'>
     | Omit<DeploymentDeployIntentInputV1, 'serverId'>
-    | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
+    | (Omit<DeploymentHostedDeployIntentInputV1, 'serverId'> & HostedDeploymentUiEntry)
     | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
     | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>;
 export interface DeploymentUiPreparedCreate {
@@ -815,11 +817,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 'deployments.targets.link', { ...input, requestKey: input.requestKey ?? randomUUID(),
                     serverId: lifetime.scope.serverId }, operation));
         },
-        async deploy(input: Omit<DeploymentDeployInputV1, 'serverId'>
-            | Omit<DeploymentDeployIntentInputV1, 'serverId'>
-            | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
-            | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
-            | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>, operation?: UiActionOperation,
+        async deploy({ hostedBrokerEntry, ...input }: DeploymentUiDeployInput & HostedDeploymentUiEntry, operation?: UiActionOperation,
             confirmation?: DeploymentStepConfirmation) {
             assertCurrent();
             const hasExactSource = ('sha' in input && input.sha !== undefined)
@@ -828,7 +826,8 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 && (!('requestKey' in input) || input.requestKey === undefined);
             return DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke(
                 'deployments.deploy', { ...input, ...(needsRequestKey ? { requestKey: randomUUID() } : {}),
-                    serverId: lifetime.scope.serverId }, operation, confirmation));
+                    serverId: lifetime.scope.serverId },
+                hostedBrokerEntry ? { ...operation, hostedDeploymentBrokerEntry: hostedBrokerEntry } : operation, confirmation));
         },
         async setServiceCopies(input, operation) {
             assertCurrent();
@@ -856,13 +855,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return DeploymentActionOutputSchemasV1['deployments.backups.restore'].parse(await invoke(
                 'deployments.backups.restore', { ...input, serverId: lifetime.scope.serverId }, { ...operation, confirmed: true }));
         },
-        async rollback(input: PreparedRollback | DeploymentUiRollbackInput, operation?: UiActionOperation) {
+        async rollback({ hostedBrokerEntry, ...input }: (PreparedRollback | DeploymentUiRollbackInput) & HostedDeploymentUiEntry, operation?: UiActionOperation) {
             assertCurrent();
             // The controller owns retained content, current placement and candidate publication for every rollback.
             return DeploymentActionOutputSchemasV1['deployments.rollback'].parse(await invoke(
                 'deployments.rollback', { ...input, serverId: lifetime.scope.serverId,
                     ...(operation?.actionRequestId && !input.requestKey ? { requestKey: operation.actionRequestId } : {}),
-                }, operation));
+                }, hostedBrokerEntry ? { ...operation, hostedDeploymentBrokerEntry: hostedBrokerEntry } : operation));
         },
     };
 }

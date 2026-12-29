@@ -130,6 +130,7 @@ export const en = {
     sharingNote: "Their devices hold their own copy. Stopping blocks new copies, but can't take back one they already have.",
     deleteSecret: "Delete secret",
     deleteNoteShared: "Deleting removes it for good, for everyone you shared it with. Anything still using it has to switch to another secret first.",
+    deleteBrokerWithdrawalUnavailable: "Happier can’t end this key or sign-in. Revoke it at its provider. Deleting here only removes the saved secret.",
     deleteVaultItemStays: "The item stays in your vault.",
     usedByTitle: "Used by",
     usedByEmpty: "Not used yet",

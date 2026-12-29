@@ -1,3 +1,4 @@
+import { HostedDeploymentBrokerEntryV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { DeploymentRuntimeReinstallV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -89,6 +90,7 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
     /** The same dedicated native destination decision as the collection; backup admission settles separately. */
     databaseMoveCandidate: z.optional(z.boolean()),
     savedSecretRevisions: z.optional(DeploymentBindingSavedSecretRevisionsV1Schema),
+    hostedBrokerEntry: z.optional(HostedDeploymentBrokerEntryV1Schema),
     secretScope: z.optional(DeploymentEnvironmentSecretScopeV1Schema),
     controller: z.optional(DeploymentControllerAvailabilityV1Schema),
     content: z.nullable(DeploymentEnvironmentContentStoredReadV1Schema),

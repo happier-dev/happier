@@ -270,7 +270,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 'SELECT scope FROM broker_credential_binding WHERE entry_digest = $1', [entryDigest]);
             return rows[0]?.scope;
         },
-        async withdrawEntry(withdrawal: BrokerWithdrawalV1): Promise<boolean> {
+        async withdrawEntry(withdrawal: Pick<BrokerWithdrawalV1, 'homeId' | 'accountId' | 'entryDigest' | 'entryVersion'>): Promise<boolean> {
             return inBrokerTransaction(pool, async client => {
                 await lockBrokerAccount(client, withdrawal);
                 const removed = await client.query(`WITH removed AS (
@@ -306,7 +306,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 FROM broker_credential_binding WHERE resource_id = $1 AND entry_digest IS NULL`, [resourceId]);
             return rows[0];
         },
-        async readActiveWebhookEnvelope(binding: PrivateBrokerCredentialBindingV1, pin: PrivateWebhookBrokerPin) {
+        async readActiveCredentialEnvelope(binding: PrivateBrokerCredentialBindingV1, pin: BrokerTargetPin) {
             const { resourceRevision, ...scope } = binding;
             const { rows } = await pool.query<{ envelope: PrivateBrokerCredentialEnvelopeV1 }>(
                 `SELECT envelope FROM broker_credential_binding WHERE resource_id = $1 AND revision = $2

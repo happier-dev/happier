@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 import { SavedSecretResourceRecipientEnvelopeV1Schema } from './savedSecretCatalogV1.js';
 import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
@@ -12,7 +13,7 @@ export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema((
 
 export const SavedSecretDisplayNameV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(100)));
 
-export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
+const savedSecretUpdateShape = () => ({
   resourceId: ResourceIdSchema,
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
   displayName: z.optional(SavedSecretDisplayNameV1Schema),
@@ -27,8 +28,17 @@ export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strict
   /** Owner and current-recipient envelopes for a Plain to E2EE conversion. */
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
-}).check(z.refine(input => input.storedContent.t === 'encrypted' || input.displayName !== undefined, {
+});
+const requirePlainDisplayName = z.refine<Readonly<{ storedContent: { t: string }; displayName?: string }>>(input =>
+  input.storedContent.t === 'encrypted' || input.displayName !== undefined, {
   path: ['displayName'],
   message: 'A plain Saved Secret requires a display name',
-})));
+});
+export const SavedSecretContentUpdateInputV1Schema = lazyZodSchema(() => z.strictObject(
+  savedSecretUpdateShape(),
+).check(requirePlainDisplayName));
+export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...savedSecretUpdateShape(),
+  brokerWithdrawal: z.optional(BrokerJobV1Schema),
+}).check(requirePlainDisplayName));
 export type SharedSavedSecretUpdateInputV1 = z.infer<typeof SharedSavedSecretUpdateInputV1Schema>;

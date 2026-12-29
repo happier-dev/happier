@@ -15,6 +15,9 @@ export {
   HostedWorkerSecretPinV1Schema,
   isHostedWorkerConsentAllowedOnE2eeAccount,
   isHomeCloudSessionConsent,
+  HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
+  isHostedDeploymentSavedSecretConsentV1,
+  type SavedSecretBrokerEntryV1,
   type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretServiceV1,
   type HostedWorkerSecretPurposeV1,
@@ -194,14 +197,22 @@ export function sealSavedSecretResourceStoredContentV1(
 ): SavedSecretResourceStoredContentV1 {
   formatSharedSavedSecretRefV1(params.resourceId);
   const content = SavedSecretResourceContentV1Schema.parse(params.content);
+  const entry = content.v === 1 || content.v === 4 ? content.brokerEntry : undefined;
+  const ref = entry?.signedEntry.entry.ref;
+  if (ref && (!('savedSecret' in ref) || ref.savedSecret !== params.resourceId)) {
+    throw new Error('Broker entry is for another Saved Secret');
+  }
+  const broker = entry ? { broker: { entryDigest: entry.entryDigest } } : {};
   const ownerKey = params.ownerKeys?.[0];
   const ownerProof = ownerKey
     ? encodeBase64(hmac(sha256, ownerKey, savedSecretOwnerProofInput(params.resourceId, JSON.parse(JSON.stringify(content)))), 'base64url')
     : undefined;
 
   if (params.mode === 'plain') {
-    return { t: 'plain', v: content, ...(ownerProof ? { ownerProof } : {}), storage: describeSavedSecretResourceContentV1(content) };
+    return SavedSecretResourceStoredContentV1Schema.parse({ t: 'plain', v: content,
+      ...(ownerProof ? { ownerProof } : {}), storage: describeSavedSecretResourceContentV1(content), ...broker });
   }
+  if (content.v === 4 || (entry && params.allowHomeUse)) throw new Error('Invalid Broker Saved Secret storage');
   if (params.resourceDataKey.length !== tweetnacl.secretbox.keyLength) {
     throw new Error(`Invalid resource DEK length: ${params.resourceDataKey.length}`);
   }
@@ -225,7 +236,7 @@ export function sealSavedSecretResourceStoredContentV1(
   combined.set(nonce);
   combined.set(boxed, nonce.length);
   if (params.allowHomeUse && content.v !== 1) throw new Error('Only a key that is saved here can be allowed for the Home');
-  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content),
+  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content), ...broker,
     ...(params.allowHomeUse && content.v === 1 ? { homeCopy: {
       consent: { service: 'always_on' as const, purpose: 'cloud_session' as const }, value: content.value } } : {}) };
 }
@@ -286,7 +297,11 @@ export function openSavedSecretResourceStoredContentV1(
       return null;
     }
     if (recognized && !validSavedSecretOwnerProof(params.resourceId, decoded.content, payload.data.ownerProof, ownerKeys)) return null;
-    return payload.data.content;
+    const content = payload.data.content;
+    if (content.v === 4 || storedContent.data.broker?.entryDigest !== (content.v === 1 ? content.brokerEntry?.entryDigest : undefined)) {
+      return null;
+    }
+    return content;
   } catch {
     return null;
   }
@@ -339,6 +354,9 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
       : null
   );
   if (!current) return null;
+  if ((current.v === 4 || (current.v === 1 && current.brokerEntry))
+    && (params.nextValue !== undefined || params.nextSource !== undefined
+      || params.allowHomeUse || (params.toMode && params.toMode !== params.resourceMode))) return null;
   // Imported RP/credential identity belongs to the source export. Ordinary
   // edits may rename it or convert custody, never remap or flatten the key.
   if (current.v === 2 && current.source.kind === 'passkey'

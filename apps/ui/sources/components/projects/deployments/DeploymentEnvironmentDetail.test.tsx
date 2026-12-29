@@ -4796,6 +4796,55 @@ describe('Project deployments page', () => {
     second.controller.retire();
   });
 
+  it('keeps the ordinary hosted Deploy request on the v0.3 wire shape', async () => {
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    const base = environmentDetailForHome();
+    const environment = { ...base.environment, id: 'ordinary-hosted-environment', controllerMachineId: null, runtimeTargetLinkId: 'ordinary-hosted-link' };
+    const hostedCredential = { resourceId: 'ordinary-hosted-token', resourceRevision: 7 };
+    const contribution = { pluginId: 'happier.deploy.cloudflare', localId: 'workers' };
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: environment.runtimeTargetLinkId, environmentId: environment.id, revision: 3,
+      source: { kind: 'plugin', contribution }, targetKind: 'cloudflare-workers',
+      state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined,
+    });
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+      credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+        purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential } },
+      providerIdentity: { providerAccountId: 'cf_account', providerResourceId: 'script-tag', providerEnvironment: 'script:backend' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'backend' } },
+      repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' } },
+      sourceMethod: 'gitIntegration', preparedNative: { projectName: 'backend', gitBranch: 'prepared-branch' },
+    });
+    const detail = environmentDetailForHome({ environment, content: { ...base.content,
+      definition: { kind: 'repository', ref: 'environment-branch' },
+    }, targetLinks: [{ targetLink, content: provider }] });
+    const path = `/v1/deployments/environments/${environment.id}`;
+    const deployPath = `${path}/deploy`;
+    homes.answer(scope.serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+    homes.answer(scope.serverId, `POST ${deployPath}`, { body: { ok: true, environmentId: environment.id,
+      revision: 4, deploymentId: 'ordinary-hosted-deploy', deploymentRevision: 1, state: 'queued' } });
+    const { controller } = controllerFor({ detail, history: [] });
+    const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={shown}
+      accountId={scope.accountId} serverId={scope.serverId} phone={false}
+      deploy={(input, operation) => actions.deploy(input, operation, async () => true)} review={noReview}
+      onOpenReceipt={() => {}} lifetime={account.accountLifetime} />);
+    try {
+      await waitForContent(screen, 'project-deployments.environment.deploy');
+      await act(async () => {
+        screen.pressByTestId('project-deployments.environment.deploy');
+        await waitForHomeGovernance(() => expect(homes.requestsFor(deployPath)).toHaveLength(1));
+      });
+      expect(homes.requestsFor(deployPath)[0]?.input).toStrictEqual({
+        serverId: account.serverIdentityId, environmentId: environment.id, targetLinkId: targetLink.id,
+        hostedCredential, requestKey: expect.any(String),
+      });
+    } finally { await screen.unmount(); controller.retire(); account.dispose(); }
+  });
+
   it('redeploys an image Environment from its current source so the tag resolves again', async () => {
     const { ModalProvider } = await import('@/modal');
     const base = environmentDetailForHome();

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { act, standardCleanup } from '@/dev/testkit';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -116,6 +117,68 @@ describe('retained stored deployment source', () => {
       await screen.pressByTestIdAsync('project-deployments.receipt.cancel');
       expect(cancel).toHaveBeenCalledWith({ environmentId: deployment.environmentId, deploymentId: deployment.id,
         expectedReceiptRevision: deployment.revision });
+    } finally {
+      controller.retire();
+    }
+  });
+
+  it('tells the browser user how to stop a deployment whose saved key is held by the Broker', async () => {
+    const serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://receipt-broker-stop.test',
+      serverIdentityId: `srv_${'e'.repeat(32)}`, accountId: 'account-owner', currentAccount: true });
+    const scope = { serverId, accountId: 'account-owner' };
+    const baseEnvironment = createDeploymentEnvironmentDetailV1();
+    const [baseLink] = baseEnvironment.targetLinks;
+    const pluginId = VERCEL_DEPLOYMENT_PLUGIN_ID_V1;
+    const environment = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ serverId, controllerMachineId: null }),
+      targetLinks: [{
+        targetLink: { ...baseLink.targetLink, targetKind: 'vercel', machines: [], members: [],
+          source: { kind: 'plugin', contribution: { pluginId, localId: 'vercel' } } },
+        content: {
+          credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+            purpose: { consumer: { pluginId, localId: 'vercel' }, purpose: 'deploy.manage' },
+            target: { kind: 'hosted', hostedCredential: { resourceId: 'saved-vercel-key', resourceRevision: 1 } } },
+          providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'vercel-project', providerEnvironment: 'production' },
+          providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        },
+      }],
+    });
+    const deployment = { ...createDeploymentReceiptDetailV1().deployment, environmentId: environment.environment.id,
+      state: 'running' as const, contentArtifactId: null };
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [deployment], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: { deployment, content: null, cancellable: true } }),
+    } });
+    homes.answer(serverId, `GET /v1/deployments/environments/${deployment.environmentId}`, { body: {
+      ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink),
+    } });
+    const path = `/v1/deployments/environments/${deployment.environmentId}/deployments/${deployment.id}/transitions`;
+    const code = 'broker_signer_unavailable';
+    // Home knows the running receipt used a Broker job; the browser can only request Stop unsigned.
+    homes.answer(serverId, `POST ${path}`, { status: 403, body: { ok: false, error: code, errorCode: code } });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const actions = createDeploymentActions(lifetime, environment.environment.projectSourceId);
+    try {
+      const screen = await renderAccountScreen(<DeploymentReceiptDetail controller={controller}
+        environmentId={deployment.environmentId} deploymentId={deployment.id} environmentName="Staging"
+        demand={{ mounted: true, visible: true, focused: true }} accountId={scope.accountId} serverId={serverId}
+        readLogs={null} onBack={() => {}} rollback={null} cancel={actions.cancel} deploy={null} phone={false} linkPath={null}
+        review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await waitForReceipt(screen);
+      await screen.pressByTestIdAsync('project-deployments.receipt.cancel');
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(homes.requestsFor(path), screen.getTextContent()).toEqual([expect.objectContaining({ method: 'POST', input: expect.objectContaining({
+          kind: 'cancel', deploymentId: deployment.id, expectedReceiptRevision: deployment.revision,
+        }) })]);
+        expect(homes.requestsFor(path)[0].input).not.toHaveProperty('brokerJob');
+        expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.broker_signer_unavailable'));
+        expect(screen.getTextContent()).toContain(t('deploymentRecovery.action.broker_signer_unavailable'));
+      });
+      await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.details');
+      expect(screen.getTextContent()).toContain(code);
     } finally {
       controller.retire();
     }

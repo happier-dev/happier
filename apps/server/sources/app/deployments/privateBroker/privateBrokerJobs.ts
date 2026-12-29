@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -74,6 +74,7 @@ type BrokerJobSettings = Readonly<{
     restoredAt?: number;
     proofLifetimeMs: number;
     hostedContributions: readonly HostedBrokerContribution[];
+    runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) => Promise<unknown> | undefined;
 }> & BrokerEntryKeyring;
 
 /** Match a lifecycle request to the exact press recorded at consumption. */
@@ -91,6 +92,8 @@ export async function admitBrokerPress(input: Readonly<{
     store: Pick<Awaited<ReturnType<typeof connectPrivateBrokerStore>>, 'readEntries'>;
     settings: Pick<BrokerJobSettings, 'brokerId' | 'proofLifetimeMs' | 'restoredAt'>;
     readOAuthMode?: ReadOAuthMode;
+    allowWithdrawn?: boolean;
+    verificationTime?: number;
     authenticatedHome: string | undefined;
     operation: Pick<BrokerHostedOperation, 'actionId' | 'allowsSessionRequester'>;
 }>) {
@@ -111,8 +114,8 @@ export async function admitBrokerPress(input: Readonly<{
     if (!signingKey || !await verifyBrokerOwnerSignatureV1(signingKey, signature, createBrokerPressSigningInputV1(request))) {
         return signerUnavailable();
     }
-    if (!hasValidBrokerPressTime(request, Date.now(), settings)) return brokerUnavailable();
-    if (entries.some(entry => entry.withdrawn)) return withdrawn();
+    if (!hasValidBrokerPressTime(request, input.verificationTime ?? Date.now(), settings)) return brokerUnavailable();
+    if (!input.allowWithdrawn && entries.some(entry => entry.withdrawn)) return withdrawn();
     if (readOAuthMode && entries.some(entry => !matchesCredentialMode(readOAuthMode, entry.scope, entry.oauth_completed === true))) {
         return brokerUnavailable();
     }
@@ -192,7 +195,7 @@ export function registerPrivateBrokerJobRoutes(
         if (!parsed.success || !matchesHome(parsed.data.request, request)) return reply.code(403).send(brokerUnavailable());
         const { request: withdrawal, signature } = parsed.data;
         const scope = await store.readWithdrawalScope(withdrawal.entryDigest);
-        if (!scope || !matchesWithdrawal(scope, withdrawal)) return reply.code(403).send(brokerUnavailable());
+        if (!scope || 'savedSecret' in scope.ref || !matchesWithdrawal(scope, withdrawal)) return reply.code(403).send(brokerUnavailable());
         if (!await verifyBrokerOwnerSignatureV1(scope.ownerSigningPublicKey, signature, createBrokerWithdrawalSigningInputV1(withdrawal))) {
             return reply.code(403).send(signerUnavailable());
         }
@@ -206,6 +209,9 @@ export function registerPrivateBrokerJobRoutes(
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
         const payload = parsed.data;
         const { input, press: { request: scope } } = payload;
+        if (!matchesHome(scope, request)) return reply.code(403).send(brokerUnavailable());
+        const builtIn = settings.runBuiltInPress?.(payload, request, reply, outbound.fetch);
+        if (builtIn) return await builtIn;
         const action = parseQualifiedPluginActionId(scope.actionId);
         const operation = action && operations.get(scope.actionId);
         let run;

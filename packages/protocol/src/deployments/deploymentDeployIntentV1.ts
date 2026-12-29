@@ -8,7 +8,12 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+import { DeploymentTargetLinkProviderContentV1Schema, type DeploymentTargetLinkProviderContentV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import type { DeploymentGitIntegrationSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema } from './storedAppInputV1.js';
 import { PrivateBrokerDeploymentEffectReviewV1Schema } from './deploymentBrokerEffectV1.js';
+
+import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
+import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
 
 export { DeploymentHostedCredentialPinV1Schema };
 
@@ -54,6 +59,61 @@ export const DeploymentDeployInputV1Schema = lazyZodSchema(() => z.strictObject(
   z.refine(input => input.pendingDeploy?.t !== 'plain'
     || (input.pendingDeploy.v.requestKey === input.requestKey && input.pendingDeploy.v.targetLinkId === input.targetLinkId),
   { message: 'Pending intent must match the admitted deploy identity.' })));
+const priorHostedDeploymentSchema = lazyZodSchema(() => z.strictObject({
+  environmentId: DeploymentIdentifierV1Schema, deploymentId: DeploymentIdentifierV1Schema,
+  expectedRevision: DeploymentRevisionV1Schema, providerDeploymentId: DeploymentIdentifierV1Schema,
+}));
+
+export const HostedDeploymentBrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  entryMaterial: SavedSecretResourceMaterialV1Schema,
+  accountCurrentness: AccountEncryptionCurrentnessResponseSchema,
+}));
+export type HostedDeploymentBrokerEntryV1 = z.infer<typeof HostedDeploymentBrokerEntryV1Schema>;
+
+const hostedDeploymentReviewSchema = lazyZodSchema(() => z.strictObject({
+  environmentRevision: DeploymentRevisionV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
+  target: DeploymentIdentifierV1Schema, claim: DeploymentTargetLinkProviderContentV1Schema,
+  source: z.optional(z.strictObject({
+    id: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema, defaultBranch: z.optional(ScmBranchSourceRefSchema),
+  })),
+  priorDeployment: z.optional(priorHostedDeploymentSchema),
+}));
+export type HostedDeploymentReviewV1 = z.infer<typeof hostedDeploymentReviewSchema>;
+
+export function projectHostedDeploymentSourceIntentV1(input: Readonly<{
+  source: NonNullable<HostedDeploymentReviewV1['source']>;
+  target: string;
+  preparedBranch?: string;
+  branch?: string;
+  commitSha?: string;
+  usesLegacyGrant?: boolean;
+}>): z.infer<typeof DeploymentHostedRepositorySourceIntentV1Schema> {
+  const { source, target, preparedBranch, branch, commitSha, usesLegacyGrant } = input;
+  return { kind: 'repositoryRef', projectSourceId: source.id, sourceRevision: source.revision,
+    branch: branch ?? (usesLegacyGrant ? preparedBranch
+      : target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha ? preparedBranch ?? source.defaultBranch : undefined),
+    commitSha };
+}
+
+export function projectHostedDeploymentOperationV1(input: Readonly<{
+  serverId: string; environmentId: string; environmentRevision: number; actionOperationId: string;
+  targetLinkId: string; targetLinkRevision: number; claim: DeploymentTargetLinkProviderContentV1;
+}> & (
+  | Readonly<{ role: 'deploy'; sourceIntent: Extract<z.infer<typeof DeploymentGitIntegrationSourceIntentV1Schema>, { kind: 'repository' | 'repositoryRef' }> }>
+  | Readonly<{ role: 'rollback'; priorDeployment: z.infer<typeof priorHostedDeploymentSchema> }>
+)) {
+  const { serverId, environmentId, environmentRevision, actionOperationId, targetLinkId, targetLinkRevision, claim } = input;
+  const { credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = claim;
+  const operands = {
+    v: 1 as const, serverId, environmentId, expectedRevision: environmentRevision,
+    actionOperationId, targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
+    ...(principal.kind === 'account' && principal.target.kind === 'account' ? { credentialRef: principal.target.account } : {}),
+    credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative,
+  };
+  return input.role === 'rollback' ? { role: input.role, operands: { ...operands, priorDeployment: input.priorDeployment } }
+    : { role: input.role, operands: { ...operands, sourceIntent: input.sourceIntent, sourceMethod: 'gitIntegration' as const } };
+}
+
 export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,
   environmentId: DeploymentIdentifierV1Schema,
@@ -64,6 +124,7 @@ export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.s
   reason: z.optional(z.string()),
   requestKey: z.optional(DeploymentIdentifierV1Schema),
   brokerReview: z.optional(PrivateBrokerDeploymentEffectReviewV1Schema),
+  hostedReview: z.optional(hostedDeploymentReviewSchema),
 }));
 export type DeploymentHostedDeployIntentInputV1 = z.infer<typeof DeploymentHostedDeployIntentInputV1Schema>;
 
@@ -85,7 +146,7 @@ export const DeploymentRollbackIntentInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export const DeploymentHostedRollbackIntentInputV1Schema = lazyZodSchema(() => z.extend(
   z.pick(DeploymentHostedDeployIntentInputV1Schema, {
-    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true, brokerReview: true,
+    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true, brokerReview: true, hostedReview: true,
   }),
   { deploymentId: DeploymentRollbackInputV1Schema.shape.deploymentId },
 ));
@@ -107,3 +168,8 @@ export type DeploymentDeployActionInputV1 = z.infer<typeof DeploymentDeployActio
 export type DeploymentRollbackInputV1 = z.infer<typeof DeploymentRollbackInputV1Schema>;
 export type DeploymentRollbackIntentInputV1 = z.infer<typeof DeploymentRollbackIntentInputV1Schema>;
 export type DeploymentRollbackActionInputV1 = z.infer<typeof DeploymentRollbackActionInputV1Schema>;
+
+/** The Stop press authorizes one retained deployment receipt. */
+export const DeploymentHostedStopIntentV1Schema = lazyZodSchema(() => z.strictObject({
+  originalOperationId: z.uuid(), expectedReceiptRevision: DeploymentRevisionV1Schema,
+}));

@@ -17267,6 +17267,7 @@ const ja: SecretsSettingsCopy = {
     sharingNote: "相手のデバイスには各自のコピーが残ります。停止すると新しいコピーは防げますが、すでにあるコピーは取り戻せません。",
     deleteSecret: "シークレットを削除",
     deleteNoteShared: "削除すると、共有したすべての人からも完全に削除されます。まだ使っているものは、先に別のシークレットに切り替える必要があります。",
+    deleteBrokerWithdrawalUnavailable: "Happier ではこのキーを無効にしたり、サインインを終了したりできません。プロバイダー側で行ってください。ここで削除されるのは保存済みシークレットだけです。",
     deleteVaultItemStays: "項目は保管庫に残ります。",
     usedByTitle: "使用元",
     usedByEmpty: "まだ使われていません",

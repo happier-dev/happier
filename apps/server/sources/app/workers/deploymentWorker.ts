@@ -1,3 +1,4 @@
+import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { classifyAcceptedDeploymentObservationFailureV1 } from '@happier-dev/deployments/platform';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -11,6 +12,7 @@ import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployment
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage,
     readNextHostedProviderObservationAt, readHostedRecoveryCandidates, readNextHostedRecoveryStartAfter, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+import { brokerDeploymentEffectResultV1 } from '@/app/deployments/hostedDeploymentOperationContract';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
 import { readDeploymentCredentialCustody, submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
@@ -78,7 +80,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     const proof = job.receipt.brokerEffect;
     const grant = job.receipt.brokerGrantEffect;
-    const brokerAuthority = proof ?? grant;
+    const brokerAuthority = job.receipt.brokerJob ?? proof ?? grant;
     if (!brokerAuthority && (readDeploymentCredentialCustody() === 'broker'
         || isPrivateBrokerCredentialResourceId(job.receipt.credential.resourceId))) {
         outcome = { error: 'broker_operation_unavailable' };
@@ -119,9 +121,11 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
         }
     } else {
         const effectSignal = AbortSignal.any([signal, deadline]);
-        const run = 'request' in brokerAuthority
-            ? await submitPrivateBrokerOperation(brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal)
-            : await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal);
+        const run = 'press' in brokerAuthority
+            ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, brokerAuthority, brokerDeploymentEffectResultV1, effectSignal)
+            : 'request' in brokerAuthority
+                ? await submitPrivateBrokerOperation(brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal)
+                : await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal);
         if (run.ok) {
             if (isPrivateBrokerEffectPendingV1(run.result.state)) {
                 if (run.result.providerDeploymentId) {
@@ -187,14 +191,19 @@ async function runClaimedObservation(
     executionTimeoutMs: number,
 ): Promise<'pending-at-existing-deadline' | void> {
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
-    if (claimed.brokerRequest) {
+    const { brokerJob: generalJob, brokerCancelJob } = claimed.execution.receipt;
+    const cancelJob = claimed.cancel ? brokerCancelJob : undefined;
+    if (generalJob || claimed.brokerRequest) {
         const path = claimed.cancel
             ? DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
             : DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1;
-        const observed = await submitPrivateBrokerRequest(path,
-            { effect: claimed.brokerRequest, providerDeploymentId: claimed.providerDeploymentId },
-            PrivateBrokerEffectResultV1Schema,
-            observeSignal);
+        const observed = cancelJob
+            ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, { job: cancelJob, original: generalJob }, brokerDeploymentEffectResultV1, observeSignal)
+            : generalJob ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, generalJob, brokerDeploymentEffectResultV1, observeSignal,
+                process.env, new URLSearchParams({ observe: '1' }))
+            : await submitPrivateBrokerRequest(path,
+                { effect: claimed.brokerRequest, providerDeploymentId: claimed.providerDeploymentId },
+                PrivateBrokerEffectResultV1Schema, observeSignal);
         if (signal.aborted) return;
         if (observed.ok) {
             if (isPrivateBrokerEffectPendingV1(observed.result.state)) return 'pending-at-existing-deadline';

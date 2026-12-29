@@ -1,6 +1,7 @@
 import type { ActionExecuteFailure } from './actionExecutionResult.js';
 import { SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import type { ActionSurfaceAvailabilityReason } from './actionSurfaceAvailability.js';
+import { DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 } from '../deployments/deploymentBrokerRecoveryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readTeamCreationPolicyRefusalV1 } from '../teams/errors.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowValidationIssueV1.js';
@@ -78,6 +79,9 @@ export function projectActionFailureForAgentV1(
   const presentation = readActionFailurePresentationV1(failure.errorCode, failure.details);
   if (!presentation) {
     if (failure.error !== failure.errorCode) return failure;
+    if (failure.errorCode === 'broker_signer_unavailable') {
+      return { ...failure, error: DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 };
+    }
     if (failure.errorCode === 'requester_account_material_unavailable' && readRecord(failure.failureCause).phase === 'requester.settings') {
       return { ...failure, error: "Your Account settings aren't available on this computer. Try running it on your own computer." };
     }

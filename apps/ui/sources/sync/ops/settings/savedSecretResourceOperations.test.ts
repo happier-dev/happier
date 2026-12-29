@@ -78,6 +78,11 @@ import {
     projectSavedSecretResourceUpdateFailure,
 } from './savedSecretResourceOperations';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
+import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { prepareInstalledBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { plainInstalledBrokerSignerKey } from '@/sync/ops/actions/plainInstalledBrokerSigner';
+import { removeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
+import * as appConfig from '@/sync/runtime/appConfig';
 import { createUiPersonalSavedSecretActionExecute } from './personalSavedSecretActionHost';
 import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import { sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -257,7 +262,7 @@ async function openPluginSecretPlainHome(accountId: string, guardRevision: numbe
 }
 
 async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?: Awaited<ReturnType<typeof createRotatedAccountFixture>>; ask?: boolean; askAgentUpdate?: boolean; teams?: boolean; home?: string;
-    raw?: Record<string, unknown>; captureSourceTrace?: boolean; historySnapshot?: Record<string, unknown>; encryptedVaultMachine?: boolean; callerSessionId?: string } = {}) {
+    raw?: Record<string, unknown>; captureSourceTrace?: boolean; historySnapshot?: Record<string, unknown>; encryptedVaultMachine?: boolean; callerSessionId?: string; observeRequest?: (path: string, init?: RequestInit) => void } = {}) {
     // Each fixture replaces its HTTP database with version 7. Do not rewind
     // one physical Home under evidence retained by the real history owner.
     const home = options.home ?? `_fixture_${++accountFixtureSequence}`;
@@ -341,6 +346,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
         request: createSessionReadBatchFetchBoundary(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             const path = url.pathname;
+            options.observeRequest?.(path, init);
             const kvResponse = await kv.handleFetch(rawUrl, init);
             if (kvResponse) return kvResponse;
             // 19c58f5caedc: Session callers acquire their real source through the read-batch boundary.
@@ -913,6 +919,50 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         expect(await createSavedSecretResource({ scope: account.scope, name: 'Other', kind: 'token', value: 'other',
             accountGrants: [], teamGrants: [], groupGrants: [] })).toMatchObject({ ok: true });
+    });
+
+    it.each([
+        { mode: 'plain', operation: 'create' }, { mode: 'e2ee', operation: 'create' },
+        { mode: 'plain', operation: 'rotate' }, { mode: 'e2ee', operation: 'rotate' },
+    ] as const)('does not send a deployment value from a $mode Account on $operation when the installed Broker Home is unconfirmed', async ({ mode, operation }) => {
+        const home = '_unconfirmed_deployment_broker';
+        const requests: { path: string; body: BodyInit | null | undefined }[] = [];
+        let observing = false;
+        const account = await openAccount(mode, { home, observeRequest: (path, init) => {
+            if (observing) requests.push({ path, body: init?.body });
+        } });
+        const hostedWorkerConsents = [{ service: 'always_on', purpose: 'api_deploy' }] as const;
+        const config = appConfig.loadAppConfig();
+        const pin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: {
+            homeOrigin: `https://saved-secret-operations-${mode}${home}.test`, homeId: 'srv_unconfirmed_broker_home',
+            brokerId: 'private-broker', proofLifetimeMs: 55_000,
+            wrappingKey: { keyId: 'broker-key',
+                publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(10))).publicKey, 'base64url') },
+            callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+        } });
+        const resourceId = 'legacy-deploy-key';
+        const value = 'must-never-send-the-deploy-token';
+        account.setEffect((_path, body) => Response.json({
+            resourceId: SharedSavedSecretCreateInputV1Schema.safeParse(body).data?.resourceId ?? resourceId, revision: 4,
+        }));
+        try {
+            if (operation === 'rotate') {
+                account.materialRow(resourceId, 'plain', { t: 'plain',
+                    v: { v: 1, name: 'Deployment key', kind: 'token', value: 'old-token', hostedWorkerConsents: [...hostedWorkerConsents] },
+                    storage: { kind: 'value' } }, 3);
+            }
+            observing = true;
+            const result = operation === 'create'
+                ? await createSavedSecretResource({ scope: account.scope, name: 'Deployment key', kind: 'token', value,
+                    hostedWorkerConsents, accountGrants: [], teamGrants: [], groupGrants: [] })
+                : await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision: 3, nextValue: value, toMode: 'plain' });
+            expect({ result, writes: account.writes, sentValue: JSON.stringify(requests).includes(value) }).toMatchObject({
+                result: { ok: false, failure: { code: 'broker_signer_unavailable' } }, writes: [], sentValue: false,
+            });
+            if (operation === 'create') expect(requests).toEqual([]);
+        } finally {
+            pin.mockRestore();
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('sends a webhook status notice token only from a plaintext Account (%s)', async mode => {
@@ -3414,6 +3464,72 @@ describe('Saved Secret operations through their real Account and Action owners',
             await hook.unmount();
         }
     });
+    it.each(['plain', 'e2ee'] as const)('lets the owner of a Broker-backed %s Saved Secret confirm local removal from an App without the Home pin', async mode => {
+        const account = await openAccount(mode);
+        const resourceId = 'retained-broker-secret';
+        const expectedRevision = 3;
+        const brokerId = 'private-broker';
+        const wrappingKey = { keyId: 'broker-key',
+            publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(10))).publicKey, 'base64url') };
+        const oldEntry = await prepareInstalledBrokerEntry({
+            homeId: account.homeId, accountId: account.scope.accountId, isCurrent: () => true,
+            encryptionMode: mode,
+            credentials: { token: createAccountTokenForTests(account.scope.accountId, { currentAccount: true }),
+                ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') } : {}) },
+        }, {
+            brokerId, wrappingKey, secret: 'provider-credential',
+            entry: { entryId: '9187942e-ac83-419e-895c-cb080e0f6131', entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
+                ref: { savedSecret: resourceId, revision: expectedRevision }, settings: {}, destination: null },
+        });
+        if (!oldEntry) throw new Error('Expected the old App to enroll a Broker entry');
+        if (mode === 'plain') {
+            await removeDeviceLocalStorageString(await plainInstalledBrokerSignerKey(account.homeId, account.scope.accountId));
+        }
+        const { signedEntry, entryDigest } = oldEntry;
+        const key = new Uint8Array(32).fill(13);
+        const common = { name: 'Deployment key', kind: 'token' as const, brokerEntry: { signedEntry, entryDigest } };
+        account.materialRow(resourceId, mode, sealSavedSecretResourceStoredContentV1(mode === 'plain'
+            ? { mode, resourceId, content: { v: 4, ...common } }
+            : { mode, resourceId, content: { v: 1, ...common, value: 'provider-credential' },
+                resourceDataKey: key, randomBytes: tweetnacl.randomBytes }), expectedRevision, key);
+        const homeOrigin = `https://${account.homeId.replace(/^srv_/, '').replace('secret_operations_', 'saved-secret-operations-')}.test`;
+        const config = appConfig.loadAppConfig();
+        const pinnedConfig = { ...config, happierCloudBrokerPin: {
+            homeOrigin, homeId: account.homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+            callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+        } };
+        const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
+        const confirmDeletion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const options = { scope: account.scope, resourceId, expectedRevision, expectedSettingsVersion: 7, confirmDeletion };
+        account.setEffect((path, body) => {
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']);
+            expect(body).toMatchObject({ resourceId, expectedRevision, removeWithoutBrokerWithdrawal: true });
+            expect(body).not.toHaveProperty('brokerWithdrawal');
+            account.resources.delete(resourceId);
+            return Response.json({ resourceId });
+        });
+        try {
+            expect(await deleteSavedSecretResource(options)).toMatchObject({
+                ok: false, failure: { code: 'approval_canceled' },
+            });
+            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
+            expect(account.writes).toEqual([]);
+            expect(account.resources.has(resourceId)).toBe(true);
+            installedPin.mockReturnValue(pinnedConfig);
+            expect(await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision,
+                nextValue: 'replacement-credential', decryptDataKeyEnvelope: async () => key.slice(),
+            })).toMatchObject({ ok: false, failure: { code: 'broker_signer_unavailable' } });
+            expect(account.writes).toEqual([]);
+            expect(await deleteSavedSecretResource(options)).toMatchObject({ ok: false });
+            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
+            expect(account.writes).toEqual([]);
+            installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
+            expect(await deleteSavedSecretResource(options)).toEqual({ ok: true });
+            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
+            expect(account.writes).toHaveLength(1);
+            expect(account.resources.has(resourceId)).toBe(false);
+        } finally { installedPin.mockRestore(); }
+    });
     it.each(['plain', 'e2ee'] as const)('private %s deletion checks references without rewriting retained Account settings', async mode => {
         const account = await openAccount(mode);
         // A retained source root can still need ordinary Settings normalization.
@@ -3439,15 +3555,20 @@ describe('Saved Secret operations through their real Account and Action owners',
             expect(account.writes.map(write => write.path)).toEqual([SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']]);
         } finally { context.dispose(); }
     });
-    it('publishes an acknowledged deletion to the catalog even when its read-back is unavailable', async () => {
+    it('deletes an ordinary Saved Secret and publishes the receipt during a material-read outage', async () => {
         const account = await openAccount();
         account.materialRow('deleted-key', 'plain', { t: 'plain', v: { v: 1, name: 'Temporary key', kind: 'token', value: 'dummy' } });
         const release = observeSavedSecretCatalog(account.scope);
         await refreshSavedSecretCatalog(account.scope);
         expect(getSavedSecretCatalogSnapshot(account.scope)?.data).toHaveLength(1);
-        account.setEffect(() => {
+        account.setMaterialReadStatus(503);
+        account.setEffect((path, body) => {
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']);
+            const input = SharedSavedSecretDeleteInputV1Schema.parse(body);
+            expect(input).toMatchObject({ resourceId: 'deleted-key', expectedRevision: 3 });
+            expect(input).not.toHaveProperty('brokerWithdrawal');
+            expect(input).not.toHaveProperty('removeWithoutBrokerWithdrawal');
             account.resources.delete('deleted-key');
-            account.setMaterialReadStatus(503);
             return Response.json({ resourceId: 'deleted-key' });
         });
         try {

@@ -280,7 +280,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     if (admitted || phase === 'unconfirmed') onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
   }, [onPhase, admitted, phase, liveUrl]);
   const cancellation = useDeploymentCancellation({
-    receipt: runningReceipt?.content ? runningReceipt : null,
+    receipt: runningReceipt?.content ? runningReceipt : null, environment: detail,
     cancel: props.cancel ?? null,
     // The wizard has no approval inbox of its own: a Stop that needs approval goes to the host's request.
     review,

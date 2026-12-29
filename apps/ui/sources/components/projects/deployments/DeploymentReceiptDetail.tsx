@@ -226,7 +226,7 @@ export const DeploymentReceiptDetail = React.memo(
     const domains = useDeploymentEnvironmentDomains(nativeAddressDemand ? props.controller : null,
       nativeAddressDemand ? props.environmentId : null, props.demand);
     const { press: cancelPress, canCancel, cancelRequested, awaitingCancelConfirmation, pressCancel } = useDeploymentCancellation({
-      receipt: value, cancel: props.cancel, review: props.review, onOpenReceipt: props.onOpenReceipt,
+      receipt: value, environment: environmentValue, cancel: props.cancel, review: props.review, onOpenReceipt: props.onOpenReceipt,
       onRequest: () => setLatestPress('cancel'),
     });
     // The line the failed step's log opens on, which the failure banner leads with (R10 D8); the log reads it once.
@@ -469,7 +469,9 @@ export const DeploymentReceiptDetail = React.memo(
       }
       setLatestPress('rollback');
       const operation: UiActionOperation = { actionRequestId: randomUUID(), rollbackResponseRecovery: {} };
-      const reviewed = readHostedDeploymentTarget(environmentValue, undefined, { operation: 'vercel.rollback', priorDeploymentId: deploymentId });
+      const reviewed = readHostedDeploymentTarget(environmentValue, undefined, { operation: 'vercel.rollback', priorDeploymentId: deploymentId }, {
+        priorDeployment: deploymentId === retainedTarget?.deploymentId ? retainedTarget.hostedPrior : undefined,
+      });
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
         ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation), { controlKey });
     };
@@ -516,7 +518,7 @@ export const DeploymentReceiptDetail = React.memo(
         void againPress.press(() => promote({ environmentId, sourceEnvironmentId, sourceDeploymentId,
           artifact: 'image', requestKey }, options), options);
       } else if (deploy && hosted && hostedSource) {
-        const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource });
+        const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource }, { source: props.projectSource });
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
       } else if (deploy && !hosted) {
         const current = { environmentId, targetLinkId: againTarget, requestKey,

@@ -4,6 +4,7 @@ import { completeActionResult, normalizeActionExecutorThrownError } from './exec
 import { ActionOperationFailureV1Schema } from './operations/v1.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from './actionExecutionResult.js';
 import * as actionResults from './actionExecutionResult.js';
+import { DEPLOYMENT_RECOVERY_SENTENCES_V1 } from '../deployments/deploymentFailureRecoveryV1.js';
 import { RpcError } from '../rpc/errors.js';
 import { restorePluginErrorFromWire } from '../plugins/errors.js';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '../plugins/actions/invocation.js';
@@ -11,6 +12,18 @@ import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '../plugins/actions/invocatio
 it('distinguishes plugin cancellation after dispatch from a definite target refusal', () => {
   expect(actionResults.isActionOutcomeUnknownErrorCodeV1(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE)).toBe(true);
   expect(actionResults.isActionOutcomeUnknownErrorCodeV1('target_unavailable')).toBe(false);
+});
+
+it('gives Agent and CLI requesters the installed-client remedy for an unsigned deployment check', () => {
+  const refusal = {
+    ok: false as const,
+    errorCode: 'broker_signer_unavailable',
+    error: 'broker_signer_unavailable',
+  };
+  expect(actionResults.projectActionFailureForAgentV1(refusal)).toEqual({
+    ...refusal,
+    error: DEPLOYMENT_RECOVERY_SENTENCES_V1.broker_signer_unavailable.remedy,
+  });
 });
 
 describe('Action failure error adapter', () => {

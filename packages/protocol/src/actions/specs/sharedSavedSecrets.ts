@@ -36,6 +36,16 @@ const createReviewSchema = lazyZodSchema(() => {
   const { storedContent: _content, keyEnvelopes: _envelopes, ...review } = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'].shape;
   return z.strictObject({ ...review, ...consentReviewShape });
 });
+const updateReviewSchema = lazyZodSchema(() => {
+  const { storedContent: _content, keyEnvelopes: _envelopes, brokerWithdrawal: _withdrawal, ...review }
+    = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.update'].shape;
+  return z.strictObject({ ...review, ...consentReviewShape });
+});
+const deleteReviewSchema = lazyZodSchema(() => {
+  const { resourceId, expectedRevision, onlyIfUnshared, removeWithoutBrokerWithdrawal }
+    = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.delete'].shape;
+  return z.strictObject({ resourceId, expectedRevision, onlyIfUnshared, removeWithoutBrokerWithdrawal });
+});
 
 /**
  * The operands a reviewer reads: who gets the secret and which hosted uses it allows, never its value or
@@ -152,11 +162,8 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
           alsoChanges: z.optional(z.string()),
         }))
         : id === 'secrets.shared.update'
-          ? lazyZodSchema(() => {
-            const { storedContent: _content, keyEnvelopes: _envelopes, ...review } = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].shape;
-            return z.strictObject({ ...review, ...consentReviewShape });
-          })
-          : undefined;
+          ? updateReviewSchema
+          : id === 'secrets.shared.delete' ? deleteReviewSchema : undefined;
     const observationSchema = reviewSchema ?? (id === 'secrets.shared.grants.set'
       ? lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { keyEnvelopes: true }))
       : undefined);
@@ -211,7 +218,8 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       // Review uses the existing safe resource/audience projection; stored
       // content and recipient key envelopes remain executable operands only.
       ...(reviewSchema && projectInput ? { approvalPresentation: { summary: () => null, inputSchema: reviewSchema, inputHints: { fields: [] },
-        projectInput, referenceForField: id === 'secrets.shared.update' ? existingSecretPresentation.referenceForField : recipientReference,
+        projectInput, referenceForField: id === 'secrets.shared.update' || id === 'secrets.shared.delete'
+          ? existingSecretPresentation.referenceForField : recipientReference,
       } } : id === 'secrets.shared.grants.set' || id === 'secrets.shared.delete' ? { approvalPresentation: existingSecretPresentation } : {}),
       // Observation redaction only. `create`/`promote`/`update` deliberately do NOT
       // declare `approvalInputCustody: 'live_only'`, and that is settled, not an
@@ -222,6 +230,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       // the same bytes the Account-scoped destination stores in cleartext anyway —
       // identical custody class, no new disclosure. These Actions are also
       // deferred-replayable, so a live-only input would break replay for no gain.
+      // The exact-digest Broker withdrawal stays with the executable mutation.
       ...(projectInput ? { projectObservationInput: projectInput } : {}),
     });
     if (!row.surfaces.mcp) return row;

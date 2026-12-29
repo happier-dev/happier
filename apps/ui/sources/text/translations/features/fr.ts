@@ -17354,6 +17354,7 @@ const fr: SecretsSettingsCopy = {
     sharingNote: "Leurs appareils gardent leur propre copie. Arrêter bloque les nouvelles copies, mais ne reprend pas celle qu’ils ont déjà.",
     deleteSecret: "Supprimer le secret",
     deleteNoteShared: "La suppression est définitive, pour toutes les personnes avec qui vous l’avez partagé. Ce qui l’utilise encore doit d’abord passer à un autre secret.",
+    deleteBrokerWithdrawalUnavailable: "Happier ne peut pas révoquer cette clé ni mettre fin à cette connexion. Faites-le auprès du fournisseur. Ici, seul le secret enregistré sera supprimé.",
     deleteVaultItemStays: "L’élément reste dans votre coffre.",
     usedByTitle: "Utilisé par",
     usedByEmpty: "Pas encore utilisé",

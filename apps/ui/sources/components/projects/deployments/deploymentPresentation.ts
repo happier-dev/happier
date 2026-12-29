@@ -1,3 +1,5 @@
+import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -645,19 +647,45 @@ export function previewRuntimeUnavailableMessage(reason: PreviewRuntimeUnavailab
 }
 
 export function readHostedDeploymentTarget(
-  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks'> | null | undefined,
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks' | 'hostedBrokerEntry'> | null | undefined,
   targetLinkId = detail?.runtimeTargetLink?.id,
   operation?: PrivateDeploymentReview,
+  facts?: Readonly<{ source?: ProjectSourceV1 | null; priorDeployment?: HostedDeploymentReviewV1['priorDeployment'] }>,
 ) {
   if (detail?.environment.controllerMachineId !== null || !targetLinkId) return null;
   const selected = detail.targetLinks.find(link => link.targetLink.id === targetLinkId);
   const principal = selected?.content?.credentialPrincipal;
-  return principal?.kind === 'account' && principal.target.kind === 'hosted'
-    ? { targetLinkId, hostedCredential: principal.target.hostedCredential,
-      ...privateDeploymentReview({ projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id, targetLinkId,
-        expectedTargetLinkRevision: selected?.targetLink.revision, hostedCredential: principal.target.hostedCredential,
-        provider: selected?.content }, operation) }
-    : null;
+  if (!selected?.content || principal?.kind !== 'account' || principal.target.kind !== 'hosted') return null;
+  const { hostedCredential } = principal.target;
+  const { revision: targetLinkRevision, source, targetKind } = selected.targetLink;
+  const hostedBrokerEntry = targetLinkId === detail.runtimeTargetLink?.id ? detail.hostedBrokerEntry : undefined;
+  return { targetLinkId, hostedCredential,
+    ...(operation && hostedBrokerEntry ? { hostedBrokerEntry } : {}),
+    ...privateDeploymentReview({ projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id, targetLinkId,
+      expectedTargetLinkRevision: targetLinkRevision, hostedCredential, provider: selected.content }, operation),
+    ...(operation && source.kind === 'plugin' ? hostedDeploymentReview({
+      hostedCredential, claim: selected.content, source: facts?.source,
+      priorDeployment: facts?.priorDeployment, target: `${source.contribution.pluginId}/${targetKind}`,
+      environmentRevision: detail.environment.revision, targetLinkRevision,
+    }) : {}),
+  };
+}
+
+export function hostedDeploymentReview(input: Readonly<{
+  hostedCredential: Readonly<{ resourceId: string }>;
+  claim?: DeploymentTargetLinkProviderContentV1;
+  source?: ProjectSourceV1 | null;
+  priorDeployment?: HostedDeploymentReviewV1['priorDeployment'];
+  target?: string;
+  environmentRevision: number;
+  targetLinkRevision?: number;
+}>): { hostedReview?: HostedDeploymentReviewV1 } {
+  const { hostedCredential, claim, source, priorDeployment, target, environmentRevision, targetLinkRevision } = input;
+  if (isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)
+    || !target || !claim || targetLinkRevision === undefined) return {};
+  return { hostedReview: { environmentRevision, targetLinkRevision, target, claim, priorDeployment,
+    ...(source ? { source: { id: source.id, revision: source.revision,
+      defaultBranch: source.repository?.repository.defaultBranch ?? undefined } } : {}) } };
 }
 
 type PrivateDeploymentReview = Pick<Extract<PrivateBrokerDeploymentEffectIntentV1, { operation: 'vercel.deploy' }>, 'operation' | 'branch' | 'commitSha'>

@@ -32,6 +32,8 @@ import { getSavedSecretCatalogSnapshot, resetSavedSecretCatalogSnapshotsForTests
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readRetainedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { buildProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import * as appConfig from '@/sync/runtime/appConfig';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -125,6 +127,58 @@ describe('SavedSecret catalog captured request boundary', () => {
             .resolves.toEqual({ ok: true, resources: [entry] });
         await catalog.readSavedSecretCatalogMetadataInContext(context);
         expect(paths).toEqual(['/v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', '/v1/account/saved-secrets/resources']);
+    });
+
+    it('offers only Broker-backed deployment keys on the installed pin’s Home', async () => {
+        const accountId = 'deploy-picker-owner';
+        const homeId = 'srv_deploy_picker_home';
+        const homeOrigin = 'https://saved-secret-deploy-picker.test';
+        const makeChoice = (id: string, name: string) => SavedSecretCatalogEntryV1Schema.parse({
+            ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship: 'owner',
+            name, kind: 'token', revision: 3, materialStatus: 'ready', encryptionMode: 'plain',
+            hostedWorkerConsents: [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1],
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        });
+        const legacy = makeChoice('legacy-deployment-key', 'Legacy deploy key');
+        const broker = makeChoice('broker-deployment-key', 'Broker deploy key');
+        const config = appConfig.loadAppConfig();
+        const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
+        try {
+            connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
+                credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+                request: async rawUrl => {
+                    const url = new URL(String(rawUrl));
+                    if (url.pathname === '/v1/account/saved-secrets/resources') {
+                        if (url.searchParams.get('includeHostedWorkerConsents') === 'broker') {
+                            return Response.json({ resources: [{ ...legacy, hostedWorkerConsents: undefined }, broker] });
+                        }
+                        return Response.json({ resources: [legacy, broker] });
+                    }
+                    if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
+                    if (url.pathname.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse());
+                    if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                    if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                    if (url.pathname === '/v2/account/settings') return Response.json({ version: 0, content: { t: 'plain', v: {} } });
+                    return Response.json({ error: 'not_found' }, { status: 404 });
+                },
+            });
+            const scope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
+            const list = () => catalog.readHostedWorkerSecretChoices(scope, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1);
+            await expect(list()).resolves.toEqual({ ok: true, choices: [
+                { resourceId: 'legacy-deployment-key', revision: 3, name: 'Legacy deploy key' },
+                { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
+            ] });
+            installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: {
+                homeOrigin, homeId, brokerId: 'private-broker', proofLifetimeMs: 55_000,
+                wrappingKey: { keyId: 'picker-fixture', publicKey: 'fixture' },
+                callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+            } });
+            await expect(list()).resolves.toEqual({ ok: true, choices: [
+                { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
+            ] });
+        } finally {
+            installedPin.mockRestore();
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('reads %s passkey contents once for selected references and keeps scalar consumers closed', async mode => {

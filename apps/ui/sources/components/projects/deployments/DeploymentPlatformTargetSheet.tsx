@@ -79,7 +79,6 @@ import { DeploymentPlatformCredentialDisclosure } from './DeploymentPlatformCred
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -122,7 +121,6 @@ import {
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
 import { prepareInstalledVercelGrant, type InstalledVercelEnrollmentRefusal, type InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
-import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
 
@@ -423,17 +421,13 @@ export function DeploymentPlatformTargetEditor(
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
   const hosted = props.environment.controllerMachineId === null;
   const serverId = props.lifetime.scope.serverId;
-  const { activeHome, configuredHomeUrls, cloudHome, custody, brokerOnly } = useDeploymentCustody(serverId, hosted);
-  const installedPin = React.useMemo(() => (cloudHome ? loadAppConfig().happierCloudBrokerPin : undefined), [cloudHome]);
-  const grantPin = installedPin && configuredHomeUrls.some(url => {
-    if (!url || !isHappierCloudHomeOrigin(url)) return false;
-    return new URL(url).origin === installedPin.homeOrigin;
-  }) ? installedPin : null;
+  const { activeHome, cloudHome, custody, grantPin, legacyBrokerOnly, signedSavedSecrets } = useDeploymentCustody(serverId, hosted);
   const [installedGrant, setInstalledGrant] = React.useState<InstalledVercelGrant | null>(null);
   React.useEffect(() => () => installedGrant?.dispose(), [installedGrant]);
   const brokerTarget = target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
-  const privateCustody = hosted && !installedGrant && (brokerOnly || (brokerTarget && (!activeHome || custody !== 'home')));
-  const needsMachine = hosted && deploymentNeedsMachine(brokerOnly, target);
+  const privateCustody = hosted && !installedGrant && !signedSavedSecrets
+    && (legacyBrokerOnly || (brokerTarget && (!activeHome || custody !== 'home')));
+  const needsMachine = hosted && deploymentNeedsMachine(legacyBrokerOnly, target);
   const { projectSourceId, newProject, id: environmentId } = props.environment;
   const privateDraftRefusal = privateCustody && newProject ? t('projects.widgets.sourceRequired') : null;
   // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists. The
@@ -942,6 +936,8 @@ export function DeploymentPlatformTargetEditor(
         ...placement,
         target: { pluginId: target.pluginId, localId: target.targetId },
         fields: mutableFields,
+        ...(hosted && repository ? { brokerReview: { repository, environmentRevision: props.environment.revision,
+          inspectActionId: target.inspectLocalId, purpose: target.purpose } } : {}),
       });
       if (!shouldContinue() || !props.lifetime.isCurrent() || previousCheckBasis.current !== checkBasis) return;
       applyInspection(inspected);

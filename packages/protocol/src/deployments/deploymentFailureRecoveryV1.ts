@@ -10,6 +10,7 @@ import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, type OpenProjectI
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
+import { DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 } from './deploymentBrokerRecoveryV1.js';
 
 const DeploymentMoveStorageFailureDetailsV1Schema = z.strictObject({
     service: z.string().check(z.minLength(1)),
@@ -175,7 +176,8 @@ const recoveries = {
     database_transaction_conflict_exhausted: recovery('The Home was too busy to record the result, so it is not known whether the change took effect. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
     outcome_unknown: recovery('Happier lost confirmation of the change. Check deployment history and the running app before starting another change.', 'history', 'Check change outcome'),
     broker_operation_outcome_uncertain: recovery('The broker could not confirm the provider change. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
-    broker_signer_unavailable: recovery('Open this deployment on the installed client that enrolled this provider, then review the change again.', 'review', 'Review deployment settings'),
+    broker_signer_unavailable: recovery(DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1, 'review', 'Review deployment settings'),
+    broker_credential_owner_required: recovery('Ask the owner of the provider credential to make this deployment change.', 'review', 'Review deployment settings'),
     broker_operation_unavailable: recovery('The deployment broker cannot run this change. Check the linked provider and its enrollment.', 'settings', 'Review target'),
     unsupported_action: recovery('This target does not support the requested change. Review the linked target and choose a supported operation.', 'settings', 'Review target'),
     unsupported: recovery('This deployment option is not supported by the selected target. Choose a compatible target or option.', 'settings', 'Change deployment option'),

@@ -17318,6 +17318,7 @@ const ca: SecretsSettingsCopy = {
     sharingNote: "Els seus dispositius en guarden una còpia. Aturar-ho impedeix còpies noves, però no recupera la que ja tenen.",
     deleteSecret: "Elimina el secret",
     deleteNoteShared: "L’eliminació és definitiva, també per a tothom amb qui l’has compartit. Tot el que encara el fa servir ha de passar abans a un altre secret.",
+    deleteBrokerWithdrawalUnavailable: "Happier no pot revocar aquesta clau ni tancar aquesta sessió. Fes-ho des del proveïdor. Aquí només se suprimeix el secret desat.",
     deleteVaultItemStays: "L’element es manté a la teva caixa forta.",
     usedByTitle: "Utilitzat per",
     usedByEmpty: "Encara sense utilitzar",

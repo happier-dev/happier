@@ -1,3 +1,6 @@
+import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { createPrivateDeploymentPress } from './privateDeploymentJobs';
+import { createPrivateBrokerSavedSecretWithdrawal } from './privateBrokerSavedSecretWithdrawal';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
@@ -12,7 +15,7 @@ import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/acco
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
-    createBrokerOperationSigningInputV1, DeploymentTargetCheckResultV1Schema, PrivateBrokerCredentialBindingV1Schema,
+    createBrokerOperationSigningInputV1, PrivateBrokerCredentialBindingV1Schema,
     DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
     PrivateBrokerTargetPinV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, SignedPrivateBrokerOperationV1Schema,
     type PrivateBrokerInspectionRequestV1, type PrivateBrokerTargetPinV1,
@@ -34,7 +37,7 @@ import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerA
     SignedDeploymentBrokerGrantMutationV1Schema, openDeploymentBrokerGrantCredentialV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { closeBrokerAccount } from './privateBrokerAccountStore';
-import { connectPrivateBrokerStore } from './privateBrokerStore';
+import { connectPrivateBrokerStore, type BrokerTargetPin } from './privateBrokerStore';
 import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
 import { createPrivateGscOAuth, type PrivateGscOAuthSettings } from './privateGscOAuth';
@@ -169,8 +172,16 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     try {
         const { proofLifetimeMs } = settings;
         if (proofLifetimeMs !== undefined) {
+            const deploymentSettings = { ...settings, proofLifetimeMs, authenticatedHome };
+            const deployments = createPrivateDeploymentPress(store, deploymentSettings);
+            app.addHook('preValidation', async request => {
+                if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);
+            });
+            const savedSecretWithdrawal = createPrivateBrokerSavedSecretWithdrawal(store, deploymentSettings);
             registerPrivateBrokerJobRoutes(app, store, {
-                ...settings, proofLifetimeMs, authenticatedHome,
+                ...deploymentSettings,
+                runBuiltInPress: (job, request, reply, fetchProvider) => savedSecretWithdrawal(job, request, reply)
+                    ?? deployments.press(job, request, reply, fetchProvider),
                 hostedContributions: [{
                     pluginId: SOCIAL_PLUGIN_ID,
                     operations: socialHostedOperations.map(operation => defineBrokerHostedOperation(operation)),
@@ -207,24 +218,22 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
         throw error;
     }
 
-    function runInspection(input: PrivateBrokerInspectionRequestV1, digest: string, signal: AbortSignal) {
-        return runPrivateBrokerOperation({
-            store, request: input, digest, signal, success: DeploymentTargetCheckResultV1Schema,
-            async run(envelope) {
-                const credential = envelope && await openPrivateBrokerCredentialV1(settings.key, input, envelope);
-                if (!credential) return unavailable();
-                let responseLost = false;
-                const read = prepareHostedDeploymentTargetRead(vercel, credential,
-                    { kind: 'inspect', input: projectPrivateBrokerVercelInspection(input) },
-                    signal, settings.fetchProvider, () => { responseLost = true; });
-                try {
-                    const output = await read();
-                    return responseLost ? uncertain() : readDeploymentTargetInspectionV1(output);
-                } catch (error) {
-                    return responseLost ? uncertain() : isPluginError(error) ? failure(error.code) : unavailable();
-                }
-            },
-        });
+    async function runInspection(input: PrivateBrokerInspectionRequestV1,
+        binding: Parameters<typeof store.readActiveCredentialEnvelope>[0], target: BrokerTargetPin, signal: AbortSignal,
+    ) {
+        const envelope = await store.readActiveCredentialEnvelope(binding, target).catch(() => undefined);
+        const credential = envelope && await openPrivateBrokerCredentialV1(settings.key, input, envelope);
+        if (!credential || signal.aborted) return unavailable();
+        let responseLost = false;
+        const read = prepareHostedDeploymentTargetRead(vercel, credential,
+            { kind: 'inspect', input: projectPrivateBrokerVercelInspection(input) },
+            signal, settings.fetchProvider, () => { responseLost = true; });
+        try {
+            const output = await read();
+            return responseLost ? uncertain() : readDeploymentTargetInspectionV1(output);
+        } catch (error) {
+            return responseLost ? uncertain() : isPluginError(error) ? failure(error.code) : unavailable();
+        }
     }
 
     for (const [path, inspection] of [[DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, true], [DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, false]] as const) {
@@ -271,7 +280,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             reply.raw.once('close', abort);
             if (reply.raw.destroyed) controller.abort();
             try {
-                const result = await runInspection(input, hash(message).toString('base64url'), controller.signal);
+                const result = await runInspection(input, { ...binding.scope, resourceRevision: input.resourceRevision },
+                    binding.target, controller.signal);
                 return 'errorCode' in result ? reply.code(409).send(result) : result;
             } finally {
                 reply.raw.off('close', abort);

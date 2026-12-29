@@ -17349,6 +17349,7 @@ const pl: SecretsSettingsCopy = {
     sharingNote: "Ich urządzenia przechowują własną kopię. Zatrzymanie blokuje nowe kopie, ale nie odbierze tej, którą już mają.",
     deleteSecret: "Usuń sekret",
     deleteNoteShared: "Usunięcie jest trwałe, także dla wszystkich, którym go udostępniono. To, co nadal go używa, musi najpierw przejść na inny sekret.",
+    deleteBrokerWithdrawalUnavailable: "Happier nie może unieważnić tego klucza ani zakończyć tego logowania. Zrób to u dostawcy. Tutaj usuniesz tylko zapisany sekret.",
     deleteVaultItemStays: "Element pozostanie w Twoim sejfie.",
     usedByTitle: "Używany przez",
     usedByEmpty: "Jeszcze nieużywany",

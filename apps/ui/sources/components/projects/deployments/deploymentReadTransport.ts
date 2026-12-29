@@ -1447,6 +1447,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     environment.content.telemetryCollector, getSharedDeploymentAccountHolder(lifetime).collectorPinWrites);
             }
             return { ok: true, value: { environment: detail.environment, content: environment.content, targetLinks,
+                ...(detail.hostedBrokerEntry ? { hostedBrokerEntry: detail.hostedBrokerEntry } : {}),
                 ...(pendingDeployment === undefined ? {} : { pendingDeployment }),
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }),
                 ...(detail.secretScope === undefined ? {} : { secretScope: detail.secretScope }),

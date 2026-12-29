@@ -4,6 +4,7 @@ import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protoc
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { selectUnlinkedRuntimePredecessorV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
@@ -409,8 +410,13 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
             const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
                 ? privateCustody
-                : (!privateCustody || readDeploymentCredentialCustody() === 'home') && await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
+                : await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential, authentication);
             if (!available) return deploymentFailure('deployment_access_denied');
+            if (typeof available !== 'boolean' && 'error' in available) return brokerFailure(available.error);
+            if (typeof available !== 'boolean' && available.custody === 'home'
+                && privateCustody && readDeploymentCredentialCustody() !== 'home') {
+                return deploymentFailure('deployment_access_denied');
+            }
         }
     }
     const contentFailure = !preparation?.creatingEnvironment && loaded.row.controllerMachineId && 'contentArtifactId' in input

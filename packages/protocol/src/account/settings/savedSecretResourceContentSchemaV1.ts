@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { BrokerEntrySuccessV1Schema, computeBrokerEntryDigestV1, SignedBrokerEntryV1Schema } from '../../broker/brokerJobV1.js';
 import { SavedSecretPasskeySourceV1Schema } from './savedSecretPasskeySourceV1.js';
 export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
@@ -135,6 +136,13 @@ export function isHostedWorkerConsentAllowedOnE2eeAccount(consent: HostedWorkerS
       || consent.purpose.startsWith('growth_'));
 }
 
+export const HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 = { service: 'always_on', purpose: 'api_deploy' } as const;
+
+export function isHostedDeploymentSavedSecretConsentV1(consent: HostedWorkerSecretConsentV1): boolean {
+  return consent.service === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service
+    && consent.purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose;
+}
+
 export function isHomeCloudSessionConsent(consent: HostedWorkerSecretConsentV1): boolean {
   return consent.service === 'always_on' && consent.purpose === 'cloud_session';
 }
@@ -152,6 +160,14 @@ export const HostedWorkerSecretPinV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type HostedWorkerSecretPinV1 = Readonly<z.infer<typeof HostedWorkerSecretPinV1Schema>>;
 
+const SavedSecretBrokerMarkerV1Schema = lazyZodSchema(() => z.pick(BrokerEntrySuccessV1Schema, { entryDigest: true }));
+
+export const SavedSecretBrokerEntryV1Schema = lazyZodSchema(() => z.extend(SavedSecretBrokerMarkerV1Schema, {
+  signedEntry: SignedBrokerEntryV1Schema,
+}).check(z.refine(({ entryDigest, signedEntry }) => 'savedSecret' in signedEntry.entry.ref
+  && computeBrokerEntryDigestV1(signedEntry.entry) === entryDigest)));
+export type SavedSecretBrokerEntryV1 = Readonly<z.infer<typeof SavedSecretBrokerEntryV1Schema>>;
+
 const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   name: SavedSecretSchema.shape.name,
@@ -162,6 +178,7 @@ const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObj
    * A hosted worker read is authorized ONLY when the exact `(service, purpose)` pair is listed here.
    */
   hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)),
+  brokerEntry: z.optional(SavedSecretBrokerEntryV1Schema),
   /** Legacy boolean field kept optional for backwards-compatible parsing of older rows. */
   allowHostedWorkerUse: z.optional(z.boolean()),
   createdByPlugin: CreatedByPluginSchema,
@@ -169,6 +186,9 @@ const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObj
 
 export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
   InlineSavedSecretResourceContentV1Schema,
+  z.strictObject({ v: z.literal(4), name: SavedSecretSchema.shape.name,
+    kind: SavedSecretSchema.shape.kind._zod.def.innerType,
+    brokerEntry: z.optional(SavedSecretBrokerEntryV1Schema), createdByPlugin: CreatedByPluginSchema }),
   z.strictObject({ v: z.literal(2), name: SavedSecretSchema.shape.name,
     kind: SavedSecretSchema.shape.kind._zod.def.innerType, source: SavedSecretExternalSourceV1Schema,
     createdByPlugin: CreatedByPluginSchema }),
@@ -210,7 +230,7 @@ export type SavedSecretResourceContentV1 = Readonly<
 >;
 
 export function describeSavedSecretResourceContentV1(content: SavedSecretResourceContentV1): SavedSecretStorageDescriptorV1 {
-  if (content.v === 1) return { kind: 'value' };
+  if (content.v === 1 || content.v === 4) return { kind: 'value' };
   if (content.v === 3) return { kind: 'connectedAccount' };
   return content.source.kind === 'passkey' ? { kind: 'passkey' }
     : { kind: 'external', provider: content.source.contribution };
@@ -244,14 +264,20 @@ export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.di
     v: SavedSecretResourceContentV1Schema,
     ownerProof: z.optional(z.unknown()),
     storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+    broker: z.optional(SavedSecretBrokerMarkerV1Schema),
   }),
   z.strictObject({
     t: z.literal('encrypted'),
     c: CanonicalPaddedBase64Schema,
     storage: z.optional(SavedSecretStorageDescriptorV1Schema),
     homeCopy: z.optional(SavedSecretHomeCopyV1Schema),
+    broker: z.optional(SavedSecretBrokerMarkerV1Schema),
   }),
-]));
+]).check(z.refine(content => {
+  if (content.t === 'encrypted') return !(content.broker && content.homeCopy);
+  if (content.v.v === 1 && content.v.brokerEntry) return false;
+  return content.broker?.entryDigest === (content.v.v === 4 ? content.v.brokerEntry?.entryDigest : undefined);
+})));
 
 export type SavedSecretResourceStoredContentV1 = Readonly<
   z.infer<typeof SavedSecretResourceStoredContentV1Schema>

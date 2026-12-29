@@ -17217,6 +17217,7 @@ const es: SecretsSettingsCopy = {
     sharingNote: "Sus dispositivos guardan su propia copia. Dejar de compartir impide copias nuevas, pero no recupera la que ya tienen.",
     deleteSecret: "Eliminar secreto",
     deleteNoteShared: "Eliminarlo es definitivo, también para todas las personas con quienes lo compartiste. Lo que todavía lo use debe cambiar antes a otro secreto.",
+    deleteBrokerWithdrawalUnavailable: "Happier no puede revocar esta clave ni cerrar esta sesión. Hazlo desde el proveedor. Eliminar aquí solo quita el secreto guardado.",
     deleteVaultItemStays: "El elemento se queda en tu bóveda.",
     usedByTitle: "Usado por",
     usedByEmpty: "Aún sin usar",

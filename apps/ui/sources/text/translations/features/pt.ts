@@ -17312,6 +17312,7 @@ const pt: SecretsSettingsCopy = {
     sharingNote: "Os dispositivos deles guardam a sua própria cópia. Parar impede novas cópias, mas não recupera a que já têm.",
     deleteSecret: "Eliminar segredo",
     deleteNoteShared: "Eliminar é definitivo, também para todas as pessoas com quem o partilhou. O que ainda o usa tem de mudar primeiro para outro segredo.",
+    deleteBrokerWithdrawalUnavailable: "O Happier não consegue revogar esta chave nem encerrar esta sessão. Faça isso no provedor. Aqui só será excluído o segredo salvo.",
     deleteVaultItemStays: "O item permanece no seu cofre.",
     usedByTitle: "Usado por",
     usedByEmpty: "Ainda não usado",

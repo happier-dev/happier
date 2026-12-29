@@ -308,32 +308,42 @@ export async function verifySelectedBrokerEntry(selected: SelectedBrokerEntry,
     return { entry, entryDigest };
 }
 
-export async function prepareInstalledBrokerPress(authority: InstalledBrokerJobAuthority, input: Readonly<{
+type InstalledBrokerPressInput = Readonly<{
     brokerId: string;
     entries: readonly SelectedBrokerEntry[];
     proofLifetimeMs: number;
     actionId: BrokerPressV1['actionId'];
-    input: JsonValue;
     operationId?: string;
     sessionId?: BrokerPressV1['requester']['sessionId'];
-}>): Promise<BrokerJobV1 | null> {
+}>;
+
+export async function prepareInstalledBrokerPress(authority: InstalledBrokerJobAuthority,
+    input: InstalledBrokerPressInput & Readonly<{ input: JsonValue }>): Promise<BrokerJobV1 | null> {
     const body = StrictJsonValueSchema.safeParse(input.input);
     if (!body.success) return null;
+    return prepareInstalledBrokerPressForVerifiedEntries(authority, input, verified =>
+        input.entries.every(entry => verified.has(entry)) ? body.data : undefined);
+}
+
+/** Build a batch input from the entries verified for the installed signer. */
+export async function prepareInstalledBrokerPressForVerifiedEntries(authority: InstalledBrokerJobAuthority,
+    input: InstalledBrokerPressInput, projectInput: (verified: ReadonlySet<SelectedBrokerEntry>) => JsonValue | undefined,
+): Promise<BrokerJobV1 | null> {
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
         const { brokerId } = input;
         const accountId = authority.accountId;
         const scope = { brokerId, homeId, accountId };
         const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
-        const digests = new Set<string>();
+        const verified = new Set<SelectedBrokerEntry>();
         for (const selected of input.entries) {
-            const verified = await verifySelectedBrokerEntry(selected, scope, publicKey);
-            if (!verified) return null;
-            digests.add(verified.entryDigest);
+            if (await verifySelectedBrokerEntry(selected, scope, publicKey)) verified.add(selected);
         }
+        const body = projectInput(verified);
+        if (body === undefined) return null;
         const issuedAt = Date.now();
         return signInstalledBrokerPress(seed, { v: 1, brokerId, homeId, requester: { accountId, sessionId: input.sessionId ?? null },
             operationId: input.operationId ?? randomUUID(), actionId: input.actionId, issuedAt, expiresAt: issuedAt + input.proofLifetimeMs },
-        body.data, [...digests]);
+        body, Array.from(verified, entry => entry.entryDigest));
     });
 }
 

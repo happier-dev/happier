@@ -477,7 +477,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const runningAttemptId = overview ? pendingAttemptId : null;
     const runningAttempt = useReceiptRead(runningAttemptId ? props.controller : null, props.environmentId, runningAttemptId,
       props.demand).snapshot.value;
-    const runCancellation = useDeploymentCancellation({ receipt: runningAttempt?.content ? runningAttempt : null,
+    const runCancellation = useDeploymentCancellation({ receipt: runningAttempt?.content ? runningAttempt : null, environment: detail,
       cancel: props.cancel ?? null, review: props.review, onOpenReceipt: props.onOpenReceipt });
     const active = useDeploymentReceiptWithContext(receipt, environment, history);
     const backupSummary = projectEnvironmentBackupSummary(receipt, Boolean(activeId));
@@ -990,8 +990,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
       if (!deploy || !targetLinkId) return;
       const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
-      const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch });
-      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...(hosted.brokerReview && branch ? { branch } : {}) }
+      const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
+      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...((hosted.brokerReview || hosted.hostedBrokerEntry) && branch ? { branch } : {}) }
         : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
     const liveSource = active.snapshot.value?.facts?.source ?? null;
@@ -1005,7 +1005,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const pressRedeploy = async () => {
       if (!deploy || availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
-        const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource });
+        const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource }, { source: projectSource.source?.source });
         await pressOnOverview(requestKey => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource, requestKey }));
       } else if (redeployStoredImage) {
         await pressDeploy();
@@ -1157,7 +1157,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 ? { kind: 'detachKeepRunning' }
                 : { kind: 'afterTeardown', deploymentIds: settledTeardowns },
               { confirmed: true }),
-          recovery: { controller: props.controller, environmentId: props.environmentId,
+          recovery: { controller: props.controller, environmentId: props.environmentId, environment: detail,
             cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,
             onHistory: () => onNavigate({ tab: 'history', section: null }) },
           onApproval: review.request,

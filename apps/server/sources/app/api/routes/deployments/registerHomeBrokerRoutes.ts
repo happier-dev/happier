@@ -1,3 +1,6 @@
+import { isBrokerSavedSecretWithdrawalV1 } from '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDurableBrokerDeploymentAction } from '@/app/deployments/hostedDeploymentOperationContract';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     BROKER_ENTRIES_PATH_V1,
@@ -27,6 +30,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         body: TBody;
         answer: TAnswer;
         accountId: (body: z.output<TBody>) => string;
+        allow?: (body: z.output<TBody>) => boolean;
     },
 ) {
     app.post(route.homePath, {
@@ -46,6 +50,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         if (route.accountId(request.body) !== request.userId) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
+        if (route.allow && !route.allow(request.body)) return reply.code(403).send(brokerUnavailable());
         const response = await submitPrivateBrokerRequestWithStatus(
             route.privatePath, request.body, route.answer, createRequestAbortSignal(reply),
         );
@@ -68,6 +73,10 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         body: BrokerJobV1Schema,
         answer: BrokerJobSuccessV1Schema,
         accountId: body => body.press.request.requester.accountId,
+        allow: body => !isDurableBrokerDeploymentAction(body.press.request.actionId)
+            && body.press.request.actionId !== DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
+            && body.press.request.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
+            && !isBrokerSavedSecretWithdrawalV1(body),
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,

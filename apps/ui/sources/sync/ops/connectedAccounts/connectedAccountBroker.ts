@@ -7,6 +7,7 @@ import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happ
 import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { randomUUID } from '@/platform/randomUUID';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
 import { type LazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import {
@@ -57,6 +58,34 @@ export function bindUiBrokerAccount(account: LazyActionAccountContext, signal?: 
             return answer;
         });
     return { pin, authority, post, persistence };
+}
+
+/** An installed pin identifies its Home even when the current request cannot bind to it. */
+export function inspectUiDeploymentBrokerCustody(home: Readonly<{
+    homeId: string | null | undefined;
+    endpointUrl?: string | null;
+    configuredHomeUrls?: readonly (string | null | undefined)[];
+}>, pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
+    if (!pin || !('proofLifetimeMs' in pin)) return { kind: 'none' } as const;
+    const origin = new URL(pin.homeOrigin).origin;
+    const sameOrigin = (url: string | null | undefined) => {
+        if (!url) return false;
+        try { return new URL(url).origin === origin; } catch { return false; }
+    };
+    const matchesId = home.homeId === pin.homeId;
+    const matchesEndpoint = sameOrigin(home.endpointUrl);
+    if (matchesId && matchesEndpoint) return { kind: 'bound', pin } as const;
+    if (matchesId || matchesEndpoint || home.configuredHomeUrls?.some(sameOrigin)) return { kind: 'unbound' } as const;
+    return { kind: 'none' } as const;
+}
+
+export function resolveUiDeploymentBrokerCustody(account: LazyActionAccountContext, signal?: AbortSignal) {
+    const profile = getServerProfileById(account.serverId);
+    const custody = inspectUiDeploymentBrokerCustody({ homeId: account.serverIdentityId, endpointUrl: account.endpointUrl,
+        configuredHomeUrls: [profile?.canonicalServerUrl, profile?.serverUrl] });
+    if (custody.kind !== 'bound') return custody;
+    const broker = bindUiBrokerAccount(account, signal, custody.pin);
+    return broker ? { kind: 'bound', broker } as const : { kind: 'unbound' } as const;
 }
 
 export function createUiConnectedAccountBroker(account: LazyActionAccountContext, signal?: AbortSignal,

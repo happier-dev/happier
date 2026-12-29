@@ -17,7 +17,7 @@ function deferredSignal() {
 }
 
 describe('isolated worker Vercel inspection', () => {
-    it('authenticates the pinned Account and consumes one operation before the first provider request', async () => {
+    it('authenticates the pinned Account and inspects without consuming an operation', async () => {
         const proofLifetimeMs = 60_000;
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const keyId = 'broker-test-key';
@@ -33,11 +33,7 @@ describe('isolated worker Vercel inspection', () => {
         let providerFailure: 'fetch' | 'body' | 'preview-body' | undefined;
         let hasProduction = true;
         const writes: string[] = [];
-        const reachedProvider = deferredSignal();
-        const releaseProvider = deferredSignal();
         const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
-            reachedProvider.resolve();
-            await releaseProvider.promise;
             const targetUrl = new URL(String(url));
             expect(targetUrl.origin).toBe('https://api.vercel.com');
             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-provider-token');
@@ -110,28 +106,18 @@ describe('isolated worker Vercel inspection', () => {
                 .toMatchObject({ errorCode: 'broker_operation_unavailable' });
             expect(fetchProvider).not.toHaveBeenCalled();
 
-            const checking = submit(proof);
-            try {
-                await Promise.race([reachedProvider.promise, checking.then(response => {
-                    throw new Error(`Inspection settled before reaching Vercel (${response.statusCode}): ${response.body}`);
-                })]);
-                expect((await submit(proof)).json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
-                expect(fetchProvider).toHaveBeenCalledTimes(1);
-            } finally {
-                releaseProvider.resolve();
-            }
-            const checked = await checking;
+            const checked = await submit(proof);
             expect(checked.statusCode).toBe(200);
             expect(DeploymentTargetCheckResultV1Schema.parse(checked.json()).kind).toBe('ready');
             const callCount = fetchProvider.mock.calls.length;
             expect(callCount).toBe(3);
             await database.exec('ALTER TABLE broker_operation RENAME COLUMN result TO unavailable_result');
-            const failedLookup = await submit(proof).finally(async () => {
+            const repeated = await submit(proof).finally(async () => {
                 await database.exec('ALTER TABLE broker_operation RENAME COLUMN unavailable_result TO result');
             });
-            expect(failedLookup.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
-            expect((await submit(proof)).json()).toEqual(checked.json());
-            expect(fetchProvider).toHaveBeenCalledTimes(callCount);
+            expect(repeated.statusCode).toBe(200);
+            expect(repeated.json()).toEqual(checked.json());
+            expect(fetchProvider).toHaveBeenCalledTimes(callCount * 2);
 
             for (const [failure, expectedCalls] of [['fetch', 1], ['body', 1], ['preview-body', 2]] as const) {
                 const priorCalls = fetchProvider.mock.calls.length;
@@ -139,7 +125,7 @@ describe('isolated worker Vercel inspection', () => {
                 const ambiguous = await sign({ ...input, operationId: randomUUID() });
                 expect((await submit(ambiguous)).json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
                 expect((await submit(ambiguous)).json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
-                expect(fetchProvider).toHaveBeenCalledTimes(priorCalls + expectedCalls);
+                expect(fetchProvider).toHaveBeenCalledTimes(priorCalls + expectedCalls * 2);
             }
             providerFailure = undefined;
             hasProduction = false;
@@ -162,7 +148,7 @@ describe('isolated worker Vercel inspection', () => {
             await closeBroker();
             closeBroker = undefined;
             const records = await database.query('SELECT result FROM broker_operation');
-            expect(records.rows).toHaveLength(5);
+            expect(records.rows).toHaveLength(1);
             await database.exec('CREATE ROLE home_api; SET ROLE home_api');
             try {
                 await expect(database.query('SELECT envelope FROM broker_credential_binding')).rejects.toMatchObject({ code: '42501' });

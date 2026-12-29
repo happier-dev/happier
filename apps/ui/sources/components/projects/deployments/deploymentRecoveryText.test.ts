@@ -92,7 +92,18 @@ describe('deployment refusals in the App language', () => {
 
     it.each(languages.filter(language => language !== 'en'))('says every sentence in %s', async language => {
         await speak(language);
-        const english = ids.filter(id => i18n.t(`deploymentRecovery.remedy.${id}`) === DEPLOYMENT_RECOVERY_SENTENCES_V1[id].remedy);
-        expect(english).toEqual([]);
+        const untranslated = ids.filter(id => {
+            const key = `deploymentRecovery.remedy.${id}` as const;
+            const remedy = i18n.t(key);
+            return remedy === key || remedy === DEPLOYMENT_RECOVERY_SENTENCES_V1[id].remedy;
+        });
+        expect(untranslated).toEqual([]);
+
+        const ownerRequired = 'broker_credential_owner_required';
+        const recovery = readDeploymentRefusalRecovery(ownerRequired);
+        expect(recovery?.nextAction.destination).toBe('review');
+        expect(recovery?.nextAction.label).toBeTruthy();
+        expect(recovery?.nextAction.label).not.toBe(`deploymentRecovery.action.${ownerRequired}`);
+        expect(recovery?.nextAction.label).not.toBe(DEPLOYMENT_RECOVERY_SENTENCES_V1[ownerRequired].nextAction.label);
     });
 });

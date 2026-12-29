@@ -17207,6 +17207,7 @@ const zhHans: SecretsSettingsCopy = {
     sharingNote: "对方的设备会保留各自的副本。停止共享可阻止新的副本，但无法收回已有的副本。",
     deleteSecret: "删除密钥",
     deleteNoteShared: "删除后无法恢复，与你共享的所有人也将无法使用。仍在使用它的内容需要先改用其他密钥。",
+    deleteBrokerWithdrawalUnavailable: "Happier 无法撤销此密钥或结束此次登录。请到服务提供商处操作。在此删除只会移除已保存的密钥。",
     deleteVaultItemStays: "该项目会保留在你的保险库中。",
     usedByTitle: "使用方",
     usedByEmpty: "尚未使用",
