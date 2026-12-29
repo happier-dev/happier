@@ -17,6 +17,13 @@ export function statusWord(t: QaTranslate, status: QaStatus): string {
     }
 }
 
+/** What stands behind a row, and for a suite that didn't pass, which of its tests. */
+export function resultWords(t: QaTranslate, test: QaTest): string | null {
+    if (test.status === undefined) return null;
+    const names = test.status === 'failed' ? (test.failedTests ?? []).map(({ title }) => title).filter(Boolean) : [];
+    return names.length === 0 ? statusWord(t, test.status) : t('plugins.qa.status.failedTests', 'Didn’t pass: {names}', { names: names.join(', ') });
+}
+
 /** A saved test whose name can't be read here still has a row to open. */
 export function nameOf(t: QaTranslate, test: QaTest): string {
     return test.title || t('plugins.qa.untitled', 'Untitled test');

@@ -17,6 +17,8 @@ export type QaProject = Readonly<{
     label: string;
     /** The Account's own row for this checkout: the Workflow page finds the folder by it. */
     workspaceId: string;
+    /** None of the computers that have it can be reached. */
+    offline: boolean;
     /** Missing when the Project has no computer to read its files from. */
     target?: NonNullable<ActionOptions['externalActionTarget']>;
 }>;
@@ -95,10 +97,11 @@ async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortS
         const current = chosen.get(row.project.projectKey);
         if (!current || rank(row) > rank(current)) chosen.set(row.project.projectKey, row);
     }
-    return [...chosen.values()].map(({ project, label, rootPath, machineId, workspaceAddress }): QaProject => ({
+    return [...chosen.values()].map(({ project, label, rootPath, machineId, reachable, workspaceAddress }): QaProject => ({
         key: project.projectKey,
         label: projectLabel(label, rootPath),
         workspaceId: workspaceAddress.workspaceId,
+        offline: reachable === false,
         ...(machineId ? { target: { kind: 'machine', machineId,
             project: { machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId } } } : {}),
     }));

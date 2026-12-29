@@ -105,6 +105,8 @@ export type HappierListSectionProps = Readonly<{
   count?: number | string;
   /** What the group's rows share, quiet at the header's end. */
   description?: string;
+  /** The description reports a failure ("2 didn't pass"): it takes the danger ink. */
+  descriptionTone?: 'danger' | undefined;
   /**
    * The type role of the heading's words; a dense table's groups take `micro`, and a group drawn as a page
    * section (a page-scrolling list's groups) takes the page's section title.
@@ -428,6 +430,7 @@ export function HappierListSection({
   titleContent,
   count,
   description,
+  descriptionTone,
   titleRole = 'label',
   titleEllipsizeMode,
   stacked,
@@ -491,6 +494,7 @@ export function HappierListSection({
   const headingCount = count === undefined ? null : (
     <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
   );
+  const descriptionInk = theme && descriptionTone === 'danger' ? { color: theme.colors.danger } : null;
   const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasActionProp);
   const heading = stackedLine ? (
     <View style={sectionHeadingStackStyle}>
@@ -501,7 +505,7 @@ export function HappierListSection({
       </View>
       <View style={sectionHeadingStyle}>
         {description === undefined ? null : (
-          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>{description}</HappierText>
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, descriptionInk, sectionHeadingDescriptionStyle]}>{description}</HappierText>
         )}
         {hasActionProp ? <View style={sectionHeadingStackedActionStyle}>{actionProp}</View> : null}
       </View>
@@ -513,7 +517,7 @@ export function HappierListSection({
         {headingCount}
         {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
       </View>
-      <HappierText accessible={false} style={pageDescriptionStyle}>{description}</HappierText>
+      <HappierText accessible={false} style={[pageDescriptionStyle, descriptionInk]}>{description}</HappierText>
     </View>
   ) : count === undefined && description === undefined && !hasAction && titleEllipsizeMode === undefined
     ? <HappierText accessible={false} style={titleStyle}>{titleContent ?? title}</HappierText>
@@ -522,7 +526,7 @@ export function HappierListSection({
         {headingTitle}
         {headingCount}
         {description === undefined ? null : (
-          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, descriptionInk, sectionHeadingDescriptionStyle]}>
             {count === undefined ? description : `· ${description}`}
           </HappierText>
         )}

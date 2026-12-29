@@ -110,6 +110,8 @@ export type HappierCollectionGroup = Readonly<{
    */
   count?: number;
   description?: string;
+  /** The description reports a failure ("2 didn't pass"): it takes the danger ink. */
+  descriptionTone?: 'danger';
   /**
    * `section`: the group heads its own part of the surface instead of banding a tally of rows (lab session-resources
    * r3b `tab-linked`, "Linked processes"): a section title, its description whole on its own line beneath, no count.

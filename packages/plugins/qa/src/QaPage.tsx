@@ -42,10 +42,14 @@ function QaPage() {
         onOpenTest={target => void open(qaTestHref(target, serverId))}
         onOpenRun={runId => void open(qaRunHref(runId, serverId))}
         onRetry={() => setReading(count => count + 1)}
-        onTry={async sentence => {
+        onTry={async (sentence, project) => {
+            const place = project?.target?.kind === 'machine' ? project.target.project : undefined;
             setOpenFailed(false);
             try {
-                await hostApi.openNewSession({ prompt: `${TRY_PROMPT}${sentence}` });
+                await hostApi.openNewSession({
+                    prompt: `${TRY_PROMPT}${sentence}`,
+                    ...(serverId !== undefined && place ? { placement: { kind: 'exactTarget' as const, serverId, machineId: place.machineId, directory: place.directory } } : {}),
+                });
             } catch {
                 setOpenFailed(true);
             }

@@ -21,6 +21,8 @@ export type OverlayFieldTrigger = Readonly<{
    * that tell themselves apart by a subtitle (a caretaker's) open at the width that reads it (`content`).
    */
   menuWidth: 'anchor' | 'content';
+  /** `chip`: the borderless pill among quiet facts (`HappierFieldBoxTrigger`), as wide as its choice. */
+  density?: 'chip';
 }>;
 
 export const OverlayFieldTriggerContext = createContext<OverlayFieldTrigger | null>(null);

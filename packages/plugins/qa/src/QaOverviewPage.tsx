@@ -1,19 +1,19 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import {
-    applyCollectionConditionEdit, Badge, Button, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
-    ContentInset, HAPPIER_PAGE_METRICS, Icon, Item, ItemGroup, PageHeader, Row, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
+    applyCollectionConditionEdit, Badge, Button, Card, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
+    ContentInset, HAPPIER_PAGE_METRICS, Icon, Item, ItemGroup, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
     useCollectionConditionEditorLabels, useHappierCollection, usePluginTranslation, useSurfaceContext,
     type CheckStatusKind, type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
     type CollectionRowActions,
 } from '@happier-dev/plugin-ui';
 
-import type { QaOverview } from './overview.js';
+import type { QaOverview, QaProject } from './overview.js';
 import {
-    compileQaTestMatch, countQaFilterValues, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
+    compileQaTestMatch, countQaFilterValues, listQaFailures, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
     type QaFilter, type QaOpen, type QaStatus, type QaTest,
 } from './qaTests.js';
-import { ageWords, consentWords, nameOf, savedLabel, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
+import { ageWords, consentWords, nameOf, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
 
 export type QaOverviewPageProps = Readonly<{
     overview: QaOverview;
@@ -22,8 +22,8 @@ export type QaOverviewPageProps = Readonly<{
     onOpenTest: (open: QaOpen) => void;
     onOpenRun: (runId: string) => void;
     onRetry: () => void;
-    /** Opens a new Session with the person's sentence. */
-    onTry: (sentence: string) => Promise<void>;
+    /** Opens a new Session with the person's sentence, in that Project's folder. */
+    onTry: (sentence: string, project: QaProject | undefined) => Promise<void>;
 }>;
 
 type Grouping = 'project' | 'needsYou';
@@ -51,31 +51,49 @@ function useQaRowActions(test: QaTest): CollectionRowActions {
     }, [context, runId]);
 }
 
-/** The person's own sentence. It starts nothing by itself: the Session opens with it, ready to send. */
-function TrySomething({ onTry, onCancel }: Readonly<{ onTry: (sentence: string) => Promise<void>; onCancel?: () => void }>): ReactElement {
+/**
+ * The person's own sentence in a card with its own controls. It starts nothing by itself: the Session opens with it, in
+ * the chosen Project's folder, ready to send.
+ */
+function TrySomething({ projects, onTry, onCancel }: Readonly<{
+    projects: readonly QaProject[]; onTry: QaOverviewPageProps['onTry']; onCancel?: () => void;
+}>): ReactElement {
     const t = usePluginTranslation();
     const [sentence, setSentence] = useState('');
+    const [chosen, setChosen] = useState<string | null>(null);
+    // Only a Project with a folder on a computer can be where the Session starts.
+    const places = projects.filter(project => project.target !== undefined);
+    const place = places.find(project => project.key === chosen) ?? places[0];
     const ready = sentence.trim().length > 0;
-    const submit = () => ready ? onTry(sentence.trim()) : undefined;
     return (
-        <ContentInset>
-            <View style={{ maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.reading }} testID="qa.try">
+        <View style={{ maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.reading, paddingTop: HAPPIER_PAGE_METRICS.sectionGapPx }} testID="qa.try">
+            <ContentInset>
                 <Stack gap="small">
                     <Text variant="heading" value={t('plugins.qa.try.title', 'What should always work?')} />
-                    <TextField
-                        label={t('plugins.qa.try.title', 'What should always work?')} presentation="field"
-                        placeholder={t('plugins.qa.try.placeholder', 'Renaming a saved filter keeps its results')}
-                        value={sentence} onChange={setSentence} multiline autoFocus={onCancel !== undefined} testID="qa.try.sentence"
-                    />
+                    <Card>
+                        <Stack gap="small">
+                            <TextField
+                                label={t('plugins.qa.try.title', 'What should always work?')} presentation="document" minLines={2}
+                                placeholder={t('plugins.qa.try.placeholder', 'Renaming a saved filter keeps its results')}
+                                value={sentence} onChange={setSentence} multiline autoFocus={onCancel !== undefined} testID="qa.try.sentence"
+                            />
+                            <Row gap="small" align="center">
+                                <View style={{ flex: 1, minWidth: 0, alignItems: 'flex-start' }}>
+                                    {place ? <Select presentation="chip" label={t('plugins.qa.filter.project', 'Project')} testID="qa.try.project"
+                                        options={places.map(({ key, label }) => ({ value: key, label, icon: 'folder' as const }))}
+                                        value={place.key} onChange={value => setChosen(String(value))} /> : null}
+                                </View>
+                                {onCancel ? <Button title={t('plugins.qa.try.cancel', 'Cancel')} variant="plain" onPress={onCancel} testID="qa.try.cancel" /> : null}
+                                <Button title={t('plugins.qa.try.action', 'Try it')} disabled={!ready} testID="qa.try.start"
+                                    onPress={() => ready ? onTry(sentence.trim(), place) : undefined} />
+                            </Row>
+                        </Stack>
+                    </Card>
                     <Text variant="meta" tone="secondary" value={t('plugins.qa.try.description',
                         'Opens a new Session with your words. An agent tries it once while you watch, then saves the steps as a test.')} />
-                    <Row gap="small" align="center" justify="flex-end">
-                        {onCancel ? <Button title={t('plugins.qa.try.cancel', 'Cancel')} variant="plain" onPress={onCancel} testID="qa.try.cancel" /> : null}
-                        <Button title={t('plugins.qa.try.action', 'Try it')} disabled={!ready} onPress={submit} testID="qa.try.start" />
-                    </Row>
                 </Stack>
-            </View>
-        </ContentInset>
+            </ContentInset>
+        </View>
     );
 }
 
@@ -84,16 +102,15 @@ function needsYouWords(t: QaTranslate, test: QaTest): string {
     if (needsYou && needsYou.count > 1) return t('plugins.qa.needs.many', '{count} Runs need you', { count: needsYou.count });
     if (needsYou && needsYou.runId !== lastRun?.runId) return t('plugins.qa.needs.earlier', 'An earlier Run needs you');
     return status === 'waiting' ? t('plugins.qa.needs.waiting', 'A step waits for your answer')
-        : status === undefined ? t('plugins.qa.needs.run', 'Its Run needs you') : statusWord(t, status);
+        : status === undefined ? t('plugins.qa.needs.run', 'Its Run needs you') : resultWords(t, test)!;
 }
 
 function NeedsYou({ tests, phone, onOpenRun }: Readonly<{
     tests: readonly QaTest[]; phone: boolean; onOpenRun: (runId: string) => void;
-}>): ReactElement | null {
+}>): ReactElement {
     const t = usePluginTranslation();
-    if (tests.length === 0) return null;
     return (
-        <ItemGroup title={t('plugins.qa.needs.title', 'Needs you')} testID="qa.needsYou">
+        <ItemGroup title={t('plugins.qa.needs.title', 'Needs you')} count={tests.length} surface="sheet" testID="qa.needsYou">
             {tests.map(test => {
                 const open = () => onOpenRun(test.needsYou!.runId);
                 return (
@@ -122,10 +139,12 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
     if (overview.library?.error !== undefined) say('library', t('plugins.qa.failed.library', 'The tests in your Workflows couldn’t be read.'), true);
     else if (overview.library?.value?.runSummariesError !== undefined) say('results', t('plugins.qa.failed.results', 'The last results couldn’t be read.'), true);
     if (overview.projects?.error !== undefined) say('projects', t('plugins.qa.failed.projects', 'Your projects couldn’t be read.'), true);
-    for (const { key, label, target } of overview.projects?.value ?? []) {
+    for (const { key, label, offline, target } of overview.projects?.value ?? []) {
         const tests = overview.tests.get(key);
         if (target === undefined) say(key, t('plugins.qa.failed.noComputer', 'The tests in {project} can’t be shown, because no computer has its folder.', { project: label }), false);
-        else if (tests?.error !== undefined) say(key, t('plugins.qa.failed.project', 'The tests in {project} couldn’t be read. Its computer may be offline.', { project: label }), true);
+        else if (tests?.error !== undefined) say(key, offline
+            ? t('plugins.qa.failed.offline', 'The tests in {project} can’t be shown while its computer is offline.', { project: label })
+            : t('plugins.qa.failed.project', 'The tests in {project} couldn’t be read.', { project: label }), true);
         else if (tests?.value?.truncated) say(key, t('plugins.qa.failed.truncated', '{project} has more Workflow files than are shown here.', { project: label }), false);
         else if (tests?.value?.issues.length) say(key, tests.value.issues.length === 1
             ? t('plugins.qa.failed.file', '1 Workflow file in {project} couldn’t be read.', { project: label })
@@ -189,9 +208,10 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const byProject = !flat && grouping === 'project';
     const groups = useMemo(() => {
         if (flat) return undefined;
+        const failures = listQaFailures(tests);
         const failedIn = (group: string) => {
-            const failed = tests.filter(test => (test.project?.key ?? QA_SAVED_GROUP) === group && test.status === 'failed').length;
-            return failed === 0 ? {} : { description: t('plugins.qa.group.failed', '{count} didn’t pass', { count: failed }) };
+            const failed = failures.filter(test => (test.project?.key ?? QA_SAVED_GROUP) === group).length;
+            return failed === 0 ? {} : { description: t('plugins.qa.group.failed', '{count} didn’t pass', { count: failed }), descriptionTone: 'danger' as const };
         };
         return grouping === 'project' ? {
             axis: [
@@ -223,33 +243,49 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
 
     const anatomy = useMemo<CollectionAnatomy<QaTest>>(() => {
         const note = (test: QaTest) => consentWords(t, test);
-        const word = (test: QaTest) => test.status === undefined ? note(test) ?? t('plugins.qa.status.unknown', 'No result here yet') : statusWord(t, test.status);
+        const word = (test: QaTest) => test.status === undefined ? note(test) ?? t('plugins.qa.status.unknown', 'No result here yet') : resultWords(t, test)!;
         const toned = (test: QaTest) => <Text variant="meta" numberOfLines={1} value={word(test)}
             tone={test.status === undefined || test.status === 'not_run' ? 'muted' : TONE[test.status] ?? 'secondary'} />;
+        // A wide row has the note under the name, so its column says only what is known about the result.
+        const result = (test: QaTest) => <Text variant="meta" numberOfLines={1} value={test.status === undefined ? t('plugins.qa.status.unknown', 'No result here yet') : statusWord(t, test.status)}
+            tone={test.status === undefined || test.status === 'not_run' ? 'muted' : TONE[test.status] ?? 'secondary'} />;
         const age = (test: QaTest) => test.lastRun ? ageWords(t, test.lastRun.at, now, locale) : null;
+        const under = (test: QaTest) => [byProject ? null : whereLabel(t, test), note(test)].filter(Boolean).join(' · ') || null;
         return {
             glyph: test => <StatusMark status={test.status} />,
             title: test => nameOf(t, test),
             titleSuffix: test => test.purpose === 'suite' ? <Badge>{t('plugins.qa.kind.suite', 'Suite')}</Badge> : null,
             titleSuffixOnTitleLine: () => true,
-            // On a phone the state leads the second line; a wide list says it in its own column.
-            bylineLead: (test, layout) => layout?.fieldColumns ? null : toned(test),
-            byline: (test, layout) => [layout?.fieldColumns || byProject ? null : whereLabel(t, test), test.status === undefined ? null : note(test)]
-                .filter(Boolean).join(' · ') || null,
-            ...(byProject ? {} : { where: (test: QaTest) => <Text variant="meta" tone="secondary" numberOfLines={1} value={whereLabel(t, test)} /> }),
+            // On a phone the state leads the second line; the table says it in its own column.
+            bylineLead: toned,
+            byline: test => [byProject ? null : whereLabel(t, test), test.status !== undefined ? note(test) : null].filter(Boolean).join(' · ') || null,
             fields: [
-                { key: 'runBy', title: t('plugins.qa.column.runBy', 'Run by'), minWidth: 160, priority: 1,
+                { key: 'runBy', title: t('plugins.qa.column.runBy', 'Run by'), minWidth: 200, priority: 1,
                     render: test => test.runBy.length === 0 ? null
-                        : <Text variant="meta" tone="secondary" numberOfLines={1} value={test.runBy.join(', ')} /> },
-                { key: 'result', title: t('plugins.qa.column.result', 'Last result'), minWidth: 192, priority: 4, render: toned },
+                        : <Text variant="meta" tone="secondary" numberOfLines={2} value={test.runBy.join(', ')} /> },
+                { key: 'result', title: t('plugins.qa.column.result', 'Last result'), minWidth: 160, priority: 4, render: result },
             ],
-            age,
+            // The table's last column; on a phone the end of the name's line.
+            titleMeta: age,
+            // A wide row holds the name and, under it, what a person has to know about it.
+            titleCell: { render: test => (
+                <View style={{ minHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx, justifyContent: 'center' }}>
+                    <Row gap="small" align="center">
+                        <Text variant="label" numberOfLines={1} value={nameOf(t, test)} />
+                        {test.purpose === 'suite' ? <Badge>{t('plugins.qa.kind.suite', 'Suite')}</Badge> : null}
+                    </Row>
+                    {test.status === 'failed' && test.failedTests ? <Text variant="meta" tone={TONE.failed!} numberOfLines={1} value={resultWords(t, test)!} />
+                        : under(test) === null ? null : <Text variant="meta" tone="secondary" numberOfLines={1} value={under(test)!} />}
+                </View>
+            ) },
             accessibilityLabel: test => [
                 nameOf(t, test), test.purpose === 'suite' ? t('plugins.qa.kind.suite', 'Suite') : null, whereLabel(t, test), word(test), test.status === undefined ? null : note(test),
             ].filter(Boolean).join(', '),
             testID: test => `qa.test.${test.key}`,
+            tableRowHeight: 'content',
             columnTitles: {
-                title: t('plugins.qa.column.test', 'Test'), where: t('plugins.qa.filter.project', 'Project'), age: t('plugins.qa.column.lastRun', 'Last run'),
+                title: t('plugins.qa.column.test', 'Test'),
+                titleMeta: t('plugins.qa.column.lastRun', 'Last run'),
             },
         };
     }, [byProject, locale, now, t]);
@@ -261,9 +297,11 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const chooseGrouping = (value: string) => setGrouping(value === 'needsYou' ? 'needsYou' : 'project');
     const rowActions = useMemo(() => ({ t, onOpenRun }), [onOpenRun, t]);
     const withTests = new Set(tests.flatMap(test => test.project ? [test.project.key] : [])).size;
+    // Grouped by it, the list itself starts with them.
+    const needsYou = !flat && grouping === 'needsYou' ? [] : tests.filter(test => test.needsYou);
     const narrowed = query.trim() !== '' || conditions.model.rows.length > 0;
     const composer = empty || adding
-        ? <TrySomething onTry={props.onTry} {...(empty ? {} : { onCancel: () => setAdding(false) })} /> : null;
+        ? <TrySomething projects={projects ?? []} onTry={props.onTry} {...(empty ? {} : { onCancel: () => setAdding(false) })} /> : null;
 
     return (
         <RowActionsContext.Provider value={rowActions}>
@@ -301,15 +339,15 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                             title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null}
                         <ReadNotices overview={overview} onRetry={props.onRetry} />
                         {composer}
-                        {!flat && grouping === 'needsYou' ? null : <NeedsYou tests={tests.filter(test => test.needsYou)} phone={phone} onOpenRun={onOpenRun} />}
-                        {empty ? null : <ContentInset>
+                        {needsYou.length === 0 ? null : <NeedsYou tests={needsYou} phone={phone} onOpenRun={onOpenRun} />}
+                        {empty ? null : <Stack style={{ paddingTop: needsYou.length === 0 ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
                             <CollectionToolbar slots={slots} sectionSwitch={<Row gap="small" align="center" style={{ flexGrow: 1 }}>
                                 {slots.title}{loading ? null : <Text variant="heading" tone="secondary" value={String(shown)} />}
                             </Row>}
                             {...(phone && !adding && !loading ? { primary: { label: t('plugins.qa.action.new', 'New test'), onPress: () => setAdding(true), testID: 'qa.new' } } : {})}
                             {...(flat ? {} : { views: { label: t('plugins.qa.group.label', 'Group'), value: grouping, options: groupingOptions, onChange: chooseGrouping } })}
                             refine={{ label: conditions.labels.title, activeCount: conditions.model.rows.length, conditions }} />
-                        </ContentInset>}
+                        </ContentInset></Stack>}
                     </Stack>
                 )}
                 empty={empty ? null : (

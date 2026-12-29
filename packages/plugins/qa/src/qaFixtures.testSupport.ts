@@ -93,7 +93,7 @@ export const LEDGER_AND_STORE = {
     results: {
         'run-signin': { outcome: 'failed' }, 'run-invoice': { outcome: 'passed' },
         'run-nightly': { purpose: 'suite', outcome: 'failed', memberResults: [
-            member('signin', 'passed', 610), member('invoice', 'passed', 608), member('refund', 'passed', 606, 0), member('refund', 'flaky', 604, 1),
+            member('signin', 'failed', 610), member('invoice', 'passed', 608), member('refund', 'passed', 606, 0), member('refund', 'flaky', 604, 1),
             member('phone', 'not_set_up', 602), member('import', 'not_run', 600),
         ] },
     },

@@ -29,6 +29,8 @@ export type QaTest = Readonly<{
     /** Titles of the suites whose last Run had this test. */
     runBy: readonly string[];
     needsYou?: Readonly<{ runId: string; count: number }>;
+    /** The tests that didn't pass in this suite's last Run. */
+    failedTests?: readonly Readonly<{ key: string; title: string }>[];
     /** A file the person has not allowed to run as it stands now. */
     consent?: 'changed_since_approved' | 'review_required';
 }>;
@@ -74,13 +76,20 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const saved = (library?.definitions ?? []).map((definition): QaTest => {
         const { definitionId } = definition;
         const needs = needsYou.get(definitionId);
+        const failedTests = (library?.definitions ?? []).flatMap(({ definitionId: id, metadata, inSuites }) =>
+            inSuites.some(result => result.suiteId === definitionId && result.outcome === 'failed') ? [{ key: `saved:${id}`, title: metadata?.title ?? '' }] : []);
+        const result = newestResult(definition);
+        // A suite that failed through tests that ask themselves is the same problem, so it doesn't ask again.
+        const askedByItsTests = needs?.count === 1 && needs.runId === result.lastRun?.runId && result.status === 'failed' && failedTests.length > 0
+            && failedTests.every(({ key }) => needsYou.has(key.slice('saved:'.length)));
         return {
             key: `saved:${definitionId}`, purpose: definition.purpose, project: null,
             title: definition.metadata?.title ?? '',
             open: { kind: 'saved', definitionId },
             runBy: definition.inSuites.map(({ suiteId }) => titles.get(suiteId) ?? '').filter(Boolean),
-            ...newestResult(definition),
-            ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
+            ...result,
+            ...(needs && !askedByItsTests ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
+            ...(failedTests.length === 0 ? {} : { failedTests }),
         };
     });
     const repository = (overview.projects?.value ?? []).flatMap(project =>
@@ -92,6 +101,13 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             ...(definition.consent === 'trusted' ? {} : { consent: definition.consent }),
         })));
     return [...saved, ...repository].sort(compareQaTests);
+}
+
+/** What didn't pass, each failure once: a suite counts only while none of the tests it failed through is red itself. */
+export function listQaFailures(tests: readonly QaTest[]): readonly QaTest[] {
+    const failed = tests.filter(test => test.status === 'failed');
+    const keys = new Set(failed.map(test => test.key));
+    return failed.filter(test => !test.failedTests?.some(({ key }) => keys.has(key)));
 }
 
 /** The page of the Workflow behind a test, on the Home this page is open for. */

@@ -27,6 +27,14 @@ describe('QA tests', () => {
         ]);
     });
 
+    it('asks for the person once when a suite failed only through a test that asks itself', async () => {
+        const needing = async (needsYou: NonNullable<Parameters<typeof answerQaRead>[0]['needsYou']>) =>
+            listQaTests(await overviewOf({ ...LEDGER_AND_STORE, needsYou })).filter(test => test.needsYou).map(test => test.title);
+        const nightly = { runId: 'run-nightly', count: 1 };
+        expect(await needing({ ...LEDGER_AND_STORE.needsYou, nightly })).toEqual(['Sign in with an expired link']);
+        expect(await needing({ nightly })).toEqual(['Every night']);
+    });
+
     it('finds a test by words of its name, its file or its Project', async () => {
         expect(await names('LINK expired')).toEqual(['Sign in with an expired link']);
         expect(await names('storefront')).toEqual(['add-to-cart', 'pay-with-a-saved-card']);

@@ -1167,6 +1167,20 @@ describe('standalone Select presentation', () => {
     mount.unmount();
   });
 
+  it('presents a chip Select as its choice alone, named by its field, and opens the shared menu', async () => {
+    const onChange = vi.fn();
+    const mount = mountWithMenuHost(
+      <Form.Select label="Order" presentation="chip" value="newest" options={orderOptions} onChange={onChange} />,
+    );
+    const trigger = mount.container.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    expect(trigger?.textContent).toBe('Newest');
+    expect(trigger?.getAttribute('aria-label')).toBe('Order: Newest');
+    await act(async () => { trigger?.click(); });
+    await act(async () => { mount.container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[2]?.click(); });
+    expect(onChange).toHaveBeenLastCalledWith('smart');
+    mount.unmount();
+  });
+
   it('keeps a multi-select menu open while toggling and enforces the same selection floor', async () => {
     function Harness() {
       const [value, setValue] = useState<readonly string[]>(['github']);

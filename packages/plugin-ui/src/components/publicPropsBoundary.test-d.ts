@@ -275,6 +275,7 @@ type _AuthorItemGroupPropKeysAreCurated = Assert<IsEqual<keyof ItemGroupProps,
   | 'children'
   | 'title'
   | 'titleKey'
+  | 'count'
   | 'description'
   | 'descriptionKey'
   | 'action'

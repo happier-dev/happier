@@ -3391,6 +3391,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           : { count: group?.count !== undefined ? group.count : tree === null ? (model.sections[index]?.items.length ?? section.items.length)
           : (model.sections[index]?.items ?? []).filter((member) => tree.get(model.keyOf(member))?.context !== true).length }),
         ...(group?.description === undefined ? {} : { description: group.description }),
+        ...(group?.descriptionTone === undefined ? {} : { descriptionTone: group.descriptionTone }),
         ...(group?.heading === undefined ? {} : { heading: group.heading }),
         ...(titleMetaCaption === null || titleMetaCaption === undefined || titleMetaCaption === false ? {} : { columnCaption: titleMetaCaption }),
         // Groups that are parts of one page section share its heading and sheet (page sections only).

@@ -77,7 +77,7 @@ type FormOption = Readonly<{
   description?: string;
   unavailableReason?: string;
   /**
-   * A segmented option's leading icon ("List" with its rows); decorative, the label names the option.
+   * A segmented option's or chosen chip's leading icon ("List" with its rows); decorative, the label names the option.
    * A `compact` segmented Select shows it alone.
    */
   icon?: IconName;
@@ -386,9 +386,10 @@ export type SelectProps = Readonly<{
    * opens the same menu; the row's title names the field, so `label` is only
    * its accessible name. `segmented` is a settings-page row's two-to-four-way
    * choice of short labels on one track; it chooses exactly one value and
-   * rejects `multiple`. Every presentation applies the same selection rules.
+   * rejects `multiple`. `chip` is a compact pill showing the choice among a composer's or card's own
+   * controls, opening the same menu. Every presentation applies the same selection rules.
    */
-  presentation?: 'inline' | 'menu' | 'field' | 'segmented';
+  presentation?: 'inline' | 'menu' | 'field' | 'segmented' | 'chip';
   /**
    * Segmented only: fit a narrow toolbar (List | Board on a phone). Each option with an `icon`
    * shows the icon alone and its label becomes its accessible name; an option without an icon
@@ -412,6 +413,7 @@ export function Select(props: SelectProps): ReactElement {
   const withinField = useHappierIsWithinField();
   const namedByRow = isHappierFieldNamedByRow(useContext(HappierPageRowFieldLayoutContext));
   if (presentation === 'menu') return <SelectMenu {...props} appearance="menu" controlRef={focusBinding} />;
+  if (presentation === 'chip') return <SelectMenu {...props} appearance="chip" controlRef={focusBinding} />;
   if (presentation === 'field') {
     const box = <SelectMenu {...props} appearance="field" controlRef={focusBinding} />;
     // The box shows only the choice; inside a Field or a page row that owner names it, otherwise the Select does.
@@ -472,7 +474,8 @@ const NO_SELECT_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
 
 type SelectControl = Readonly<{ controlRef: ReturnType<typeof usePluginUiFocusTargetBindingInternal> }>;
 
-function SelectMenu(props: SelectProps & SelectControl & Readonly<{ appearance: 'menu' | 'field' }>): ReactElement {
+function SelectMenu(props: SelectProps & SelectControl & Readonly<{ appearance: 'menu' | 'field' | 'chip' }>): ReactElement {
+  const boxed = props.appearance !== 'menu';
   const [open, setOpen] = useState(false);
   const translate = usePluginTranslation();
   // The planner is the one judge of the choice (duplicates, floors, a held unavailable value). Its plan follows its own
@@ -486,11 +489,11 @@ function SelectMenu(props: SelectProps & SelectControl & Readonly<{ appearance: 
   const summary = chosen.length === 0
     ? null
     : chosen.length === 1 ? chosen[0]!.option.label
-      : props.appearance === 'field'
+      : boxed
         ? translate(SELECT_FIELD_COUNT_TRANSLATION_KEY, `${chosen.length} selected`, { count: chosen.length })
         : String(chosen.length);
   const placeholder = translate(SELECT_FIELD_PLACEHOLDER_TRANSLATION_KEY, 'Choose…');
-  const trigger = props.appearance === 'field'
+  const trigger = boxed
     ? summary ?? placeholder
     : summary === null ? props.label : `${props.label}${SELECT_MENU_SEPARATOR}${summary}`;
   const accessibilityLabel = chosen.length === 0
@@ -510,7 +513,7 @@ function SelectMenu(props: SelectProps & SelectControl & Readonly<{ appearance: 
       trigger={trigger}
       // A field draws its own box around the control trigger; a toolbar menu is quiet words with a caret, the
       // same form as the toolbar's other pickers (a view, a filter), so a sort order is not a button face.
-      {...(props.appearance === 'field'
+      {...(boxed
         ? { triggerAppearance: 'control' as const }
         : { triggerAppearance: 'text' as const, triggerDisclosure: true })}
       triggerAccessibilityLabel={accessibilityLabel}
@@ -533,11 +536,16 @@ function SelectMenu(props: SelectProps & SelectControl & Readonly<{ appearance: 
       }}
     />
   );
+  const chip = props.appearance === 'chip';
+  const chipIcon = chip ? chosen[0]?.option.icon : undefined;
   const fieldTriggerContext = useMemo(
-    () => ({ value: summary, placeholder, menuWidth: 'anchor' as const }),
-    [placeholder, summary],
+    () => chip ? {
+      value: summary, placeholder, menuWidth: 'content' as const, density: 'chip' as const,
+      ...(chipIcon === undefined ? {} : { leading: <PluginUiIconGlyph name={chipIcon} size={HAPPIER_SEGMENTED_METRICS.labelSlotPx.default} tone="secondary" /> }),
+    } : { value: summary, placeholder, menuWidth: 'anchor' as const },
+    [chip, chipIcon, placeholder, summary],
   );
-  return props.appearance === 'field'
+  return boxed
     ? (
       <OverlayFieldTriggerContext.Provider value={fieldTriggerContext}>
         {dropdown}

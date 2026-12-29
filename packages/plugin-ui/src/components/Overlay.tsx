@@ -419,7 +419,7 @@ function PopoverPresentation({
           // Like Happier's page field trigger: it hugs its choice beside a label, and under a label
           // on a narrow row it takes the row's width up to the field box's own maximum.
           // The field box inside draws the ring.
-          ...(fieldTrigger ? { alignSelf: 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
+          ...(fieldTrigger ? { alignSelf: fieldTrigger.density === 'chip' ? 'flex-start' : 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
           ...(!fieldTrigger && iconOnly ? iconChrome(state).frame : {}),
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
           ...happierInteractionTransitionStyle(state, ['opacity']),
@@ -444,11 +444,12 @@ function PopoverPresentation({
             <HappierFieldBoxTrigger
               boxRef={fieldBoxRef}
               span="column"
+              {...(fieldTrigger.density === undefined ? {} : { density: fieldTrigger.density })}
               colors={{
                 borderColor: palette.controlBorder,
                 focusRing: state.focused ? theme.colors.focus : null,
-                backgroundColor: palette.fieldBackground,
-                edge: settleHappierRaisedEdge(palette.controlEdge, { focused: state.focused }),
+                backgroundColor: fieldTrigger.density === 'chip' ? theme.colors.control : palette.fieldBackground,
+                edge: fieldTrigger.density === 'chip' ? null : settleHappierRaisedEdge(palette.controlEdge, { focused: state.focused }),
               }}
               leading={fieldTrigger.leading}
               trailing={<>

@@ -330,6 +330,8 @@ export type ListSectionData<Item> = Readonly<{
   count?: number;
   /** What the group's rows share ("You act next"), quiet at the header's end. */
   description?: string;
+  /** The description reports a failure ("2 didn't pass"): it takes the danger ink. */
+  descriptionTone?: 'danger';
   /** `section`: a section heading, its description on its own line beneath (`HappierCollectionGroup.heading`). */
   heading?: 'section';
   /** Content at the far end of the band when the collection has no group action there. */
@@ -355,6 +357,7 @@ type VirtualizedListSectionMetadata = Readonly<{
   /** A count, or a shared section's quiet fact ("3 environments"). */
   count?: number | string;
   description?: string;
+  descriptionTone?: 'danger';
   heading?: 'section';
   trailing?: ReactNode;
   columnCaption?: ReactNode;
@@ -2097,7 +2100,7 @@ function VirtualizedList<Item>(
           {...(section.count === undefined ? {} : { count: section.count })}
           {...(section.description === undefined
             ? {}
-            : { description: section.description })}
+            : { description: section.description, descriptionTone: section.descriptionTone })}
           {...(sectionHeaderStyle === undefined
             ? {}
             : { style: sectionHeaderStyle })}
@@ -2206,7 +2209,7 @@ function VirtualizedList<Item>(
           style={[indexInPart === 0 ? sheetGroupFirstHeadingStyle : sheetGroupHeadingStyle,
             // A flat phone sheet's rows stand on their own inset: the heading starts on their marks' edge (owner D1).
             pageSheet.rowInsetPx === undefined ? null : { paddingHorizontal: pageSheet.rowInsetPx }]}
-          {...(section.description === undefined ? {} : { description: section.description })}
+          {...(section.description === undefined ? {} : { description: section.description, descriptionTone: section.descriptionTone })}
           {...(section.columnCaption === undefined ? {} : { columnCaption: section.columnCaption })}
           action={sectionHeaderAction?.(section.authorKey) ?? section.trailing} />
       )}
@@ -3010,6 +3013,8 @@ export type ItemGroupProps = Readonly<{
   title?: string;
   /** A key from this plugin's declared translation bundle; `title` is its fallback. */
   titleKey?: string;
+  /** How many the section holds, quiet beside its title ("Needs you 2"). */
+  count?: number;
   /**
    * What this section is about, read before its rows (never a footer under them). A string (or
    * `descriptionKey`) is localized text; rich content, such as a localized sentence around an
@@ -3056,6 +3061,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
     accessibilityLabelKey,
     title: titleText,
     titleKey,
+    count,
     description: descriptionText,
     descriptionKey,
     action,
@@ -3109,7 +3115,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
   return (
     <ItemGroupPageColumn testID={testID} style={style}>
       {hasHeader ? (
-        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} actionLayout={actionLayout} />
+        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} {...(count === undefined ? {} : { count })} description={description} action={action} actionLayout={actionLayout} />
       ) : floating || inSection ? null : (
         // An untitled page section starts one section gap below what precedes it, like a titled one.
         <View style={{ height: HAPPIER_PAGE_METRICS.sectionGapPx }} />

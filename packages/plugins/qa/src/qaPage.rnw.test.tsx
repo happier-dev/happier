@@ -8,7 +8,7 @@ import type { UiHost } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import german from './i18n/de.json' with { type: 'json' };
-import { answerQaRead, LEDGER_AND_STORE, type QaHostFixture } from './qaFixtures.testSupport.js';
+import { answerQaRead, LEDGER_AND_STORE, run, type QaHostFixture } from './qaFixtures.testSupport.js';
 import { renderSurface } from './QaPage.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,6 +59,19 @@ async function type(label: string, value: string) {
 }
 
 describe('QA overview page', () => {
+    it('counts a failure once: a suite that failed through its test names the test', async () => {
+        await mount(LEDGER_AND_STORE);
+        await vi.waitFor(() => expect(byId('qa.test.saved:nightly')).not.toBeNull());
+        expect(byId('qa.test.saved:nightly')?.textContent).toContain('Didn’t pass: Sign in with an expired link');
+        expect(text()).toContain('1 didn’t pass');
+        // The test passes again, so the red suite is a failure of its own until it runs again.
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mount({ ...LEDGER_AND_STORE, needsYou: {}, runs: { ...LEDGER_AND_STORE.runs, signin: run('run-signin', 'succeeded', 5) },
+            results: { ...LEDGER_AND_STORE.results, 'run-signin': { outcome: 'passed' } } });
+        await vi.waitFor(() => expect(text()).toContain('1 didn’t pass'));
+        expect(byId('qa.test.saved:signin')?.textContent).toContain('Passed');
+    });
+
     it('groups every test by Project and opens its Workflow or its Run', async () => {
         const { opened } = await mount(LEDGER_AND_STORE);
         await vi.waitFor(() => expect(text()).toContain('add-to-cart'));
@@ -78,6 +91,8 @@ describe('QA overview page', () => {
         const files: Record<string, readonly object[] | Error> = { ...LEDGER_AND_STORE.files, '/work/storefront': new Error('target_unavailable') };
         await mount({ ...LEDGER_AND_STORE, files });
         await vi.waitFor(() => expect(byId('qa.notice.storefront')?.textContent).toContain('storefront'));
+        // The project list says its computer answers, so the page doesn't guess that it is offline.
+        expect(byId('qa.notice.storefront')?.textContent).not.toContain('offline');
         expect(text()).toContain('export-as-csv');
         expect(text()).not.toContain('add-to-cart');
         files['/work/storefront'] = LEDGER_AND_STORE.files['/work/storefront'];
@@ -104,6 +119,22 @@ describe('QA overview page', () => {
         await press('qa.try.start');
         await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledTimes(1));
         expect(JSON.stringify(openNewSession.mock.calls[0])).toContain('Renaming a filter keeps its results');
+    });
+
+    it('starts the new Session in the chosen Project', async () => {
+        const openNewSession = vi.fn(() => ({ opened: true }));
+        await mount(LEDGER_AND_STORE, { openNewSession } as never);
+        await vi.waitFor(() => expect(text()).toContain('add-to-cart'));
+        await press('qa.new');
+        await type('What should always work?', 'Paying twice is refused');
+        await press('qa.try.project');
+        const storefront = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(option => option.textContent?.includes('storefront'));
+        await act(async () => storefront!.click());
+        await press('qa.try.start');
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledTimes(1));
+        expect((openNewSession.mock.calls as unknown[][])[0]![0]).toMatchObject({ request: {
+            placement: { kind: 'exactTarget', serverId: 'home', machineId: 'machine', directory: '/work/storefront' },
+        } });
     });
 
     it('speaks the language of the App', async () => {
