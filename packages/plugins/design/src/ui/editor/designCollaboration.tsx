@@ -558,7 +558,7 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
 /** Acknowledgment from the submitting host: a posted comment's thread, or what the Session handoff did. */
 export type DesignTellDrawing = Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'failed'; message: string; onRemove(): void }>
-    | Readonly<{ kind: 'ready'; pngBase64: string; note: string; waitingForApproval: boolean; saveFailed?: boolean; onRemove(): void }>;
+    | Readonly<{ kind: 'ready'; pngBase64: string; note: string; waitingForApproval: boolean; saveFailed?: boolean; approvalOutcome?: DesignHandoff; onRemove(): void }>;
 
 export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string; handoff?: DesignHandoff }>;
 
@@ -798,9 +798,12 @@ export function DesignCommentPopover(props: {
     // Expressions belong to the discussion; the Session's input has no place for them, so they wait there.
     const drawing = telling ? props.tellDrawing : undefined;
     const waitingForDrawingApproval = drawing?.kind === 'ready' && drawing.waitingForApproval;
-    const status: DesignTellStatus | null = waitingForDrawingApproval
-        ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
-        : submittedStatus;
+    const approvalOutcome = drawing?.kind === 'ready' ? drawing.approvalOutcome : undefined;
+    const status: DesignTellStatus | null = approvalOutcome
+        ? { tone: approvalOutcome.delivered ? 'done' : 'failed', text: approvalOutcome.outcome }
+        : waitingForDrawingApproval
+            ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
+            : submittedStatus;
     const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && pendingExpressions.length > 0));
     // An open thread can go to the agent as it is, without another word.
     const canSendToTarget = !submitting && (telling
@@ -886,7 +889,8 @@ export function DesignCommentPopover(props: {
             }
         } finally {
             setSubmitting(false);
-            if (telling) setStatus(designTellStatus(result, inSession, Boolean(threadId)));
+            if (telling) setStatus(drawing?.kind === 'ready' && result?.handoff?.approvalPending
+                ? null : designTellStatus(result, inSession, Boolean(threadId)));
         }
     };
     const canAttachExpression = Boolean(props.expressionHost?.openExpressionPicker);

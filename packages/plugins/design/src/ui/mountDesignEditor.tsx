@@ -114,9 +114,9 @@ import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEdi
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignNetworkFailure, refusalText, presentDesignActionFailure, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
-import { sendDesignMarkup } from './editor/designMarkupHandoff.js';
+import { observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import { DesignBulkOutputRowsSchema } from '../actions/designRepoContracts.js';
@@ -184,8 +184,7 @@ export type DesignEditorMountInput = Readonly<{
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
     & Partial<Pick<PluginUiHostApi, 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
-  waitForMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) =>
-    Promise<unknown>;
+  waitForMarkupApproval?: WaitForDesignMarkupApproval;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraft?: DesignSocialDraft;
   signal: AbortSignal;
@@ -3458,10 +3457,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function settleMarkupApproval(approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) {
     if (!input.waitForMarkupApproval) throw new Error(say('plugins.design.ui.checkInboxForTheRequest', 'Check Inbox for the request before retrying.'));
-    const observation = readDesignMarkupApproval(await input.waitForMarkupApproval(approval, signal));
-    const presented = await presentDesignHandoff(input.hostApi, observation.handoff, signal);
-    if (observation.settled && root && !signal.aborted && !input.signal.aborted) input.onStatus(presented.outcome);
-    return { settled: observation.settled, handoff: presented };
+    const observation = await observeDesignMarkupApproval(input.waitForMarkupApproval, input.hostApi, approval, signal);
+    if (observation.settled && root && !signal.aborted && !input.signal.aborted) input.onStatus(observation.handoff.outcome);
+    return observation;
   }
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */

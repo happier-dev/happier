@@ -1790,6 +1790,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (markupSending || markupApprovalPending) return;
         setMarkupSending(true);
         try {
+          if (await markupDrafts.adoptPendingHandoff(markupScene)) return;
           const result = await sendMarkup(strokes, markNote, saved =>
             captureDesignMarkup(document, saved, placements, strokes, markView ?? { modeOverride, appearance: props.appearance }));
           markupDrafts.recordHandoff(markupScene, result);

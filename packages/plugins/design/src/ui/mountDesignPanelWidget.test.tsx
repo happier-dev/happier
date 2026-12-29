@@ -2638,6 +2638,13 @@ describe('Design Panel journeys from the mounted card', () => {
         { width: 1440, scenario: 'unsent' }, { width: 390, scenario: 'unsent' },
         { width: 1440, scenario: 'approval from Details' }, { width: 390, scenario: 'approval from Details' },
         { width: 1440, scenario: 'approval from the card' }, { width: 390, scenario: 'approval from the card' },
+        { width: 1440, scenario: 'card-only approval accepted' }, { width: 390, scenario: 'card-only approval declined' },
+        { width: 1440, scenario: 'Details already open' }, { width: 390, scenario: 'card already open' },
+        { width: 1440, scenario: 'cleared while waiting' }, { width: 390, scenario: 'approval read failed' },
+        { width: 1440, scenario: 'Details settles first with approval' }, { width: 390, scenario: 'Details settles first with denial' },
+        { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'Details draft read fails before send' },
+        { width: 1440, scenario: 'receipt could not be saved' },
+        { width: 1440, scenario: 'adopts receipt after redraw' }, { width: 390, scenario: 'matches receipt after redraw' },
     ])('carries a drawing through card feedback at $width px ($scenario)', async ({ width, scenario }) => {
         const originalWidth = window.innerWidth;
         window.innerWidth = width;
@@ -2651,8 +2658,12 @@ describe('Design Panel journeys from the mounted card', () => {
         type Json = import('@happier-dev/plugin-sdk').JsonValue;
         const values = new Map<string, Json>();
         const openSurface = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['openSurface']>();
+        const adoptsRedrawnReceipt = scenario === 'adopts receipt after redraw';
+        const matchesRedrawnReceipt = scenario === 'matches receipt after redraw';
+        const redrawBeforeCardSend = adoptsRedrawnReceipt || matchesRedrawnReceipt;
+        const replacesDrawing = redrawBeforeCardSend || scenario === 'replaced while waiting';
         const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
-        const png = Uint8Array.from(atob(pngBase64), character => character.charCodeAt(0));
+        const replacementPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==';
         const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
         const previousDecode = image.decode;
         image.decode = async () => undefined;
@@ -2661,17 +2672,34 @@ describe('Design Panel journeys from the mounted card', () => {
             fillRect() {}, drawImage(image: HTMLImageElement) { drawn.push(image); },
         } as unknown as CanvasRenderingContext2D);
         const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(done => {
+            const encoded = replacesDrawing && drawn.length > 1 ? replacementPngBase64 : pngBase64;
+            const png = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
             done(Object.assign(new Blob([png], { type: 'image/png' }), { arrayBuffer: async () => png.buffer }));
         });
         onTestFinished(() => { image.decode = previousDecode; canvas.mockRestore(); encode.mockRestore(); });
         const staged: unknown[] = [];
         let refused = true;
         const approvalResult = Promise.withResolvers<{ bytes: Uint8Array }>();
+        const detailsApprovalResult = Promise.withResolvers<{ bytes: Uint8Array }>();
+        const detailsSettlesFirst = scenario === 'Details settles first with approval' || scenario === 'Details settles first with denial';
+        let markupReadUnavailable = false;
         const approvalId = 'drawing-approval';
+        let approvalResultRequested = false;
+        const resolveApproval = (ok: boolean, resolve = approvalResult.resolve) => resolve({ bytes: new TextEncoder().encode(JSON.stringify({
+            settled: true,
+            result: ok ? { ok: true, result: { kind: 'composed', destination: { kind: 'existing', session: targetSession } } }
+                : { ok: false, errorCode: 'approval_rejected', error: 'Approval was declined.' },
+        })) });
         let pendingRequests = 0;
         const hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {
             openSurface,
             async deviceState(request) {
+                if (request.operation === 'read' && markupReadUnavailable && request.key.startsWith('designMarkup:')) {
+                    throw new Error('Drawing storage could not be read');
+                }
+                if (scenario === 'receipt could not be saved' && request.operation === 'update' && request.set?.approvalPending) {
+                    throw new Error('Approval receipt could not be saved');
+                }
                 if (request.operation === 'write') values.set(request.key, structuredClone(request.value));
                 if (request.operation === 'update') {
                     const value = values.get(request.key) as Record<string, Json> | undefined;
@@ -2688,6 +2716,10 @@ describe('Design Panel journeys from the mounted card', () => {
             async readResource(resource) {
                 if (typeof resource === 'object' && 'hostRead' in resource && resource.hostRead === 'approval.result'
                     && resource.input.artifactId === approvalId && resource.input.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+                    const firstObserver = !approvalResultRequested;
+                    approvalResultRequested = true;
+                    if ((detailsSettlesFirst || adoptsRedrawnReceipt) && firstObserver) return detailsApprovalResult.promise;
+                    if (scenario === 'approval read failed') throw new Error('Approval resource unavailable');
                     return approvalResult.promise;
                 }
                 throw new Error('Unexpected Resource in this journey');
@@ -2700,7 +2732,8 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
                     const request = SessionInputHandoffInputV1Schema.parse(input);
                     if (request.input.mediaSource) {
-                        if (scenario !== 'unsent') {
+                        if (scenario !== 'unsent' && scenario !== 'Details draft read fails before send'
+                            && !(replacesDrawing && pendingRequests === 1)) {
                             pendingRequests += 1;
                             return { kind: 'approval_request_created', artifactId: approvalId, actionId: id };
                         }
@@ -2729,24 +2762,42 @@ describe('Design Panel journeys from the mounted card', () => {
         Object.defineProperty(markup, 'setPointerCapture', { value: () => {} });
         const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(markup.querySelector('g')!.getAttribute('transform')!)!;
         const [, tx, ty, zoom] = camera.map(Number);
-        await act(async () => {
-            for (const [type, x, y] of [['pointerdown', 10, 20], ['pointermove', 80, 60], ['pointerup', 80, 60]] as const) {
-                const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: tx! + x * zoom!, clientY: ty! + y * zoom! });
-                Object.defineProperty(event, 'pointerId', { value: 1 });
-                markup.dispatchEvent(event);
-            }
-        });
-        await act(async () => {
-            const note = details.element.querySelector<HTMLInputElement>('.dce-markbar input')!;
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, 'Give this more room');
-            note.dispatchEvent(new Event('input', { bubbles: true }));
-        });
+        async function draw(xStart: number, yStart: number, text: string) {
+            await act(async () => {
+                for (const [type, x, y] of [
+                    ['pointerdown', xStart, yStart], ['pointermove', xStart + 70, yStart + 40], ['pointerup', xStart + 70, yStart + 40],
+                ] as const) {
+                    const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: tx! + x * zoom!, clientY: ty! + y * zoom! });
+                    Object.defineProperty(event, 'pointerId', { value: 1 });
+                    markup.dispatchEvent(event);
+                }
+            });
+            await act(async () => {
+                const note = details.element.querySelector<HTMLInputElement>('.dce-markbar input')!;
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, text);
+                note.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+        await draw(10, 20, 'Give this more room');
+        if (scenario === 'Details draft read fails before send') {
+            refused = false;
+            markupReadUnavailable = true;
+            await details.click('Tell the agent');
+            expect(staged).toEqual([expect.objectContaining({ session: targetSession, content: expect.objectContaining({
+                text: expect.stringContaining('Give this more room'), mediaSource: expect.objectContaining({ pngBase64 }),
+            }) })]);
+            expect(native.sends).toHaveLength(0);
+            return;
+        }
         if (scenario === 'approval from Details') {
             await details.click('Tell the agent');
             expect(details.element.querySelector('.dce-markbar [role="status"]')?.textContent)
                 .toBe('Waiting for approval before it is sent.');
         }
-        await act(async () => details.close());
+        if (!detailsSettlesFirst && !redrawBeforeCardSend && scenario !== 'Details already open' && scenario !== 'card already open'
+            && scenario !== 'cleared while waiting' && scenario !== 'replaced while waiting') {
+            await act(async () => details.close());
+        }
         expect(staged).toEqual([]);
 
         const feedback = async () => { await card.click('More'); await card.click('Feedback'); };
@@ -2765,6 +2816,97 @@ describe('Design Panel journeys from the mounted card', () => {
         };
         if (scenario === 'approval from Details') {
             expectCardWaiting();
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (scenario === 'card-only approval accepted' || scenario === 'card-only approval declined') {
+            await card.click('Send');
+            expectCardWaiting();
+            const approved = scenario === 'card-only approval accepted';
+            await act(async () => resolveApproval(approved));
+            expect(sendButton()?.disabled).toBe(false);
+            expect(card.element.textContent).toContain(approved ? 'Ready in the composer' : 'Approval was declined.');
+            expect(preview()).toBeTruthy();
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (scenario === 'Details already open') {
+            await card.click('Send');
+            expectCardWaiting();
+            await details.click('Tell the agent');
+            expect(pendingRequests).toBe(1);
+            expect(details.element.querySelector('.dce-markbar [role="status"]')?.textContent)
+                .toBe('Waiting for approval before it is sent.');
+            return;
+        }
+        if (scenario === 'card already open') {
+            await details.click('Tell the agent');
+            await card.click('Send');
+            expect(pendingRequests).toBe(1);
+            expectCardWaiting();
+            return;
+        }
+        if (detailsSettlesFirst) {
+            await details.click('Tell the agent');
+            await card.click('Send');
+            expectCardWaiting();
+            const approved = scenario === 'Details settles first with approval';
+            await act(async () => resolveApproval(approved, detailsApprovalResult.resolve));
+            expect(details.element.querySelector('.dce-markbar [role="status"]')).toBeNull();
+            expectCardWaiting();
+            await act(async () => resolveApproval(approved));
+            expect(card.element.textContent).toContain(approved ? 'Ready in the composer' : 'Approval was declined.');
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (scenario === 'receipt could not be saved') {
+            await card.click('Send');
+            expectCardWaiting();
+            await act(async () => resolveApproval(true));
+            expect(card.element.textContent).toContain('Ready in the composer');
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (replacesDrawing) {
+            const redraw = async () => {
+                await details.click('Clear');
+                await draw(120, 110, 'Move the second label');
+            };
+            if (redrawBeforeCardSend) await redraw();
+            if (adoptsRedrawnReceipt) await details.click('Tell the agent');
+            await card.click('Send');
+            expectCardWaiting();
+            if (adoptsRedrawnReceipt) await act(async () => resolveApproval(false, detailsApprovalResult.resolve));
+            if (!redrawBeforeCardSend) await redraw();
+            await act(async () => resolveApproval(false));
+            expect(preview()?.getAttribute('src')).toBe('data:image/png;base64,' + replacementPngBase64);
+            expect(drawn[1]!.src).not.toBe(drawn[0]!.src);
+            expect(card.element.textContent).toContain('Move the second label');
+            expect(card.element.textContent).not.toContain('Approval was declined.');
+            refused = false;
+            await card.click('Send');
+            expect(staged).toEqual([expect.objectContaining({ session: targetSession, content: expect.objectContaining({
+                text: expect.stringContaining('Move the second label'), mediaSource: expect.objectContaining({ pngBase64: replacementPngBase64 }),
+            }) })]);
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (scenario === 'cleared while waiting') {
+            await card.click('Send');
+            expectCardWaiting();
+            expect(approvalResultRequested).toBe(true);
+            await details.click('Clear');
+            await act(async () => resolveApproval(false));
+            expect(preview()).toBeNull();
+            expect(card.element.textContent).not.toContain('Approval was declined.');
+            expect([...values.values()]).toContainEqual(expect.objectContaining({ strokes: [], failure: null }));
+            return;
+        }
+        if (scenario === 'approval read failed') {
+            await card.click('Send');
+            expect(sendButton()?.disabled).toBe(true);
+            expect(card.element.querySelector('[role="alert"]')?.textContent).toContain('Check Inbox');
+            expect(preview()).toBeTruthy();
             expect(pendingRequests).toBe(1);
             return;
         }

@@ -15,10 +15,10 @@ import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
 import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, recordDesignMarkupHandoff, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
-import { captureDesignMarkup, sendDesignMarkup, type SavedMarkupScene } from './editor/designMarkupHandoff.js';
+import { captureDesignMarkup, observeDesignMarkupApproval, sendDesignMarkup, type SavedMarkupScene, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designFramePlacements, designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
-import { errorMessage, failureText, presentDesignHandoff, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
+import { designMarkupApprovalInbox, errorMessage, failureText, presentDesignHandoff, readDesignHandoff, type DesignHandoff, type PresentDesignFailure } from './designMessages.js';
 import { designSelectionAttachment, designUiContext } from './designWorkIntents.js';
 import { say } from './designText.js';
 
@@ -96,6 +96,29 @@ export type DesignFeedbackSubject = Readonly<{
   storageMode?: 'plain' | 'e2ee';
 }>;
 
+type AttachedDrawing = Readonly<{
+  image: Awaited<ReturnType<typeof captureDesignMarkup>>;
+  draft: Awaited<ReturnType<typeof readDesignMarkupDraft>>;
+  device: DesignDraftDevice;
+  scene: string;
+  saveFailed?: boolean;
+  approvalOutcome?: DesignHandoff;
+}>;
+
+function drawingLoadFailure(error: unknown) {
+  return { error: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) };
+}
+
+async function loadDrawing(
+  subject: DesignFeedbackSubject, device: DesignDraftDevice, scene: string, draft: AttachedDrawing['draft'],
+): Promise<AttachedDrawing | undefined> {
+  if (!draft.strokes.length) return undefined;
+  const { frameId, revision, work, title, rasterMedia } = subject;
+  const image = await captureDesignMarkup(document, { work, title, revision: revision.bodyVersion, rasterMedia },
+    designFramePlacements(work, frameId), draft.strokes, draft.view ?? { modeOverride: null });
+  return { draft, image, device, scene };
+}
+
 /**
  * Feedback without a new round, from a transcript card: the canvas's own composer (`DesignCommentPopover`, its sheet
  * placement) in the host's flow sheet, about the whole frame. Tell the agent goes to this Session; Comment on design
@@ -104,6 +127,7 @@ export type DesignFeedbackSubject = Readonly<{
 export function DesignFeedbackSheet(props: Readonly<{
   presentation: Pick<RenderContext, 'hostApi' | 'surface'> & { expressionHost: DesignCommentExpressionHost };
   subject: DesignFeedbackSubject | undefined;
+  waitForMarkupApproval?: WaitForDesignMarkupApproval;
   sessionId: string;
   executeAction: ExecuteAction;
   presentFailure?: PresentDesignFailure;
@@ -113,33 +137,66 @@ export function DesignFeedbackSheet(props: Readonly<{
 }>) {
   const { subject, signal } = props;
   const { hostApi } = props.presentation;
-  const [drawing, setDrawing] = useState<undefined | 'loading' | { error: string } | {
-    image: Awaited<ReturnType<typeof captureDesignMarkup>>;
-    draft: Awaited<ReturnType<typeof readDesignMarkupDraft>>;
-    device: DesignDraftDevice;
-    scene: string;
-    saveFailed?: boolean;
-  }>(() => subject && typeof hostApi.deviceState === 'function' ? 'loading' : undefined);
+  const [drawing, setDrawing] = useState<undefined | 'loading' | { error: string } | AttachedDrawing>(
+    () => subject && typeof hostApi.deviceState === 'function' ? 'loading' : undefined,
+  );
   useEffect(() => {
     if (!subject || typeof hostApi.deviceState !== 'function') return;
     let closed = false;
-    const { frameId, ref, revision, work, title, rasterMedia } = subject;
+    const { frameId, ref, revision } = subject;
     const device = { request: hostApi.deviceState.bind(hostApi), key: designMarkupDraftKey(ref.serverId, 'artifact', ref.artifactId, revision) };
     const scene = designPanelMarkupScene(frameId);
-    async function loadDrawing() {
-      const draft = await readDesignMarkupDraft(device, scene);
-      if (closed || signal.aborted) return;
-      if (!draft.strokes.length) { setDrawing(undefined); return; }
-      const image = await captureDesignMarkup(document, { work, title, revision: revision.bodyVersion, rasterMedia },
-        designFramePlacements(work, frameId), draft.strokes, draft.view ?? { modeOverride: null });
-      if (!closed && !signal.aborted) setDrawing({ draft, image, device, scene });
-    }
-    void loadDrawing().catch(error => {
-      if (!closed && !signal.aborted) setDrawing({ error: errorMessage(error,
-        say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) });
-    });
+    void readDesignMarkupDraft(device, scene)
+      .then(draft => closed || signal.aborted ? undefined : loadDrawing(subject, device, scene, draft))
+      .catch(drawingLoadFailure)
+      .then(loaded => { if (!closed && !signal.aborted) setDrawing(loaded); });
     return () => { closed = true; };
   }, [hostApi, subject, signal]);
+
+  const attached = drawing && drawing !== 'loading' && 'image' in drawing ? drawing : undefined;
+  const receipt = attached?.draft.approvalPending;
+  const strokes = attached?.draft.strokes;
+  const device = attached?.device;
+  const scene = attached?.scene;
+  const waitForMarkupApproval = props.waitForMarkupApproval;
+  useEffect(() => {
+    if (!subject || !receipt || !strokes || !device || !scene || !waitForMarkupApproval) return;
+    const controller = new AbortController();
+    const observer = AbortSignal.any([signal, controller.signal]);
+    const updateDrawing = (update: (current: AttachedDrawing) => AttachedDrawing | { error: string } | undefined) => {
+      if (observer.aborted) return;
+      setDrawing(current => current && current !== 'loading' && 'image' in current
+        && current.device === device && current.draft.approvalPending === receipt ? update(current) : current);
+    };
+    const reconcileDraft = async (draft: AttachedDrawing['draft'], approvalOutcome?: DesignHandoff, saveFailed?: boolean) => {
+      if (JSON.stringify(draft.strokes) !== JSON.stringify(strokes)) {
+        const loaded = await loadDrawing(subject, device, scene, draft).catch(drawingLoadFailure);
+        updateDrawing(() => loaded);
+        return;
+      }
+      updateDrawing(current => ({ ...current, draft, approvalOutcome, saveFailed: saveFailed ?? current.saveFailed }));
+    };
+    const observe = async () => {
+      const result = await observeDesignMarkupApproval(waitForMarkupApproval, hostApi, receipt, observer);
+      if (!result.settled) {
+        updateDrawing(current => ({ ...current, approvalOutcome: { ...result.handoff, delivered: false,
+          outcome: designMarkupApprovalInbox(result.handoff.outcome) } }));
+        return;
+      }
+      observer.throwIfAborted();
+      const latest = await readDesignMarkupDraft(device, scene);
+      observer.throwIfAborted();
+      if (latest.approvalPending?.artifactId !== receipt.artifactId) {
+        await reconcileDraft(latest, latest.approvalPending ? undefined : result.handoff);
+        return;
+      }
+      const saved = await recordDesignMarkupHandoff(device, scene, result.handoff).catch(() => undefined);
+      await reconcileDraft({ ...latest, approvalPending: null }, result.handoff, saved?.status !== 'ready');
+    };
+    void observe().catch(() => updateDrawing(current => ({ ...current,
+      approvalOutcome: { delivered: false, outcome: designMarkupApprovalInbox() } })));
+    return () => controller.abort();
+  }, [device, hostApi, receipt, scene, signal, strokes, subject, waitForMarkupApproval]);
   const frame = subject?.work.frames[subject.frameId];
   const rootId = frame?.layerTree.roots[0];
   if (!subject || !frame || !rootId) return null;
@@ -149,12 +206,26 @@ export function DesignFeedbackSheet(props: Readonly<{
   const tellDrawing: DesignTellDrawing | undefined = drawing === 'loading' ? { kind: 'loading' }
     : drawing && ('image' in drawing
       ? { kind: 'ready', pngBase64: drawing.image.pngBase64, note: drawing.draft.note,
-        waitingForApproval: Boolean(drawing.draft.approvalPending), saveFailed: drawing.saveFailed, onRemove: removeDrawing }
+        waitingForApproval: Boolean(drawing.draft.approvalPending), saveFailed: drawing.saveFailed,
+        approvalOutcome: drawing.approvalOutcome, onRemove: removeDrawing }
       : { kind: 'failed', message: drawing.error, onRemove: removeDrawing });
   async function tell(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
     const note = designCommentInputText(draft).trim();
     if (!subject) return { accepted: false };
-    if (drawing && drawing !== 'loading' && 'image' in drawing) {
+    if (attached) {
+      const drawing = attached;
+      if (drawing.approvalOutcome) setDrawing({ ...drawing, approvalOutcome: undefined });
+      let latest: typeof drawing.draft;
+      try {
+        latest = await readDesignMarkupDraft(drawing.device, drawing.scene);
+      } catch (error) {
+        return { accepted: false, handoff: { delivered: false,
+          outcome: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) } };
+      }
+      if (latest.approvalPending) {
+        setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: latest.approvalPending }, approvalOutcome: undefined });
+        return { accepted: false, handoff: readDesignHandoff(latest.approvalPending) };
+      }
       const handoff = await sendDesignMarkup(props.executeAction, hostApi, {
         title: where, artifactId: subject.ref.artifactId, reference: { ...subject.ref, kind: 'artifact' },
         note: [drawing.draft.note.trim(), note].filter(Boolean).join('\n\n'), strokes: drawing.draft.strokes, image: drawing.image,
@@ -162,7 +233,8 @@ export function DesignFeedbackSheet(props: Readonly<{
       }, signal, props.presentFailure);
       if (handoff.approvalPending) {
         const saved = await recordDesignMarkupHandoff(drawing.device, drawing.scene, handoff).catch(() => undefined);
-        setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: handoff.approvalPending }, saveFailed: saved?.status !== 'ready' });
+        setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: handoff.approvalPending },
+          approvalOutcome: undefined, saveFailed: saved?.status !== 'ready' });
       }
       return { accepted: false, handoff };
     }

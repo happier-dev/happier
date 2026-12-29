@@ -212,6 +212,11 @@ export type DesignMarkupApprovalObservation = Readonly<{ settled: boolean; hando
 
 export const DESIGN_MARKUP_APPROVAL_INBOX = say('plugins.design.ui.checkInboxForThePending', 'Check Inbox for the pending request.');
 
+export function designMarkupApprovalInbox(outcome?: string): string {
+    return outcome && outcome !== DESIGN_MARKUP_APPROVAL_INBOX
+        ? `${outcome} ${DESIGN_MARKUP_APPROVAL_INBOX}` : DESIGN_MARKUP_APPROVAL_INBOX;
+}
+
 export function readDesignMarkupApproval(observation: unknown): DesignMarkupApprovalObservation {
     if (typeof observation !== 'object' || observation === null || !('settled' in observation)
         || typeof observation.settled !== 'boolean' || !('result' in observation)) {

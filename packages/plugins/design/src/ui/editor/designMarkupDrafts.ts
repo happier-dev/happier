@@ -6,7 +6,7 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
 
-import { DESIGN_MARKUP_APPROVAL_INBOX, type DesignHandoff } from '../designMessages.js';
+import { designMarkupApprovalInbox, type DesignHandoff } from '../designMessages.js';
 import type { DesignMarkupStroke } from './designEditorParts.js';
 import { say } from '../designText.js';
 
@@ -152,12 +152,20 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    async adoptPendingHandoff(scene: string) {
+      if (!device) return false;
+      const stored = await readDesignMarkupDraft(device, scene).catch(() => undefined);
+      if (!stored?.approvalPending) return false;
+      const entry = open(scene);
+      entry.value = { ...entry.value, approvalPending: stored.approvalPending, failure: stored.failure };
+      changed();
+      return true;
+    },
     recordHandoff(scene: string, result: DesignHandoff) {
       editDraft(scene, markupHandoffEdit(result));
     },
     recordObservationFailure(scene: string, cause?: DesignHandoff['failure'], outcome?: string) {
-      const message = outcome && outcome !== DESIGN_MARKUP_APPROVAL_INBOX
-        ? `${outcome} ${DESIGN_MARKUP_APPROVAL_INBOX}` : DESIGN_MARKUP_APPROVAL_INBOX;
+      const message = designMarkupApprovalInbox(outcome);
       editDraft(scene, { set: { failure: cause ? { cause, message } : message } });
     },
     edit: editDraft,

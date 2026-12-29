@@ -1053,6 +1053,7 @@ export async function mountDesignPage(context: RenderContext) {
             launchInput: details ? { panelRunId: details.panelRunId, session } : launchInput, executeAction,
             presentFailure: failureWords,
             feedbackPresentation: { hostApi, surface: context.surface, expressionHost },
+            waitForMarkupApproval,
             readSessionEngine,
             readInvocations,
             observeInvocations: async (runId, receive, watchOptions) => {
