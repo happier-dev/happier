@@ -402,7 +402,7 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
     } finally { await run('docker', ['stop', name]); }
 }, 120_000);
 
-it.skipIf(!image)('creates and verifies a native TLS MySQL reader with exact schema grants', async () => {
+it.skipIf(!image)('creates, verifies, and rotates a native TLS MySQL reader with exact schema grants', async () => {
     const name = `happier-native-mysql-read-role-${randomUUID()}`;
     await run('docker', ['run', '--detach', '--rm', '--name', name, '--publish', '127.0.0.1::3306',
         '--env', 'MYSQL_ROOT_PASSWORD=native-admin', '--env', 'MYSQL_ROOT_HOST=%', '--env', 'MYSQL_DATABASE=native_fixture', image!]);
@@ -413,8 +413,70 @@ it.skipIf(!image)('creates and verifies a native TLS MySQL reader with exact sch
         await sql('CREATE TABLE native_fixture.items(id BIGINT PRIMARY KEY,note TEXT); CREATE DATABASE nativeXfixture; CREATE TABLE nativeXfixture.items(id BIGINT PRIMARY KEY)');
         const address = (await run('docker', ['port', name, '3306/tcp'])).stdout.trim();
         const base = `mysql://${address}/native_fixture`;
-        const writer = await openMysqlConnection(withDatabaseConnectionLogin(base, 'root', 'native-admin'));
+        const writer = await openMysqlConnection(withDatabaseConnectionLogin(base, 'root', 'native-admin'),
+            undefined, { tls: { trust: 'encrypted_unverified' } });
         try {
+            const exactRole = 'happier_ro_1234567890abcdef';
+            const password = 'Synthetic-read-role-test-credential_123';
+            const exactPlan = await writer.prepareReadRole(exactRole);
+            await sql('SET GLOBAL log_raw=ON');
+            try {
+                expect(await writer.setupExactReadRole(exactPlan, { username: exactRole, password })).toMatchObject({
+                    ok: false, code: 'database_read_role_password_logging', effectAttempted: false,
+                });
+                expect((await sql(`SELECT COUNT(*) FROM mysql.user WHERE user = '${exactRole}'`)).stdout.trim()).toBe('0');
+            } finally { await sql('SET GLOBAL log_raw=OFF'); }
+            await sql("SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON; UPDATE performance_schema.setup_consumers SET ENABLED='YES' WHERE NAME='events_statements_history_long'");
+            try {
+                expect(await writer.setupExactReadRole(exactPlan, { username: exactRole, password })).toEqual({ ok: true });
+                const generalLog = (await sql(`SELECT argument FROM mysql.general_log WHERE argument LIKE 'CREATE USER%'`)).stdout;
+                const statementLog = (await sql("SELECT SQL_TEXT FROM performance_schema.events_statements_history_long WHERE EVENT_NAME='statement/sql/create_user'")).stdout;
+                for (const log of [generalLog, statementLog]) {
+                    expect(log.includes(exactRole)).toBe(true);
+                    expect(log.includes(password)).toBe(false);
+                }
+            } finally { await sql('SET GLOBAL general_log=OFF'); }
+            expect(await writer.setupExactReadRole(exactPlan, { username: exactRole, password })).toEqual({ ok: true });
+            expect(await writer.setupExactReadRole(exactPlan, { username: exactRole, password: 'Wrong-password-123' })).toMatchObject({ ok: false, status: 'failed' });
+            const exactReader = await openMysqlConnection(withDatabaseConnectionLogin(base, exactRole, password),
+                undefined, { tls: { trust: 'encrypted_unverified' } });
+            try { expect(await exactReader.verifyReadRole()).toEqual({ ok: true }); }
+            finally { await exactReader.close(); }
+            await sql(`GRANT UPDATE ON native_fixture.items TO '${exactRole}'@'%'`);
+            expect(await writer.setupExactReadRole(exactPlan, { username: exactRole, password })).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
+            await sql(`ALTER USER '${exactRole}'@'%' ACCOUNT LOCK`);
+            expect(await writer.setupExactReadRole(exactPlan, { username: exactRole, password })).toMatchObject({ ok: false, status: 'outcome_unknown' });
+            await expect(openMysqlConnection(withDatabaseConnectionLogin(base, exactRole, password),
+                undefined, { tls: { trust: 'encrypted_unverified' } })).rejects.toMatchObject({ code: 'ER_ACCOUNT_HAS_BEEN_LOCKED' });
+
+            const partialRole = 'happier_ro_1234567890abcdee';
+            const partialPlan = await writer.prepareReadRole(partialRole);
+            await sql(`CREATE USER '${partialRole}'@'%' IDENTIFIED BY '${password}' REQUIRE SSL ACCOUNT LOCK`);
+            expect(await writer.setupExactReadRole(partialPlan, { username: partialRole, password: 'Wrong-password-123' })).toMatchObject({
+                ok: false, status: 'failed',
+            });
+            await expect(openMysqlConnection(withDatabaseConnectionLogin(base, partialRole, password),
+                undefined, { tls: { trust: 'encrypted_unverified' } })).rejects.toMatchObject({ code: 'ER_ACCOUNT_HAS_BEEN_LOCKED' });
+            expect(await writer.setupExactReadRole(partialPlan, { username: partialRole, password })).toEqual({ ok: true });
+            const resumedReader = await openMysqlConnection(withDatabaseConnectionLogin(base, partialRole, password),
+                undefined, { tls: { trust: 'encrypted_unverified' } });
+            try {
+                expect(await resumedReader.verifyReadRole()).toEqual({ ok: true });
+                const connectReader = (candidatePassword: string) => openMysqlConnection(
+                    withDatabaseConnectionLogin(base, partialRole, candidatePassword), undefined,
+                    { tls: { trust: 'encrypted_unverified' } });
+                expect(await writer.retireReadRole(partialRole)).toEqual({ ok: true });
+                await expect(connectReader(password)).rejects.toMatchObject({ code: 'ER_ACCOUNT_HAS_BEEN_LOCKED' });
+                expect(await writer.retireReadRole(partialRole, undefined, { remove: true })).toEqual({ ok: true });
+                expect(await writer.retireReadRole(partialRole, undefined, { remove: true })).toEqual({ ok: true });
+                const replacementPassword = 'Synthetic-fresh-read-role-test_123';
+                expect(await writer.setupExactReadRole(partialPlan, { username: partialRole, password: replacementPassword })).toEqual({ ok: true });
+                await expect(connectReader(password)).rejects.toMatchObject({ code: 'ER_ACCESS_DENIED_ERROR' });
+                const replacement = await connectReader(replacementPassword);
+                try { expect(await replacement.verifyReadRole()).toEqual({ ok: true }); }
+                finally { await replacement.close(); }
+            } finally { await resumedReader.close(); }
+
             const role = 'happier_ro_0123456789abcdef';
             expect(await writer.verifyReadRole()).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
             const plan = await writer.prepareReadRole(role);
@@ -445,7 +507,7 @@ it.skipIf(!image)('creates and verifies a native TLS MySQL reader with exact sch
             } finally { await reader.close(); }
         } finally { await writer.close(); }
     } finally { await run('docker', ['stop', name]); }
-}, 120_000);
+}, 240_000);
 
 
 it.skipIf(!image)('reports Activity as unavailable when MySQL Performance Schema is off', async () => {

@@ -3,19 +3,20 @@ import type { Duplex } from 'node:stream';
 import type { DatabaseFailureCauseV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { statsOperationResultV1 } from '../stats.js';
 import { databaseStatementReadPrefix } from '../resultEnvelope.js';
-import { databaseConnectionUrlWithoutOptions, databaseTlsVerification, withDatabaseConnectionUrlOptions, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
+import { databaseConnectionUrlWithoutOptions, databaseTlsVerification, withDatabaseConnectionLogin, withDatabaseConnectionUrlOptions, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
 import {
     executePostgresqlOperation, normalizePostgresqlStatement, PostgresqlInputError, PostgresqlOperationError, postgresqlFailureCause,
     compilePostgresqlSetupV1, decodePostgresqlSetupV1, postgresqlStatsExecutionOptions,
     type PostgresqlCompiledStatement, type PostgresqlNativeResult, type PostgresqlSetupFactsV1,
     type PostgresqlExecutionOptions,
 } from '../postgresql/index.js';
-import { postgresqlReadRoleProof, postgresqlReadRoleScope } from '../postgresql/readRoleSetup.js';
+import { postgresqlReadRolePasswordLogging, postgresqlReadRoleProof, postgresqlReadRoleScope } from '../postgresql/readRoleSetup.js';
 import { quotePostgresqlIdentifier } from '../postgresql/identifiers.js';
 import { POSTGRESQL_WORKBENCH_APPLICATION_NAME, postgresqlWorkbenchReadSql } from '../postgresql/workbenchIdentity.js';
 import {
     DatabaseReadRoleError, matchesDatabaseReadRolePlan, planDatabaseReadRoleRetirement, planDatabaseReadRoleSetup, postgresqlReadRolePassword,
-    readRoleFailure, type DatabaseReadRoleConnection, type DatabaseReadRoleVerificationResult,
+    postgresqlReadRoleRestoration, readRoleFailure, validDatabaseReadRolePassword, type DatabaseReadRoleConnection, type DatabaseReadRoleLogin, type DatabaseReadRolePlan,
+    type DatabaseReadRoleSetupResult, type DatabaseReadRoleVerificationResult,
 } from '../readRoleSetup.js';
 
 export { postgresqlCapabilities } from '../capabilities.js';
@@ -98,6 +99,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         return connectClient(uri);
     });
     let closed = false;
+    const lifetime = new AbortController();
     let closing: Promise<void> | undefined;
     let activeQuery: Query<Array<string | null>, PostgresqlCompiledStatement['values']> | undefined;
     let activeCompletion: Promise<void> | undefined;
@@ -135,6 +137,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
     const close = () => {
         if (!closing) {
             closed = true;
+            lifetime.abort();
             closing = (async () => {
                 try { await cancelActive(); }
                 finally { try { await client.end(); } finally { await transport?.close(); } }
@@ -336,9 +339,92 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         if (result.rows[0]?.[2] === 't') throw new DatabaseReadRoleError(readRoleFailure('database_read_role_setup_failed'));
         return { schemas, omittedSchemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database, role, schemas }) };
     };
-    const verify = async (role: string | null, schemas: readonly string[] | null, nativeQuery: typeof query): Promise<DatabaseReadRoleVerificationResult> => {
-        const result = await nativeQuery(postgresqlReadRoleProof(role, schemas));
+    const verify = async (role: string | null, schemas: readonly string[] | null, nativeQuery: typeof query,
+        enabled = true): Promise<DatabaseReadRoleVerificationResult> => {
+        const result = await nativeQuery(postgresqlReadRoleProof(role, schemas, { enabled }));
         return result.rows[0]?.[0] === 't' ? { ok: true } : readRoleFailure('database_read_role_not_read_only');
+    };
+    const verifyExactLogin = async (plan: DatabaseReadRolePlan, schemas: readonly string[], login: DatabaseReadRoleLogin,
+        operationSignal?: AbortSignal): Promise<DatabaseReadRoleVerificationResult> => {
+        const cancellation = operationSignal ? AbortSignal.any([operationSignal, lifetime.signal]) : lifetime.signal;
+        let reader: Awaited<ReturnType<typeof openClient>> | undefined;
+        const abort = () => { void reader?.client.end().catch(() => {}); };
+        try {
+            cancellation.throwIfAborted();
+            reader = await openClient(withDatabaseConnectionLogin(uri, login.username, login.password));
+            const candidate = reader.client;
+            candidate.on('error', () => {});
+            cancellation.addEventListener('abort', abort, { once: true });
+            cancellation.throwIfAborted();
+            await candidate.connect();
+            const statement = postgresqlReadRoleProof(plan.role, schemas, { database: plan.database });
+            const result = await candidate.query<[boolean]>({ text: statement.text, values: [...statement.values], rowMode: 'array' });
+            return result.rows[0]?.[0] === true ? { ok: true } : readRoleFailure('database_read_role_not_read_only');
+        } catch (error) {
+            const cause = postgresqlFailureCause(error);
+            return cause.code === '28P01'
+                ? readRoleFailure('database_read_role_setup_failed', 'failed', cause)
+                : readRoleFailure('database_outcome_unknown', 'outcome_unknown', cause);
+        } finally {
+            cancellation.removeEventListener('abort', abort);
+            await reader?.client.end().catch(() => {});
+            await reader?.transport?.close().catch(() => {});
+        }
+    };
+    const setupReadRole = async (reviewed: DatabaseReadRolePlan, operationSignal?: AbortSignal, login?: DatabaseReadRoleLogin,
+        onEffect?: (attempted: boolean) => void): Promise<DatabaseReadRoleSetupResult> => {
+        try {
+            return await readRoleOperation(operationSignal, async nativeQuery => {
+                const { plan, schemas, omittedSchemas } = await prepare(reviewed.role, nativeQuery);
+                if (!matchesDatabaseReadRolePlan(reviewed, plan)) return readRoleFailure('database_read_role_plan_changed');
+                const credential = await postgresqlReadRolePassword(tls?.verify === true, login?.password);
+                const control = (text: string) => nativeQuery({ text, values: [] });
+                await control('BEGIN');
+                let committing = false;
+                try {
+                    const [create, ...grants] = plan.statements;
+                    // Retirement leaves the role and grants intact. Only a matching disabled role can be restored.
+                    const restoring = login && (await verify(plan.role, schemas, nativeQuery, false)).ok;
+                    if (credential.prepare) {
+                        if (login) {
+                            const logging = await nativeQuery(postgresqlReadRolePasswordLogging);
+                            if (logging.rows[0]?.[0] !== 't') {
+                                throw new DatabaseReadRoleError(readRoleFailure('database_read_role_password_logging'));
+                            }
+                            await control('SET LOCAL log_parameter_max_length_on_error = 0');
+                        }
+                        await nativeQuery(credential.prepare);
+                    }
+                    const statement = restoring ? credential.statement(postgresqlReadRoleRestoration(plan.role))
+                        : [credential.statement(create!), ...grants].join(';\n');
+                    onEffect?.(true);
+                    await nativeQuery({ text: statement, values: [], simpleProtocol: true });
+                    const proof = await verify(plan.role, schemas, nativeQuery);
+                    if (!proof.ok) throw new DatabaseReadRoleError(proof);
+                    operationSignal?.throwIfAborted();
+                    committing = true;
+                    await control('COMMIT');
+                } catch (error) {
+                    const cause = postgresqlFailureCause(error);
+                    if (!closed) {
+                        try {
+                            await query({ text: 'ROLLBACK', values: [] });
+                            if (!committing && cause.code !== '42710') onEffect?.(false);
+                        } catch { await close().catch(() => {}); }
+                    }
+                    if (committing && (closed || operationSignal?.aborted || cause.source === 'transport')) {
+                        return readRoleFailure('database_outcome_unknown', 'outcome_unknown', cause);
+                    }
+                    if (!login || cause.code !== '42710') throw error;
+                    const proof = await verifyExactLogin(plan, schemas, login, operationSignal);
+                    if (!proof.ok) return proof;
+                }
+                return { ok: true, password: credential.password,
+                    ...(omittedSchemas.length ? { omittedSchemas: omittedSchemas.sort() } : {}) };
+            });
+        } catch (error) {
+            return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
+        }
     };
     return {
         ...(engineVersion ? { engineVersion } : {}),
@@ -347,44 +433,16 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             ? options.runOperation(() => execute(input, operationSignal), operationSignal)
             : execute(input, operationSignal)),
         prepareReadRole: (role, operationSignal) => readRoleOperation(operationSignal, async nativeQuery => (await prepare(role, nativeQuery)).plan),
-        async setupReadRole(reviewed, operationSignal) {
-            try {
-                return await readRoleOperation(operationSignal, async nativeQuery => {
-                    const { plan, schemas, omittedSchemas } = await prepare(reviewed.role, nativeQuery);
-                    if (!matchesDatabaseReadRolePlan(reviewed, plan)) return readRoleFailure('database_read_role_plan_changed');
-                    const credential = await postgresqlReadRolePassword(tls?.verify === true);
-                    const control = (text: string) => nativeQuery({ text, values: [] });
-                    await control('BEGIN');
-                    let committing = false;
-                    try {
-                        const [create, ...grants] = plan.statements;
-                        if (credential.prepare) await nativeQuery(credential.prepare);
-                        await nativeQuery({
-                            text: [credential.statement(create!), ...grants].join(';\n'),
-                            values: [], simpleProtocol: true,
-                        });
-                        const proof = await verify(plan.role, schemas, nativeQuery);
-                        if (!proof.ok) throw new DatabaseReadRoleError(proof);
-                        operationSignal?.throwIfAborted();
-                        committing = true;
-                        await control('COMMIT');
-                        return { ok: true, password: credential.password,
-                            ...(omittedSchemas.length ? { omittedSchemas: omittedSchemas.sort() } : {}) };
-                    } catch (error) {
-                        const cause = postgresqlFailureCause(error);
-                        if (!closed) {
-                            try { await query({ text: 'ROLLBACK', values: [] }); }
-                            catch { await close().catch(() => {}); }
-                        }
-                        if (committing && (closed || operationSignal?.aborted || cause.source === 'transport')) {
-                            return readRoleFailure('database_outcome_unknown', 'outcome_unknown', cause);
-                        }
-                        throw error;
-                    }
-                });
-            } catch (error) {
-                return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
+        setupReadRole,
+        async setupExactReadRole(plan, login, operationSignal) {
+            if (!(login.username === plan.role || login.username.startsWith(`${plan.role}.`))
+                || !validDatabaseReadRolePassword(login.password)) {
+                return { ...readRoleFailure('database_read_role_invalid'), effectAttempted: false };
             }
+            let effectAttempted = false;
+            const result = await setupReadRole(plan, operationSignal, login, attempted => { effectAttempted = attempted; });
+            if (!result.ok) return effectAttempted ? result : { ...result, effectAttempted: false };
+            return { ok: true, ...(result.omittedSchemas ? { omittedSchemas: result.omittedSchemas } : {}) };
         },
         async verifyReadRole(operationSignal) {
             try { return await readRoleOperation(operationSignal, nativeQuery => verify(null, null, nativeQuery)); }

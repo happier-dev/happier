@@ -211,6 +211,8 @@ import {
     type MachineContributionRegistryProjectionScope,
 } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { readReviewedDatabaseLoginShare } from './reviewedDatabaseLoginShare';
+import { readReviewedDatabaseReadOnlyShare } from './reviewedDatabaseReadOnlyShare';
 import { createPluginSurfaceAccountActionServices } from './pluginSurfaceAccountActionServices';
 import { ensureAccountActionExecutable } from '@/components/plugins/reactNative/addressedAccountExecutables';
 import { executeContributedActionAtRuntimeHost, resolvesAccountActionLocally } from './accountActionPlacement';
@@ -2197,13 +2199,18 @@ async function executeClientContributedAction(
                 const hostContext = { ...input.hostAction?.context, surface: invocationSurface, authority: invocationAuthority };
                 const ownUiPress = invocationSurface === 'ui' && isPresentUserHostInvocation(hostContext);
                 // The mounted gate already accepted this exact decision: the press in the plugin's own active UI,
-                // or its dialog where the declaration or a saved Ask requires one. Preserve that person's
-                // authority only for the Canvas decision service, keeping ordinary nested calls as plugin calls.
-                const canvasDecisionContext = ownUiPress ? hostContext
+                // or its dialog where the declaration or a saved Ask requires one.
+                // Ordinary nested Actions still run as plugin calls.
+                const personDecisionContext = ownUiPress ? hostContext
                     : (activeOwnMountedUi || asksPersonOnly) && current.action.personOnly === true
                         && declarationAuthority === 'present_user'
                         ? { ...hostContext, authority: declarationAuthority } : null;
-                const reviewedInput = confirmedInvocation?.input ?? (ownUiPress ? { action: identity, input: actionInput } : undefined);
+                const admittedParentInput = carriesAdmittedReview(input)
+                    && isHostAdmittedReviewedChildPolicyV1(
+                        readHostReviewedChildOperationV1(hostContext, invocation.qualifiedId, actionInput), invocation.qualifiedId, actionInput)
+                    ? { action: identity, input: actionInput } : undefined;
+                const exactReview = confirmedInvocation?.input ?? admittedParentInput;
+                const reviewedInput = exactReview ?? (ownUiPress ? { action: identity, input: actionInput } : undefined);
                 const entrySelection = current.action.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
                     && current.action.id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1
                     && invocationSurface === 'ui' && !input.invocation && !hostContext.approvedActionReplay
@@ -2233,6 +2240,15 @@ async function executeClientContributedAction(
                     surface: invocationSurface,
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
                     actionInput,
+                    ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay
+                        && (!requester || areServerAccountScopesEqual(requester, accountLifetime.scope))
+                        && (!input.actionAccountLifetime || areServerAccountScopesEqual(input.actionAccountLifetime.scope, accountLifetime.scope))
+                        ? {
+                            reviewedDatabaseLoginShare: readReviewedDatabaseLoginShare(identity, exactReview, actionInput, accountLifetime.scope.accountId),
+                            ...(invocationSurface === 'ui'
+                                ? { reviewedDatabaseReadOnlyShare: readReviewedDatabaseReadOnlyShare(
+                                    identity, exactReview, actionInput, accountLifetime.scope.accountId) } : {}),
+                        } : {}),
                     ...(input.connectedAccountPurposeBinding ? { connectedAccountPurposeBinding: input.connectedAccountPurposeBinding } : {}),
                     ...(input.managedBootstrapCredential ? { managedBootstrapCredential: input.managedBootstrapCredential } : {}),
                     sourceCustody: accountOrigin.sourceCustody, accountLifetime, signal, isCurrent,
@@ -2460,14 +2476,14 @@ async function executeClientContributedAction(
                             accountScope: accountLifetime!.scope,
                             ...(input.hostAction?.context?.sessionTargetsV1 ? { sessionTargetsV1: input.hostAction.context.sessionTargetsV1 } : {}),
                             ...(clientCapability ? { ui: clientCapability.ui } : {}),
-                            services: canvasDecisionContext ? {
+                            services: personDecisionContext ? {
                                 ...accountCapability.services,
                                 decideCanvasEditProposal: async (request, prepare) => {
                                     const scope = accountLifetime!.scope;
                                     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
                                     try {
                                         const { decideUiCanvasProposal } = await import('@/sync/ops/actions/canvasProposalDecision');
-                                        return await decideUiCanvasProposal(account, { ...canvasDecisionContext, serverId: account.serverId, signal }, request, prepare);
+                                        return await decideUiCanvasProposal(account, { ...personDecisionContext, serverId: account.serverId, signal }, request, prepare);
                                     } finally { account.dispose(); }
                                 },
                             } : accountCapability.services,

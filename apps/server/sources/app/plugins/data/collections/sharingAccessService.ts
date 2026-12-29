@@ -160,6 +160,7 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
         const ownerSelfRefreshAccountId = !promotion && access.level === 'owner' ? input.ownerAccountId : undefined;
         validEnvelopes(wraps, ownerSelfRefreshAccountId);
         const previousAudience = await resolveCollectionAudienceInTx(tx, row.id);
+        let revision: number | undefined;
         if (promotion) {
             if (resource || promotion.content.t !== 'encrypted' || promotion.content.k !== 'collection'
                 || promotion.ownerKeyEnvelope.recipientAccountId !== input.ownerAccountId) throw new CollectionSharingError('collection_invalid_recipient_envelope');
@@ -180,6 +181,7 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
                         projection: PluginCollectionProjectionV1Schema.parse(projection) }] },
                 deployment: readPluginsFeatureEnv(process.env).collectionLimits, authentication, resourcePromotionRowId: row.rowId });
             if (result.status !== 'updated') throw new CollectionSharingError('collection_revision_conflict');
+            revision = result.results[0]!.revision;
             await collectionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(tx, row.id, promotion.ownerKeyEnvelope);
         }
         const changed = previous?.accessLevel !== input.accessLevel;
@@ -187,7 +189,7 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
         if (wraps.length) await applyResourceRecipientKeyEnvelopesInTx(tx, { ...collectionRecipientEnvelopeStorageAdapter,
             publishRecipientsChangedInTx: async () => {} }, { resourceId: row.id, recipientKeyEnvelopes: wraps, actorAccountId: ownerSelfRefreshAccountId, ownerSelfRefreshAccountId });
         if (changed || promotion || wraps.length) await publishCollectionSharingChangedInTx(tx, row.id, previousAudience);
-        return { changed: changed || Boolean(promotion) || wraps.length > 0 };
+        return { changed: changed || Boolean(promotion) || wraps.length > 0, ...(revision === undefined ? {} : { revision }) };
     });
 }
 

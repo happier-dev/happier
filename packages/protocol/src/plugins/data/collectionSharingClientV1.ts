@@ -20,7 +20,7 @@ import {
   PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths,
   PluginCollectionOwedRecipientWorkV1Schema, PluginCollectionSharingCensusResponseV1Schema, PluginCollectionSharingCommitKeysResponseV1Schema, PluginCollectionSharingErrorV1Schema,
   PluginCollectionSharingGrantsResponseV1Schema, PluginCollectionSharingListResponseV1Schema,
-  PluginCollectionSharingMutationResponseV1Schema, PluginCollectionSharingResourceV1Schema,
+  PluginCollectionSharingMutationResponseV1Schema, PluginCollectionSharingResourceV1Schema, PluginCollectionSharingSetGrantResponseV1Schema,
   type PluginCollectionOwedRecipientWorkV1, type PluginCollectionSharingAddressV1, type PluginCollectionSharingCensusResponseV1, type PluginCollectionSharingResourceV1,
   type PluginCollectionSharingSetGrantRequestV1, type PluginCollectionSharingListRequestV1,
 } from './collectionSharingV1.js';
@@ -487,7 +487,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
             }
           } finally { if (!current.dataKey) dataKey.fill(0); }
         }
-        return parse(PluginCollectionSharingMutationResponseV1Schema, await request(paths.setGrant, body, 'mutation'), 'mutation');
+        return parse(PluginCollectionSharingSetGrantResponseV1Schema, await request(paths.setGrant, body, 'mutation'), 'mutation');
       });
     },
   };

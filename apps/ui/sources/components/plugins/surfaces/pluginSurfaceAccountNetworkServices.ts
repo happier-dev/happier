@@ -1,3 +1,5 @@
+import { bindReviewedDatabaseReadOnlyShare, type ReviewedDatabaseReadOnlyShare } from './reviewedDatabaseReadOnlyShare';
+import { bindReviewedDatabaseLoginShare, type ReviewedDatabaseLoginShare } from './reviewedDatabaseLoginShare';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
@@ -22,6 +24,8 @@ type AccountNetworkInput = Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal: AbortSignal;
     isCurrent(): boolean;
+    reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
+    reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
     connectedAccounts?: () => Pick<ConnectedAccountsService, 'materialize'>;
 }>;
 type AccountNetworkServices<Http> = Readonly<{ http: Http; secrets: SecretsService;
@@ -43,14 +47,14 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
         if (!input.isCurrent() || !input.accountLifetime.isCurrent()) throw new PluginError({ code: 'plugin_generation_stale' });
     };
     const withAccount = async <T>(signal: AbortSignal | undefined,
-        run: (context: Awaited<ReturnType<typeof captureLazyActionAccountContext>>) => Promise<T>): Promise<T> => {
+        run: (context: Awaited<ReturnType<typeof captureLazyActionAccountContext>>, signal: AbortSignal) => Promise<T>): Promise<T> => {
         assertCurrent();
         const cancellation = mergeAbortSignals([input.signal, signal]);
         try {
             const context = await captureLazyActionAccountContext(input.accountLifetime.scope.serverId, cancellation.signal);
             try {
                 if (context.accountId !== input.accountLifetime.scope.accountId) return unavailable();
-                return await run(context);
+                return await run(context, cancellation.signal);
             } finally { context.dispose(); }
         } finally { cancellation.dispose(); }
     };
@@ -110,7 +114,35 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
             return { revision: formatPluginSettingsAdministrationRevision(result.status === 'ready' ? result.snapshot.revision : result.revision) };
         } finally { cancellation.dispose(); }
     };
+    const reviewed = input.reviewedDatabaseReadOnlyShare && bindReviewedDatabaseReadOnlyShare(input.reviewedDatabaseReadOnlyShare);
+    const reviewedLogin = input.reviewedDatabaseLoginShare && bindReviewedDatabaseLoginShare(input.reviewedDatabaseLoginShare);
     const secrets: SecretsService = {
+        ...(reviewedLogin ? {
+            databaseLoginShare: {
+                ref: reviewedLogin.ref,
+                prepare: (candidate, options) => withAccount(options?.signal,
+                    (context, signal) => reviewedLogin.prepare(context, candidate, register, signal)),
+                share: (candidate, options) => withAccount(options?.signal,
+                    (context, signal) => reviewedLogin.share(context, candidate, signal)),
+            },
+        } : {}),
+        ...(reviewed ? {
+            databaseReadOnlyShare: {
+                ref: reviewed.ref,
+                prepare: (candidate, options) => withAccount(options?.signal,
+                    (context, signal) => reviewed.prepare(context, candidate, register, signal)),
+                provision: (request, options) => withAccount(options?.signal,
+                    (context, signal) => reviewed.provision(context, request, signal)),
+                discard: ({ ref }, options) => ref === reviewed.ref ? withAccount(options?.signal, reviewed.discard) : unavailable(),
+                share: ({ ref, teamGrants }, options) => withAccount(options?.signal,
+                    (context, signal) => reviewed.setTeams(context, ref, teamGrants, signal)),
+                finishWithdrawal: ({ ref }, options) => withAccount(options?.signal,
+                    (context, signal) => reviewed.finishWithdrawal(context, ref, signal)),
+                withdraw: ({ ref }, options) => withAccount(options?.signal, async (context, signal) => {
+                    await reviewed.setTeams(context, ref, [], signal);
+                }),
+            },
+        } : {}),
         readSavedSecret: read, status,
         get: (id, options) => withAccount(options?.signal, async context => {
             const selected = await binding(id, context);

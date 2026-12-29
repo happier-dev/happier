@@ -1,6 +1,6 @@
 import type { FastifyReply } from 'fastify';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingAddressV1Schema,
-    PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeGrantRequestV1Schema,
+    PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingSetGrantResponseV1Schema, PluginCollectionSharingRevokeGrantRequestV1Schema,
     PluginCollectionSharingRevokeTeamGrantsRequestV1Schema,
     PluginCollectionSharingCensusRequestV1Schema, PluginCollectionSharingCensusResponseV1Schema,
     PluginCollectionSharingGrantsResponseV1Schema, PluginCollectionSharingMutationResponseV1Schema,
@@ -51,7 +51,7 @@ export function collectionSharingRoutes(app: Fastify) {
     app.get(paths.owed, { preHandler: app.authenticate, schema: { response: { 200: PluginCollectionOwedRecipientWorkResponseV1Schema } } },
         async (request, reply) => reply.send({ items: await inReadSnapshot(tx => readOwnedCollectionRecipientWorkInTx(tx, request.userId)) }));
     app.post(paths.setGrant, { ...options, schema: { body: PluginCollectionSharingSetGrantRequestV1Schema,
-        response: { 200: PluginCollectionSharingMutationResponseV1Schema, ...failures } } }, async (request, reply) => {
+        response: { 200: PluginCollectionSharingSetGrantResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
         return respond(reply, () => setCollectionGrant(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });

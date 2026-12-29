@@ -19,9 +19,10 @@ import { DatabaseConnectionShareReadOnlyResultSchema } from '../../databaseConne
 import { mintOneTimeConnectionId } from '../../targetIdentity.js';
 import { holdOneTimeConnection } from './oneTimeConnection.js';
 import {
-  DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
-  DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
-  DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+  DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsDatabaseConnections.js';
 import { databaseActionSettlement } from '../actionSettlement.js';
 import { useSomebodyElsesComputer } from '../hooks.js';
@@ -300,9 +301,12 @@ export function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ s
   </Stack>;
 }
 
-export function SaveDatabaseForTeam({ target }: Readonly<{
+export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
   target: Extract<DatabaseDescriptorV1['target'], { kind: 'connection' }>;
+  machineId: string;
 }>) {
+  const guest = useSomebodyElsesComputer(machineId);
+  const encrypted = useSurfaceContext().accountEncryptionMode === 'e2ee';
   const t = usePluginTranslation();
   const host = usePluginHostApi();
   const [presenting, setPresenting] = React.useState(false);
@@ -310,53 +314,75 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
   const [teamId, setTeamId] = React.useState<string>();
   const [login, setLogin] = React.useState<'read-only' | 'own'>('read-only');
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
-  const [retired, setRetired] = React.useState<{ sharedSecretRef: string; stillAccepted: boolean } | null>(null);
+  const [retired, setRetired] = React.useState<{ sharedSecretRef: string; stillAccepted?: boolean } | null>(null);
   const ref = React.useMemo(() => ({ ownerAccountId: target.ownerAccountId, connectionId: target.connectionId }),
     [target.ownerAccountId, target.connectionId]);
   const showReadAccessNotice = useReadAccessNotice();
   // What is already shared, read each time the form opens.
-  const [shared, setShared] = React.useState<Readonly<{ teamIds: readonly string[]; readOnly: boolean }>>();
+  const [shared, setShared] = React.useState<Readonly<{ teamIds: readonly string[]; teamReadSecretRef?: string }>>();
   React.useEffect(() => {
     if (!presenting) return;
     const controller = new AbortController();
-    setShared(undefined);
     host.executeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return;
       const { teamIds, teamReadSecretRef } = DatabaseConnectionSavedSecretReadResultV1Schema.parse(value);
-      setShared({ teamIds, readOnly: teamReadSecretRef !== undefined });
+      setShared({ teamIds, teamReadSecretRef });
     }).catch(error => {
       if (!controller.signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
     });
     return () => controller.abort();
   }, [host, presenting, ref, t]);
-  // Teams that read through the read-only login already have what this form gives.
-  const choices = Array.isArray(teams) && shared?.readOnly ? teams.filter(({ id }) => !shared.teamIds.includes(id)) : teams;
-  // Only a Team the list still shows by name is sent.
+  const appShare = guest && encrypted;
+  // App Share can retry publishing a linked login. The computer creates a Saved Secret.
+  const choices = appShare || !Array.isArray(teams) ? teams
+    : shared ? teams.filter(({ id }) => !shared.teamIds.includes(id)) : 'loading';
   const team = Array.isArray(choices) ? choices.find(({ id }) => id === teamId) : undefined;
-  const input = !team ? null : {
-    target: ref,
-    id: DATABASE_CONNECTION_SHARED_SECRET_ID,
-    purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
-    // Every Team of the connection gets the login that is saved, so adding one leaves the others reading.
-    audience: { teamGrants: [...new Set([...shared?.teamIds ?? [], team.id])] },
-  };
-  const unshare = { target: ref };
+  // Every Team of the connection gets the login that is saved, so adding one leaves the others reading.
+  const audience = team ? { teamGrants: [...new Set([...shared?.teamIds ?? [], team.id])] } : undefined;
+  const unshare = projectNativeJsonValueForTransport(appShare ? { target: ref, machineId } : { target: ref });
+  const unshareAction = appShare ? DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
   const settle = (result: Parameters<typeof projectPluginActionControlExecutionV1>[0]) => {
     const settled = projectPluginActionControlExecutionV1(result, t);
     setExecution(settled);
-    return settled.status === 'success' && !isPluginActionApprovalRequestCreated(settled.result) ? settled.result : undefined;
+    return settled;
   };
-  const retiredLogin = retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
+  const retiredLogin = retired?.stillAccepted === undefined && retired
+    ? <Text tone="warning" value={t('plugins.database.connect.deleteTeamLoginCopy', 'The Team keeps a copy of this login until you delete it in Saved Secrets.')} />
+    : appShare ? retired?.stillAccepted ? <Text tone="warning" value={t('plugins.database.failure.database_team_login_not_disabled',
+    'The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')} /> : null
+    : retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
   const sharedNames = shared?.teamIds.map(id => (Array.isArray(teams) ? teams.find(entry => entry.id === id)?.name : undefined)
     ?? t('plugins.database.savedQuery.team', 'Team')).join(', ');
-  // Stop sharing took the Teams away but couldn't turn their login off; it has to end before another share.
-  const stopUnfinished = shared?.readOnly === true && shared.teamIds.length === 0;
-  const canShare = !stopUnfinished && (!shared?.readOnly || !Array.isArray(choices) || choices.length > 0);
-  // A second Team reads through the login the first one has.
-  const sharedLogin = shared?.readOnly ? 'read-only' : login;
+  const stopUnfinished = retired?.stillAccepted || Boolean(shared?.teamReadSecretRef && shared.teamIds.length === 0);
+  const usesReadOnlyLogin = shared?.teamReadSecretRef !== undefined || (appShare && retired?.stillAccepted === true);
+  // Reviewed App Share finishes any pending withdrawal before granting a read-only login again.
+  const allTeamsShared = Array.isArray(teams) && teams.length > 0 && Array.isArray(choices) && choices.length === 0;
+  const canShare = appShare || (!stopUnfinished && !allTeamsShared);
+  const sharedLogin = usesReadOnlyLogin ? 'read-only' : login;
+  const appReadOnly = sharedLogin === 'read-only' && appShare;
+  const input = !audience ? null : projectNativeJsonValueForTransport(appReadOnly ? {
+    target: ref, machineId, audience,
+  } : {
+    target: ref, id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience,
+  });
+  const shareAction = sharedLogin === 'own'
+    ? appShare ? DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1
+    : appReadOnly ? DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1;
+  const shareFailure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
+  const shareDetails = shareFailure?.details;
+  const loginUsername = shareDetails && typeof shareDetails === 'object' && !Array.isArray(shareDetails)
+    && 'loginUsername' in shareDetails && typeof shareDetails.loginUsername === 'string' ? shareDetails.loginUsername : undefined;
+  const uncertainProvision = shareDetails && typeof shareDetails === 'object' && 'provisionUncertain' in shareDetails
+    && shareDetails.provisionUncertain === true;
+  const pendingProvision = uncertainProvision ? loginUsername : undefined;
+  const shareStage = shareDetails && typeof shareDetails === 'object' && !Array.isArray(shareDetails) && 'shareStage' in shareDetails
+    ? shareDetails.shareStage : undefined;
   const close = () => { setPresenting(false); setExecution({ status: 'idle' }); };
   return <Stack gap="small">
-    <Button title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} variant="secondary" onPress={() => setPresenting(true)} />
+    <Button title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} variant="secondary" onPress={() => {
+      setShared(undefined);
+      setPresenting(true);
+    }} />
     {retiredLogin}
     {retired && !presenting ? <Action.Failure execution={execution} /> : null}
     <FlowSheet open={presenting} onOpenChange={next => { if (!next) close(); }} testID="database-share"
@@ -367,37 +393,51 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
       'The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')} /> : null}
     {canShare ? <><TeamField teams={choices} value={teamId} onChange={setTeamId} />
     {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
-    {shared?.readOnly ? null : <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2} minimumTileWidth={220}
+    {usesReadOnlyLogin ? null : <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2} minimumTileWidth={220}
       accessibilityLabel={t('plugins.database.connect.teamGets', 'What the Team gets')}
-      value={login} onChange={setLogin} options={[
+      value={sharedLogin} onChange={setLogin} options={[
         { id: 'read-only', icon: 'shield', title: t('plugins.database.connect.teamReadOnly', 'A read-only login'),
           subtitle: t('plugins.database.connect.teamReadOnlyDetail', 'The database makes a new one that can only read, also tables your login creates later.') },
         { id: 'own', icon: 'locked', title: t('plugins.database.connect.teamFullLogin', 'My own login'),
           subtitle: t('plugins.database.connect.teamFullLoginDetail', 'The Team can only look here, but holds your login and keeps it after you stop sharing.') },
       ]} />}</> : null}
+    {pendingProvision ? <Text tone="warning" value={t('plugins.database.connect.teamReadOnlyProvisionUnknown',
+      'Workbench couldn’t confirm setup for {username}. Share again to retry the same login.', { username: pendingProvision })} /> : null}
+    {shareStage === 'link' ? <Text tone="warning" value={t('plugins.database.failure.database_connection_share_link_unfinished',
+      'The Saved Secret is saved. The connection still needs to point to it. Share again to continue.')} /> : null}
+    {shareStage === 'grants' ? <Text tone="warning" value={t('plugins.database.failure.database_connection_share_grant_unfinished',
+      'The connection points to the Saved Secret. Team access is incomplete. Share again to continue.')} /> : null}
     <Action.Failure execution={execution} />
     <ConnectActions onCancel={close}>
-    {canShare ? <Action.Control key={sharedLogin} variant="primary"
-      action={sharedLogin === 'own' ? DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
-      title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} disabled={!input}
+    {canShare ? <Action.Control key={shareAction} variant="primary"
+      action={shareAction}
+      title={shareFailure ? t('plugins.database.connect.shareAgain', 'Share again') : t('plugins.database.connect.shareWithTeam', 'Share with Team')}
+      disabled={!input}
       {...(input ? { reviewedInput: input } : {})}
       controller={{ prepare: () => input ? { input } : null, onSettled: result => {
-        const value = settle(result);
-        if (value === undefined) return;
-        const parsed = DatabaseConnectionShareReadOnlyResultSchema.safeParse(value);
+        const failure = settle(result);
+        if (failure.status !== 'success' || isPluginActionApprovalRequestCreated(failure.result)) return;
+        const parsed = DatabaseConnectionShareReadOnlyResultSchema.safeParse(failure.result);
         if (parsed.success) showReadAccessNotice(parsed.data.omittedSchemas);
+        if (appShare) setRetired(null);
         setPresenting(false);
       } }} /> : null}
     {/* Also offered when what is shared could not be read. */}
-    {(shared ? shared.teamIds.length > 0 || shared.readOnly : execution.status !== 'idle') ? <Action.Control action={DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1} variant="secondary"
+    {(shareStage === 'grants' || stopUnfinished || (shared ? shared.teamIds.length > 0 || shared.teamReadSecretRef : execution.status !== 'idle')) ? <Action.Control action={unshareAction} variant="secondary"
       title={t('plugins.database.connect.unshare', 'Stop sharing with Team')} reviewedInput={unshare}
       controller={{ prepare: () => ({ input: unshare }), onSettled: result => {
-        const value = settle(result);
-        if (value === undefined) return;
-        const parsed = DatabaseConnectionUnshareResultSchema.safeParse(value);
-        setRetired(parsed.success && parsed.data.sharedSecretRef
-          ? { sharedSecretRef: parsed.data.sharedSecretRef, stillAccepted: parsed.data.teamLogin?.status === 'not_disabled' } : null);
-        setPresenting(false);
+        const settled = settle(result);
+        if (settled.status !== 'success' || isPluginActionApprovalRequestCreated(settled.result)) return;
+        const parsed = DatabaseConnectionUnshareResultSchema.safeParse(settled.result);
+        const stopped = parsed.success ? parsed.data : undefined;
+        const sharedSecretRef = stopped?.sharedSecretRef;
+        const stillAccepted = stopped?.teamLogin && stopped.teamLogin.status === 'not_disabled';
+        setRetired(sharedSecretRef ? { sharedSecretRef, stillAccepted } : null);
+        if (appShare && stillAccepted) {
+          setShared({ teamIds: [], teamReadSecretRef: sharedSecretRef });
+        } else {
+          setPresenting(false);
+        }
       } }} /> : null}
     </ConnectActions>
     </Stack>}

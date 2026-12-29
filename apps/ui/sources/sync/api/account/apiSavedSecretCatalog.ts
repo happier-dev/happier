@@ -375,7 +375,7 @@ export async function readSelectedSavedSecretRevisionsInContext(
 }
 
 type SavedSecretContentsAdmission = Readonly<{
-    expectedRevision: number;
+    expectedRevision?: number;
     requireManage?: boolean;
     requireExternalSource?: true;
     predecessor?: 'read';
@@ -439,8 +439,8 @@ async function readSavedSecretContents(
         });
         const result = await readSavedSecretCatalogInContext(context, signal,
             parsedRef?.kind === 'shared_resource' ? { resourceId: parsedRef.resourceId,
-                ...(admission ? { expectedRevision: admission.expectedRevision,
-                    ...(admission.requireManage ? { requireManage: true } : {}) } : {}) }
+                ...(admission?.expectedRevision !== undefined ? { expectedRevision: admission.expectedRevision } : {}),
+                ...(admission?.requireManage ? { requireManage: true } : {}) }
                 : selectedResourceIds.length > 0 ? { resourceIds: selectedResourceIds } : undefined, admission?.predecessor);
         assertCurrent();
         if (!result.ok) return { ok: false, reason: result.failure.kind === 'conflict' ? 'changed' : 'unavailable', failure: result.failure };
@@ -455,7 +455,7 @@ async function readSavedSecretContents(
         if (requireAll && readable.length !== resources.length) return { ok: false, reason: 'unavailable' };
         resources = readable;
         if (!requireAll && resources.length === 0) return { ok: true, contents: new Map() };
-        if (admission && resources.some(resource => resource.entry.revision !== admission.expectedRevision)) return { ok: false, reason: 'changed' };
+        if (admission?.expectedRevision !== undefined && resources.some(resource => resource.entry.revision !== admission.expectedRevision)) return { ok: false, reason: 'changed' };
         if (admission?.requireManage && resources.some(resource => !resource.entry.capabilities.manageAccess)) return { ok: false, reason: 'unavailable' };
         if (admission?.requireExternalSource && resources.some(resource => resource.entry.storage?.kind !== 'external')) {
             return { ok: false, reason: 'unavailable' };

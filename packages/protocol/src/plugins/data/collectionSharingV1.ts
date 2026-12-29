@@ -66,6 +66,11 @@ export const PluginCollectionSharingGrantsResponseV1Schema = lazyZodSchema(() =>
 }));
 export type PluginCollectionSharingGrantsResponseV1 = z.infer<typeof PluginCollectionSharingGrantsResponseV1Schema>;
 export const PluginCollectionSharingMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+/** A first encrypted grant includes the row revision committed with its promotion. */
+export const PluginCollectionSharingSetGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  changed: z.boolean(),
+  revision: z.optional(PluginCollectionRevisionV1Schema),
+}));
 export const PluginCollectionSharingCommitKeysRequestV1Schema = lazyZodSchema(() => z.strictObject({ ...address(), ...ResourceRecipientKeyEnvelopeCommitInputV1Schema.shape }));
 export type PluginCollectionSharingCommitKeysRequestV1 = z.infer<typeof PluginCollectionSharingCommitKeysRequestV1Schema>;
 export const PluginCollectionSharingCommitKeysResponseV1Schema = ResourceRecipientKeyEnvelopeCommitResponseV1Schema;

@@ -14049,6 +14049,11 @@ rewrite message content or introduce a second transcript.
 
 ### Collection readers and answering-client routing (0.3 development)
 
+The unreleased Collection grant HTTP response includes the resulting row revision
+when the grant promotes an encrypted row. Matching 0.3 Home and Protocol clients
+carry that revision to the next grant. The collection sharing Action retains
+its existing result and the stored row format is unchanged.
+
 Unreleased 0.3 Collection sharing list requests can opt into the `identity`
 projection. The existing list Action and HTTP route return addressed rows and
 their applicable Team share scope without Collection bodies or key envelopes.

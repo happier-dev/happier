@@ -1,4 +1,6 @@
 export * from './actionIdsDatabaseV1.js';
+export * from './databaseReadOnlyShareV1.js';
+export * from './databaseConnectionLoginShareV1.js';
 export * from './databaseTargetActions.js';
 export * from './databaseDemand.js';
 export * from './databaseCapture.js';

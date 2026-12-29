@@ -254,7 +254,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     principal: item === viewRow ? { kind: 'account', accountId: peer.accountId }
                         : { kind: 'team', teamId: index === 0 ? changingTeam.id : stableTeam.id },
                     accessLevel: item === viewRow ? 'view' : 'edit', expectedRevision: 1,
-                })).toMatchObject({ changed: true });
+                })).toEqual({ changed: true, revision: 2 });
             }
             // The first item is also on the page of the Team that doesn't change.
             expect(await ownerClient.setGrant(row.id, { principal: { kind: 'team', teamId: stableTeam.id }, accessLevel: 'edit', expectedRevision: 2 }))

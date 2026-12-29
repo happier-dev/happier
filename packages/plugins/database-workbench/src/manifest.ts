@@ -3,7 +3,7 @@ import { resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happ
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseActions } from './actions.js';
 import {
-    DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, DATABASE_ENGINE_CAPABILITIES_ACTION_LOCAL_ID_V1,
 } from './actionIdsDatabaseConnections.js';
@@ -12,7 +12,7 @@ import { databaseEngineCapabilitiesInput, databaseEngineCapabilitiesResult, list
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import {
     admitConnection, connectionActionContext, connectDatabasePrivately, databaseConnections,
-    projectConnectionDescriptor,
+    projectConnectionDescriptor, provisionDatabaseConnectionReadOnlyAction,
     readConnectionSavedSecretAction, removeOwnedDatabaseConnection,
     resolveConnection, saveDatabaseConnectionForTeamAction, shareDatabaseConnectionReadOnlyAction,
     unshareDatabaseConnectionAction, updateConnectionAccess,
@@ -301,6 +301,7 @@ export const plugin = definePlugin({
         [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionSavedSecretAction,
         [DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1]: saveDatabaseConnectionForTeamAction,
         [DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1]: shareDatabaseConnectionReadOnlyAction,
+        [DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1]: provisionDatabaseConnectionReadOnlyAction,
         [DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1]: unshareDatabaseConnectionAction,
         [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,

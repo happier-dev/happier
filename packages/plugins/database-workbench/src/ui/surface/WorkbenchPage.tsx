@@ -75,7 +75,7 @@ import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentit
 import { databaseEngineName, databaseFacts } from './engines.js';
 
 /** Where its owner shares or removes a database connected by hand, last and quiet; the Action's review confirms it. */
-function ConnectionSection({ target, onForgot }: Readonly<{ target: DatabaseTargetV1; onForgot: () => void }>) {
+function ConnectionSection({ target, machineId, onForgot }: Readonly<{ target: DatabaseTargetV1; machineId: string; onForgot: () => void }>) {
   const t = usePluginTranslation();
   const viewer = useSurfaceContext().accountScope?.accountId;
   // A one-time connection has nothing saved to share or remove; closing the page forgets it.
@@ -84,8 +84,8 @@ function ConnectionSection({ target, onForgot }: Readonly<{ target: DatabaseTarg
     || (viewer !== undefined && viewer !== target.ownerAccountId)) return null;
   return (
     <ItemGroup surface="none" title={t('plugins.database.connect.section', 'Connection')}
-      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier. Sharing it or stopping sharing works only on a computer signed in to your Account.')}>
-      <Row align="flex-start"><SaveDatabaseForTeam target={target} /><DatabaseForget target={target} onForgot={onForgot} /></Row>
+      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team or remove it from Happier.')}>
+      <Row align="flex-start"><SaveDatabaseForTeam target={target} machineId={machineId} /><DatabaseForget target={target} onForgot={onForgot} /></Row>
     </ItemGroup>
   );
 }
@@ -125,7 +125,7 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
         <AutomationsSection subject={descriptor.automationSubject.subject} subjectName={descriptor.label}
           testID="database-automations" />
       ) : null}
-      {props.onForgot ? <ConnectionSection target={descriptor.target} onForgot={props.onForgot} /> : null}
+      {props.onForgot ? <ConnectionSection target={descriptor.target} machineId={descriptor.placement.machineId} onForgot={props.onForgot} /> : null}
     </Stack>
   );
 }
@@ -383,6 +383,7 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   filePreview?: boolean;
 }>) {
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
+  const pageMachineId = useHostDatabaseWorkbench()?.pageMachineId;
   const t = usePluginTranslation();
   const [forgotten, setForgotten] = React.useState<string>();
   const machine = target.kind === 'worktree' ? worktreeMachine(target) : undefined;
@@ -418,7 +419,7 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
           // The owner can still stop sharing or remove a connection the database refuses.
           return target.kind === 'connection' && !filePreview && (root || place.mode === 'overview')
             ? <ScrollArea><Stack gap="xlarge">{state}
-                <ConnectionSection target={target} onForgot={() => setForgotten(workbenchTargetKey(target))} /></Stack></ScrollArea>
+                <ConnectionSection target={target} machineId={pageMachineId ?? ''} onForgot={() => setForgotten(workbenchTargetKey(target))} /></Stack></ScrollArea>
             : state;
         });
     }

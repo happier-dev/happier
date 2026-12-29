@@ -29,7 +29,7 @@ import {
   DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SavedDatabaseQueryReadResultV1Schema,
 } from '@happier-dev/database-protocol/v1';
 import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
-import { databaseActionLocalIdV1, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, type PluginAccountActionContext, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
@@ -41,6 +41,7 @@ import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/tes
 import {
   DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
   DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1,
   DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsDatabaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
@@ -58,6 +59,7 @@ import { projectContributedActionFailure } from '../../../../../../apps/cli/src/
 import { settleTargetActionExecution } from '../../../../../../apps/cli/src/session/actions/approvals/targetActionSettlement';
 import type { JsonValue, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { createPluginDeviceStorageFixture } from '../../../../../../apps/ui/sources/dev/testkit/fixtures/pluginDeviceStorageFixture';
+import { teamSummaryFixture } from '../../../../../../apps/ui/sources/dev/testkit/fixtures/teamFixtures';
 import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   createPluginUiActionControlTestHost,
@@ -106,6 +108,7 @@ import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBEN
 import { encodeWorkbenchPageSubPath, encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 import { computerOwnerEngines } from '../../computerFiles.testkit.js';
+import { unshareDatabaseConnectionInAppAction } from '../../shareConnectionReadOnlyInApp.js';
 
 /**
  * The app's phone sheet at the host boundary: the host draws the content as its bottom sheet and pins the footer the
@@ -3405,13 +3408,141 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.findByRole('button', { name: 'Try again' });
       expect(await fixture.queryByRole('button', { name: 'Share with Team' })).toBeTruthy();
-      expect(await fixture.getByText('Share it with a Team, or remove it from Happier. Sharing it or stopping sharing works only on a computer signed in to your Account.')).toBeTruthy();
+      expect(await fixture.getByText('Share it with a Team or remove it from Happier.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
       await act(async () => control.press('Remove connection'));
       await settle();
       expect(write.mock.calls.map(([request]) => request.action)).toEqual([databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1)]);
       expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
       expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each(['reader', 'publication-pending', 'computer-saved-full'] as const)('handles Team access from the page of an unreachable database on somebody else’s computer (%s)', async (scenario) => {
+    const fullLogin = scenario === 'computer-saved-full';
+    const target = { ownerAccountId: scope.accountId, connectionId: 'refused-guest-url' };
+    const machine = { machineId: 'someone-elses-computer', installationId: 'their-installation' };
+    const accountScope = { serverId: 'home', accountId: target.ownerAccountId };
+    const teamReadSecretRef = formatSharedSavedSecretRefV1('7ddc6380-44bf-49d5-ad86-534db571620a');
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: PLUGIN_MANIFEST.id });
+    await collection.put({ ...target, engine: 'postgresql', label: 'billing_dev', placement: 'machine', agentAccess: 'none',
+      originMachine: machine, originScope: { kind: 'machine', ...accountScope },
+      ...(fullLogin ? { savedSecretRef: teamReadSecretRef } : { savedSecretRef: 'own-login', teamReadSecretRef }) },
+    { expectedRevision: 'absent' });
+    let rowGranted = true;
+    let secretGranted = scenario !== 'publication-pending';
+    let retirementRefused = true;
+    const connection = { ...collection, sharing: {
+      ...collection.sharing,
+      async listGrants() { return { ownerAccountId: target.ownerAccountId, access: 'owner' as const, grants: rowGranted ? [{
+        principal: { kind: 'team' as const, teamId: 'analytics' }, accessLevel: 'view' as const,
+        createdByAccountId: target.ownerAccountId, createdAt: 1, display: { name: null },
+      }] : [] }; },
+      async revokeTeamGrants() { rowGranted = false; return { changed: true }; },
+    } };
+    const account: PluginAccountStorageScope = {
+      get kv(): never { throw new Error('Connections are Collection rows'); },
+      collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, connection),
+    };
+    const unexpected = async (): Promise<never> => { throw new Error('Stop must not publish credentials'); };
+    // This Account boundary fixture supplies only the services Stop reaches.
+    const services = { storage: { account }, secrets: { databaseReadOnlyShare: {
+      ref: teamReadSecretRef, prepare: unexpected, discard: unexpected, share: unexpected,
+      async withdraw() { secretGranted = false; },
+      async provision() { if (retirementRefused) throw new PluginError({ code: 'offline' }); },
+    } } } as unknown as PluginAccountActionContext['services'];
+    const hostWorkbench = {
+      pageMachineId: machine.machineId,
+      useSomebodyElsesComputer: (id: string) => id === 'page' || id === machine.machineId,
+      activityResource(): never { throw new Error('Unreachable databases do not open Activity'); },
+      lastLook(): never { throw new Error('Unreachable databases do not read statistics'); },
+    };
+    const control = createPluginUiActionControlTestHost(async ({ action, input, signal }) => {
+      if (action !== DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1) throw new Error('Unexpected Workbench Action');
+      try {
+        const result = await unshareDatabaseConnectionInAppAction.run(unshareDatabaseConnectionInAppAction.inputSchema.parse(input), {
+          accountScope, plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+          contribution: { id: action, qualifiedId: PLUGIN_MANIFEST.id + '/' + action },
+          surface: 'ui', ui: {} as NonNullable<PluginAccountActionContext['ui']>, invokedAtMs: 1, signal, services,
+        });
+        return { ok: true, result: projectNativeJsonValueForTransport(result) };
+      } catch (error) {
+        if (!isPluginError(error)) throw error;
+        return { ok: false, errorCode: error.data.code, error: error.message };
+      }
+    });
+    const mount = (mountNonce: string) => createPluginUiTestkit({
+      identity: { instanceId: 'page-refused-guest-login', mountNonce },
+      authorPlugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: input => phoneSheet(input, 600),
+        databaseWorkbench: hostWorkbench,
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath({ kind: 'connection', ...target }, { engine: 'postgresql', label: 'billing_dev', origin: 'connection' }),
+      surfaceContext: { ...createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: PLUGIN_MANIFEST.id, localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }), accountScope, accountEncryptionMode: 'e2ee' },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), watchResource: async () => {
+        throw new PluginError({ code: 'database_engine_error', message: 'password authentication failed' });
+      }, executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) {
+          const linkedReader = (await collection.get(target.connectionId))?.value.teamReadSecretRef;
+          return { engine: 'postgresql', ...(linkedReader ? { teamReadSecretRef: linkedReader } : {}), teamIds: rowGranted ? ['analytics'] : [] };
+        }
+        if (request.action === TEAM_LIST_ACTION_ID_V1) return projectNativeJsonValueForTransport({
+          items: [teamSummaryFixture({ id: 'analytics', name: 'Analytics' })], nextCursor: null,
+        });
+        return daemonAnswers([])(request);
+      },
+      actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    let fixture = await mount('first');
+    try {
+      await fixture.findByRole('button', { name: 'Try again' });
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
+      if (scenario === 'publication-pending') {
+        expect({ rowGranted, secretGranted }).toEqual({ rowGranted: true, secretGranted: false });
+        expect(control.presentation('Share with Team')).toBeDefined();
+        await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+        await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Analytics' })));
+        expect(control.presentation('Share with Team')?.disabled).toBe(false);
+        return;
+      }
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect({ rowGranted, secretGranted }).toEqual({ rowGranted: false, secretGranted: fullLogin });
+      expect(await fixture.queryByText('Shared with Analytics')).toBeUndefined();
+      if (fullLogin) {
+        expect(await fixture.getByText('The Team keeps a copy of this login until you delete it in Saved Secrets.')).toBeTruthy();
+        return;
+      }
+      const warning = 'The Team’s read-only login still works in the database.';
+      expect(document.body.textContent).toContain(warning);
+      expect((await collection.get(target.connectionId))?.value.teamReadSecretRef).toBe(teamReadSecretRef);
+
+      await fixture.dispose();
+      fixture = await mount('after-refusal');
+      await fixture.findByRole('button', { name: 'Try again' });
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(document.body.textContent).toContain(warning);
+      expect(control.presentation('Stop sharing with Team')).toBeDefined();
+      expect(control.presentation('Share with Team')).toMatchObject({ disabled: true });
+      await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Analytics' })));
+      expect(control.presentation('Share with Team')?.disabled).toBe(false);
+
+      retirementRefused = false;
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect((await collection.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(document.body.textContent).not.toContain(warning);
+      expect(await fixture.queryByRole('button', { name: 'Stop sharing with Team' })).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -3423,16 +3554,22 @@ describe('Database workbench surfaces', () => {
     const notify = vi.fn(async () => {});
     let shared = false;
     let leftLogin = false;
+    let databaseReachable = false;
     const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+      if (request.action === DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1) {
+        shared = false;
+        leftLogin = !databaseReachable;
+        return { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: leftLogin
+          ? { status: 'not_disabled', code: 'database_team_login_not_disabled' } : { status: 'disabled' } } };
+      }
       const created = !shared && request.action === DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1;
-      shared = request.action !== DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
-      return shared ? { ok: true, result: { ok: true, ...(created ? { omittedSchemas: ['vendor'] } : {}) } }
-        : { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: { status: 'disabled' } } };
+      shared = true;
+      return { ok: true, result: { ok: true, ...(created ? { omittedSchemas: ['vendor'] } : {}) } };
     });
     const control = createPluginUiActionControlTestHost(write);
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'page-team-read-only', mountNonce: 'page-team-read-only' },
+    const mount = (mountNonce: string) => createPluginUiTestkit({
+      identity: { instanceId: 'page-team-read-only', mountNonce },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => renderPage({ ...context, hostApi: { ...context.hostApi, notify } }),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
@@ -3459,6 +3596,7 @@ describe('Database workbench surfaces', () => {
         return daemonAnswers([shown])(request);
       }, actionControl: control.handler, openResource, replacePageLocation: async ({ subPath }) => subPath },
     });
+    let fixture = await mount('first');
     try {
       await settle(20);
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
@@ -3486,6 +3624,7 @@ describe('Database workbench surfaces', () => {
       // A shared connection says with whom. Another Team can join them; it reads with the same login.
       expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
       expect(await fixture.queryByRole('radio', { name: 'A read-only login, The database makes a new one that can only read, also tables your login creates later.' })).toBeUndefined();
+      expect(control.presentation('Share with Team')).toMatchObject({ disabled: true });
       await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
       await settle();
       expect(await fixture.queryByRole('menuitemradio', { name: 'Analytics' })).toBeUndefined();
@@ -3503,17 +3642,26 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Open Saved Secret' }));
       expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref: teamLogin }, signal: expect.any(AbortSignal) });
-      // A login that could not be turned off goes to nobody else: the form only offers to stop sharing again.
-      leftLogin = true;
+      await fixture.dispose();
+      fixture = await mount('reopened');
+      await settle(20);
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
       expect(await fixture.getByText('The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')).toBeTruthy();
+      expect(await fixture.queryByText('Shared with Analytics')).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Team' })).toBeUndefined();
       expect(control.presentation('Stop sharing with Team')).toBeTruthy();
-      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
-      leftLogin = false;
+      databaseReachable = true;
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, input: { target: ref } });
       // The owner's own login is the other choice, once the read-only share has ended.
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(await fixture.queryByText('The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')).toBeUndefined();
+      expect(await fixture.queryByRole('button', { name: 'Stop sharing with Team' })).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Accounting' })));
       await fixture.press(await fixture.getByRole('radio', { name: 'My own login, The Team can only look here, but holds your login and keeps it after you stop sharing.' }));
       await settle();
       await act(async () => control.press('Share with Team'));

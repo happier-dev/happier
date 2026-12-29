@@ -885,7 +885,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             ok: true, preparation: repairRefused ? { status: 'pending' }
                 : { status: 'pending', skippedRecipientAccountIds: ['pending-secret-peer'] },
         });
-        if (repairRefused) expect(result).toEqual({ ok: true, preparation: { status: 'pending' } });
+        if (repairRefused) expect(result).toHaveProperty('preparation', { status: 'pending' });
         const repairs = account.writes.filter(write => write.path.endsWith('/envelopes/repair'));
         expect(repairs).toHaveLength(1);
         const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(repairs[0]!.body);
@@ -3221,6 +3221,22 @@ describe('Saved Secret operations through their real Account and Action owners',
             expect(account.writes).toEqual([]);
         } finally { context.dispose(); }
     });
+    it('withdraws an encrypted Saved Secret audience from a keyless E2EE Account', async () => {
+        const account = await openAccount('plain');
+        const resourceId = 'private-database-login';
+        account.setPersistedMode('e2ee');
+        account.setEffect((path, body) => {
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.grants.set']);
+            expect(SharedSavedSecretGrantsSetInputV1Schema.parse(body)).toEqual({
+                resourceId, expectedRevision: 4, accountGrants: [], teamGrants: [], groupGrants: [],
+            });
+            return Response.json({ resourceId, revision: 5 });
+        });
+        expect(await setSavedSecretResourceGrants({
+            scope: account.scope, resourceId, expectedRevision: 4, encryptionMode: 'e2ee',
+            accountGrants: [], teamGrants: [], groupGrants: [],
+        })).toEqual({ ok: true, resourceId, revision: 5 });
+    });
     it.each(['rename', 'rotate'] as const)('keyless E2EE Account never writes an owned Plain resource back as Plain (%s)', async action => {
         const account = await openAccount('plain');
         account.materialRow('keyless-update-resource', 'plain', sealSavedSecretResourceStoredContentV1({
@@ -4057,7 +4073,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             ? Response.json({ resourceId: input.resourceId, revision: 2, recipients: [], nextCursor: null })
             : Response.json({ resourceId: Reflect.get(body as object, 'resourceId'), revision: 2 }));
         if (mode === 'e2ee') expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: input.resourceId, expectedRevision: 1,
-            encryptionMode: mode, accountGrants: [], teamGrants: ['team-a'], groupGrants: [] })).toEqual({ ok: true });
+            encryptionMode: mode, accountGrants: [], teamGrants: ['team-a'], groupGrants: [] })).toEqual({ ok: true, resourceId: input.resourceId, revision: 2 });
         expect(account.writes.filter(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.grants.set'])).toHaveLength(mode === 'e2ee' ? 1 : 0);
         const resource = account.resources.get(input.resourceId);
         if (!resource || !('resourceId' in resource)) throw new Error('Expected the created external Resource');
@@ -4696,7 +4712,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         if (phase === 'grants') expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: 'resource-a', expectedRevision: 3,
             encryptionMode: 'e2ee', accountGrants: ['plain-recipient', 'ready-recipient'], teamGrants: [], groupGrants: [],
-        })).toEqual({ ok: true, preparation: { status: 'pending', skippedRecipientAccountIds: ['plain-recipient'] } });
+        })).toEqual({ ok: true, resourceId: 'resource-a', revision: 4, preparation: { status: 'pending', skippedRecipientAccountIds: ['plain-recipient'] } });
         else if (phase === 'cli-grants-approved') {
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const executor = createDefaultActionExecutor();
@@ -4886,7 +4902,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const own = storedContentOf === 'resource-a';
         expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: 'resource-a', expectedRevision: 3,
             encryptionMode: 'e2ee', accountGrants: ['ready-recipient'], teamGrants: [], groupGrants: [],
-        })).toEqual({ ok: true, ...(own ? {} : { preparation: { status: 'pending' } }) });
+        })).toEqual({ ok: true, resourceId: 'resource-a', revision: 4, ...(own ? {} : { preparation: { status: 'pending' } }) });
         expect(repairs()).toHaveLength(own ? 1 : 0);
     });
 

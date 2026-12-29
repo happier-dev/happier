@@ -129,7 +129,7 @@ export type PluginCollectionSharing<
         principal: PrincipalRefV1;
         accessLevel: 'view' | 'edit';
         expectedRevision: number;
-    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
+    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean; revision?: number }>>;
     listGrants(rowId: string, options?: PluginCancellationOptions): Promise<Readonly<{
         ownerAccountId: string;
         access: ResourceCallerAccessV1;

@@ -1,0 +1,154 @@
+import {
+    DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1 as loginShare,
+    DatabaseConnectionSharedLoginInputV1Schema,
+    databaseConnectionSharedLoginResourceIdV1,
+} from '@happier-dev/database-protocol';
+import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SavedSecretResourceActionErrorCodeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+
+import { readSavedSecretCatalogInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createHomeDomainActionExecutorForScope, homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createSavedSecretResource,
+    setSavedSecretResourceGrants, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
+
+type Share = NonNullable<SecretsService['databaseLoginShare']>;
+type SavedSecretFailure = Exclude<Awaited<ReturnType<typeof setSavedSecretResourceGrants>>, { ok: true }>;
+export type ReviewedDatabaseSecret = Readonly<{ resourceId: string; revision: number; encryptionMode: 'plain' | 'e2ee'; teams: readonly string[] }>;
+
+export type ReviewedDatabaseLoginShare = Readonly<{ ownerAccountId: string; connectionId: string; teams: readonly string[] }>;
+
+const teamsInOrder = (teams: readonly string[]) => [...new Set(teams)].sort();
+
+export function readReviewedDatabaseLoginShare(
+    identity: Readonly<{ pluginId: string; localId: string }>, reviewed: unknown, input: unknown, accountId: string,
+): ReviewedDatabaseLoginShare | undefined {
+    if (identity.pluginId !== loginShare.pluginId || identity.localId !== loginShare.localId
+        || !sameStrictJsonValue(reviewed, { action: identity, input })) return undefined;
+    const parsed = DatabaseConnectionSharedLoginInputV1Schema.safeParse(input);
+    if (!parsed.success || parsed.data.target.ownerAccountId !== accountId) return undefined;
+    return { ...parsed.data.target, teams: teamsInOrder(parsed.data.audience.teamGrants) };
+}
+
+function refuse(code = 'plugin_secret_custody_unavailable'): never {
+    throw new PluginError({ code });
+}
+
+export function failReviewedDatabaseSecretMutation(result: Pick<SavedSecretFailure, 'failure'> & { reason: string }): never {
+    const failure = result.failure?.actionFailure;
+    const details = StrictJsonValueSchema.safeParse(failure?.details);
+    throw new PluginError({
+        code: result.failure?.code ?? (result.reason === 'outcome_unknown' ? 'plugin_secret_outcome_unknown' : 'plugin_secret_custody_unavailable'),
+        ...(details.success ? { details: details.data } : {}),
+        ...(failure?.failureCause ? { failureCause: failure.failureCause } : {}),
+        ...(failure?.effectAttempted !== undefined ? { effectAttempted: failure.effectAttempted } : {}),
+    });
+}
+
+export function executeReviewedDatabaseSecretMutation(account: LazyActionAccountContext, signal: AbortSignal,
+    allowed: 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.grants.set',
+): SavedSecretAdmittedMutationExecute {
+    const home = createHomeDomainActionExecutorForScope(account.accountLifetime.scope, SavedSecretResourceActionErrorCodeV1Schema, () => {
+        account.assertCurrent();
+        signal.throwIfAborted();
+        return true;
+    }, account);
+    return async mutation => {
+        const { actionId, input } = mutation;
+        if (actionId !== allowed) return refuse('plugin_secret_save_not_admitted');
+        const output = await executeItemShareActionV1({ actionId, input,
+            openRecord: kind => openItemShareRecord(account, kind, signal),
+            callHome: () => home({ actionId, input, context: { surface: 'ui', authority: 'present_user' }, signal }),
+        });
+        const failure = ActionExecuteFailureSchema.safeParse(output);
+        return failure.success
+            ? { kind: 'failed', failure: homeDomainFailureFromActionFailure(failure.data) }
+            : { kind: 'succeeded', value: mutation.parse(output) };
+    };
+}
+
+/** The parent review permits publication only to Teams whose connection grants have settled. */
+export function readReviewedDatabasePublicationAudience(teams: readonly string[], reviewed: readonly string[]): readonly string[] {
+    if (!teams.length || teams.some(team => !reviewed.includes(team))) return refuse('plugin_secret_save_not_admitted');
+    return teamsInOrder(teams);
+}
+
+/** Read the selected catalog entry without opening the login. */
+export async function readReviewedDatabaseSecret(account: LazyActionAccountContext, ref: string,
+    signal: AbortSignal, forWithdrawal = false): Promise<ReviewedDatabaseSecret | null> {
+    const parsed = parseSavedSecretRefV1(ref);
+    if (parsed.kind !== 'shared_resource') return refuse('plugin_secret_save_not_admitted');
+    const found = await readSavedSecretCatalogInContext(account, signal, { resourceId: parsed.resourceId, requireManage: true });
+    if (!found.ok) {
+        const code = homeDomainFailureCode(found.failure);
+        if (code === 'resource_not_found') return null;
+        return refuse(code);
+    }
+    const entry = found.resources.find(resource => resource.entry.ref === ref)?.entry;
+    if (!entry) return null;
+    const mode = await account.resolveAccountMode(signal);
+    if (entry.relationship !== 'owner' || !entry.capabilities.manageAccess
+        || (entry.owner?.accountId ?? entry.ownerAccountId) !== account.accountId
+        || entry.encryptionMode !== mode || entry.revision === null
+        || entry.audience?.accounts.length || entry.audience?.groups.length) return refuse();
+    if (!forWithdrawal && entry.materialStatus !== 'ready') return refuse(entry.materialStatus);
+    return { resourceId: parsed.resourceId, revision: entry.revision, encryptionMode: mode,
+        teams: teamsInOrder(entry.audience?.teams.map(row => row.teamId) ?? []) };
+}
+
+export async function openReviewedDatabaseSecretValue(account: LazyActionAccountContext, ref: string, revision: number,
+    signal: AbortSignal): Promise<string> {
+    const opened = await readSavedSecretContentsInContext(account, [ref], signal, { expectedRevision: revision, requireManage: true });
+    if (!opened.ok) return refuse(opened.failure ? homeDomainFailureCode(opened.failure)
+        : opened.diagnosticCode ?? (opened.reason === 'changed' ? 'resource_changed' : undefined));
+    const content = opened.contents.get(ref)?.content;
+    return content?.v === 1 && content.value ? content.value : refuse();
+}
+
+export function bindReviewedDatabaseLoginShare(review: ReviewedDatabaseLoginShare) {
+    const resourceId = databaseConnectionSharedLoginResourceIdV1(review.ownerAccountId, review.connectionId);
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    return {
+        ref,
+        async prepare(account: LazyActionAccountContext, input: Parameters<Share['prepare']>[0],
+            register: (value: string) => void, signal: AbortSignal) {
+            register(input.connectionString);
+            const { password } = parseDatabaseConnectionUrl(input.connectionString);
+            if (password) register(password);
+            // A retry can find the same private secret before the collection link was written.
+            const saved = await readReviewedDatabaseSecret(account, ref, signal);
+            if (saved) {
+                if (saved.teams.length) return refuse('resource_changed');
+                const value = await openReviewedDatabaseSecretValue(account, ref, saved.revision, signal);
+                if (value !== input.connectionString) return refuse('resource_changed');
+                return;
+            }
+            const created = await createSavedSecretResource({
+                scope: account.accountLifetime.scope, name: input.label, kind: 'other', value: input.connectionString, reviewedResourceId: resourceId,
+                accountGrants: [], teamGrants: [], groupGrants: [], signal,
+                executeAdmittedMutation: executeReviewedDatabaseSecretMutation(account, signal, 'secrets.shared.create'),
+            });
+            if (!created.ok) return failReviewedDatabaseSecretMutation(created);
+        },
+        async share(account: LazyActionAccountContext, input: Parameters<Share['share']>[0], signal: AbortSignal) {
+            if (input.ref !== ref) return refuse('plugin_secret_save_not_admitted');
+            const teamGrants = readReviewedDatabasePublicationAudience(input.teamGrants, review.teams);
+            const saved = await readReviewedDatabaseSecret(account, ref, signal);
+            if (!saved) return refuse('resource_not_found');
+            const result = await setSavedSecretResourceGrants({
+                scope: account.accountLifetime.scope, resourceId, expectedRevision: saved.revision, encryptionMode: saved.encryptionMode,
+                accountGrants: [], teamGrants, groupGrants: [], signal,
+                executeAdmittedMutation: executeReviewedDatabaseSecretMutation(account, signal, 'secrets.shared.grants.set'),
+            });
+            if (!result.ok) return failReviewedDatabaseSecretMutation(result);
+            if (result.preparation) return refuse('saved_secret_recipient_preparation_pending');
+        },
+    };
+}

@@ -976,6 +976,8 @@ export function createPluginUiPrivatePresentationHost(
     const markdownWorkspace = options?.markdownWorkspace;
     const openableSqliteTarget = options?.openableSqliteTarget;
     const readWorkbenchBackLocation = options?.readWorkbenchBackLocation;
+    const pageActionTarget = automations?.context?.externalActionTarget;
+    const pageMachineId = pageActionTarget?.kind === 'machine' ? pageActionTarget.machineId : undefined;
     return Object.freeze({
         ...presentationRenderers,
         supporterRingsEnabled: options?.supporterRingsEnabled === true,
@@ -1030,6 +1032,7 @@ export function createPluginUiPrivatePresentationHost(
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
                 ...(readWorkbenchBackLocation ? { readBackLocation: readWorkbenchBackLocation } : {}),
+                ...(pageMachineId ? { pageMachineId } : {}),
                 ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
                 ...(pluginId ? {
                     useActivityRefreshIntervalMs: function useActivityRefreshIntervalMs(presented: boolean) {
@@ -1037,8 +1040,7 @@ export function createPluginUiPrivatePresentationHost(
                     },
                 } : {}),
                 useSomebodyElsesComputer: function useSomebodyElsesComputer(machine) {
-                    const page = automations.context?.externalActionTarget;
-                    const machineId = machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : '';
+                    const machineId = machine !== 'page' ? machine : pageMachineId ?? '';
                     const scope = automations.accountLifetime?.scope;
                     return useServerScopedMachine(scope?.serverId, machineId, () => scope !== undefined && isUiAccountActionForeignMachine(scope, machineId));
                 },

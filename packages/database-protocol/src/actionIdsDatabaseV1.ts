@@ -5,6 +5,28 @@ export const DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1 = {
     localId: 'connections/read-personal-secret',
 } as const;
 
+export const DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/save-for-team-in-app',
+    secretId: 'database-connection',
+    purpose: 'database-connection-for-team',
+} as const;
+
+export const DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/create-read-only-for-team-in-app',
+} as const;
+
+export const DATABASE_CONNECTION_UNSHARE_IN_APP_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/unshare-in-app',
+} as const;
+
+export const DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/provision-read-only',
+} as const;
+
 export {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,

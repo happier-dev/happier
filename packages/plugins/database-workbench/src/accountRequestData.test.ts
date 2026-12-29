@@ -2,19 +2,24 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, databasePreparedReadOnlyRoleV1, databasePreparedReadOnlySecretResourceIdV1 } from '@happier-dev/database-protocol';
 import type { DatabaseEnginesServiceV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { DatabaseDescriptorV1Schema, DatabaseTargetsListResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import {
-    DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID,
+    DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID,
     DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
     DATABASE_ENGINE_CAPABILITIES_ACTION_LOCAL_ID_V1,
 } from './actionIdsDatabaseConnections.js';
@@ -26,6 +31,8 @@ import { plugin } from './manifest.js';
 import { savedDatabaseQueries } from './savedQueries.js';
 import { createHostTargetCatalogueClient } from './ui/surface/hostClient.js';
 
+type ConnectionSharing = ReturnType<typeof createWorkbenchAccountCollectionFixture<typeof databaseConnections>>['collection']['sharing'];
+
 const computer = { machineId: 'theirs', installationId: 'installation' };
 const present = { agentCaller: false, authority: 'present_user' } as const;
 const scope = { kind: 'machine', serverId: 'home', accountId: 'nora' } as const;
@@ -33,7 +40,10 @@ type Request = Readonly<{ actionId?: string; resourceId?: string; input: JsonVal
 type SharedRow = Readonly<{ ownerAccountId: string; rowId: string; value: unknown; access: 'view' | 'edit' }>;
 
 /** Nora's encrypted Account in her App, and somebody else's computer that gets only what the App names for a request. */
-function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines }: { withDotenv?: boolean; databaseEngines?: DatabaseEnginesServiceV1 } = {}) {
+function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines, shareLogin }: { withDotenv?: boolean;
+    databaseEngines?: DatabaseEnginesServiceV1;
+    shareLogin?: { secrets: Pick<SecretsService, 'readSavedSecret' | 'saveShared' | 'databaseLoginShare' | 'databaseReadOnlyShare'>;
+        sharing: Partial<ConnectionSharing> } } = {}) {
     let appStorageAvailable = true;
     const connections = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id }).collection;
     const queries = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id }).collection;
@@ -53,7 +63,7 @@ function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines }
         get kv(): never { throw new Error('Connections and queries are Collection rows'); },
         collection(declared) {
             if (!appStorageAvailable) throw new PluginError({ code: 'plugin_account_storage_unavailable' });
-            return ofDefinition(declared, collection => ({ sharing: { ...collection.sharing, ...sharing } }));
+            return ofDefinition(declared, collection => ({ sharing: { ...collection.sharing, ...sharing, ...shareLogin?.sharing } }));
         },
     };
     const name = (request: Request) => databaseRequestDataActions['request-data'].run(
@@ -108,7 +118,7 @@ function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines }
                 contribution: { id: localId, qualifiedId: plugin.manifest.id + '/' + localId },
                 surface: invokingUi ? 'ui' : 'plugin', invokedAtMs: 1, signal: new AbortController().signal,
                 ...(invokingUi ? { ui: {} as NonNullable<PluginAccountActionContext['ui']> } : {}),
-                services: { storage: { account } } as PluginAccountActionContext['services'],
+                services: { storage: { account }, ...(shareLogin ? { secrets: shareLogin.secrets } : {}) } as PluginAccountActionContext['services'],
             });
         } finally {
             await kit.dispose();
@@ -355,6 +365,385 @@ describe('an encrypted person on somebody else’s computer', () => {
         await expect(onComputer(DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, { target }))
             .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
         expect(await connections.get(target.connectionId)).toEqual(saved);
+    });
+
+    it('links one private login before publication and extends its grants using the promoted revision', async () => {
+        const original = 'postgresql://nora:fixture@localhost/shop';
+        const ref = 'shared-login';
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const savedLogins = new Map<string, string>([['own-login', original]]);
+        let savedTeams: readonly string[] = [];
+        const rowTeams = new Set<string>();
+        let financeAvailable = false;
+        let didFailPublication = false;
+        let promotedRevision: number | undefined;
+        let prepared = 0;
+        const { connections, name, onApp } = accounts({ shareLogin: {
+            secrets: Object.assign({
+                async readSavedSecret(candidate: string) { return savedLogins.get(candidate)!; },
+                async saveShared() {
+                    // This is the legacy one-step publication. It exposes the login before the row can name it.
+                    expect((await connections.get(target.connectionId))?.value.savedSecretRef).toBe(ref);
+                    throw new Error('Legacy publication');
+                },
+            }, {
+                databaseLoginShare: {
+                    ref,
+                    async prepare(input: { connectionString: string }) {
+                        prepared++;
+                        expect(input.connectionString).toBe(original);
+                        savedLogins.set(ref, input.connectionString);
+                    },
+                    async share(input: { ref: string; teamGrants: readonly string[] }) {
+                        expect(input.ref).toBe(ref);
+                        expect((await connections.get(target.connectionId))?.value.savedSecretRef).toBe(ref);
+                        if (!didFailPublication && input.teamGrants.includes('research')) {
+                            didFailPublication = true;
+                            throw new PluginError({ code: 'recipient_mode_unsupported' });
+                        }
+                        expect(input.teamGrants).toEqual([...rowTeams]);
+                        savedTeams = input.teamGrants;
+                    },
+                },
+            }),
+            sharing: {
+                async listGrants() { return { ownerAccountId: 'nora', access: 'owner', grants: [...rowTeams].map(teamId => ({
+                    principal: { kind: 'team' as const, teamId }, accessLevel: 'view' as const,
+                    createdByAccountId: 'nora', createdAt: 1, display: { name: null },
+                })) }; },
+                async setGrant(rowId, grant) {
+                    expect(rowId).toBe(target.connectionId);
+                    if (grant.principal.kind !== 'team') throw new Error('Expected Team grant');
+                    const stored = (await connections.get(rowId))!;
+                    expect(grant.expectedRevision).toBe(promotedRevision ?? stored.revision);
+                    if (grant.principal.teamId === 'finance' && !financeAvailable) throw new PluginError({ code: 'team_unavailable' });
+                    rowTeams.add(grant.principal.teamId);
+                    if (promotedRevision !== undefined) return { changed: true };
+                    // Only the first E2EE grant promotes the row body. The second grant gets its returned revision.
+                    promotedRevision = stored.revision + 1;
+                    return { changed: true, revision: promotedRevision };
+                },
+            },
+        } });
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        const input = { target, id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+            audience: { teamGrants: ['analytics', 'finance'] } };
+        const shareInApp = DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1;
+        await expect(onApp(shareInApp, input, 'machine-owner')).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        await expect(name({ actionId: shareInApp, input })).resolves.toEqual({});
+        await expect(onApp(shareInApp, input)).rejects.toMatchObject({
+            code: 'team_unavailable', data: { effectAttempted: true }, details: { shareStage: 'grants' },
+        });
+        expect([...rowTeams]).toEqual(['analytics']);
+        expect(savedTeams).toEqual(['analytics']);
+        const linked = (await connections.get(target.connectionId))!;
+        expect(linked.value.savedSecretRef).toBe(ref);
+        expect((await connections.put(linked.value, { expectedRevision: linked.revision })).revision).toBe(promotedRevision);
+
+        const replacement = { ...input, audience: { teamGrants: ['analytics', 'research'] } };
+        await expect(onApp(shareInApp, replacement)).rejects.toMatchObject({ code: 'recipient_mode_unsupported',
+            data: { effectAttempted: true }, details: { shareStage: 'grants' } });
+        expect([...rowTeams]).toEqual(['analytics', 'research']);
+        expect(savedTeams).toEqual(['analytics']);
+        await expect(onApp(shareInApp, replacement)).resolves.toEqual({ ok: true });
+        expect(savedTeams).toEqual(['analytics', 'research']);
+        financeAvailable = true;
+        await expect(onApp(shareInApp, { ...input, audience: { teamGrants: ['analytics', 'research', 'finance'] } }))
+            .resolves.toEqual({ ok: true });
+        expect(savedTeams).toEqual(['analytics', 'research', 'finance']);
+        expect([...savedLogins.keys()]).toEqual(['own-login', ref]);
+        expect(prepared).toBe(1);
+    });
+
+    it('names only the reviewed requester’s selected connection and two logins for native setup', async () => {
+        const { connections, logins, name, onComputer } = accounts();
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const actionId = DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1;
+        const savedSecretRef = formatSharedSavedSecretRefV1('7ddc6380-44bf-49d5-ad86-534db571620a');
+        const input = { target, savedSecretRef };
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'readWriteNoApproval',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        const data = { rows: [{ collectionId: databaseConnections.id, rowId: target.connectionId }], secrets: ['own-login', savedSecretRef] };
+        await expect(name({ actionId, input })).resolves.toEqual(data);
+        await expect(name({ actionId, input: { ...input, savedSecretRef: 'own-login' } }))
+            .rejects.toMatchObject({ code: 'database_target_unavailable' });
+        logins.set('own-login', 'postgresql://nora:fixture@localhost/shop');
+        logins.set(savedSecretRef, 'postgresql://unrelated_role:fixture@localhost/shop');
+        await expect(onComputer(actionId, input))
+            .rejects.toMatchObject({ code: 'database_read_role_invalid', data: { effectAttempted: false } });
+        const agent = { agentCaller: true, authority: 'account_automation' } as const;
+        await expect(name({ actionId, input, ...agent })).resolves.toEqual({});
+        await expect(onComputer(actionId, input, agent, data)).rejects.toMatchObject({ code: 'database_read_role_person_required' });
+        await expect(onComputer(DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, { target,
+            id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+            audience: { teamGrants: ['analytics'] },
+        }, agent, data)).rejects.toMatchObject({ code: 'database_read_role_person_required' });
+        await expect(name({ actionId, input: { ...input, target: { ...target, ownerAccountId: 'other-person' } } }))
+            .rejects.toMatchObject({ code: 'database_target_unavailable' });
+    });
+
+    it.each(['certain', 'uncertain'] as const)('handles a %s native result before sharing the prepared login', async firstOutcome => {
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const login = 'postgresql://nora:fixture@localhost/shop';
+        const username = databasePreparedReadOnlyRoleV1(databasePreparedReadOnlySecretResourceIdV1(target.ownerAccountId, target.connectionId));
+        const privateRef = formatSharedSavedSecretRefV1(databasePreparedReadOnlySecretResourceIdV1(target.ownerAccountId, target.connectionId));
+        const accepted: string[] = [];
+        const { connections, onApp } = accounts({ shareLogin: {
+            secrets: {
+                async readSavedSecret(ref) { expect(ref).toBe('own-login'); return login; },
+                async saveShared() { throw new Error('Unexpected existing-login share'); },
+                databaseReadOnlyShare: {
+                    ref: privateRef,
+                    async prepare(input) {
+                        expect(input.connectionString).toBe(login);
+                        return { ref: privateRef, username, created: accepted.length === 0 };
+                    },
+                    async provision(input) {
+                        expect(input.ref).toBe(privateRef);
+                        accepted.push('provision');
+                        if (accepted.length === 1 && firstOutcome === 'uncertain') {
+                            throw new PluginError({ code: 'database_outcome_unknown', effectAttempted: true });
+                        }
+                        if (firstOutcome === 'certain' || accepted.length === 2) {
+                            throw new PluginError({ code: 'database_read_role_unavailable', effectAttempted: false });
+                        }
+                        return { omittedSchemas: ['private'] };
+                    },
+                    withdraw: async () => { throw new Error('Unexpected withdrawal'); },
+                    finishWithdrawal: async () => { throw new Error('Unlinked login has no withdrawal to finish'); },
+                    async discard() { accepted.push('discard'); },
+                    async share(input) {
+                        expect(input.ref).toBe(privateRef);
+                        accepted.push('share');
+                        return { ref: privateRef, resourceRevision: 1 };
+                    },
+                },
+            },
+            sharing: {
+                async listGrants() { return { ownerAccountId: 'nora', access: 'owner', grants: [] }; },
+                async setGrant(rowId, grant) {
+                    expect(rowId).toBe(target.connectionId);
+                    expect(grant.principal).toEqual({ kind: 'team', teamId: 'analytics' });
+                    accepted.push('grant');
+                    return { changed: true };
+                },
+            },
+        } });
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        const actionId = DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1;
+        const input = { target, machineId: computer.machineId, audience: { teamGrants: ['analytics'] } };
+        await expect(onApp(actionId, input, 'machine-owner')).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        expect(accepted).toEqual([]);
+        if (firstOutcome === 'certain') {
+            await expect(onApp(actionId, input)).rejects.toMatchObject({ code: 'database_read_role_unavailable', data: { effectAttempted: false } });
+            expect(accepted).toEqual(['provision', 'discard']);
+            expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+            return;
+        }
+        await expect(onApp(actionId, input)).rejects.toMatchObject({ code: 'database_outcome_unknown',
+            data: { details: { loginUsername: username, provisionUncertain: true } } });
+        expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+        expect(accepted).toEqual(['provision']);
+        await expect(onApp(actionId, input)).rejects.toMatchObject({ code: 'database_read_role_unavailable', data: { effectAttempted: false } });
+        expect(accepted).toEqual(['provision', 'provision']);
+        await expect(onApp(actionId, input)).resolves.toEqual({ ok: true, omittedSchemas: ['private'] });
+        expect(accepted).toEqual(['provision', 'provision', 'provision', 'grant', 'share']);
+        expect((await connections.get(target.connectionId))?.value).toMatchObject({ savedSecretRef: 'own-login', teamReadSecretRef: privateRef });
+    });
+
+    it('refuses direct MySQL read-role setup when the prepared login cannot be opened with TLS', async () => {
+        const { connections, logins, onComputer } = accounts();
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const savedSecretRef = formatSharedSavedSecretRefV1(databasePreparedReadOnlySecretResourceIdV1(target.ownerAccountId, target.connectionId));
+        await connections.put({ ...target, engine: 'mysql', label: 'Shop', placement: 'machine', agentAccess: 'none',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        logins.set('own-login', 'mysql://nora:fixture@localhost/shop');
+        logins.set(savedSecretRef, 'mysql://happier_ro_1111111111111111:fixture@localhost/shop');
+        await expect(onComputer(DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1, { target, savedSecretRef }))
+            .rejects.toMatchObject({ code: 'database_read_only_share_unsupported', data: { effectAttempted: false } });
+    });
+
+    it('shares the already linked read-only Saved Secret only with the complete reviewed audience', async () => {
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const ref = formatSharedSavedSecretRefV1('7ddc6380-44bf-49d5-ad86-534db571620a');
+        const granted = ['support'];
+        const existingGrants = [...granted];
+        const secretAudiences: string[][] = [];
+        const unexpected = async (): Promise<never> => { throw new Error('Already-linked login does not need a credential or native setup'); };
+        const { connections, onApp } = accounts({ shareLogin: {
+            secrets: { readSavedSecret: unexpected, saveShared: unexpected, databaseReadOnlyShare: {
+                ref, prepare: unexpected, discard: unexpected, provision: unexpected, withdraw: unexpected, finishWithdrawal: unexpected,
+                async share({ ref: sharedRef, teamGrants }: { ref: string; teamGrants: readonly string[] }) {
+                    expect(sharedRef).toBe(ref);
+                    secretAudiences.push([...teamGrants]);
+                    return { ref, resourceRevision: 2 };
+                },
+            } },
+            sharing: {
+                async listGrants() { return { ownerAccountId: 'nora', access: 'owner', grants: granted.map(teamId => ({
+                    principal: { kind: 'team' as const, teamId }, accessLevel: 'view' as const,
+                    createdByAccountId: 'nora', createdAt: 1, display: { name: null },
+                })) }; },
+                async setGrant(_rowId, { principal }) {
+                    if (principal.kind !== 'team') throw new Error('Expected Team grant');
+                    if (principal.teamId === 'finance') throw new PluginError({ code: 'team_unavailable' });
+                    granted.push(principal.teamId);
+                    return { changed: true };
+                },
+            },
+        } });
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none', originMachine: computer,
+            originScope: scope, savedSecretRef: 'own-login', teamReadSecretRef: ref }, { expectedRevision: 'absent' });
+        const action = DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1;
+        const input = { target, machineId: computer.machineId, audience: { teamGrants: ['support', 'analytics'] } };
+        await expect(onApp(action, { ...input, audience: { teamGrants: ['analytics'] } })).rejects.toMatchObject({ code: 'database_connection_already_shared' });
+        expect(secretAudiences).toEqual([]);
+        expect(granted).toEqual(existingGrants);
+        await expect(onApp(action, { ...input, audience: { teamGrants: ['support', 'analytics', 'finance'] } }))
+            .rejects.toMatchObject({ code: 'team_unavailable', details: { shareStage: 'grants' } });
+        expect(secretAudiences).toEqual([['support', 'analytics']]);
+        await expect(onApp(action, { ...input, audience: { teamGrants: ['support', 'analytics', 'research'] } }))
+            .resolves.toEqual({ ok: true });
+        expect(granted).toEqual(['support', 'analytics', 'research']);
+        expect(secretAudiences.at(-1)).toEqual(granted);
+        expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBe(ref);
+    });
+
+    it('withdraws Happier access before native retirement and offers a retry on failure', async () => {
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const ref = formatSharedSavedSecretRefV1('7ddc6380-44bf-49d5-ad86-534db571620a');
+        const sequence: string[] = [];
+        const unexpected = async (): Promise<never> => { throw new Error('Stop does not prepare or republish a login'); };
+        let rowGranted = true;
+        let secretGranted = true;
+        let refusal = true;
+        let rowRefusal = false;
+        let offline = true;
+        const { connections, onApp } = accounts({ shareLogin: {
+            secrets: { readSavedSecret: unexpected, saveShared: unexpected, databaseReadOnlyShare: {
+                ref, prepare: unexpected, discard: unexpected, share: unexpected, finishWithdrawal: unexpected,
+                async withdraw(request: { ref: string }) {
+                    expect(request.ref).toBe(ref);
+                    sequence.push('saved-secret');
+                    if (refusal) throw new PluginError({ code: 'resource_changed' });
+                    secretGranted = false;
+                },
+                async provision(request) {
+                    expect(request).toEqual({ ref, retire: true });
+                    expect([rowGranted, secretGranted]).toEqual([false, false]);
+                    sequence.push('database');
+                    if (offline) throw new PluginError({ code: 'offline' });
+                    return {};
+                },
+            } },
+            sharing: {
+                async revokeTeamGrants(rowIds) {
+                    expect(rowIds).toEqual([target.connectionId]);
+                    sequence.push('connection');
+                    if (rowRefusal) throw new PluginError({ code: 'team_unavailable' });
+                    const changed = rowGranted;
+                    rowGranted = false;
+                    return { changed };
+                },
+            },
+        } });
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login', teamReadSecretRef: ref }, { expectedRevision: 'absent' });
+        const action = DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1;
+        const input = { target, machineId: computer.machineId };
+        await expect(onApp(action, input)).rejects.toMatchObject({ code: 'resource_changed' });
+        expect([rowGranted, secretGranted]).toEqual([true, true]);
+        expect(sequence.splice(0)).toEqual(['saved-secret']);
+        refusal = false;
+        rowRefusal = true;
+        await expect(onApp(action, input)).rejects.toMatchObject({ code: 'team_unavailable' });
+        expect([rowGranted, secretGranted]).toEqual([true, false]);
+        expect(sequence.splice(0)).toEqual(['saved-secret', 'connection']);
+        rowRefusal = false;
+        await expect(onApp(action, input)).resolves.toMatchObject({ ok: true, teamLogin: { status: 'not_disabled' } });
+        expect(sequence).toEqual(['saved-secret', 'connection', 'database']);
+        expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBe(ref);
+        offline = false;
+        await expect(onApp(action, input)).resolves.toMatchObject({ ok: true, teamLogin: { status: 'disabled' } });
+        expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+    });
+
+    it.each([false, true])('shares a fresh reader after Stop (initial retirement failed: %s)', async offlineAtStop => {
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const ref = formatSharedSavedSecretRefV1(databasePreparedReadOnlySecretResourceIdV1(target.ownerAccountId, target.connectionId));
+        const login = 'postgresql://nora:fixture@localhost/shop';
+        const rowTeams = new Set(['analytics']);
+        let savedTeams = ['analytics'];
+        let offline = offlineAtStop;
+        let password = 'former-team-password';
+        const acceptedPasswords = new Set([password]);
+        const retire = () => {
+            if (offline) throw new PluginError({ code: 'offline' });
+            acceptedPasswords.clear();
+        };
+        const { connections, onApp } = accounts({ shareLogin: {
+            secrets: { async readSavedSecret() { return login; }, async saveShared() { throw new Error('Unexpected shared save'); },
+                databaseReadOnlyShare: {
+                    ref,
+                    async prepare() {
+                        expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+                        password = 'new-team-password';
+                        return { ref, username: 'reader', created: true };
+                    },
+                    async finishWithdrawal() {
+                        expect([rowTeams.size, savedTeams.length]).toEqual([0, 0]);
+                        retire();
+                        return true;
+                    },
+                    async provision(input) {
+                        if (input.retire) retire();
+                        else acceptedPasswords.add(password);
+                        return {};
+                    },
+                    async discard() {},
+                    async withdraw() { savedTeams = []; },
+                    async share(input: { ref: string; teamGrants: readonly string[] }) {
+                        savedTeams = [...input.teamGrants];
+                        return { ref, resourceRevision: 2 };
+                    },
+                },
+            },
+            sharing: {
+                async listGrants() { return { ownerAccountId: 'nora', access: 'owner', grants: [...rowTeams].map(teamId => ({
+                    principal: { kind: 'team' as const, teamId }, accessLevel: 'view' as const,
+                    createdByAccountId: 'nora', createdAt: 1, display: { name: null },
+                })) }; },
+                async revokeTeamGrants(rowIds) {
+                    expect(rowIds).toEqual([target.connectionId]);
+                    const changed = rowTeams.size > 0;
+                    rowTeams.clear();
+                    return { changed };
+                },
+                async setGrant(_rowId, { principal }) {
+                    if (principal.kind === 'team') rowTeams.add(principal.teamId);
+                    return { changed: true };
+                },
+            },
+        } });
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login', teamReadSecretRef: ref }, { expectedRevision: 'absent' });
+        const input = { target, machineId: computer.machineId };
+        const share = () => onApp(DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1,
+            { ...input, audience: { teamGrants: ['research'] } });
+        await expect(onApp(DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1, input)).resolves.toMatchObject({
+            ok: true, teamLogin: { status: offlineAtStop ? 'not_disabled' : 'disabled' },
+        });
+        expect([rowTeams.size, savedTeams.length]).toEqual([0, 0]);
+        if (offlineAtStop) {
+            await expect(share()).rejects.toMatchObject({ code: 'offline' });
+            expect([rowTeams.size, savedTeams.length]).toEqual([0, 0]);
+            offline = false;
+        }
+        await expect(share()).resolves.toEqual({ ok: true });
+        expect(savedTeams).toEqual(['research']);
+        expect([...acceptedPasswords]).toEqual(['new-team-password']);
     });
 
     it('is asked for exactly the declared work', () => {

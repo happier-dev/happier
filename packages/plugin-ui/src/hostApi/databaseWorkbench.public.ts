@@ -20,6 +20,8 @@ type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'envi
 export type HostDatabaseWorkbench = Readonly<{
   /** The addressed Window's same-page Back location, whether or not its chrome draws a Back control. */
   readBackLocation?: () => string | undefined;
+  /** The computer the host selected to serve the addressed page. */
+  pageMachineId?: string;
   /** The SQLite file selected in this same-realm Workspace Files mount. */
   openableSqliteTarget?: Extract<DatabaseTargetV1, { kind: 'worktree' | 'session_file' }>;
   /**

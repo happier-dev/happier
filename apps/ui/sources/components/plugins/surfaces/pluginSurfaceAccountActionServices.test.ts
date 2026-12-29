@@ -4,6 +4,10 @@ import { act } from 'react-test-renderer';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
+import { DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1 } from '@happier-dev/database-protocol';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -24,6 +28,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { machinePluginStructuredMessageActionExecute, resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { createPluginSurfaceAccountActionServices } from './pluginSurfaceAccountActionServices';
+import { readReviewedDatabaseLoginShare } from './reviewedDatabaseLoginShare';
 import type { PluginAccountAvailabilityIntentReadResponseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readMountedAccountTargetedContributions } from './mountedAccountTargetedContributions';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
@@ -336,6 +341,182 @@ describe('Account Action targeted-contribution services', () => {
             expect(new TextDecoder().decode(response.body)).toBe('portable');
             expect(machineRpc).not.toHaveBeenCalled();
         } finally { service?.dispose(); machineRpc.mockReset(); await home.dispose(); }
+    });
+
+    it('gives the existing login only to reviewed Teams with settled connection grants', async () => {
+        let saved: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse> | undefined;
+        let revision = 0;
+        let teams: string[] = [];
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://existing-database-login.test', accountId: 'alice' }],
+            route: request => {
+                if (request.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
+                    expect(saved).toBeUndefined();
+                    saved = SharedSavedSecretCreateInputV1Schema.parse(request.body);
+                    expect(saved).toMatchObject({ accountGrants: [], teamGrants: [], groupGrants: [] });
+                    return Response.json({ resourceId: saved.resourceId, revision: ++revision });
+                }
+                if (request.path === '/v1/account/saved-secrets/resources/materials') {
+                    if (!saved) return Response.json({ resources: [] });
+                    expect(request.url.searchParams.get('resourceId')).toBe(saved.resourceId);
+                    return Response.json({ resources: [{ resourceId: saved.resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                        storedContent: saved.storedContent, entry: { ref: 'happier:shared-secret:v1:' + saved.resourceId,
+                            source: 'shared_resource', relationship: 'owner', ownerAccountId: 'alice', encryptionMode: 'plain',
+                            name: saved.displayName, kind: saved.kind, revision, materialStatus: 'ready',
+                            audience: { accounts: [], teams: teams.map(teamId => ({ kind: 'team', teamId, name: teamId })), groups: [] },
+                            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+                }
+                if (request.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.grants.set']) {
+                    const grant = SharedSavedSecretGrantsSetInputV1Schema.parse(request.body);
+                    expect(grant).toMatchObject({ resourceId: saved?.resourceId, expectedRevision: revision, accountGrants: [], groupGrants: [] });
+                    teams = grant.teamGrants;
+                    return Response.json({ resourceId: grant.resourceId, revision: ++revision });
+                }
+                return undefined;
+            } });
+        const services: ReturnType<typeof createPluginSurfaceAccountActionServices>[] = [];
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected Account lifetime');
+            const action = { pluginId: DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1.pluginId, localId: DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1.localId };
+            const inputFor = (teamGrants: string[]) => ({ target: { ownerAccountId: 'alice', connectionId: 'existing-database' },
+                id: DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1.secretId, purpose: DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1.purpose,
+                audience: { teamGrants } });
+            const bind = (teamGrants: string[]) => {
+                const input = inputFor(teamGrants);
+                const review = readReviewedDatabaseLoginShare(action, { action, input }, input, 'alice');
+                const service = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: action.pluginId,
+                    occurrenceId: 'database-account', accountLifetime, signal: new AbortController().signal, isCurrent: () => true,
+                    reviewedDatabaseLoginShare: review, execute: async () => null });
+                services.push(service);
+                return service.services.secrets!.databaseLoginShare!;
+            };
+            const input = inputFor(['engineering']);
+            expect(readReviewedDatabaseLoginShare(action, { action, input }, inputFor(['finance']), 'alice')).toBeUndefined();
+            expect(readReviewedDatabaseLoginShare(action, { action, input }, input, 'machine-owner')).toBeUndefined();
+
+            const initial = bind(['engineering', 'finance']);
+            const login = { label: 'Database', connectionString: 'postgresql://writer:db-password@database.test/checkout' };
+            await initial.prepare(login);
+            expect(teams).toEqual([]);
+            await bind(['engineering']).prepare(login);
+            await expect(initial.share({ ref: initial.ref, teamGrants: ['research'] })).rejects.toMatchObject({ code: 'plugin_secret_save_not_admitted' });
+            await initial.share({ ref: initial.ref, teamGrants: ['engineering'] });
+            expect(teams).toEqual(['engineering']);
+
+            const extended = bind(['engineering', 'research']);
+            expect(extended.ref).toBe(initial.ref);
+            await extended.share({ ref: extended.ref, teamGrants: ['engineering', 'research'] });
+            expect(teams).toEqual(['engineering', 'research']);
+            expect(revision).toBe(3);
+        } finally {
+            for (const service of services) service.dispose();
+            await home.dispose();
+        }
+    });
+
+    it.each([
+        'publishes only settled Team grants',
+        'reuses a private candidate and replaces a withdrawn password',
+    ])('reviewed read-only login %s', async scenario => {
+        let saved: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse> | undefined;
+        let revision = 0;
+        let teams: string[] = [];
+        const catalogs = new Set([
+            '/v1/account/entity-rows/mcp', '/v1/account/entity-rows/acp', '/v1/account/entity-rows/remote-hosts',
+            '/v1/account/entity-rows/provider-connections', '/v1/account/entity-rows/connected-accounts/configurations',
+            '/v1/account/entity-rows/connected-accounts/purposes', '/v1/account/entity-rows/prompt-library/registry-sources',
+            '/v1/account/entity-rows/notification-channels',
+        ]);
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://reviewed-database-login.test',
+            serverIdentityId: 'srv_reviewed_database_login', accountId: 'alice' }],
+            route: request => {
+                if (request.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
+                    expect(saved).toBeUndefined();
+                    saved = SharedSavedSecretCreateInputV1Schema.parse(request.body);
+                    revision = 1;
+                    return Response.json({ resourceId: saved.resourceId, revision });
+                }
+                if (request.path === '/v1/account/saved-secrets/resources/materials') {
+                    if (!saved) return Response.json({ error: 'resource_not_found' }, { status: 404 });
+                    expect(request.url.searchParams.get('resourceId')).toBe(saved.resourceId);
+                    return Response.json({ resources: [{ resourceId: saved.resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                        storedContent: saved.storedContent, entry: { ref: 'happier:shared-secret:v1:' + saved.resourceId,
+                            source: 'shared_resource', relationship: 'owner', ownerAccountId: 'alice', encryptionMode: 'plain', name: saved.displayName,
+                            kind: saved.kind, revision, materialStatus: 'ready',
+                            audience: { accounts: [], teams: teams.map(teamId => ({ kind: 'team', teamId, name: teamId })), groups: [] },
+                            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+                }
+                if (request.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.grants.set']) {
+                    const grant = SharedSavedSecretGrantsSetInputV1Schema.parse(request.body);
+                    expect(grant).toMatchObject({ resourceId: saved?.resourceId, expectedRevision: revision, accountGrants: [], groupGrants: [] });
+                    teams = grant.teamGrants;
+                    return Response.json({ resourceId: grant.resourceId, revision: ++revision });
+                }
+                if (request.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']) {
+                    const deletion = SharedSavedSecretDeleteInputV1Schema.parse(request.body);
+                    expect(deletion).toMatchObject({ resourceId: saved?.resourceId, expectedRevision: revision, onlyIfUnshared: true });
+                    expect(teams).toEqual([]);
+                    saved = undefined;
+                    return Response.json({ resourceId: deletion.resourceId });
+                }
+                if (request.path === PROFILE_ROWS_ROUTE_V1) {
+                    return Response.json({ status: 'listed', rows: [], diagnostics: [], nextCursor: null, complete: true,
+                        transferControl: { status: 'absent' }, referenceGuardRevision: 3 });
+                }
+                if (request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
+                if (request.path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+                if (request.path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [] });
+                if (request.path === '/v1/machines/managed/actions/list') return Response.json({ machines: [] });
+                if (catalogs.has(request.path)) return Response.json({ status: 'absent' });
+                return undefined;
+            } });
+        const services: ReturnType<typeof createPluginSurfaceAccountActionServices>[] = [];
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected Account lifetime');
+            const review = { target: { ownerAccountId: 'alice', connectionId: 'project-database' }, machineId: 'shared-machine', teams: ['analytics', 'finance'] };
+            const bind = (stop?: true) => {
+                const service = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1.pluginId,
+                    occurrenceId: 'database-account', accountLifetime, signal: new AbortController().signal, isCurrent: () => true,
+                    reviewedDatabaseReadOnlyShare: stop ? { ...review, teams: [], stop } : review, execute: async () => null });
+                services.push(service);
+                return service.services.secrets!.databaseReadOnlyShare!;
+            };
+            const writer = { connectionString: 'postgresql://writer:writer-private@database.test/checkout' };
+            const initial = bind();
+            const candidate = await initial.prepare(writer);
+            expect(candidate).toMatchObject({ ref: initial.ref, created: true });
+            expect(saved).toMatchObject({ teamGrants: [], accountGrants: [], groupGrants: [], encryptionMode: 'plain' });
+            const stored = saved?.storedContent;
+            if (stored?.t !== 'plain' || stored.v.v !== 1 || typeof stored.v.value !== 'string') throw new Error('Expected a private login');
+            const login = new URL(stored.v.value);
+            expect(login.username).toBe(candidate.username);
+            expect(login.password).toMatch(/^[a-f0-9]{64}$/);
+            expect(JSON.stringify(candidate)).not.toContain(login.password);
+            expect(services[0]!.redactDiagnosticText(login.password)).toBe('[REDACTED]');
+            await expect(bind().prepare(writer)).resolves.toEqual({ ...candidate, created: false });
+            if (scenario === 'publishes only settled Team grants') {
+                await expect(initial.share({ ref: initial.ref, teamGrants: ['research'] })).rejects.toMatchObject({ code: 'plugin_secret_save_not_admitted' });
+                await initial.share({ ref: initial.ref, teamGrants: ['analytics'] });
+                expect(teams).toEqual(['analytics']);
+            } else {
+                await expect(initial.finishWithdrawal({ ref: candidate.ref })).resolves.toBe(false);
+                await expect(initial.provision({ ref: candidate.ref, retire: true })).rejects.toMatchObject({ code: 'plugin_secret_save_not_admitted' });
+                await bind(true).withdraw({ ref: candidate.ref });
+                await expect(initial.share({ ref: candidate.ref, teamGrants: ['analytics'] })).rejects.toMatchObject({ code: 'resource_changed' });
+                expect(teams).toEqual([]);
+                const requestCount = home.httpRequests.length;
+                const recovered = await bind().prepare(writer).catch((error: unknown) => ({
+                    error,
+                    requests: home.httpRequests.slice(requestCount).map(({ method, path }) => [method, path]),
+                }));
+                expect(recovered).toEqual(candidate);
+                const replacement = saved?.storedContent;
+                if (replacement?.t !== 'plain' || replacement.v.v !== 1) throw new Error('Expected a replacement private login');
+                expect(new URL(replacement.v.value).password).not.toBe(login.password);
+                await expect(bind().prepare(writer)).resolves.toEqual({ ...candidate, created: false });
+            }
+        } finally { await Promise.all(services.map(service => service.dispose())); await home.dispose(); }
     });
 
     it('opens one linked resource, redacts its echoes and refuses opaque redirects without another send', async () => {

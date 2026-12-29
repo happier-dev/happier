@@ -1196,6 +1196,8 @@ export async function createSavedSecretResource(params: Readonly<{
     createdForCloudSession?: true;
     termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
+    /** A reviewed, stable destination used to reconcile a previous request for exactly the same resource. */
+    reviewedResourceId?: string;
     signal?: AbortSignal;
     onApprovalSucceeded?: (result: Extract<SavedSecretCreationResult, Readonly<{ ok: true }>>) => void | Promise<void>;
     onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
@@ -1215,7 +1217,7 @@ export async function createSavedSecretResource(params: Readonly<{
             context.assertCurrent();
             if (mode === 'e2ee' && !encryption) return { ok: false as const, reason: 'unavailable' as const };
             const prepared = await prepareSavedSecretResourceCreateInContext(context, mode, {
-                displayName: params.name, kind: params.kind, value: params.value, source: params.source,
+                resourceId: params.reviewedResourceId, displayName: params.name, kind: params.kind, value: params.value, source: params.source,
                 accountGrants: params.accountGrants, teamGrants: params.teamGrants, groupGrants: params.groupGrants,
                 cloudSessionCredential: params.cloudSessionCredential, createdForCloudSession: params.createdForCloudSession,
                 ...(params.hostedWorkerConsents ? { hostedWorkerConsents: params.hostedWorkerConsents } : {}),
@@ -1232,9 +1234,13 @@ export async function createSavedSecretResource(params: Readonly<{
                 context.accountLifetime.isCurrent());
             const finishCreated = async (revision: number): Promise<Extract<SavedSecretCreationResult, { ok: true }>> => {
                 publishReceipt(revision);
-                const preparation = resourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
-                    scope: params.scope, resourceId, expectedRevision: revision, resourceDataKey, storedContent: prepared.input.storedContent,
-                }) : {};
+                const preparation = !resourceDataKey ? {} : params.reviewedResourceId
+                    ? await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+                        scope: params.scope, resourceId, expectedRevision: revision,
+                    })
+                    : await repairSavedSecretResourceEnvelopesBestEffort({
+                        scope: params.scope, resourceId, expectedRevision: revision, resourceDataKey, storedContent: prepared.input.storedContent,
+                    });
                 return { ok: true, resourceRef, revision, ...preparation };
             };
             try {
@@ -1614,10 +1620,16 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
     }
 }
 
+type SavedSecretResourceGrantResult =
+    | (SavedSecretMutationOutput & Readonly<{ ok: true }> & SavedSecretRecipientPreparation)
+    | Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>;
+
 export async function setSavedSecretResourceGrants(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
     expectedRevision: number;
+    signal?: AbortSignal;
+    executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
 }> & (
     | Readonly<{ automationScope: SavedSecretGrantAutomationScopeV1 }>
     | Readonly<{
@@ -1627,12 +1639,14 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         teamGrants: readonly string[];
         groupGrants: readonly string[];
     }>
-) & SavedSecretApprovalHandlers<SavedSecretMutationOutput & SavedSecretRecipientPreparation>): Promise<SavedSecretResourceOperationResult> {
+) & SavedSecretApprovalHandlers<SavedSecretMutationOutput & SavedSecretRecipientPreparation>): Promise<SavedSecretResourceGrantResult> {
     let resourceDataKey: Uint8Array | null = null;
     let storedContent: SavedSecretResourceStoredContentV1 | null = null;
+    const needsRecipientKeys = !params.automationScope && params.encryptionMode === 'e2ee'
+        && (params.accountGrants.length > 0 || params.teamGrants.length > 0 || params.groupGrants.length > 0);
     try {
-        if (!params.automationScope && params.encryptionMode === 'e2ee') {
-            const opened = await withProfileAccount(params.scope, undefined, async (context) => {
+        if (needsRecipientKeys) {
+            const opened = await withProfileAccount(params.scope, params.signal, async (context) => {
                 const catalog = await readSavedSecretCatalogInContext(context, undefined,
                     { resourceId: params.resourceId, expectedRevision: params.expectedRevision });
                 context.assertCurrent();
@@ -1663,15 +1677,16 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         }
 
         const finishApproved = async (value: SavedSecretMutationOutput) => {
-            const preparation = !params.automationScope && params.encryptionMode === 'e2ee'
+            const preparation = needsRecipientKeys
                 ? await repairApprovedSavedSecretResourceEnvelopesBestEffort({
                     scope: params.scope, resourceId: params.resourceId, expectedRevision: value.revision,
                 }) : {};
             await params.onApprovalSucceeded?.({ ...value, ...preparation });
         };
-        const outcome = await runTeamAction({
+        const outcome = await (params.executeAdmittedMutation ?? runTeamAction)({
             scope: params.scope,
             actionId: 'secrets.shared.grants.set',
+            signal: params.signal,
             input: {
                 resourceId: params.resourceId,
                 expectedRevision: params.expectedRevision,
@@ -1689,7 +1704,7 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         const preparation = resourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
             scope: params.scope, resourceId: params.resourceId, expectedRevision: outcome.value.revision, resourceDataKey, storedContent,
         }) : {};
-        return { ok: true, ...preparation };
+        return { ok: true, ...outcome.value, ...preparation };
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) throw error;
         return projectSavedSecretResourceOperationError(error);
