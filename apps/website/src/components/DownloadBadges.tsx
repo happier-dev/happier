@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MouseEvent, ReactNode } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTheme } from '../islands/themeStore';
 
@@ -167,7 +167,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
     const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
     const popoverPositioned = popoverPos !== null;
 
-    function selectDesktopOption(event: MouseEvent<HTMLAnchorElement>) {
+    function selectDesktopOption(event: ReactMouseEvent<HTMLAnchorElement>) {
         setPopoverOpen(false);
         if (event.detail === 0) desktopOpenerRef.current?.focus();
     }
