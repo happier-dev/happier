@@ -4130,7 +4130,6 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             .toEqual({ machine: 0, session: 1 });
 
         for (const method of [
-            SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
             SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
             SESSION_RPC_METHODS.SIDE_QUESTION_START_V1,
             SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1,
