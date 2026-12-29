@@ -1640,6 +1640,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             liveWorkProducer: { read: () => ({ coverage: 'complete', items: [] }), subscribe: () => () => {} },
         };
         const sharedMutationCustody = {
+            stageStopHold: async () => { throw new Error('Unexpected stop hold in this fixture'); },
+            flushStopHold: async () => { throw new Error('Unexpected stop hold in this fixture'); },
             bindRecoveredJournals: vi.fn(async () => ({
                 boundSessionIds: [],
                 retainedSessionIds: [],
