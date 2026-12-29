@@ -1701,6 +1701,7 @@ describe('ApprovalPromptCard', () => {
             ...(status === 'failed' ? {
                 decision: { kind: 'approve', decidedAtMs: 2 },
                 execution: { executedAtMs: 3, ok: false, errorCode: 'approval_execution_failed' },
+                delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false },
             } : {}),
         });
         const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
@@ -1713,7 +1714,11 @@ describe('ApprovalPromptCard', () => {
         for (const asked of ['Update this lead’s stage?', 'The lead moves in your pipeline.']) {
             if (status === 'open') expect(screen.getTextContent()).toContain(asked);
         }
-        if (status === 'failed') expect(screen.getTextContent()).toContain('approvals.failureNamed');
+        if (status === 'failed') {
+            expect(screen.getTextContent()).toContain('approvals.failureNamed');
+            expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
+            expect(screen.findByTestId('approval-prompt-send-again')).not.toBeNull();
+        }
         expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
         if (scenario === 'open') {
             expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked).toBe(true);
