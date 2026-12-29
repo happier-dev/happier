@@ -1,3 +1,4 @@
+import { SessionAgentTerminalOpenResponseSchema } from '@happier-dev/protocol/terminal';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { ATTACH_USAGE, printAttachHelp } from './attachHelp';
@@ -394,16 +395,16 @@ export async function handleAttachCommand(
   const runProviderAttachFn = deps.runProviderAttachFn ?? (async ({ backendId, sessionId, metadata, managedObservation }) => {
     const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const providerAttachSurface = (await getSessionHostBridge().resolveExecutionSurfaces(backendId)).attach;
-    if (!providerAttachSurface) return 1;
+    if (!providerAttachSurface) throw new Error('This Agent has no native terminal attach surface.');
     const { isHostProviderCliAttachSurface, attachObservedNativeClient } = await import('@/session/attach/providerCliAttach');
     const result = managedObservation
       ? isHostProviderCliAttachSurface(providerAttachSurface)
         ? await attachObservedNativeClient({ surface: providerAttachSurface, request: { sessionId, metadata }, ...managedObservation })
-        : { ok: false as const }
+        : { ok: false as const, code: 'attach_failed', message: 'This Agent cannot restore a managed native terminal.' }
       : await providerAttachSurface.attach({ sessionId, metadata });
-    return result.ok && typeof result.value.exitCode === 'number'
-      ? result.value.exitCode
-      : 1;
+    if (!result.ok) throw Object.assign(new Error(result.message), { code: result.code });
+    if (typeof result.value.exitCode !== 'number') throw new Error('The native terminal client ended without an exit status.');
+    return result.value.exitCode;
   });
   const selectAttachableSessionIdFn = deps.selectAttachableSessionIdFn ?? selectAttachableSessionId;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
@@ -630,10 +631,16 @@ export async function handleAttachCommand(
       const encryption = getRestorationEncryption();
       const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const restored = await callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
-        method: 'switch', request: { to: 'local' },
+        method: 'switch', request: { to: 'local', includeRefusal: true },
         ...encryption,
       });
-      if (restored !== true) throw new Error('The managed terminal could not be restored.');
+      if (restored !== true) {
+        const refusal = SessionAgentTerminalOpenResponseSchema.safeParse(restored);
+        if (refusal.success && !refusal.data.ok) {
+          throw Object.assign(new Error(refusal.data.message), { code: refusal.data.code });
+        }
+        throw new Error('The managed terminal could not be restored.');
+      }
       const current = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: resolvedSessionId });
       if (current.status === 'present' && current.info.version !== 1
         && current.info.handle.attachmentId === current.info.attachmentId) {

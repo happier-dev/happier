@@ -10733,7 +10733,9 @@ result before Session commit. Only `runner` presentation hosts the Happier contr
 runtime's prepared native process. The private runner bootstrap carries
 `terminalHostOwner: 'runtime'` for those two presentations. Both normal and deferred
 Session initialization still report the controller to the daemon, while the selected
-runtime owns attachment persistence, terminal binding, and fallback notices. Existing
+runtime owns attachment persistence, terminal binding, and fallback notices. Attach
+can request the runner's typed refusal when a managed presentation fails to open.
+The Agent-terminal stream forwards the same refusal for a plain presentation. Existing
 bootstraps without that field retain ordinary controller startup behavior. The private
 runtime request carries the admitted host context separately from metadata describing
 a terminal that actually exists.

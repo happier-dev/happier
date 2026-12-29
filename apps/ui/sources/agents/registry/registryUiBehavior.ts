@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionOwnerAgentRuntimeCapabilitiesV1';
+import { isProviderAttachTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents';
 import { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { type ExternalSessionsAgentId, ExternalSessionLinkEnsureRequest, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -649,24 +651,33 @@ export function resolvePendingDeliveryTransientActionForSession(ctx: Readonly<{
     };
 }
 
-/**
- * Whether the attached-terminal viewer can drive this session right now.
- *
- * Every fact in the decision is host-owned: the session is live, the daemon
- * published a servable, unretired control attachment for it, and the terminal
- * host is a controllable one rather than `plain`. The Agent contributes only
- * the opt-in, so an installed Agent that declares support is answered by the
- * same predicate as a bundled one.
- */
-export function isAttachedSessionTerminalAvailableForSession(session: Session): boolean {
-    if (session.active !== true) return false;
-    if (resolveSessionAgentUiBehavior(session)?.attachedSessionTerminal?.supported !== true) return false;
-    const terminal = readSessionOwnerMetadataView(session)?.terminal;
-    if (!terminal || terminal.mode === undefined || terminal.mode === 'plain') return false;
-    const serviceability = terminal.controlServiceabilityV1;
-    if (serviceability?.v !== 1) return false;
-    if (serviceability.state !== 'servable' || serviceability.retired === true) return false;
-    return typeof serviceability.attachmentId === 'string' && serviceability.attachmentId.trim().length > 0;
+export type AttachedSessionTerminalRefusal = 'session_inactive' | 'session_not_attachable' | 'terminal_host_unavailable';
+
+/** The runner can publish a live provider presentation before it has an attachment ID. */
+export function resolveAttachedSessionTerminalRefusal(session: Session): AttachedSessionTerminalRefusal | null {
+    if (session.active !== true) return 'session_inactive';
+    if (resolveSessionAgentUiBehavior(session)?.attachedSessionTerminal?.supported !== true) return 'session_not_attachable';
+    const metadata = readSessionOwnerMetadataView(session);
+    const terminal = metadata?.terminal;
+    const serviceability = terminal?.controlServiceabilityV1;
+    const hosted = terminal?.mode !== undefined && terminal.mode !== 'plain';
+    if (hosted && serviceability?.v === 1 && serviceability.state === 'servable' && serviceability.retired !== true
+        && serviceability.attachmentId?.trim()) return null;
+
+    const selectedHost = terminal?.mode === 'plain' ? terminal.requested : terminal?.mode;
+    if (metadata?.startedBy === 'daemon'
+        && (selectedHost === undefined || selectedHost === 'plain' || isProviderAttachTerminalHost(selectedHost))) {
+        const capabilities = metadata.agentRuntimeCapabilitiesV1;
+        const rawLocalControl = capabilities && typeof capabilities === 'object' && 'localControl' in capabilities
+            ? capabilities.localControl
+            : undefined;
+        const { data: localControl } = SessionOwnerAgentRuntimeCapabilitiesV1Schema.shape.localControl.safeParse(rawLocalControl);
+        if (localControl?.supported === true && localControl.attachStrategy === 'provider_attach'
+            && localControl.topology === 'shared') {
+            return session.agentState?.localControl?.canAttach === true ? null : 'terminal_host_unavailable';
+        }
+    }
+    return hosted ? 'terminal_host_unavailable' : 'session_not_attachable';
 }
 
 export function classifyAgentSessionComposerNonSteerablePayload(opts: {

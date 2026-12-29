@@ -443,6 +443,18 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 return;
             }
             await expect(Promise.race([observed, externalAttach.then(() => false)])).resolves.toBe(true);
+        } else if (restoredPreparation === 'attach-refused') {
+            const remote = binding.terminalRemoteModeLoop.runRemote();
+            const switching = session.rpcHandlerManager.invokeLocal('switch', { to: 'local', includeRefusal: true });
+            await expect(remote).resolves.toBe('switch');
+            terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'switch' });
+            const legacy = session.rpcHandlerManager.invokeLocal('switch', { to: 'local' });
+            await expect(switching).resolves.toEqual({
+                ok: false,
+                code: 'attach_failed',
+                message: 'The provider session could not be found.',
+            });
+            await expect(legacy).resolves.toBe(false);
         } else if (!runPromptAfterDetach && !ownExitSignal) terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'initial' });
         if (tmuxPresentation) {
             const result = await terminal;

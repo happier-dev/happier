@@ -94,7 +94,7 @@ describe('useOpenAttachedSessionTerminal subscription width', () => {
         const hook = await renderHook(() => useOpenAttachedSessionTerminal(SESSION_ID), {
             wrapper: PaneWrapper,
         });
-        expect(hook.getCurrent().unavailableReason).toBe('session_not_attachable');
+        expect(hook.getCurrent().unavailableReason).toBe('session_inactive');
 
         await act(async () => {
             storage.setState((state) => ({ ...state, sessions: {} }));

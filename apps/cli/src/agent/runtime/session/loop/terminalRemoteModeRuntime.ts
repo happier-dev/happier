@@ -1,3 +1,4 @@
+import type { HostTerminalSwitchRefusal } from '../terminal/contract';
 import type { RunTerminalRemoteSessionModeLoopOptions } from './runTerminalRemoteSessionModeLoop';
 
 export type HostSessionTerminalRemoteHandoffReason =
@@ -26,7 +27,7 @@ export type HostSessionTerminalRemoteModeLoop = RunTerminalRemoteSessionModeLoop
   openAgentTerminalPresentation?: (signal?: AbortSignal) => Promise<Readonly<{
     terminalId: string;
     fresh: boolean;
-  }> | null>;
+  }> | HostTerminalSwitchRefusal | null>;
   requestGracefulRemoteHandoff?: (
     reason: HostSessionTerminalRemoteHandoffReason,
   ) =>

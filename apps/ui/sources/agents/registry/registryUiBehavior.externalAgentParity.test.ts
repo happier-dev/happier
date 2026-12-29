@@ -9,7 +9,7 @@ import {
     buildResumeSessionExtrasFromUiState,
     buildSpawnSessionExtrasFromUiState,
     getNewSessionAgentInputExtraActionChips,
-    isAttachedSessionTerminalAvailableForSession,
+    resolveAttachedSessionTerminalRefusal,
     resolveAgentUiBehavior,
     resolvePendingDeliveryLabelKeyForSession,
     resolvePendingDeliveryTransientActionForSession,
@@ -90,25 +90,25 @@ describe('installed external Agent UI parity with a bundled Agent', () => {
         it('offers attached-terminal control to an external Agent that declares support', () => {
             publishExternalBehavior({ attachedSessionTerminal: { supported: true } });
 
-            expect(isAttachedSessionTerminalAvailableForSession(
+            expect(resolveAttachedSessionTerminalRefusal(
                 sessionFixture({ terminal: { ...SERVABLE_TERMINAL } }),
-            )).toBe(true);
+            )).toBeNull();
         });
 
         it('withholds attached-terminal control from an Agent that declares no support', () => {
             publishExternalBehavior({});
 
-            expect(isAttachedSessionTerminalAvailableForSession(
+            expect(resolveAttachedSessionTerminalRefusal(
                 sessionFixture({ terminal: { ...SERVABLE_TERMINAL } }),
-            )).toBe(false);
+            )).toBe('session_not_attachable');
         });
 
         it.each([
-            ['a stopped session', { terminal: { ...SERVABLE_TERMINAL }, active: false }],
-            ['a session with no terminal host', { terminal: undefined }],
+            ['a stopped session', { terminal: { ...SERVABLE_TERMINAL }, active: false }, 'session_inactive'],
+            ['a session with no terminal host', { terminal: undefined }, 'session_not_attachable'],
             ['a plain-mode terminal', {
                 terminal: { ...SERVABLE_TERMINAL, mode: 'plain' },
-            }],
+            }, 'session_not_attachable'],
             ['an unservable attachment', {
                 terminal: {
                     ...SERVABLE_TERMINAL,
@@ -117,7 +117,7 @@ describe('installed external Agent UI parity with a bundled Agent', () => {
                         state: 'recoverable_unservable',
                     },
                 },
-            }],
+            }, 'terminal_host_unavailable'],
             ['a retired attachment', {
                 terminal: {
                     ...SERVABLE_TERMINAL,
@@ -126,32 +126,32 @@ describe('installed external Agent UI parity with a bundled Agent', () => {
                         retired: true,
                     },
                 },
-            }],
-        ])('still refuses %s even when the Agent declares support', (_name, overrides) => {
+            }, 'terminal_host_unavailable'],
+        ])('still refuses %s even when the Agent declares support', (_name, overrides, reason) => {
             publishExternalBehavior({ attachedSessionTerminal: { supported: true } });
 
-            expect(isAttachedSessionTerminalAvailableForSession(sessionFixture(overrides))).toBe(false);
+            expect(resolveAttachedSessionTerminalRefusal(sessionFixture(overrides))).toBe(reason);
         });
 
         it('keeps the bundled Claude Agent attachable through the same host predicate', () => {
-            expect(isAttachedSessionTerminalAvailableForSession(
+            expect(resolveAttachedSessionTerminalRefusal(
                 sessionFixture({ agentId: 'claude', terminal: { ...SERVABLE_TERMINAL } }),
-            )).toBe(true);
+            )).toBeNull();
         });
 
         it.each(['tmux', 'zellij', 'herdr'])(
             'offers the OpenCode terminal when its %s attachment is servable',
             (mode) => {
-                expect(isAttachedSessionTerminalAvailableForSession(
+                expect(resolveAttachedSessionTerminalRefusal(
                     sessionFixture({ agentId: 'opencode', terminal: { ...SERVABLE_TERMINAL, mode } }),
-                )).toBe(true);
+                )).toBeNull();
             },
         );
 
         it('keeps the OpenCode terminal unavailable in plain mode', () => {
-            expect(isAttachedSessionTerminalAvailableForSession(
+            expect(resolveAttachedSessionTerminalRefusal(
                 sessionFixture({ agentId: 'opencode', terminal: { ...SERVABLE_TERMINAL, mode: 'plain' } }),
-            )).toBe(false);
+            )).toBe('session_not_attachable');
         });
     });
 

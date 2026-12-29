@@ -70,8 +70,9 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
     settle(outcome);
     lifetime.abort();
   };
-  const fail = (message: string) => {
+  const fail = (reason: Refusal | string) => {
     if (signal.aborted) return;
+    const message = typeof reason === 'string' ? reason : refusalMessage(reason);
     stderr.write(terminalId ? `\r\nAgent terminal unavailable: ${message}\r\n` : `Cannot attach: ${message}\r\n`);
     finish(1);
   };
@@ -83,7 +84,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
     pendingInput = pendingInput.then(async () => {
       if (signal.aborted) return;
       const result = await call('input', { terminalId, viewerId, event }, signal) as TerminalStreamInputResponse;
-      if (!result.ok) fail(refusalMessage(result));
+      if (!result.ok) fail(result);
     }).catch(error => fail(String(error)));
     return pendingInput;
   };
@@ -117,6 +118,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
   const readLoop = async (terminalId: string, byteOffset: number) => {
     let offset = byteOffset;
     let pendingControl = '';
+    let displayedOutput = false;
     const viewerBytes = (encoded: string): Buffer => {
       const bytes = Buffer.from(encoded, 'base64');
       if (!pendingControl && !bytes.includes(0x1b)) return bytes;
@@ -134,7 +136,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
       const read = await call('read', { terminalId, byteOffset: offset, holdForOutput: true }, signal) as TerminalStreamReadResponse;
       if (signal.aborted) return;
       if (!read.ok) {
-        fail(refusalMessage(read));
+        fail(read);
         return;
       }
       let wrote = false;
@@ -154,11 +156,23 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
           wrote = true;
         }
       }
-      if (wrote) { onRedraw?.(); onRedraw = null; }
+      if (wrote) {
+        displayedOutput = true;
+        onRedraw?.();
+        onRedraw = null;
+      }
       offset = read.nextByteOffset;
       if (read.done) {
-        if (pendingControl && !stdout.write(Buffer.from(pendingControl, 'latin1'))) await once(stdout, 'drain', { signal });
-        finish(0);
+        if (pendingControl) {
+          if (!stdout.write(Buffer.from(pendingControl, 'latin1'))) await once(stdout, 'drain', { signal });
+          displayedOutput = true;
+        }
+        if (displayedOutput) finish(0);
+        else fail({
+          ok: false,
+          code: 'agent_terminal_ended',
+          message: 'The Agent terminal ended before displaying any output.',
+        });
         return;
       }
     }
@@ -177,7 +191,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
     const opened = await call('open', { viewerId }, signal) as SessionAgentTerminalOpenResponse;
     if (signal.aborted) return;
     if (!opened.ok) {
-      fail(refusalMessage(opened));
+      fail(opened);
       return;
     }
     terminalId = opened.terminalId;

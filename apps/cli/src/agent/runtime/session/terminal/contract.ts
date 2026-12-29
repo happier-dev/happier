@@ -1,3 +1,4 @@
+import type { SessionAgentTerminalOpenResponse } from '@happier-dev/protocol/terminal';
 import type {
     AgentSurfaceAvailabilityV1,
     ExternalSessionsSource,
@@ -134,9 +135,12 @@ export type HostTerminalSwitchRequest = Readonly<{
     target: HostTerminalSwitchTarget;
 }>;
 
+export type HostTerminalSwitchRefusal = Extract<SessionAgentTerminalOpenResponse, { ok: false }>;
+export type HostTerminalSwitchResult = boolean | HostTerminalSwitchRefusal;
+
 export type HostTerminalSwitchHandler = (
     request: HostTerminalSwitchRequest,
-) => boolean | Promise<boolean>;
+) => HostTerminalSwitchResult | Promise<HostTerminalSwitchResult>;
 
 export type HostTerminalSwitchHandlerService = Readonly<{
     register(handler: HostTerminalSwitchHandler): Readonly<{ unsubscribe(): void }>;

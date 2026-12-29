@@ -161,6 +161,27 @@ describe('useOpenAttachedSessionTerminal', () => {
         expect(resolveAttachedTerminalUnavailableMessage(unavailableReason)).toBeNull();
     });
 
+    it('opens the OpenCode terminal when the daemon can create it on demand', async () => {
+        sessionState.session = {
+            id: 'session-1',
+            active: true,
+            metadata: {
+                flavor: 'opencode',
+                startedBy: 'daemon',
+                terminal: { mode: 'plain', requested: 'tmux' },
+                agentRuntimeCapabilitiesV1: {
+                    localControl: { supported: true, attachStrategy: 'provider_attach', topology: 'shared', remoteWritable: true },
+                },
+            },
+            agentState: { localControl: { attached: false, canAttach: true, canDetach: false, topology: 'shared', remoteWritable: true } },
+        };
+        const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
+        const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1'));
+        expect(hook.getCurrent().available).toBe(true);
+        hook.getCurrent().open();
+        expect(paneState.openRight).toHaveBeenCalledWith({ tabId: 'terminal' });
+    });
+
     it('switches the matching cockpit session to its terminal surface', async () => {
         const switchSurface = vi.fn();
         cockpitState.registration = {
@@ -295,6 +316,7 @@ describe('useOpenAttachedSessionTerminal', () => {
         },
         {
             name: 'stopped Claude Unified session',
+            reason: 'session_inactive',
             session: {
                 id: 'session-1',
                 active: false,
@@ -315,6 +337,7 @@ describe('useOpenAttachedSessionTerminal', () => {
         },
         {
             name: 'uncontrollable Claude Unified session',
+            reason: 'terminal_host_unavailable',
             session: {
                 id: 'session-1',
                 active: true,
@@ -333,7 +356,7 @@ describe('useOpenAttachedSessionTerminal', () => {
                 agentState: null,
             },
         },
-    ])('hides attached terminal control for a $name', async ({ session }) => {
+    ])('hides attached terminal control for a $name', async ({ session, reason }) => {
         sessionState.session = session;
         const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
 
@@ -342,7 +365,7 @@ describe('useOpenAttachedSessionTerminal', () => {
 
         expect(hook.getCurrent()).toEqual(expect.objectContaining({
             available: false,
-            unavailableReason: 'session_not_attachable',
+            unavailableReason: reason ?? 'session_not_attachable',
         }));
         expect(paneState.openRight).not.toHaveBeenCalled();
         expect(paneState.setRightTab).not.toHaveBeenCalled();

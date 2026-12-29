@@ -1,5 +1,5 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { HostTerminalOrchestration } from './contract';
+import type { HostTerminalOrchestration, HostTerminalSwitchRefusal, HostTerminalSwitchResult } from './contract';
 import { createTerminalRuntimeSwitchHandlerService } from './switchHandler';
 import type { HostSessionTerminalRemoteModeLoop } from '@/agent/runtime/session/loop/terminalRemoteModeRuntime';
 import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
@@ -34,7 +34,7 @@ import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 export function waitForNativeAgentTerminalRemoteDisposition(params: Readonly<{
     signal: AbortSignal;
     switching: HostTerminalOrchestration['switching'] | null;
-    requestLocal?: () => Promise<boolean>;
+    requestLocal?: () => Promise<HostTerminalSwitchResult>;
     onLocalSwitchReady?: (request: (() => void) | null) => void;
 }>): Promise<'switch' | 'exit'> {
     if (params.signal.aborted) return Promise.resolve('exit');
@@ -119,16 +119,16 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             params.session.rpcHandlerManager,
         ),
     });
-    let pendingLocalRestore: Readonly<{ promise: Promise<boolean>; complete(value: boolean): void }> | null = null;
+    let pendingLocalRestore: Readonly<{ promise: Promise<HostTerminalSwitchResult>; complete(value: HostTerminalSwitchResult): void }> | null = null;
     let requestLocalFromRemote: (() => void) | null = null;
     const beginLocalRestore = () => {
         if (pendingLocalRestore) return pendingLocalRestore;
-        let complete!: (value: boolean) => void;
-        const promise = new Promise<boolean>((resolve) => { complete = resolve; });
+        let complete!: (value: HostTerminalSwitchResult) => void;
+        const promise = new Promise<HostTerminalSwitchResult>((resolve) => { complete = resolve; });
         pendingLocalRestore = { promise, complete };
         return pendingLocalRestore;
     };
-    const completeLocalRestore = (value: boolean) => {
+    const completeLocalRestore = (value: HostTerminalSwitchResult) => {
         pendingLocalRestore?.complete(value);
         pendingLocalRestore = null;
     };
@@ -374,7 +374,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 }
                 const receipt = beginLocalRestore();
                 requestLocalFromRemote?.();
-                if (!await receipt.promise || signal?.aborted) return null;
+                const restored = await receipt.promise;
+                if (typeof restored !== 'boolean') return restored;
+                if (!restored || signal?.aborted) return null;
                 const current = findAgentTerminalPresentation(params.session.sessionId);
                 return current && !current.ended
                     ? { terminalId: current.terminalId, fresh: current.terminalId !== previous?.terminalId }
@@ -471,6 +473,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 const result = await attaching;
                 if (!result.ok) {
                     return followAfterAttachFailure({
+                        completeLocalRestore,
                         sessionId: params.session.sessionId,
                         code: result.code,
                         message: result.message,
@@ -493,6 +496,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     && !Array.isArray(refusal) && 'launchKind' in refusal && refusal.launchKind === 'attach'
                     && 'reason' in refusal && refusal.reason === 'agent_launch_kind_unavailable';
                 return followAfterAttachFailure({
+                    completeLocalRestore,
                     sessionId: params.session.sessionId,
                     code: detail.providerErrorCode,
                     message: detail.providerErrorMessage,
@@ -548,21 +552,22 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     return Object.freeze({ runtime, terminalRemoteModeLoop: modeLoop });
 }
 
-function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAttach }: Readonly<{
+function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAttach, completeLocalRestore }: Readonly<{
     sessionId: string;
     code?: string | number;
     message?: string;
     isolatedHostedAttach?: true;
+    completeLocalRestore: (refusal: HostTerminalSwitchRefusal) => void;
 }>) {
     const reason = message && projectNativeStartupFailureMessage(redactTranscriptSecrets(message));
     logger.infoFile('[native-agent] Managed terminal restoration failed; retaining remote Session', {
         error: 'managed_provider_attach_startup_failed', sessionId, reason, causeCode: code,
     });
+    const refusalCode = code === undefined ? 'attach_failed' : String(code);
     if (isolatedHostedAttach) {
-        return {
-            type: 'switch' as const,
-            followerNotice: 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat. For a terminal on that computer, open the Session’s Shell in the app.',
-        };
+        const message = 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat. For a terminal on that computer, open the Session’s Shell in the app.';
+        completeLocalRestore({ ok: false, code: refusalCode, message });
+        return { type: 'switch' as const, followerNotice: message };
     }
     const publicReason = code === 'project_account_rows_unavailable'
         ? 'The Session’s Project is temporarily unavailable from Home'
@@ -571,10 +576,12 @@ function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAtta
             : code === 'agent_isolation_unavailable'
                 ? 'The terminal cannot attach with the Session’s execution protection'
                 : reason && !/^Runner PluginServices operation failed\b|^[\w.:-]+$/u.test(reason)
-                    ? reason.replace(/[.!?]$/u, '')
+                    ? reason
                     : 'The Agent’s terminal client could not be opened';
+    const refusalMessage = /[.!?]$/u.test(publicReason) ? publicReason : `${publicReason}.`;
+    completeLocalRestore({ ok: false, code: refusalCode, message: refusalMessage });
     return {
         type: 'switch' as const,
-        followerNotice: `${publicReason}. Run ${readCliToolName()} resume again to retry the native terminal.`,
+        followerNotice: `${refusalMessage} Run ${readCliToolName()} resume again to retry the native terminal.`,
     };
 }
