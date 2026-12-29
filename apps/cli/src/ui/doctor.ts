@@ -105,7 +105,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
     let snapshot: DoctorSnapshot | null = null;
     if (filter === 'all') {
         try {
-            snapshot = await createStepPrinter().run('Inspecting this computer', buildDoctorSnapshot, () => 'Inspected this computer');
+            snapshot = await createStepPrinter().run('Inspecting this computer', () => buildDoctorSnapshot('terminal'), () => 'Inspected this computer');
         } catch {
             snapshot = null;
         }

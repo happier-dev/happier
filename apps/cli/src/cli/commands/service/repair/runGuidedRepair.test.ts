@@ -121,6 +121,36 @@ describe('runGuidedRepair', () => {
         }
     });
 
+    it('reports a failed optional relay install after switching the daemon', async () => {
+        promptMultipleChoiceMock.mockResolvedValue('switch');
+        spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 1 });
+        const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        const shouldApply = await runGuidedRepair({
+            findings: [{
+                kind: 'channel_switch_recommended', severity: 'info', autoApplyWithoutPrompt: false,
+                toChannel: 'dev', willActiveServerChange: false, targetChannelHasLocalRelay: false,
+                fromStack: {
+                    releaseChannel: 'preview', ringId: 'preview', hasCurrentCli: false, archetype: 'cli-daemon-hosted',
+                    activeServerUrl: 'http://localhost:3005', isHostedCloudActive: false,
+                    localRelay: {
+                        releaseChannel: 'preview', ringId: 'preview', mode: 'user', version: '0.2.1-preview.1',
+                        serviceActive: true, serviceEnabled: true, healthy: true,
+                        relayUrl: 'http://localhost:3005', port: 3005, installRoot: null,
+                    },
+                    runningDaemon: null, automaticStartup: null,
+                },
+            }],
+            currentCli: { releaseChannel: 'dev', version: '0.12.0-dev.1', invoker: 'hdev' },
+        });
+
+        const displayed = output.mock.calls.flat().join('\n');
+        expect(shouldApply).toBe(false);
+        expect(displayed).toContain('Re-run');
+        expect(displayed).toContain('Could not install the local dev relay');
+        expect(displayed).toContain('hdev relay host install --channel dev');
+    });
+
     it.each([false, true])('starts daemon repair using the finding Home (runtime-only: %s)', async (isRuntimeOnly) => {
         spawnSyncMock.mockReturnValue({
             pid: 1234,

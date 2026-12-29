@@ -7,7 +7,7 @@ import { resolveDoctorRepairReport } from '@/diagnostics/doctorRepair/resolveDoc
 
 export type { DoctorSnapshot } from '@/doctor/inv/snapshot';
 
-export async function buildDoctorSnapshot(): Promise<DoctorSnapshot> {
+export async function buildDoctorSnapshot(audience?: 'terminal'): Promise<DoctorSnapshot> {
   const inventory = await readDoctorRuntimeInventory();
   const doctorRepairReport = await resolveDoctorRepairReport({
     preferredMode: 'user',
@@ -18,5 +18,6 @@ export async function buildDoctorSnapshot(): Promise<DoctorSnapshot> {
   return buildDoctorSnapshotFromInventory({
     inventory,
     doctorRepairReport,
+    audience,
   });
 }

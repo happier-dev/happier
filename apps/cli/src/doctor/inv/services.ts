@@ -1,7 +1,7 @@
 import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceInventoryEntries } from '@/daemon/service/cli';
 
 import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
-import type { DoctorSnapshot } from '@happier-dev/protocol';
+import type { DoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
 type HappierServices = NonNullable<NonNullable<DoctorSnapshot['services']>['happier']>;
 type HappierService = HappierServices['services'][number];
@@ -42,7 +42,7 @@ export async function readDoctorServices(): Promise<HappierServices> {
         label: service.label,
         verification: service.verification,
         targetMode: service.targetMode,
-        ring: service.ring === 'alpha' ? null : getReleaseRingPublicLabel(service.ring),
+        ring: getReleaseRingPublicLabel(service.ring),
         instanceId: String(service.serverId ?? '').trim() || null,
         scope,
         definitionPath: service.path,
