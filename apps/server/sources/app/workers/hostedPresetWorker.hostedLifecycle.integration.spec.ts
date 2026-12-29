@@ -75,6 +75,7 @@ async function createHomePreset(input: Readonly<{
     accountId: string;
     presetId: string;
     effect?: 'stop' | 'delete';
+    idleAfterMs?: number;
 }>) {
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
@@ -89,7 +90,7 @@ async function createHomePreset(input: Readonly<{
                 id: input.presetId,
                 owner: { kind: 'account', accountId: input.accountId },
                 contentEncryptionMode: 'plain',
-                retention: { kind: 'unused', afterMs: 60_000, effect: input.effect ?? 'stop' },
+                retention: { kind: 'unused', afterMs: input.idleAfterMs ?? 60_000, effect: input.effect ?? 'stop' },
                 wakeOnAcceptedMessage: true,
                 content: {
                     t: 'plain',
@@ -1587,12 +1588,13 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
 
         /** A running computer of the Home, two minutes quiet, whose daemon reports this Happier. */
         async function createQuietComputer(options: Readonly<{ version?: string; folder?: string; env?: Record<string, string>;
+            idleAfterMs?: number;
             answer?: (url: string, init: RequestInit | undefined, next: () => Promise<Response>) => Promise<Response> }> = {}) {
             for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000 }));
             const presetId = randomUUID();
-            await createHomePreset({ accountId: account.id, presetId });
+            await createHomePreset({ accountId: account.id, presetId, idleAfterMs: options.idleAfterMs });
             const { run } = await admitRunForPreset(account.id, presetId);
             const web = createE2bWeb(homeId);
             const onError = vi.fn();
@@ -1632,6 +1634,49 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 } };
         }
         const isPackage = (url: string) => new URL(url).pathname.startsWith('/v1/runtime/guest-cli/payloads/');
+
+        it.each(['idle', 'busy'] as const)('at the E2B run limit, the Home restarts only a busy computer (%s)', async activity => {
+            let nativeEndAt: number | undefined;
+            const computer = await createQuietComputer({ idleAfterMs: 3_600_000, folder: homeFolder, answer: async (url, init, next) => {
+                const response = await next();
+                if (nativeEndAt === undefined || !new URL(url).pathname.match(/^\/sandboxes\/sandbox-1$/u)
+                    || init?.method && init.method !== 'GET' || !response.ok) return response;
+                const current = await response.json();
+                return Response.json({ ...current, endAt: new Date(nativeEndAt).toISOString() });
+            } });
+            try {
+                // Row 12: E2B's one-hour limit is measured from creation, while the
+                // one-hour idle policy starts only after the Workflow has answered.
+                const createdAt = computer.managed.createdAt.getTime();
+                nativeEndAt = createdAt + 3_600_000;
+                const quietSince = new Date(createdAt + 1_431_632);
+                vi.setSystemTime(new Date(nativeEndAt - 300_000 + 651));
+                computer.web.calls.length = 0;
+                await computer.report(homeFolder, {
+                    managedActivityKind: activity, managedActivityIdleSince: activity === 'idle' ? quietSince : null,
+                });
+                await computer.worker.settled();
+                expect(computer.said()).toBe('');
+                expect(computer.web.calls).toContain('POST /sandboxes/sandbox-1/timeout');
+                const power = () => computer.web.calls.filter(call => /\/(?:pause|connect)$/u.test(call));
+                if (activity === 'busy') {
+                    expect(power()).toEqual(['POST /sandboxes/sandbox-1/pause', 'POST /v2/sandboxes/sandbox-1/connect']);
+                    return;
+                }
+                expect(power()).toEqual([]);
+
+                // The provider may pause earlier than the person's idle deadline.
+                computer.sandbox.state = 'paused';
+                vi.setSystemTime(new Date(nativeEndAt + 1));
+                emitHostedPresetWake({ kind: 'lifecycle' });
+                await computer.worker.settled();
+                expect(computer.sandbox.state).toBe('paused');
+                expect(power()).toEqual([]);
+            } finally {
+                await computer.worker.stop();
+                vi.useRealTimers();
+            }
+        }, 60_000);
 
         it('gets the Home\'s Happier before it is stopped, on the included hours it already held', async () => {
             const reachUrl = 'https://reach.example.test';

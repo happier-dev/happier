@@ -253,6 +253,7 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'presetId' | 'bootstrapCredentialRef' | 'createdAt'>;
     /** A function is done in the computer itself, such as starting its Happier. */
     effect: 'inspect' | 'renew' | 'stop' | 'start' | (() => Promise<void>); signal: AbortSignal; fetch: typeof fetch;
+    allowRenewalWake?: false;
 }>): Promise<number | 'stopped' | 'started' | undefined> {
     if (readManagedAdmissionState(input.row.admittedInput).privateProvisionBroker) {
         if (input.effect === 'inspect' || input.effect === 'renew') return undefined;
@@ -325,7 +326,9 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     if (input.effect === 'renew') {
         const action = provisioner.actions?.renew;
         if (!action) return undefined;
-        const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(action, { resource }).catch(failed));
+        const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(action, { resource,
+            ...(input.allowRenewalWake === false ? { allowWake: false } : {}),
+        }).catch(failed));
         if (result.kind === 'renewed') return result.renewAt ?? result.nativeExpiry;
         if (result.kind === 'unnecessary') return undefined;
         return await failed(new ManagedMachineError('provider_unavailable'));
@@ -938,6 +941,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             privateExpiresAt?: number;
             /** The Broker's computer needs its next time now; until when its hold lasts. */
             renewsHold?: number;
+            allowRenewalWake?: false;
         };
         const plans: RowPlan[] = [];
         const stoppedFilesNotices: StoppedComputerFilesDeletion[] = [];
@@ -1122,7 +1126,11 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         else consider(offlineAt);
                     }
                 }
-                plans.push({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold });
+                // A quiet computer can reach the provider's run limit before its idle deadline. Renewing its time
+                // may keep it running, but it does not authorize another start. A Run or accepted message can wake it.
+                const allowRenewalWake = quietActivity?.kind === 'idle' && retention.kind === 'unused'
+                    && retention.effect === 'stop' ? false : undefined;
+                plans.push({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold, allowRenewalWake });
                 if (decision.kind === 'delete') deleteIds.push(row.id);
                 else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop'
                     && (privateExpiresAt === undefined || lease?.status === 'running')
@@ -1348,7 +1356,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             const next = isHomeProvidedMachine(row) && warnAt > checkedAt ? Math.min(nextAt, warnAt) : nextAt;
             consider(Date.now() + Math.max(0, next - checkedAt));
         };
-        await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold }) => {
+        await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold, allowRenewalWake }) => {
             if (input.signal.aborted) return;
             const renewalWait = (retryAt: number) => decision.kind === 'renew-storage'
                 ? Math.min(retryAt, now + decision.deleteAt - leaseNow) : retryAt;
@@ -1534,7 +1542,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     if (Number.isFinite(scheduledRenewal)) consider(scheduledRenewal);
                     return;
                 }
-                const renewedAt = await runHostedLifecycleNativeEffect({ row, effect: 'renew',
+                const renewedAt = await runHostedLifecycleNativeEffect({ row, effect: 'renew', allowRenewalWake,
                     signal: input.signal, fetch: input.fetch });
                 if (typeof renewedAt === 'number') {
                     input.nextRenewAt.set(row.id, renewedAt);
