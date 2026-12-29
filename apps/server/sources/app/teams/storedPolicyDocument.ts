@@ -1,9 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import { ComputePayerSpendLimitsV1Schema, TeamComputeMemberLimitV1Schema, TeamComputeMemberOverridesV1Schema } from '@happier-dev/protocol/home/governance';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { replaceStoredObject } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
 import { BrowserUserBrowserExtensionPolicyV1Schema, type BrowserUserBrowserExtensionPolicyV1 } from '@happier-dev/protocol/browser/policy/v1';
-import { readManagedDefaultsV1, type ManagedDefaultsV1 } from '@happier-dev/protocol/teams';
+import { ManagedDefaultsV1Schema, readManagedDefaultsV1, replaceStoredSessionDefaultsV1, type ManagedDefaultsV1 } from '@happier-dev/protocol/teams';
 import { TeamUsageBudgetV1Schema, type TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 
 const StoredTeamPolicyDocumentSchema = z.looseObject({ userBrowserExtension: z.optional(z.unknown()), usageBudgets: z.optional(z.unknown()), computeMemberLimit: z.optional(StrictJsonValueSchema) });
@@ -15,15 +16,15 @@ type StoredComputeMemberLimit = z.infer<typeof StoredComputeMemberLimitSchema>;
 const StoredUsageBudgetsSchema = z.array(TeamUsageBudgetV1Schema);
 
 /** Read the Team policies that share the existing managedDefaults document. */
-export function readStoredTeamPolicyDocument(raw: unknown) {
+export function readStoredTeamPolicyDocument(raw: unknown, options?: Parameters<typeof readManagedDefaultsV1>[1]) {
     const stored = StoredTeamPolicyDocumentSchema.safeParse(raw);
-    if (!stored.success) return { managedDefaults: readManagedDefaultsV1(raw), userBrowserExtension: undefined, usageBudgets: [], computeMemberLimit: undefined };
+    if (!stored.success) return { managedDefaults: readManagedDefaultsV1(raw, options), userBrowserExtension: undefined, usageBudgets: [], computeMemberLimit: undefined };
     const { userBrowserExtension, usageBudgets, computeMemberLimit, ...defaults } = stored.data;
     const browserPolicy = BrowserUserBrowserExtensionPolicyV1Schema.safeParse(userBrowserExtension);
     const budgets = StoredUsageBudgetsSchema.safeParse(usageBudgets);
     const onlyOtherPolicies = Object.keys(defaults).length === 0 && (userBrowserExtension !== undefined || usageBudgets !== undefined || computeMemberLimit !== undefined);
     return {
-        managedDefaults: readManagedDefaultsV1(onlyOtherPolicies ? null : defaults),
+        managedDefaults: readManagedDefaultsV1(onlyOtherPolicies ? null : defaults, options),
         userBrowserExtension: userBrowserExtension === undefined ? undefined : browserPolicy.success ? browserPolicy.data : 'deny' as const,
         // Amounts only inform, so unreadable ones are as good as not set.
         usageBudgets: budgets.success ? budgets.data : [],
@@ -31,18 +32,37 @@ export function readStoredTeamPolicyDocument(raw: unknown) {
     };
 }
 
-export function writeStoredTeamPolicyDocument(defaults: ManagedDefaultsV1 | null, others: Readonly<{
+export function writeStoredTeamPolicyDocument(raw: Prisma.JsonValue, defaults: ManagedDefaultsV1 | null | undefined, others: Readonly<{
     userBrowserExtension: BrowserUserBrowserExtensionPolicyV1 | undefined;
     usageBudgets: readonly TeamUsageBudgetV1[];
     computeMemberLimit?: JsonValue;
-}>) {
+}>): Prisma.InputJsonObject | null {
     const { userBrowserExtension, usageBudgets, computeMemberLimit } = others;
-    return userBrowserExtension === undefined && usageBudgets.length === 0 && computeMemberLimit === undefined ? defaults : {
-        ...defaults,
+    const {
+        userBrowserExtension: _browser, usageBudgets: _budgets, computeMemberLimit: _compute, ...prior
+    } = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const previousGroups = prior.groups && typeof prior.groups === 'object' && !Array.isArray(prior.groups) ? prior.groups : {};
+    const nextGroups = defaults?.groups ?? {};
+    const groupIds = new Set([...Object.keys(previousGroups), ...Object.keys(nextGroups)]);
+    const groups = Object.fromEntries([...groupIds].flatMap(id => {
+        const group = replaceStoredSessionDefaultsV1(
+            Object.hasOwn(previousGroups, id) ? previousGroups[id] : undefined,
+            Object.hasOwn(nextGroups, id) ? nextGroups[id]! : null,
+        );
+        return group === null ? [] : [[id, group]];
+    }));
+    const team = replaceStoredSessionDefaultsV1(prior.team, defaults?.team ?? null);
+    const merged = defaults === undefined
+        ? Object.keys(prior).length === 0 ? null : prior
+        : replaceStoredObject(ManagedDefaultsV1Schema.shape, prior,
+            defaults === null && team === null && Object.keys(groups).length === 0 ? null : { team: team ?? {}, groups });
+    const retained = merged && !Object.hasOwn(merged, 'team') ? { ...merged, team: {}, groups: {} } : merged;
+    return (userBrowserExtension === undefined && usageBudgets.length === 0 && computeMemberLimit === undefined ? retained : {
+        ...retained,
         ...(computeMemberLimit === undefined ? {} : { computeMemberLimit }),
         ...(userBrowserExtension === undefined ? {} : { userBrowserExtension }),
         ...(usageBudgets.length === 0 ? {} : { usageBudgets: [...usageBudgets] }),
-    };
+    }) as Prisma.InputJsonObject | null;
 }
 
 export function readStoredTeamComputeMemberLimit(raw: unknown): StoredComputeMemberLimit {

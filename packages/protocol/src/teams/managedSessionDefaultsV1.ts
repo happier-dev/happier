@@ -9,6 +9,7 @@ import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedCon
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionMachinePlacementV1Schema, SessionPresetPlacementV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { LeveledSettingChoicesV1Schema } from './leveledSettingsV1.js';
 
@@ -56,3 +57,12 @@ export const ManagedSessionDefaultsV1Schema = lazyZodSchema(() => z.strictObject
   }
 })));
 export type ManagedSessionDefaultsV1 = z.infer<typeof ManagedSessionDefaultsV1Schema>;
+
+export const StoredManagedSessionDefaultsV1Schema = createStoredReadSchema(ManagedSessionDefaultsV1Schema);
+
+/** Older replacements omit the extensible settings map. An explicit empty map resets it. */
+export function replaceStoredSessionDefaultsV1(
+  previous: unknown, replacement: ManagedSessionDefaultsV1 | null, shape = ManagedSessionDefaultsV1Schema.shape,
+) {
+  return replaceStoredObject(shape, previous, replacement, ['settings']);
+}

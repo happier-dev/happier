@@ -230,7 +230,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     let managedDefaults = input.managedDefaults;
     const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined;
     const storedPolicy = defaultsEdits > 0 || changesOtherPolicy
-        ? readStoredTeamPolicyDocument(viewer.team.managedDefaults)
+        ? readStoredTeamPolicyDocument(viewer.team.managedDefaults, { forPreservingReplacement: true })
         : null;
     const stored = storedPolicy?.managedDefaults;
     if (changesOtherPolicy && managedDefaults === undefined && stored?.status === 'repair_required') {
@@ -347,7 +347,8 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
 
     const next = {
         managedDefaults: storedPolicy === null ? undefined : writeStoredTeamPolicyDocument(
-            managedDefaults === undefined ? stored?.defaults ?? null : managedDefaults,
+            viewer.team.managedDefaults,
+            managedDefaults,
             {
                 userBrowserExtension: input.userBrowserExtension ?? storedPolicy.userBrowserExtension,
                 usageBudgets: changeTeamUsageBudgetsV1(storedPolicy.usageBudgets, input.usageBudgets ?? []),

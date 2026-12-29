@@ -969,6 +969,24 @@ describe('Source catalog real SQLite owner', () => {
         expect(await db.projectSourceSessionDefaults.findUnique({ where: { sourceId: created.source.id } }))
             .toMatchObject({ revision: 1, defaults });
     });
+    it('keeps a newer choice through a legacy shared Project replacement', async () => {
+        const owner = await account();
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Defaults', owner: { kind: 'account', accountId: owner.id }, audience: [] }));
+        if (!created.ok) throw new Error(created.error);
+        const selected = { serverId, sourceId: created.source.id };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const save = (expectedRevision: number | 'absent', defaults: { approvalProfileId?: null; settings?: typeof settings }) =>
+            inTx(tx => updateProjectSourceInTx(tx, owner.id, { ...selected,
+                expectedRevision: created.source.revision, patch: { sessionDefaults: { expectedRevision, defaults } } }));
+        expect(await save('absent', { settings, approvalProfileId: null })).toMatchObject({ ok: true });
+        expect(await save(1, {})).toMatchObject({ ok: true });
+        expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, selected))).toMatchObject({
+            ok: true, sessionDefaults: { revision: 2, defaults: { settings } },
+        });
+        expect((await db.projectSourceSessionDefaults.findUniqueOrThrow({ where: { sourceId: selected.sourceId } })).defaults)
+            .toEqual({ settings });
+    });
     it('keeps overlapping direct and Team access independent and pages only authorized matching metadata', async () => {
         const [owner, member, outsider] = await Promise.all([account(), account(), account()]);
         const team = await db.team.create({ data: { name: 'Overlapping' } });

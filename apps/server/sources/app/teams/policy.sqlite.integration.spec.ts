@@ -1,5 +1,6 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1 } from "@happier-dev/protocol/teams";
 
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";
@@ -236,6 +237,53 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         // Clearing the defaults leaves the amounts, and the emptied document still reads as "no defaults".
         expect(await save(owner.id, { managedDefaults: null })).toMatchObject({ ok: true, team: { policy: { managedDefaults: null, managedDefaultsStatus: "available" } } });
         expect(await stored()).toEqual({ userBrowserExtension: "deny", usageBudgets: [forMember, grown] });
+    });
+
+    it("keeps newer Team and Group choices and opaque Team policy fields during legacy replacements", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const group = await db.teamGroup.create({ data: { teamId, name: "Defaults" } });
+        const save = (patch: Partial<Parameters<typeof setTeamPolicyInTx>[1]>) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId: owner.id, teamId, ...patch }));
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const fixedSettings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: {
+            team: { settings, fixedSettings, approvalProfileId: null },
+            groups: { [group.id]: { settings, approvalProfileId: null } },
+        } } });
+        const defaults = { subagentsCrewId: "crew" };
+        const assertNeedsRepair = async () => {
+            const read = await inTx(tx => readTeamSummaryForActorInTx(tx, { actorAccountId: owner.id, teamId }));
+            expect(read).toMatchObject({ ok: true, team: { policy: { managedDefaultsStatus: "repair_required", managedDefaults: null } } });
+            if (!read.ok) throw new Error(read.error);
+            for (const projectDefault of [{ afterMinutes: 5 }, undefined]) {
+                const context = buildManagedSessionDefaultsContext({ team: read.team, primaryTeamId: teamId,
+                    projectSourceDefaults: { sourceId: "source", owner: { kind: "team", teamId },
+                        defaults: projectDefault ? { settings: { coordinationHelperQuietReport: projectDefault } } : null },
+                });
+                expect(resolveLeveledSettingV1({ ...context, id: "coordinationHelperQuietReport" }))
+                    .toMatchObject({ status: "repair_required", source: "team", value: undefined });
+            }
+        };
+        await assertNeedsRepair();
+        expect(await save({ managedTeamDefaults: defaults })).toMatchObject({ ok: true, team: { policy: { managedDefaultsStatus: "repair_required" } } });
+        expect(await save({ managedGroupDefaults: { teamGroupId: group.id, defaults } })).toMatchObject({ ok: true });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({
+            team: { ...defaults, settings, fixedSettings }, groups: { [group.id]: { ...defaults, settings } },
+        });
+        expect(await save({ managedDefaults: { team: {}, groups: {} } })).toMatchObject({ ok: true });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({
+            team: { settings, fixedSettings }, groups: { [group.id]: { settings } },
+        });
+        await assertNeedsRepair();
+
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: {
+            team: { settings }, groups: { [group.id]: { fixedSettings } },
+        } } });
+        await assertNeedsRepair();
+        expect(await save({ managedGroupDefaults: { teamGroupId: group.id, defaults } })).toMatchObject({ ok: true });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
+            .toMatchObject({ groups: { [group.id]: { ...defaults, fixedSettings } } });
+        await assertNeedsRepair();
     });
 
     it("leaves a Team without budgets as it was before them, and unreadable Session defaults to their own repair", async () => {

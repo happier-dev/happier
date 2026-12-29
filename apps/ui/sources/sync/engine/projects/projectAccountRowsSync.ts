@@ -25,6 +25,7 @@ import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transi
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { projectKeywordListRowsV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
+import { replaceStoredSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 
 export type ProjectAccountRowsTransport = Readonly<{
     read(key: ProjectAccountRowKeyV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectAccountRowReadResponseV1>;
@@ -371,14 +372,21 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         if (!row) return null;
         return { revision: row.revision, defaults: row.payload ? ProjectSessionDefaultsV1Schema.parse(row.payload.value) : null };
     }
-    /** The caller's selected revision owns CAS; no census or pre-write read re-decides that intent. */
+    /** Use the opened revision for compatibility and the caller's selected revision for CAS. */
     async function mutateSessionDefaults(input: Readonly<{
         serverId: string; projectKey: string; expectedRevision: number | 'absent'; defaults: ProjectSessionDefaultsV1 | null; signal?: AbortSignal;
     }>) {
         if (!areServerProfileIdentifiersEquivalent(input.serverId, options.scope.serverId)) throw failure('project_account_scope_mismatch');
         assertCurrent(); input.signal?.throwIfAborted();
         const key = { kind: 'project-session-defaults' as const, serverId: input.serverId, projectKey: input.projectKey };
-        const value = input.defaults === null ? null : ProjectSessionDefaultsV1Schema.parse(input.defaults);
+        const admitted = input.defaults === null ? null : ProjectSessionDefaultsV1Schema.parse(input.defaults);
+        const previous = input.expectedRevision === 'absent' || admitted?.settings !== undefined
+            ? null : await readSelectedRow(key, input.signal);
+        if (previous && previous.revision !== input.expectedRevision) {
+            return { status: 'conflict' as const, revision: previous.revision };
+        }
+        const retained = replaceStoredSessionDefaultsV1(previous?.payload?.value, admitted, ProjectSessionDefaultsV1Schema.shape);
+        const value = retained === null ? null : ProjectSessionDefaultsV1Schema.parse(retained);
         const { request } = await sealRequest({
             mutations: [mutation(value === null ? null : { key, value }, key, input.expectedRevision)],
             expectedRefs: [], topologyChange: false,

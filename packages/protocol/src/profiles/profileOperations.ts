@@ -2,9 +2,9 @@ import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from './profile
 import { hasRetainedProfileAttachmentsV1 } from './convertRetainedProfileAttachmentsV1.js';
 import { buildProfileArtifactReferenceRecordV1, ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
 import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile, type AiLaunchProfileSaveV1 } from './read.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema } from './v2/schema.js';
+import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
 import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
 import { LaunchProfileIdV2Schema } from './v2/profileId.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
@@ -224,7 +224,7 @@ export function resolveProfileEnvironmentForSaveV1(id: string, variables: readon
 }
 
 function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpdate: boolean,
-  previous?: ProfileRecordV1['definition']) {
+  previous: ProfileRecordV1['definition'] | undefined, previousArtifactPreset?: LaunchProfileV2) {
   const { profile } = input;
   const inline = isLaunchProfileV2(profile);
   const existingVariables = previous?.kind === 'inline' ? previous.profile.extraEnvironmentVariables
@@ -233,11 +233,14 @@ function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpd
     inline ? profile.extraEnvironmentVariables : profile.environmentVariables, existingVariables);
   if (environment.status === 'invalid') return environment;
   const artifactBody = profile.artifactId !== undefined;
+  const previousPreset = previous?.kind === 'inline' ? previous.profile : previousArtifactPreset;
   const inlineSchema = existingInlineUpdate || artifactBody ? StoredLaunchProfileV2Schema : LaunchProfileV2Schema;
   const name = profile.name.trim();
   const source = inline
-    ? createStoredReadSchema(inlineSchema).safeParse({ ...profile, name: existingInlineUpdate || artifactBody ? profile.name : name,
-        extraEnvironmentVariables: environment.variables })
+    ? createStoredReadSchema(inlineSchema).safeParse(replaceStoredObject(inlineSchema.shape, previousPreset, {
+        ...profile, name: existingInlineUpdate || artifactBody ? profile.name : name,
+        extraEnvironmentVariables: environment.variables,
+      }, ['settings']))
     : createStoredReadSchema(AIBackendProfileSchema).safeParse({ ...profile, name: artifactBody ? profile.name : name,
         environmentVariables: environment.variables });
   if (!source.success) return { status: 'invalid' as const, reason: 'invalid-definition' as const, id: profile.id };
@@ -430,13 +433,16 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const existingName = existingDefinition && existingDefinition.kind !== 'artifact' ? existingDefinition.profile.name.trim() : undefined;
       if ((ports.builtinNames?.includes(name) && existingName !== name)
         || opened.profiles.some(profile => profile.id !== id && profile.name.trim() === name)) return invalid('duplicate-name', id);
-      const parsed = parseProfileSaveDefinition(input, existing !== undefined && typeof expected === 'number', existingDefinition);
+      const artifactIdForEdit = existingDefinition?.kind === 'artifact' ? existingDefinition.artifactId : input.profile.artifactId;
+      const shared = artifactIdForEdit === undefined ? undefined
+        : opened.profiles.find(profile => profile.id === id && profile.artifactId === artifactIdForEdit);
+      const previousArtifactPreset = shared && isLaunchProfileV2(shared) ? shared : undefined;
+      const parsed = parseProfileSaveDefinition(input, existing !== undefined && typeof expected === 'number', existingDefinition, previousArtifactPreset);
       if (parsed.status !== 'ready') return parsed;
       const { source } = parsed;
       // Whoever may edit a shared body saves it as its members do, without needing a private record of their own first.
       let addressed: Readonly<{ record: ProfileRecordV1; revision: number | 'absent' }> | undefined = existing;
       if (!existing && input.profile.artifactId) {
-        const shared = opened.profiles.find(profile => profile.id === id && profile.artifactId === input.profile.artifactId);
         if (!shared) return invalid('invalid-definition', id);
         const sharedBody = isLaunchProfileV2(shared)
           ? createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(shared)

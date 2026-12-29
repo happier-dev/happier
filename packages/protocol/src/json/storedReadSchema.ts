@@ -28,6 +28,23 @@ export function createStoredReadSchema<T extends z.core.$ZodType>(schema: T): T 
 }
 
 /**
+ * Merge a validated replacement into the persisted object. The writer owns
+ * omissions for its declared fields. Fields edited by presence (such as an
+ * extensible settings map) remain untouched until the request names them.
+ */
+export function replaceStoredObject(
+  shape: Readonly<Record<string, unknown>>,
+  previous: unknown,
+  replacement: object | null,
+  editByPresence: readonly string[] = [],
+): Record<string, unknown> | null {
+  const prior = previous !== null && typeof previous === 'object' && !Array.isArray(previous) ? previous : {};
+  const retained = Object.entries(prior).filter(([key]) => !Object.hasOwn(shape, key) || editByPresence.includes(key));
+  if (replacement === null && retained.length === 0) return null;
+  return { ...Object.fromEntries(retained), ...replacement };
+}
+
+/**
  * Reads an answer or pushed update that a Home sends. A newer Home may add a field this release does not know: the
  * reader leaves it out, instead of refusing the whole answer. What was readable before reads the same, at the same cost;
  * only a refused answer is read again through the projection above. Unknown words still refuse, because one may

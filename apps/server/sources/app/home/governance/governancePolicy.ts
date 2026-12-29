@@ -1,5 +1,5 @@
 import { HOME_TEAM_CREATION_POLICY_DEFAULT_V1, HOME_TEAMS_VISIBLE_TO_MEMBERS_DEFAULT_V1, readHomeAuthenticationPolicyV1, readHomeIdentityNetworkPolicyV1, readHomeTeamProviderPolicyV1, readTeamCreationPolicyV1, type HomeAuthenticationPolicyReadV1, type HomeAuthenticationPolicyV1, type HomeGovernancePolicySetInputV1, type HomeIdentityNetworkPolicyReadV1, type HomeTeamProviderPolicyReadV1, type ManagedIdentityProviderKindV1, type TeamCreationPolicyV1 } from '@happier-dev/protocol/home/governance';
-import { ManagedSessionDefaultsV1Schema, readManagedDefaultsV1, type ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
+import { StoredManagedSessionDefaultsV1Schema, readManagedDefaultsV1, replaceStoredSessionDefaultsV1, type ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import { type HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -82,7 +82,7 @@ const DEPLOYMENT_DEFAULT_POLICY: HomeGovernancePolicyRecord = Object.freeze({
 export { projectPolicyRow as projectHomeGovernancePolicyRow };
 function projectPolicyRow(row: HomeGovernancePolicyRow | null): HomeGovernancePolicyRecord {
     if (!row) return DEPLOYMENT_DEFAULT_POLICY;
-    const sessionDefaults = ManagedSessionDefaultsV1Schema.safeParse(row.sessionDefaults);
+    const sessionDefaults = StoredManagedSessionDefaultsV1Schema.safeParse(row.sessionDefaults);
     return Object.freeze({
         revision: row.revision,
         teamCreationPolicy: readTeamCreationPolicyV1(row.teamCreationPolicy),
@@ -417,7 +417,7 @@ async function assessAuthenticationPolicyChangeInTx(
 const POLICY_FIELDS = HomeGovernancePolicyFieldV1Schema.options;
 
 /** Records the fields this patch changed, as stored before and after (§3.9). */
-function readPolicyChanges(before: HomeGovernancePolicyRow | null, patch: HomeGovernancePolicySetInputV1) {
+function readPolicyChanges(before: HomeGovernancePolicyRow | null, patch: Readonly<Partial<Record<(typeof POLICY_FIELDS)[number], unknown>>>) {
     return POLICY_FIELDS.flatMap(field => {
         const to = patch[field];
         if (to === undefined) return [];
@@ -531,7 +531,9 @@ export async function setHomeGovernancePolicyInTx(
         if (!audience.ok) return { status: "refused", code: audience.error };
     }
 
-    const changes = readPolicyChanges(current, input.patch);
+    const sessionDefaults = input.patch.sessionDefaults === undefined ? undefined
+        : replaceStoredSessionDefaultsV1(current?.sessionDefaults, input.patch.sessionDefaults);
+    const changes = readPolicyChanges(current, { ...input.patch, sessionDefaults });
     if (current && changes.length === 0) return { status: "applied", policy: projectPolicyRow(current) };
 
     const teamsVisibleToMembersWrite = input.patch.teamsVisibleToMembers === undefined
@@ -558,9 +560,10 @@ export async function setHomeGovernancePolicyInTx(
                 ? getActivePrismaRuntime().DbNull
                 : input.patch.identityNetworkPolicy,
         };
-    const sessionDefaultsWrite = input.patch.sessionDefaults === undefined
-        ? {}
-        : { sessionDefaults: input.patch.sessionDefaults === null ? getActivePrismaRuntime().DbNull : input.patch.sessionDefaults };
+    const sessionDefaultsWrite = sessionDefaults === undefined ? {} : {
+        sessionDefaults: sessionDefaults === null ? getActivePrismaRuntime().DbNull
+            : sessionDefaults as import("@prisma/client").Prisma.InputJsonObject,
+    };
 
     if (!current) {
         try {
