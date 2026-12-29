@@ -3,7 +3,7 @@ import { INJECTED_REACT_CONTEXT_RUNTIME } from './react.js';
 import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
-import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -315,24 +315,32 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   var parseLocator = ${parseLocator.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
+  var readBrowserElementContext = ${readBrowserElementContext.toString()};
   var readBrowserElementName = ${readBrowserElementName.toString()};
   var readBrowserElementRole = ${readBrowserElementRole.toString()};
   var resolveBrowserLocatorElements = ${resolveBrowserLocatorElements.toString()};
   var resolveBrowserPointerTarget = ${resolveBrowserPointerTarget.toString()};
 
+  function locatorElements(locator, allowReadOnly) {
+    return locator ? resolveBrowserLocatorElements(locator, document, readBrowserElementName, readBrowserElementRole, readBrowserElementContext, allowReadOnly) : [];
+  }
+
   function queryAutomationElements(payload) {
-    var locator = normalizeBrowserAutomationLocator(payload || {});
-    return locator ? resolveBrowserLocatorElements(locator, document, readBrowserElementName, readBrowserElementRole) : [];
+    return locatorElements(normalizeBrowserAutomationLocator(payload || {}), true);
   }
 
   function firstAutomationElement(payload) {
     return queryAutomationElements(payload)[0];
   }
 
-  function automationEditTarget(payload, allowHidden) {
-    return resolveBrowserPointerTarget(queryAutomationElements(payload), function (element) {
+  function automationEditTarget(payload, allowHidden, legacyFirstMatch) {
+    return resolveAutomationTarget(normalizeBrowserAutomationLocator(payload || {}), allowHidden, legacyFirstMatch);
+  }
+
+  function resolveAutomationTarget(locator, allowHidden, legacyFirstMatch) {
+    return resolveBrowserPointerTarget(locatorElements(locator), function (element) {
       return window.getComputedStyle(element).visibility;
-    }, allowHidden);
+    }, allowHidden, locator, legacyFirstMatch);
   }
 
   // Returns whether the event actually reached the page. The construction/dispatch failure used to
@@ -472,9 +480,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationUpload(command, startedAt) {
     var payload = command.payload || {};
-    var node = firstAutomationElement(payload);
+    var target = automationEditTarget(payload, true, true);
+    var node = target.element;
     if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+      postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;
     }
     if (String(node.tagName || '').toLowerCase() !== 'input' || String(node.type || '') !== 'file') {
@@ -547,10 +556,12 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationDrag(command, startedAt) {
     var payload = command.payload || {};
-    var source = queryAutomationElements({ locator: payload.from || payload.locator || payload.source })[0];
-    var target = queryAutomationElements({ locator: payload.to || payload.target || payload.destination })[0];
+    var from = automationEditTarget({ locator: payload.from || payload.locator || payload.source }, true, true);
+    var to = automationEditTarget({ locator: payload.to || payload.target || payload.destination }, true, true);
+    var source = from.element;
+    var target = to.element;
     if (!source || !target) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+      postAutomationResult(command, startedAt, false, {}, from.errorCode || to.errorCode);
       return;
     }
     if (typeof DataTransfer !== 'function') {
@@ -582,9 +593,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   // command router had no case for them, so each one round-tripped to 'unsupported_action' at the
   // engine. Found by the UB-1 matrix pass; these are the missing halves of that promise.
   function handleAutomationHover(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
+    var target = automationEditTarget(command.payload || {}, true, true);
+    var node = target.element;
     if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+      postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;
     }
     try {
@@ -675,7 +687,13 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var payload = command.payload || {};
     var deltaX = Number(payload.deltaX || 0);
     var deltaY = Number(payload.deltaY || payload.y || 0);
-    var node = firstAutomationElement(payload);
+    var locator = normalizeBrowserAutomationLocator(payload);
+    var target = locator ? resolveAutomationTarget(locator, true, true) : null;
+    if (target && target.errorCode) {
+      postAutomationResult(command, startedAt, false, {}, target.errorCode);
+      return;
+    }
+    var node = target?.element;
     try {
       if (node && typeof node.scrollBy === 'function') {
         node.scrollBy(deltaX, deltaY);
@@ -782,7 +800,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
           postAutomationResult(message, startedAt, false, {}, target.errorCode);
           return;
         }
-        var node = target ? target.element : firstAutomationElement(payload);
+        var node = target?.element;
         var rect = node && rectFor(node);
         var activeTarget = rect && (${normalizeBrowserActiveTargetRect.toString()})(rect, { width: window.innerWidth, height: window.innerHeight });
         var targetLabel = node && (${readBrowserActiveTargetLabel.toString()})(node, 512);

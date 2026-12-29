@@ -29,6 +29,14 @@ export type SnapshotMasking = Readonly<{
     editableBackendNodeIds: ReadonlyMap<number, boolean>;
 }>;
 
+export async function captureSnapshotMasking(
+    dispatch: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+): Promise<SnapshotMasking> {
+    return readSnapshotMasking(await dispatch('DOMSnapshot.captureSnapshot', {
+        computedStyles: ['-webkit-text-security'],
+    }));
+}
+
 function failCensus(): never {
     throw new Error('Incomplete browser privacy census');
 }

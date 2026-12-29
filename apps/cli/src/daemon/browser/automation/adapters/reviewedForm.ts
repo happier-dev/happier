@@ -5,7 +5,7 @@ import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/b
 import { parseLocator, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import { SYNTHESIZE_SELECTOR } from '../../context/cdp/snapshotEvaluators';
-import { synthesizeLocatorElementsExpression } from '../locators';
+import { synthesizeLocatorTargetExpression } from '../locators';
 
 /**
  * Page expressions behind a reviewed submit: read what a submit control would send, click it only while the page
@@ -151,15 +151,16 @@ export function releaseHeldFormExpression(): string {
   })()`;
 }
 
-const locate = (locator: ParsedLocator): string => synthesizeLocatorElementsExpression(locator);
+const locate = (locator: ParsedLocator): string => synthesizeLocatorTargetExpression(locator, false);
 
 export function readReviewedFormExpression(locator: ParsedLocator): string {
   return `(() => {
     ${PAGE}
-    const controls = ${locate(locator)};
-    if (controls.length !== 1) return 'selector_not_found';
-    return waysToSend(controls[0]).length > 0 ? rememberProposal(controls[0], ${JSON.stringify(randomUUID())})
-      : sendsForm(controls[0]) ? 'policy_denied' : 'unsupported_action';
+    const target = ${locate(locator)};
+    if ('errorCode' in target) return target.errorCode;
+    const control = target.element;
+    return waysToSend(control).length > 0 ? rememberProposal(control, ${JSON.stringify(randomUUID())})
+      : sendsForm(control) ? 'policy_denied' : 'unsupported_action';
   })()`;
 }
 
@@ -173,14 +174,16 @@ export function readSentFormExpression(
   locator?: ParsedLocator,
 ): string {
   const key = step === 'Enter' || step === 'Space';
-  const hit = locator ? `(${locate(locator)})[0]` : 'find(document)';
+
   const find = typeof step === 'string' ? 'root.activeElement' : `root.elementFromPoint(${step.x}, ${step.y})`;
   return `(() => {
     ${PAGE}
     ${SYNTHESIZE_SELECTOR}
     if (globalThis.happierHeldForms?.sent) return null; // The step already led to a send; no further press.
     const find = root => ${find};
-    let hit = ${hit};
+    ${locator ? `const target = ${locate(locator)};
+    if ('errorCode' in target) return target.errorCode;` : ''}
+    let hit = ${locator ? 'target.element' : 'find(document)'};
     ${locator ? '' : 'while (hit?.shadowRoot && find(hit.shadowRoot) && find(hit.shadowRoot) !== hit) hit = find(hit.shadowRoot);'}
     if (!hit) return false;
     // A submit inside a shadow tree never leaves it, and the form can be in any tree around the pressed element.
@@ -208,9 +211,9 @@ export function reviewedClickExpression(
     });
     if (button === undefined) return changed;`
     : `const [button] = ways;
-    const fields = ${locate(parseLocator(reviewed.field.locator))};
-    if (fields.length !== 1) return 'selector_not_found';
-    const [input] = fields;
+    const field = ${locate(parseLocator(reviewed.field.locator))};
+    if ('errorCode' in field) return field.errorCode;
+    const input = field.element;
     if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)
       || input.form !== control.form
       || input.type === 'password' || !input.isConnected || input.matches(':disabled')
@@ -218,9 +221,9 @@ export function reviewedClickExpression(
   return `(() => {
     ${PAGE}
     releaseForms(); // A step that broke off may have left its hold.
-    const controls = ${locate(parseLocator(locator))};
-    if (controls.length !== 1) return 'selector_not_found';
-    const [control] = controls;
+    const target = ${locate(parseLocator(locator))};
+    if ('errorCode' in target) return target.errorCode;
+    const control = target.element;
     const ways = waysToSend(control);
     if (ways.length === 0) return 'policy_denied';
     ${check}
@@ -247,8 +250,8 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
     if (document.readyState !== 'complete') return waiting;
     const held = globalThis.happierReviewedForm;
     const seen = held?.seen ?? [];
-    const found = ${locate(parseLocator(locator))};
-    const form = held && shown(held.form) ? held.form : found.length === 1 && found[0].form && shown(found[0].form) ? found[0].form : null;
+    const candidate = held && shown(held.form) ? held.form : (${locate(parseLocator(locator))}).element?.form;
+    const form = candidate && shown(candidate) ? candidate : null;
     const unseen = notice => !seen.includes(notice);
     const fresh = notices().filter(unseen);
     const alerted = notices(ALERTS).some(unseen);

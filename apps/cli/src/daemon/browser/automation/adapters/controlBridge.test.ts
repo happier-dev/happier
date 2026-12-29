@@ -159,7 +159,7 @@ it('activates only the unique submit control on the reviewed Browser generation 
     type = 'submit';
     disabled = false;
     matches(selector: string) { return selector === ':disabled' && this.disabled; }
-    getClientRects() { return [{}]; }
+    getClientRects() { return [{ width: 10, height: 10 }]; }
     click() { delivered.push(field.value); }
   }
   class HTMLInputElement extends HTMLElement {
@@ -173,6 +173,7 @@ it('activates only the unique submit control on the reviewed Browser generation 
   let buttons = [button];
   const boundary = await inputSettlementBoundary(expression => runInNewContext(expression, {
     HTMLElement, HTMLInputElement, HTMLButtonElement, HTMLTextAreaElement,
+    getComputedStyle: () => ({ visibility: 'visible' }),
     document: { querySelectorAll: (selector: string) => selector === '#recipient' ? [field] : buttons },
   }));
   const payload = { reviewedClick: { locator: '#submit', field: { locator: '#recipient', value: 'reviewed@example.test' } } };
@@ -189,7 +190,7 @@ it('activates only the unique submit control on the reviewed Browser generation 
     field.value = 'reviewed@example.test';
     await expect(click(boundary.readGeneration() + 1)).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
     buttons = [button, new HTMLButtonElement()];
-    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
     buttons = [button];
     button.disabled = true;
     await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
@@ -217,7 +218,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const state = { generation: 3, documentId: 'document', origin: 'https://example.test', fieldId: 41,
     focused: true, allowFocus: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
-    empty: false, originalConnected: true,
+    empty: false, originalConnected: true, duplicateField: false, duplicateSubmit: false,
     beforeCommand: (_method: string, _params?: Record<string, unknown>) => {} };
   // The network boundary executes the actual isolated-world function; no internal target proof
   // or fill implementation is mocked. Instance overrides model hostile page-world hooks.
@@ -225,6 +226,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     get isConnected() { return state.originalConnected; }
     get ownerDocument(): object { return documentValue; }
     getAttribute(name: string) { return name === 'id' ? this.id : null; }
+    getClientRects() { return [{ width: 10, height: 10 }]; }
     id = '';
     tagName = 'INPUT';
     textContent = '';
@@ -239,18 +241,24 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     type = 'password';
   }
   class NativeTextarea extends NativeInput {}
-  class NativeButton extends NativeHTMLElement { disabled = false; tagName = 'BUTTON'; }
+  class NativeButton extends NativeHTMLElement {
+    disabled = false;
+    tagName = 'BUTTON';
+    matches(selector: string) { return selector === ':disabled' && this.disabled; }
+  }
   const field = new NativeInput(); field.id = 'password';
   const control = new NativeButton(); control.id = 'submit';
   const other = new NativeInput(); other.id = 'other';
   const body = new NativeHTMLElement(); body.tagName = 'BODY';
+  const duplicateField = new NativeInput(); duplicateField.id = field.id;
+  const duplicateSubmit = new NativeButton(); duplicateSubmit.id = control.id;
   const documentValue = {
     get activeElement() { return state.focused ? field : body; },
     hasFocus: () => true,
     querySelector: (selector: string) => selector === '#password' || selector === 'input[type="password"]'
       ? field : selector === '#submit' ? control : selector === '#other' ? other : null,
-    querySelectorAll: (selector: string) => selector === state.stableLocator ? [field]
-      : selector === '#submit' ? [control] : selector === '#other' ? [other] : [],
+    querySelectorAll: (selector: string) => selector === state.stableLocator ? (state.duplicateField ? [field, duplicateField] : [field])
+      : selector === '#submit' ? (state.duplicateSubmit ? [control, duplicateSubmit] : [control]) : selector === '#other' ? [other] : [],
   };
   Object.defineProperty(field, 'value', { get() { throw new Error('Page value getter must not run'); },
     set() { throw new Error('Page value setter must not run'); } });
@@ -263,9 +271,9 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
       const entry = argument as { objectId?: string; value?: unknown };
       return entry.objectId ? nodes[entry.objectId] : entry.value;
     }) : [];
-    return Function('document', 'location', 'Element', 'HTMLElement', 'HTMLInputElement',
+    return Function('document', 'getComputedStyle', 'location', 'Element', 'HTMLElement', 'HTMLInputElement',
       'HTMLTextAreaElement', 'HTMLButtonElement', 'Event', 'EventTarget', 'CSS', 'receiver', 'args',
-      `return (${String(params?.functionDeclaration)}).apply(receiver, args);`)(documentValue,
+      `return (${String(params?.functionDeclaration)}).apply(receiver, args);`)(documentValue, () => ({ visibility: 'visible' }),
       { get origin() { return state.origin; } }, NativeElement, NativeHTMLElement, NativeInput,
       NativeTextarea, NativeButton, Event, EventTarget, { escape: (value: string) => value }, nodes[String(params?.objectId)], args);
   }
@@ -279,7 +287,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
         return cdpEvaluateValue(Function('document', `return ${String(params.expression)};`)(documentValue));
       }
       const expression = String(params?.expression);
-      const element: unknown = Function('document', `return ${expression};`)(documentValue);
+      const element: unknown = Function('document', 'getComputedStyle', `return ${expression};`)(documentValue, () => ({ visibility: 'visible' }));
       nodes.active = documentValue.activeElement;
       const objectId = expression === 'document.activeElement' ? 'active'
         : element === field ? 'field' : element === control ? 'control' : element === other ? 'other' : undefined;
@@ -697,11 +705,13 @@ describe('control adapter automation transport bridge', () => {
       ...bridgeElement({ tagName: 'button', textContent: name, attributes: { 'aria-label': name },
         rect: { left: 0, top: 0, width: 40, height: 20 } }),
       id: `button-${index}`, nodeType: 1, parentElement: null,
+      matches: (selector: string) => selector === 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]',
+      closest: () => null,
     }));
     const documentValue = { querySelectorAll: (selector: string) => selector.startsWith('#')
       ? nodes.filter(node => `#${node.id}` === selector) : nodes };
-    const boundary = await inputSettlementBoundary(expression => Function('document', 'window', 'CSS',
-      `return ${expression};`)(documentValue, { CSS: true }, { escape: String }));
+    const boundary = await inputSettlementBoundary(expression => Function('document', 'window',
+      `return ${expression};`)(documentValue, { CSS: { escape: String } }));
     const routes = createBrowserAutomationRoutes({ service: boundary.service });
     const query = (selector: string, automationRequestId: string) => routes.dispatch('browser.automation.queryElements', {
       v: 1, ...view, automationRequestId, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' }, navigationGeneration: 0,
@@ -1110,6 +1120,38 @@ describe('control adapter automation transport bridge', () => {
       if (!('status' in prepared)) await prepared.finish();
       service.dispose();
     }
+  });
+
+  it('refuses duplicate protected fields and separately approved submit controls before any effect', async () => {
+    const { bridge, state, calls } = confidentialBoundary();
+    const request = { ...confidentialRequest, submit: { controlId: '51', locator: '#submit',
+      label: 'Sign in', consequence: 'Send credential' } };
+    const prepare = async () => {
+      const prepared = await bridge.prepareConfidentialFill!(request);
+      if ('status' in prepared) throw new Error('Expected confidential delivery setup');
+      return prepared;
+    };
+    const value = () => new TextEncoder().encode('fixture-credential');
+    const control = await prepare();
+    try {
+      expect(await control.fill(value()), JSON.stringify(calls.map(call => call.method))).toEqual({ status: 'filled', code: 'filled' });
+    } finally { await control.finish(); }
+    state.inserted = false;
+    state.duplicateField = true;
+    const ambiguous = await prepare();
+    try {
+      expect.soft(await ambiguous.fill(value())).toEqual({ status: 'refused', code: 'target_changed' });
+      expect.soft(state.inserted).toBe(false);
+    } finally { await ambiguous.finish(); }
+
+    state.duplicateField = false;
+    const clear = await prepare();
+    try {
+      expect(await clear.fill(value())).toEqual({ status: 'filled', code: 'filled' });
+      state.duplicateSubmit = true;
+      expect.soft(await clear.submit?.()).toEqual({ status: 'refused', code: 'submit_refused' });
+      expect.soft(state.submitted).toBe(false);
+    } finally { await clear.finish(); }
   });
 
   it.each([false, true])('composes confidential delivery and observation hold through the real route/service/CDP owners (ambiguous=%s)', async ambiguous => {

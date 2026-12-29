@@ -614,6 +614,48 @@ describe('reviewed submit on a managed page', () => {
     expect(JSON.stringify(page.timeline)).not.toContain('nora@example.test');
   });
 
+  it('refuses hidden and ambiguous reviewed submits and accepts a fresh review after replacement', async () => {
+    let submitted = 0;
+    const { execute } = await draftPage(() => { submitted += 1; });
+    await execute('setValue', { locator: '#to', value: 'nora@example.test' });
+    const locator = 'role=button[name="Send"]';
+    const query = () => execute('queryElements', { locator, form: true });
+    const inspect = async () => {
+      const result = await query();
+      if (result.interactionResult?.kind !== 'form') throw new Error('Expected the page to read its form');
+      return { form: result.interactionResult.form, formReviewId: result.resultSummary.formReviewId };
+    };
+    const send = (review: Awaited<ReturnType<typeof inspect>>) => execute('click', { reviewedClick: { locator, ...review } }, 50);
+    const original = await inspect();
+    const button = document.querySelector<HTMLButtonElement>('#send')!;
+    const duplicate = button.cloneNode(true) as HTMLButtonElement;
+    duplicate.removeAttribute('id');
+
+    button.style.visibility = 'hidden';
+    await expect.soft(query()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    expect.soft(submitted).toBe(0);
+    duplicate.style.visibility = 'hidden';
+    button.after(duplicate);
+    button.style.visibility = '';
+    await expect.soft(query()).resolves.toMatchObject({ status: 'succeeded' });
+    duplicate.style.visibility = '';
+    await expect.soft(query()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+    expect.soft(submitted).toBe(0);
+
+    const replacement = button.cloneNode(true) as HTMLButtonElement;
+    replacement.textContent = 'Send draft';
+    button.replaceWith(replacement);
+    duplicate.style.visibility = 'hidden';
+    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    expect.soft(submitted).toBe(0);
+
+    replacement.textContent = 'Send';
+    await expect(send(await inspect())).resolves.toMatchObject({ status: 'succeeded' });
+    expect(submitted).toBe(1);
+  });
+
   it('leaves a value that a label shows out of the name of its field', async () => {
     const { inspect } = await draftPage(() => {});
     document.querySelector('#send')!.insertAdjacentHTML('beforebegin', '<label>Amount <input type="range" value="70"><output>70</output></label>');

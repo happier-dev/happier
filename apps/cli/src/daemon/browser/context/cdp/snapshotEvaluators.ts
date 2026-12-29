@@ -2,7 +2,7 @@ import type {
     BrowserContextSnapshotAxNodeV1,
     BrowserContextSnapshotInteractiveElementV1,
 } from '@happier-dev/protocol';
-import { synthesizeLocatorNameExpression, synthesizeLocatorRoleExpression } from '../../automation/locators';
+import { readBrowserElementContext, readBrowserElementName, readBrowserElementRole } from '@happier-dev/protocol/browser/automation/locators';
 import type { SnapshotMasking } from './snapshotMasking';
 
 /**
@@ -26,38 +26,44 @@ function nonEmptyString(value: unknown): string | undefined {
 
 /** Page statements that declare `synth(el)`: a selector only this element matches, or '' without one. */
 export const SYNTHESIZE_SELECTOR = `
-    const cssEsc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s);
-    const isUnique = (s) => { try { return document.querySelectorAll(s).length === 1; } catch { return false; } };
-    const stableAnchor = (el, ancestor = false) => {
+    const uniquelyNames = (el, selector) => {
+      try {
+        const matches = document.querySelectorAll(selector);
+        return matches.length === 1 && matches[0] === el;
+      } catch { return false; }
+    };
+    const stableAnchor = el => {
+      if (!window.CSS?.escape) return null;
       if (el.id) {
-        const escaped = cssEsc(el.id);
-        const selector = '#' + escaped;
-        // Keep ancestor attributes in literal form for the snapshot's secret-mask comparison.
-        if ((!ancestor || escaped === el.id) && isUnique(selector)) return selector;
+        const selector = '#' + window.CSS.escape(el.id);
+        if (uniquelyNames(el, selector)) return { selector, value: el.id };
       }
       const tid = el.getAttribute?.('data-testid');
       if (tid) {
-        const escaped = tid.replace(/"/g, '\\\\"');
-        const selector = '[data-testid="' + escaped + '"]';
-        if ((!ancestor || cssEsc(tid) === tid) && isUnique(selector)) return selector;
+        const selector = '[data-testid="' + window.CSS.escape(tid) + '"]';
+        if (uniquelyNames(el, selector)) return { selector, value: tid };
       }
-      return '';
+      return null;
     };
-    const synth = (el, scopeSelector = '') => {
-      try {
-        const own = stableAnchor(el);
-        if (own) return own;
-        const path = [];
-        for (let child = el; scopeSelector && child.parentElement; child = child.parentElement) {
-          const scope = child.parentElement;
-          path.unshift(child.tagName.toLowerCase());
-          if (!scope.matches(scopeSelector)) continue;
-          const anchor = stableAnchor(scope, true);
-          if (anchor) {
-            const selector = anchor + ' > ' + path.join(' > ');
-            if (isUnique(selector)) return selector;
-          }
+    const stableIdentity = (el, scopeSelector = '') => {
+      const own = stableAnchor(el);
+      if (own) return own;
+      const path = [];
+      for (let child = el; scopeSelector && child.parentElement; child = child.parentElement) {
+        const scope = child.parentElement;
+        path.unshift(child.tagName.toLowerCase());
+        if (!scope.matches(scopeSelector)) continue;
+        const anchor = stableAnchor(scope);
+        if (anchor) {
+          const selector = anchor.selector + ' > ' + path.join(' > ');
+          if (uniquelyNames(el, selector)) return { selector, value: anchor.value };
         }
+        // Above its row or item a path only says where the control sits, and another row can take that place.
+        if (scope.matches('tr,li,article,[role="row"],[role="listitem"],[role="article"]')) break;
+      }
+      return null;
+    };
+    const positionOf = (el) => {
         const parts = [];
         let node = el;
         while (node && node.nodeType === 1) {
@@ -70,87 +76,82 @@ export const SYNTHESIZE_SELECTOR = `
           parts.unshift(part);
           node = parent;
           const candidate = parts.join(' > ');
-          if (isUnique(candidate)) return candidate;
+          if (uniquelyNames(el, candidate)) return candidate;
         }
         return '';
-      } catch { return ''; }
+    };
+    const synth = el => {
+      try { return stableIdentity(el)?.selector || positionOf(el); } catch { return ''; }
     };`;
 
 /**
  * Interactive-element evaluator: a structural list of actionable/landmark elements as
  * `{ role, name, selector, rect }` with context and disabled state when relevant.
- * Prefer stable references and preserve positional selectors for the current page.
- * `name` is label metadata and `rect` is geometry only.
+ * Position-only references remain available for reading and cannot target an effect.
  */
 export function interactiveElementsExpression(): string {
     return `(() => {
     ${SYNTHESIZE_SELECTOR}
+    const readName = ${readBrowserElementName.toString()};
+    const readRole = ${readBrowserElementRole.toString()};
+    const readContext = ${readBrowserElementContext.toString()};
     const out = [];
-    const byName = new Map();
-    const scopeLabels = new Map();
-    const rowSelector = 'tr,[role="row"]';
-    const scopeSelector = rowSelector + ',section,fieldset,[role="region"],[role="group"]';
-    const cellSelector = 'td,th,[role="cell"],[role="gridcell"]';
-    const scopeLabel = (scope, control) => {
-      if (!scopeLabels.has(scope)) {
-        const labelledBy = (scope.getAttribute('aria-labelledby') || '').trim().split(/\\s+/);
-        const referenced = labelledBy.map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
-        const directLabel = scope.matches(rowSelector)
-          ? ':scope > th[scope="row"],:scope > [role="rowheader"]'
-          : ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6,:scope > legend';
-        scopeLabels.set(scope, referenced || scope.getAttribute('aria-label')?.trim()
-          || scope.querySelector(directLabel)?.textContent?.trim() || '');
+    const byIdentity = new Map();
+    const scopeSelector = 'tr,[role="row"],li,article,[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
+    const interactive = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
+    const nodes = document.querySelectorAll('*');
+    const roles = new Set();
+    for (const el of nodes) {
+      if (!el.matches(interactive)) continue;
+      const role = readRole(el);
+      roles.add(role);
+      out.push({ el, role, name: readName(el) });
+    }
+    const projected = new Map(out.map(entry => [entry.el, entry]));
+    for (const el of nodes) {
+      const entry = projected.get(el);
+      const role = entry?.role ?? readRole(el);
+      if (!roles.has(role)) continue;
+      const name = entry?.name ?? readName(el);
+      const key = JSON.stringify([role, name]);
+      const group = byIdentity.get(key);
+      if (group) group.push(entry ?? { el });
+      else byIdentity.set(key, [entry ?? { el }]);
+    }
+    const distinguished = new Map();
+    for (const group of byIdentity.values()) {
+      const byLabel = new Map();
+      for (const entry of group) {
+        entry.repeated = group.length > 1;
+        const { labels, inRow } = readContext(entry.el);
+        entry.labels = entry.repeated || inRow ? labels : [];
+        for (const label of entry.labels) {
+          const prior = byLabel.get(label);
+          byLabel.set(label, prior === undefined ? entry : null);
+        }
       }
-      const label = scopeLabels.get(scope);
-      if (label || !scope.matches(rowSelector)) return label;
-      for (const cell of scope.children) {
-        if (cell.matches(cellSelector) && !cell.contains(control)) return cell.textContent?.trim() || '';
+      for (const entry of group) {
+        const label = entry.labels.find(label => byLabel.get(label) === entry);
+        if (label) distinguished.set(entry, label);
       }
-      return '';
-    };
-    const sel = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
-    const nodes = document.querySelectorAll(sel);
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      const role = ${synthesizeLocatorRoleExpression('el')};
-      const name = ${synthesizeLocatorNameExpression('el')};
+    }
+    return out.map(entry => {
+      const { el, role, name, repeated } = entry;
+      const context = distinguished.get(entry);
+      const semantic = /^[a-z][\\w-]*$/u.test(role) && (!repeated || context)
+        ? 'role=' + role + '[name=' + JSON.stringify(name) + '][context=' + JSON.stringify(context || '') + ']'
+        : '';
+      const stable = stableIdentity(el, scopeSelector);
+      const selector = stable?.selector || semantic;
+      const position = positionOf(el);
       let rect = { x: 0, y: 0, width: 0, height: 0 };
       try {
         const r = el.getBoundingClientRect();
         rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
       } catch {}
-      const entry = { el, role, name, rect };
-      out.push(entry);
-      if (!name) continue;
-      const group = byName.get(name);
-      if (group) group.push(entry);
-      else byName.set(name, [entry]);
-    }
-    for (const group of byName.values()) {
-      if (group.length < 2) continue;
-      const counts = new Map();
-      for (const entry of group) {
-        entry.labels = new Set();
-        for (let parent = entry.el.parentElement; parent; parent = parent.parentElement) {
-          if (!parent.matches(scopeSelector)) continue;
-          const label = scopeLabel(parent, entry.el);
-          if (!label || entry.labels.has(label)) continue;
-          entry.labels.add(label);
-          counts.set(label, (counts.get(label) || 0) + 1);
-        }
-      }
-      for (const entry of group) {
-        for (const label of entry.labels) {
-          if (counts.get(label) !== 1) continue;
-          entry.context = label;
-          break;
-        }
-      }
-    }
-    return out.map(({ el, role, name, rect, labels, context }) => {
-      const selector = synth(el, scopeSelector);
-      const disabled = el.matches?.(':disabled') === true || !!el.closest?.('[aria-disabled="true"]');
-      return { role, name, selector, rect, ...(context ? { context } : {}), ...(labels || disabled ? { disabled } : {}) };
+      const disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
+      return { role, name, selector, position, anchorValue: stable?.value, rect,
+        ...(context ? { context } : {}), ...(repeated || disabled ? { disabled } : {}) };
     });
   })()`;
 }
@@ -161,6 +162,7 @@ function numberOr(value: unknown, fallback: number): number {
 
 export function parseInteractiveElements(
     value: unknown,
+    mask: (value: string) => string,
 ): Readonly<{ elements: readonly BrowserContextSnapshotInteractiveElementV1[]; truncated: boolean }> {
     if (!Array.isArray(value)) return { elements: [], truncated: false };
     const elements: BrowserContextSnapshotInteractiveElementV1[] = [];
@@ -168,11 +170,20 @@ export function parseInteractiveElements(
         const r = record(raw);
         if (!r) continue;
         const role = nonEmptyString(r.role);
-        // Selectors are executable code, not display text: never return a sliced selector.
-        const selector = nonEmptyString(r.selector);
-        if (!role || !selector) continue;
-        const name = nonEmptyString(r.name);
-        const context = nonEmptyString(r.context);
+        if (!role || mask(role) !== role) continue;
+        const rawName = nonEmptyString(r.name) ?? '';
+        const rawContext = nonEmptyString(r.context) ?? '';
+        const name = mask(rawName);
+        const safeContext = mask(rawContext) === rawContext;
+        const identity = nonEmptyString(r.selector);
+        const anchorValue = nonEmptyString(r.anchorValue);
+        const position = nonEmptyString(r.position);
+        // Keep executable selectors intact. A tainted identity has only a read-only position.
+        const selector = identity && mask(identity) === identity && name === rawName && safeContext
+            && (!anchorValue || mask(anchorValue) === anchorValue) ? identity
+            : position && mask('read-only=' + position) === 'read-only=' + position ? 'read-only=' + position : undefined;
+        if (!selector) continue;
+        const context = safeContext ? rawContext : '';
         const rectRecord = record(r.rect);
         const rect = {
             x: numberOr(rectRecord?.x, 0),

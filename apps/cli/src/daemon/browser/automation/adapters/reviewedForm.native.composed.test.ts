@@ -65,7 +65,7 @@ it.skipIf(!executable)('holds a form that a real page only sends during the step
             await vi.waitFor(async () => expect(await page('document.readyState + location.pathname')).toBe(`complete${path}`), { timeout: 10_000 });
             await vi.waitFor(() => expect(adapter.getNavigationState(view)?.currentUrl).toBe(origin + path), { timeout: 10_000 });
         };
-        const execute = (actionKind: 'press' | 'click' | 'tap', payload: Record<string, unknown>) => service.execute({
+        const execute = (actionKind: 'press' | 'click' | 'tap' | 'queryElements', payload: Record<string, unknown>) => service.execute({
             v: 1, ...view, automationRequestId: `held:${++sequence}`, requestedBy: 'agent',
             navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0, actionKind, payload, timeoutMs: 5_000,
         });
@@ -137,6 +137,45 @@ it.skipIf(!executable)('holds a form that a real page only sends during the step
         await expect(execute('tap', { locator: '#plain', reviewForm: true })).resolves.toMatchObject({ status: 'succeeded' });
         await expect(execute('tap', { locator: '#step' })).resolves.toMatchObject({ status: 'succeeded' });
         await vi.waitFor(() => expect(posts).toBe(1));
+
+        await open(form('<button id="submit">Send</button>'));
+        await page(`document.querySelector('form').addEventListener('submit', event => {
+            event.preventDefault(); window.fixtureSends = (window.fixtureSends || 0) + 1;
+            document.querySelector('form').remove();
+            document.body.insertAdjacentHTML('beforeend', '<p role="status">Sent</p>');
+        })`);
+        const locator = 'role=button[name="Send"]';
+        const inspect = () => execute('queryElements', { locator, form: true });
+        const reviewed = await inspect();
+        expect(reviewed).toMatchObject({ status: 'succeeded', interactionResult: { kind: 'form' } });
+        const send = (review = reviewed) => execute('click', { reviewedClick: { locator,
+            form: review.interactionResult?.kind === 'form' ? review.interactionResult.form : null,
+            formReviewId: review.resultSummary.formReviewId,
+        } });
+        await page('document.querySelector("#submit").style.visibility = "hidden"');
+        await expect.soft(inspect()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        expect.soft(await page('window.fixtureSends || 0')).toBe(0);
+        await page(`(() => {
+            const send = document.querySelector('#submit');
+            const duplicate = send.cloneNode(true);
+            duplicate.id = 'duplicate';
+            send.after(duplicate);
+            send.style.visibility = '';
+        })()`);
+        expect.soft(await page('document.querySelector("#duplicate").getBoundingClientRect().width')).toBeGreaterThan(0);
+        await expect.soft(inspect()).resolves.toMatchObject({ status: 'succeeded' });
+        await page('document.querySelector("#duplicate").style.visibility = ""');
+        await expect.soft(inspect()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+        expect.soft(await page('window.fixtureSends || 0')).toBe(0);
+        await page(`document.querySelector('#submit').outerHTML = '<button id="replacement">New send</button>';
+            document.querySelector('#duplicate').style.visibility = 'hidden'`);
+        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        expect.soft(await page('window.fixtureSends || 0')).toBe(0);
+        await page('document.querySelector("#replacement").textContent = "Send"');
+        await expect(send(await inspect())).resolves.toMatchObject({ status: 'succeeded' });
+        expect(await page('window.fixtureSends')).toBe(1);
     } finally {
         service.dispose(); adapter.dispose(); transport.dispose();
         child.kill('SIGTERM'); await exited;

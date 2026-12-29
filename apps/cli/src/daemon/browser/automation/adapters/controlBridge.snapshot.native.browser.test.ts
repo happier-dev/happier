@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { expect, it } from 'vitest';
@@ -46,18 +47,26 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
             await adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'open', focus: true, platform: 'web',
                 target: { kind: 'externalUrl', targetId: 'fixture', url: 'about:blank' } });
             const handle = adapter.resolvePageHandle(view)!;
-            const evaluate = async (expression: string): Promise<unknown> => {
-                const response = await cdp.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate', params: { expression, returnByValue: true } });
+            const evaluate = async (expression: string, page = handle): Promise<unknown> => {
+                const response = await cdp.dispatchPageCommand({ ...page, method: 'Runtime.evaluate', params: { expression, returnByValue: true } });
                 const { result, exceptionDetails } = response as { result: { value?: unknown }; exceptionDetails?: unknown };
                 if (exceptionDetails) throw new Error('Fixture evaluation failed');
                 return result.value;
             };
             await evaluate(`document.open(); document.write(${JSON.stringify(fixture)}); document.close()`);
+            const pageExpressions: string[] = [];
             const browserContext = createBrowserContextRoutes({
                 ownerAccountId: 'owner',
                 resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
                 source: createCdpBrowserContextSource({
-                    transport: cdp, resolveView: adapter.resolvePageHandle,
+                    transport: {
+                        ...cdp,
+                        dispatchPageCommand(command) {
+                            if (typeof command.params?.expression === 'string') pageExpressions.push(command.params.expression);
+                            return cdp.dispatchPageCommand(command);
+                        },
+                    },
+                    resolveView: adapter.resolvePageHandle,
                     screenshotMediaWriter: { write: async () => { throw new Error('A masked page must omit pixels'); } },
                 }),
             });
@@ -90,8 +99,11 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 if (!publicResult.ok) throw new Error(publicResult.error);
                 const { resultSummary } = BrowserAutomationActionResultV1Schema.parse(publicResult.result);
                 expect(resultSummary.elements).toEqual(resultSummary.interactiveElements);
-                const snapshotForAgent = async (automationRequestId: string) => {
-                    const model = await handlers.get('action_execute')!({ ...call, input: { ...request, automationRequestId } });
+                const snapshotForAgent = async (automationRequestId: string, target = view) => {
+                    const navigationGeneration = adapter.getNavigationState(target)?.navigationGeneration ?? 0;
+                    const model = await handlers.get('action_execute')!({
+                        ...call, input: { ...request, ...target, navigationGeneration, automationRequestId },
+                    });
                     expect(model.isError).toBe(false);
                     const message = model.content[0];
                     if (message?.type !== 'text') throw new Error('Missing serialized Action result');
@@ -101,18 +113,18 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 const summary = await snapshotForAgent('model-plain-snapshot');
                 expect.soft(summary.interactiveElements).toBeUndefined();
                 expect.soft(summary.interactiveElementsTruncated ?? false).toBe(false);
-                type Element = { name?: string; context?: string; selector: string; disabled?: boolean };
+                type Element = { role?: string; name?: string; context?: string; selector: string; disabled?: boolean };
                 const elements = summary.elements as Element[];
                 const refresh = elements.find(element => element.name === 'Refresh');
-                expect.soft(elements.find(element => element.selector === '#secret-adjacent')).not.toHaveProperty('context');
                 const edits = elements.filter(element => element.name === 'Edit');
                 expect.soft(edits).toHaveLength(14);
                 expect.soft(edits.slice(0, 4)).toEqual([
                     expect.objectContaining({ context: 'Production', disabled: false }),
                     expect.objectContaining({ context: 'Staging', disabled: true }),
-                    expect.objectContaining({ selector: '#secret-adjacent' }),
+                    expect.objectContaining({ selector: expect.stringMatching(/^read-only=/u) }),
                     expect.objectContaining({ context: longLabel }),
                 ]);
+                expect.soft(edits[2]).not.toHaveProperty('context');
                 expect.soft(edits.slice(4).map(element => element.context)).toEqual(
                     Array.from({ length: 10 }, (_, index) => `Region ${index + 1}`),
                 );
@@ -121,11 +133,34 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     expect.objectContaining({ context: 'Production', disabled: true }),
                     expect.objectContaining({ context: 'Staging', disabled: false }),
                 ]);
-                const position = [replicas[0]?.selector, replicas[1]?.selector, refresh?.selector];
-                expect.soft(await evaluate(`${JSON.stringify(position)}.map(selector => {
-                    const element = document.querySelector(selector);
-                    return element instanceof HTMLInputElement ? element.value : element?.textContent;
-                })`)).toEqual(['1', '3', 'Refresh']);
+                await evaluate(`(() => {
+                    const [production, staging] = document.querySelector('[data-fixture="deployments"]').rows;
+                    window.deployments = { production, staging };
+                    window.effects = [];
+                    for (const [label, row] of Object.entries(window.deployments)) {
+                        row.querySelector('input').disabled = false;
+                        for (const event of ['input', 'change', 'focusin', 'click']) {
+                            row.addEventListener(event, () => window.effects.push([label, event]));
+                        }
+                    }
+                    const anchor = document.createElement('button');
+                    anchor.id = 'fixture-focus';
+                    document.body.append(anchor);
+                    anchor.focus();
+                    staging.after(production);
+                })()`);
+                expect.soft(await transport.dispatchInputCommand!({
+                    ...view, actionKind: 'setValue', navigationGeneration: request.navigationGeneration,
+                    payload: { selector: replicas[1]?.selector, value: '2' },
+                })).toMatchObject({ ok: true });
+                expect.soft(await evaluate(`[
+                    ...Object.values(deployments).map(row => row.querySelector('input').value),
+                    document.activeElement.id, effects
+                ]`)).toEqual(['1', '2', 'fixture-focus', [['staging', 'input'], ['staging', 'change']]]);
+                await evaluate(`deployments.production.before(deployments.staging);
+                    deployments.staging.before(deployments.production);
+                    deployments.production.querySelector('input').value = '1';
+                    deployments.staging.querySelector('input').value = '3';`);
 
                 await evaluate(`(() => {
                     const [production, staging] = document.querySelector('[data-fixture="deployments"]').rows;
@@ -138,9 +173,8 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     document.body.append(button);
                 })()`);
                 const anchored = await snapshotForAgent('model-anchored-snapshot');
-                expect.soft(anchored.interactiveElementsTruncated).toBe(true);
                 const anchoredElements = anchored.elements as Element[];
-                expect.soft(anchoredElements.some(element => element.name === 'Private selector')).toBe(false);
+                expect.soft(anchoredElements.find(element => element.name === 'Private selector')?.selector).toMatch(/^read-only=/u);
                 const anchoredReplicas = anchoredElements.filter(element => element.name === 'Replicas');
                 expect.soft(anchoredReplicas[0]?.selector).toBe('#prod-count');
                 const stagingSelector = anchoredReplicas[1]?.selector;
@@ -154,6 +188,291 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 })).toMatchObject({ ok: true });
                 expect.soft(await evaluate(`[document.querySelector('#prod-count').value, document.querySelector('[data-testid="staging"] input').value]`))
                     .toEqual(['1', '2']);
+
+                await evaluate(`(() => {
+                    const ids = ['private' + String.fromCharCode(92) + 'name', 'privatename'];
+                    for (const [i, id] of ids.entries()) {
+                        const button = document.createElement('button');
+                        button.dataset.testid = id;
+                        button.textContent = 'Test ID ' + i;
+                        document.body.append(button);
+                        const other = document.createElement('button');
+                        other.id = id;
+                        other.textContent = 'ID ' + i;
+                        document.body.append(other);
+                    }
+                    const masked = document.createElement('button');
+                    masked.setAttribute('aria-label', ${JSON.stringify(secret)});
+                    document.body.append(masked);
+                })()`);
+                const escapedElements = (await snapshotForAgent('escaped-anchors')).elements as Element[];
+                for (const label of ['ID 0', 'ID 1', 'Test ID 0', 'Test ID 1']) {
+                    const selector = escapedElements.find(element => element.name === label)?.selector;
+                    expect.soft(selector).toMatch(/^(?:#|\[data-testid=)/u);
+                    expect.soft(await evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent`)).toBe(label);
+                }
+                const maskedName = escapedElements.find(element => element.name === '[MASKED]');
+                expect(maskedName?.selector).toMatch(/^read-only=/u);
+                const readOnlyQuery = await transport.dispatchPageQuery({
+                    ...view, actionKind: 'queryElements', navigationGeneration: request.navigationGeneration,
+                    payload: { locator: maskedName!.selector },
+                });
+                expect.soft(readOnlyQuery).toMatchObject({ ok: true, data: { elements: [{ tag: 'button', name: '[MASKED]' }] } });
+                expect.soft(JSON.stringify(readOnlyQuery)).not.toContain(secret);
+
+                const installedView = { ...view, viewId: 'installed' };
+                await adapter.dispatchCommand({ ...installedView, kind: 'openView', commandId: 'open-installed', focus: true, platform: 'web',
+                    target: { kind: 'externalUrl', targetId: 'installed-fixture', url: 'about:blank' } });
+                for (const target of [view, installedView]) {
+                    const installed = target === installedView;
+                    const evaluatePage = (expression: string) => evaluate(expression, adapter.resolvePageHandle(target)!);
+                    const navigationGeneration = adapter.getNavigationState(target)?.navigationGeneration ?? 0;
+                    const identityFixture = `
+                        <button id="fixture-focus">Anchor</button>
+                        <section><h2>Deployments</h2><table>
+                            <tr><th scope="row">Production</th><td><label>Replicas<input value="1"></label><button>Edit</button></td></tr>
+                            <tr><th scope="row">Staging</th><td><label>Replicas<input value="3"></label><button>Edit</button></td></tr>
+                        </table></section>
+                        <button>Reorder</button><input type="password" value="${secret}">
+                        <script>
+                            window.effects = [];
+                            const [production, staging] = document.querySelectorAll('tr');
+                            const anchor = document.querySelector('#fixture-focus');
+                            document.querySelector('section + button').onclick = () => staging.after(production);
+                            document.addEventListener('focusin', e => { if (e.target.closest('tr')) effects.push(['focusin', e.target.closest('tr').dataset.fixture]); });
+                            for (const name of ['input', 'change', 'click']) {
+                                document.addEventListener(name, e => {
+                                    const row = e.target.closest('tr');
+                                    if (row) effects.push([name, row.dataset.fixture]);
+                                });
+                            }
+                            production.dataset.fixture = 'production';
+                            staging.dataset.fixture = 'staging';
+                        </script>`;
+                    await evaluatePage(`document.open(); document.write(${JSON.stringify(identityFixture)}); document.close()`);
+                    if (installed) {
+                        const collectorScript = buildInjectedBrowserDiagnosticsRuntimeScript(JSON.stringify({
+                            ...target, navigationGeneration, desktopIpcDelivery: true,
+                            collector: { collectorId: 'fixture', nonce: 'row-identity', version: '1.0.0' },
+                        }));
+                        await evaluatePage(`window.ipc = { postMessage: value => { window.lastReply = JSON.parse(value); } };
+                            eval(${JSON.stringify(collectorScript)})`);
+                    }
+                    let sequence = 0;
+                    const runCommand = (actionKind: 'setValue' | 'click' | 'focus' | 'scroll', payload: Record<string, unknown>) => {
+                        if (!installed) return transport.dispatchInputCommand!({ ...target, actionKind, navigationGeneration, payload });
+                        return evaluatePage(`(() => {
+                            window.__happierBrowserRuntime.modules.automation.execute(${JSON.stringify({
+                                ...target, navigationGeneration, v: 1, kind: 'browser.injectedRuntime.command',
+                                runtimeId: `${target.browserSessionId}:${target.viewId}:${navigationGeneration}`,
+                                collectorId: 'fixture', nonce: 'row-identity', commandId: `row-${++sequence}`,
+                                capabilityVersion: '1.0.0', module: 'automation', commandName: actionKind, payload,
+                            })});
+                            return { ok: lastReply?.ok, errorCode: lastReply?.errorCode };
+                        })()`);
+                    };
+                    const run = (actionKind: 'setValue' | 'click' | 'focus', selector: string, value?: string) =>
+                        runCommand(actionKind, { selector, ...(value === undefined ? {} : { value }) });
+                    const readElements = async () => (await snapshotForAgent(`${target.viewId}-rows-${++sequence}`, target)).elements as Element[];
+                    const observations = () => evaluatePage(`[
+                        ...['production', 'staging'].map(key => document.querySelector('[data-fixture="' + key + '"] input').value),
+                        document.activeElement.closest('tr')?.dataset.fixture ?? document.activeElement.id,
+                        effects
+                    ]`);
+                    const resetFocus = () => evaluatePage('anchor.focus(); effects.length = 0');
+                    const rows = await readElements();
+                    const stagingInput = rows.find(element => element.name === 'Replicas' && element.context === 'Staging')!.selector;
+                    const stagingButton = rows.find(element => element.name === 'Edit' && element.context === 'Staging')!.selector;
+                    const reorder = rows.find(element => element.name === 'Reorder')!.selector;
+                    // The ordered group uses both operands from the same observation.
+                    for (const step of [() => run('click', reorder), () => run('setValue', stagingInput, '2')]) {
+                        expect(await step()).toMatchObject({ ok: true });
+                    }
+                    expect(await observations()).toEqual(['1', '2', installed ? 'staging' : '',
+                        [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
+                    await resetFocus();
+                    expect(await run('click', stagingButton)).toMatchObject({ ok: true });
+                    expect(await observations()).toEqual(['1', '2', 'staging', [['focusin', 'staging'], ['click', 'staging']]]);
+
+                    await evaluatePage(`const replacement = staging.cloneNode(true);
+                        replacement.querySelector('th').textContent = 'Preview';
+                        staging.replaceWith(replacement);`);
+                    await resetFocus();
+                    expect(await run('setValue', stagingInput, '4')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect(await observations()).toEqual(['1', '2', 'fixture-focus', []]);
+                    const previewInput = (await readElements()).find(element => element.name === 'Replicas' && element.context === 'Preview')!.selector;
+                    expect(await run('setValue', previewInput, '4')).toMatchObject({ ok: true });
+                    expect(await observations()).toEqual(['1', '4', installed ? 'staging' : 'fixture-focus',
+                        [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
+
+                    await evaluatePage("production.querySelector('th').textContent = 'Preview'; production.hidden = true");
+                    await resetFocus();
+                    expect(await run('focus', previewInput)).toMatchObject({ ok: false, errorCode: 'selector_ambiguous' });
+                    expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
+                    const unresolved = (await readElements()).filter(element => element.name === 'Replicas');
+                    expect(unresolved).toHaveLength(2);
+                    for (const entry of unresolved) {
+                        expect(await run('setValue', entry.selector, '5')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    }
+                    expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
+
+                    await evaluatePage(`production.hidden = false;
+                        production.querySelector('th').textContent = 'Production';
+                        replacement.querySelector('th').textContent = ${JSON.stringify(secret)};`);
+                    const masked = (await readElements()).filter(element => element.name === 'Replicas');
+                    expect(masked).toHaveLength(2);
+                    expect.soft(pageExpressions.some(expression => expression.includes(secret))).toBe(false);
+                    const unreadable = masked.find(element => !element.context)!;
+                    expect(await run('setValue', unreadable.selector, '6')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
+
+                    await evaluatePage(`document.body.insertAdjacentHTML('beforeend', \`
+                        <ul>
+                            <li><h3>List Production</h3><input value="1"></li>
+                            <li><h3>List Staging</h3><input value="3"></li>
+                        </ul>
+                        <div role="article" aria-label="Article Production"><input value="1"></div>
+                        <div role="listitem"><header><h3>Listitem Preview</h3></header><input value="4"></div>
+                        <article aria-labelledby="external-article-title"><input value="3"></article>
+                        <span id="external-article-title">Article Staging</span>
+                        <textarea></textarea>
+                        <form action="https://example.test/submit"><button>Submit fixture</button></form>
+                        <button hidden>Menu</button><button>Menu</button>
+                    \`)`);
+                    const controls = await readElements();
+                    expect.soft(controls.find(element => element.role === 'textbox' && !element.name && element.context === 'List Staging')?.selector)
+                        .toBe('role=textbox[name=""][context="List Staging"]');
+                    expect.soft(controls.find(element => element.role === 'textbox' && !element.name && element.context === 'Article Staging')?.selector)
+                        .toBe('role=textbox[name=""][context="Article Staging"]');
+                    expect.soft(controls.find(element => element.role === 'textbox' && !element.name && element.context === 'Listitem Preview')?.selector)
+                        .toBe('role=textbox[name=""][context="Listitem Preview"]');
+                    const listInput = controls.find(element => element.selector === 'role=textbox[name=""][context="List Staging"]');
+                    const articleInput = controls.find(element => element.selector === 'role=textbox[name=""][context="Article Staging"]');
+                    if (listInput && articleInput) {
+                        await evaluatePage(`document.querySelector('ul').prepend(document.querySelector('li:last-child'))`);
+                        expect(await run('setValue', listInput.selector, '8')).toMatchObject({ ok: true });
+                        expect(await run('setValue', articleInput.selector, '9')).toMatchObject({ ok: true });
+                        expect(await evaluatePage(`[...document.querySelectorAll('li input,[role=article] input,article input')].map(e => e.value)`))
+                            .toEqual(['8', '1', '1', '9']);
+                    }
+                    const menu = controls.find(element => element.name === 'Menu')!.selector;
+                    expect(menu).toMatch(/^read-only=/u);
+                    expect(await run('click', menu)).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect(await run('click', 'role=button[name="Menu"]')).toMatchObject({ ok: true });
+                    await evaluatePage(`[...document.querySelectorAll('button')].find(e => e.textContent === 'Menu').hidden = false`);
+                    expect(await run('click', 'role=button[name="Menu"]')).toMatchObject({ ok: false, errorCode: 'selector_ambiguous' });
+
+                    await evaluatePage(`document.body.innerHTML = '<table><tr><td>Completed</td><td><button>Retry</button></td></tr><tr><td>New job</td><td></td></tr></table><input type="password" value="${secret}">';
+                        window.retried = false;
+                        document.addEventListener('click', e => { if (e.target.textContent === 'Retry') window.retried = true; });`);
+                    const retry = (await readElements()).find(element => element.name === 'Retry')!;
+                    expect.soft(retry.context).toBe('Completed');
+                    await evaluatePage(`document.querySelector('tr:last-child td:last-child').append(document.querySelector('button'))`);
+                    expect.soft(await run('click', retry.selector)).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await evaluatePage('window.retried')).toBe(false);
+                    expect.soft(await run('click', 'role=button[name=""]')).toMatchObject({ ok: true });
+                    expect.soft(await evaluatePage('window.retried')).toBe(true);
+                    if (installed) {
+                        await evaluatePage(`document.body.innerHTML = '<div data-testid="pane" style="height:40px;overflow:auto"><div style="height:250px"></div></div><div style="height:250vh"></div>'`);
+                        expect.soft(await runCommand('scroll', { kind: 'testId', testId: 'pane', deltaY: 28 })).toMatchObject({ ok: true });
+                        expect.soft(await evaluatePage(`[document.querySelector('[data-testid=pane]').scrollTop, scrollY]`)).toEqual([28, 0]);
+                        expect.soft(await runCommand('scroll', { kind: 'testId', testId: 'absent', deltaY: 28 }))
+                            .toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                        expect.soft(await evaluatePage('scrollY')).toBe(0);
+                    }
+
+                    await evaluatePage(`document.body.innerHTML = '<textarea></textarea><input type="password" aria-label="Password" value="${secret}">'`);
+                    // With no same-role sibling, the unnamed textarea has a page-wide identity.
+                    const onlyUnnamed = (await readElements()).find(element => element.role === 'textbox' && !element.name);
+                    expect.soft(onlyUnnamed?.selector).toBe('role=textbox[name=""][context=""]');
+                    expect(await run('setValue', 'role=textbox[name=""][context=""]', 'Draft')).toMatchObject({ ok: true });
+                    expect(await evaluatePage('document.querySelector("textarea").value')).toBe('Draft');
+                }
+
+                const protectedPage = adapter.resolvePageHandle(installedView)!;
+                const origin = 'https://credential-fixture.invalid';
+                const protectedFixture = '<input id="secret" type="password"><button id="submit" onclick="window.submitted = true">Sign in</button>';
+                let loaded: () => void;
+                const load = new Promise<void>(resolve => { loaded = resolve; });
+                const unsubscribe = cdp.subscribeCdpEvents(event => {
+                    if (event.sessionId !== protectedPage.sessionId) return;
+                    if (event.method === 'Page.loadEventFired') loaded();
+                    if (event.method !== 'Fetch.requestPaused') return;
+                    void cdp.dispatchPageCommand({ ...protectedPage, method: 'Fetch.fulfillRequest', params: {
+                        requestId: event.params?.requestId, responseCode: 200,
+                        responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+                        body: Buffer.from(protectedFixture).toString('base64'),
+                    } });
+                });
+                try {
+                    await cdp.dispatchPageCommand({ ...protectedPage, method: 'Fetch.enable',
+                        params: { patterns: [{ urlPattern: origin + '/*', resourceType: 'Document' }] } });
+                    await adapter.dispatchCommand({ ...installedView, kind: 'navigate', commandId: 'protected-fixture', url: origin });
+                    await load;
+                } finally { unsubscribe(); }
+                const evaluateProtected = (expression: string) => evaluate(expression, protectedPage);
+                await evaluateProtected('document.querySelector("#secret").focus()');
+                const identity = await transport.readFocusedCredentialTarget(installedView);
+                expect(identity).toMatchObject({ origin, field: { locator: '#secret' } });
+                if (!identity) throw new Error('Expected the native protected field to be identified');
+                const submitNode = await cdp.dispatchPageCommand({ ...protectedPage, method: 'DOM.getDocument', params: {} }) as { root: { nodeId: number } };
+                const { nodeId } = await cdp.dispatchPageCommand({ ...protectedPage, method: 'DOM.querySelector', params: {
+                    nodeId: submitNode.root.nodeId, selector: '#submit',
+                } }) as { nodeId: number };
+                const { node } = await cdp.dispatchPageCommand({
+                    ...protectedPage, method: 'DOM.describeNode', params: { nodeId },
+                }) as { node: { backendNodeId: number } };
+                const prepare = async (locator = '#submit') => {
+                    const value = await transport.prepareConfidentialFill({ ...identity, serverId: 'home',
+                        sessionId: 'session', machineId: 'machine', purpose: 'Sign in',
+                        submit: { controlId: String(node.backendNodeId), locator, label: 'Sign in', consequence: 'Submit fixture' },
+                    });
+                    if ('status' in value) throw new Error(value.code);
+                    return value;
+                };
+                await evaluateProtected('document.body.append(document.querySelector("#secret").cloneNode())');
+                const duplicate = await prepare();
+                try {
+                    expect(await duplicate.fill(new TextEncoder().encode('fixture-value')))
+                        .toEqual({ status: 'refused', code: 'target_changed' });
+                    expect(await evaluateProtected('[...document.querySelectorAll("input")].map(e => e.value)')).toEqual(['', '']);
+                } finally { await duplicate.finish(); }
+                await evaluateProtected('document.querySelector("input:last-child").remove()');
+                const unique = await prepare();
+                try {
+                    expect(await unique.fill(new TextEncoder().encode('fixture-value'))).toEqual({ status: 'filled', code: 'filled' });
+                    await evaluateProtected('document.body.append(document.querySelector("#submit").cloneNode())');
+                    expect(await unique.submit?.()).toEqual({ status: 'refused', code: 'submit_refused' });
+                    expect(await evaluateProtected('Boolean(window.submitted)')).toBe(false);
+                } finally { await unique.finish(); }
+
+                await evaluateProtected(`(() => {
+                    const [visible, copy] = document.querySelectorAll('#submit');
+                    copy.style.visibility = 'hidden';
+                    visible.focus();
+                })()`);
+                const hiddenCopy = await prepare('role=button[name="Sign in"]');
+                try {
+                    expect.soft(await hiddenCopy.fill(new TextEncoder().encode('fixture-value'))).toEqual({ status: 'filled', code: 'filled' });
+                    expect.soft(await hiddenCopy.submit?.()).toEqual({ status: 'submitted', code: 'submitted' });
+                    expect.soft(await evaluateProtected('Boolean(window.submitted)')).toBe(true);
+                } finally { await hiddenCopy.finish(); }
+
+                await evaluateProtected(`(() => {
+                    const [visible, copy] = document.querySelectorAll('#submit');
+                    copy.remove();
+                    const fieldset = document.createElement('fieldset');
+                    fieldset.disabled = true;
+                    document.body.append(fieldset);
+                    fieldset.append(visible);
+                    window.submitted = false;
+                })()`);
+                const disabled = await prepare();
+                try {
+                    expect.soft(await disabled.fill(new TextEncoder().encode('fixture-value'))).toEqual({ status: 'filled', code: 'filled' });
+                    expect.soft(await disabled.submit?.()).toEqual({ status: 'refused', code: 'submit_refused' });
+                    expect.soft(await evaluateProtected('Boolean(window.submitted)')).toBe(false);
+                } finally { await disabled.finish(); }
             } finally { service.dispose(); }
         } finally {
             adapter.dispose();
@@ -167,4 +486,4 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
         await closed;
         await rm(profile, { recursive: true, force: true });
     }
-}, 30_000);
+}, 60_000);

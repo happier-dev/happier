@@ -269,7 +269,7 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const element = { id: 'submit', nodeType: 1, tagName: 'BUTTON', textContent: name, children: [], parentElement: null,
-    getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
+    matches: (selector: string) => selector !== ':disabled', closest: () => null, getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
     getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {}, focus: () => { document.activeElement = element; } };
   const document = { activeElement: null as object | null, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
   // Chromium's page realm and screenshot persistence are the only mocked system boundaries.
@@ -280,7 +280,7 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
       const snapshotRead = snapshotReadBoundaryFixture(input);
       if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
-        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', `return ${String(input.params?.expression)};`)(document, { CSS: true }, { escape: String }, () => ({ visibility: 'visible' }));
+        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', `return ${String(input.params?.expression)};`)(document, { CSS: { escape: String } }, { escape: String }, () => ({ visibility: 'visible' }));
         return { result: { type: typeof value, value } };
       }
       if (input.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test/welcome', title: 'Welcome' }] };
@@ -319,7 +319,7 @@ describe('daemon browser runtime action executor', () => {
         },
         async dispatchPageCommand({ method, params }) {
           if (method === 'Page.getFrameTree') {
-            return { frameTree: { frame: { id: 'main', url: 'https://example.test' } } };
+            return { frameTree: { frame: { id: 'main', loaderId: 'document', url: 'https://example.test' } } };
           }
           if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') {
             return { result: { value: 'complete' } };

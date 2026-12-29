@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCdpBrowserContextSource } from './source';
+import { interactiveElementsExpression } from './snapshotEvaluators';
 import { createSurfaceInputControl } from '../../../surfaces/inputControl';
 import { createBrowserContextRoutes } from '../routes';
 import { createBrowserContextCaptureService } from '../capture';
@@ -668,8 +669,8 @@ describe('cdp browser context source', () => {
             const { transport, calls } = fakeTransport((method, params) => {
                 if (method === 'DOMSnapshot.captureSnapshot') return census;
                 if (method === 'Runtime.evaluate') {
-                    if (String(params?.expression).includes('querySelectorAll(sel)')) return { result: { value: [
-                        { role: 'button', name: `Submit ${password}`, selector: '#submit', rect: { x: 0, y: 0, width: 10, height: 10 } },
+                    if (params?.expression === interactiveElementsExpression()) return { result: { value: [
+                        { role: 'button', name: `Submit ${password}`, selector: '#submit', position: 'button:nth-of-type(1)', rect: { x: 0, y: 0, width: 10, height: 10 } },
                         { role: 'button', name: 'Secret identifier', selector: `#${password}`, rect: { x: 0, y: 0, width: 10, height: 10 } },
                     ] } };
                     return { result: { type: 'string', value: `Login ${password} ${cssSecret} Welcome` } };
@@ -691,7 +692,7 @@ describe('cdp browser context source', () => {
             const result = await routes.captureSnapshot?.({ ...VIEW, contextId: 'masked' });
             expect(result).toMatchObject({ visibleText: 'Login [MASKED] [MASKED] Welcome',
                 axNodes: expect.arrayContaining([{ role: 'button', name: 'Submit' }, { role: 'textbox', name: 'Masked field' }]),
-                interactiveElements: [{ role: 'button', name: 'Submit [MASKED]', selector: '#submit', rect: { x: 0, y: 0, width: 10, height: 10 } }],
+                interactiveElements: [{ role: 'button', name: 'Submit [MASKED]', selector: 'read-only=button:nth-of-type(1)', rect: { x: 0, y: 0, width: 10, height: 10 } }],
                 interactiveElementsTruncated: true,
             });
             expect(JSON.stringify(result)).not.toContain(password);
@@ -754,7 +755,7 @@ describe('cdp browser context source', () => {
                 })));
                 if (method === 'Runtime.evaluate') {
                     const expression = String(params?.expression);
-                    if (expression.includes('querySelectorAll(sel)')) return { result: { type: 'object', value: elements } };
+                    if (expression === interactiveElementsExpression()) return { result: { type: 'object', value: elements } };
                     return { result: { type: 'string', value: expression.includes('innerText') ? visibleText : 'Page title' } };
                 }
                 if (method === 'Accessibility.getFullAXTree') return { nodes: fields.map(field => ({

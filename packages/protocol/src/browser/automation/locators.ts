@@ -1,8 +1,9 @@
 /** The browser locator grammar shared by automation and human-facing action references. */
 export type ParsedLocator =
-  | Readonly<{ strategy: 'role'; role: string; name?: string }>
+  | Readonly<{ strategy: 'role'; role: string; name?: string; context?: string }>
   | Readonly<{ strategy: 'text'; text: string }>
   | Readonly<{ strategy: 'testid'; testId: string }>
+  | Readonly<{ strategy: 'read-only'; selector: string }>
   | Readonly<{ strategy: 'css'; selector: string }>;
 
 /** Self-contained so the installed collector executes the same parser as managed Chromium. */
@@ -10,12 +11,21 @@ export function parseLocator(rawInput: string | ParsedLocator): ParsedLocator {
   if (typeof rawInput !== 'string') return rawInput;
   const ROLE_NAME_PATTERN = /^([A-Za-z][\w-]*)(?:\[name=(?:"([^"]*)"|'([^']*)'|([^\]]*))\])?$/u;
   const input = rawInput.trim();
+  if (input.startsWith('read-only=')) return { strategy: 'read-only', selector: input.slice(10) };
+  // Snapshot references use JSON strings so page labels can include quotes and brackets.
+  const snapshotRole = /^role=([A-Za-z][\w-]*)\[name=("(?:[^"\\]|\\.)*")\]\[context=("(?:[^"\\]|\\.)*")\]$/u.exec(input);
+  if (snapshotRole) {
+    try {
+      return { strategy: 'role', role: snapshotRole[1].toLowerCase(), name: JSON.parse(snapshotRole[2]),
+        context: JSON.parse(snapshotRole[3]) };
+    } catch { return { strategy: 'css', selector: '' }; }
+  }
   const roleBody = input.startsWith('role=') ? input.slice(5) : null;
   if (roleBody !== null) {
     const match = ROLE_NAME_PATTERN.exec(roleBody.trim());
     if (match) {
       const name = match[2] ?? match[3] ?? match[4];
-      return name !== undefined && name.length > 0
+      return name
         ? { strategy: 'role', role: match[1].toLowerCase(), name }
         : { strategy: 'role', role: match[1].toLowerCase() };
     }
@@ -62,6 +72,49 @@ export function normalizeBrowserAutomationLocator(payload: Readonly<Record<strin
       }
       return null;
   }
+}
+
+export type BrowserLocatorScopeElement = Readonly<{
+  parentElement: BrowserLocatorScopeElement | null;
+  ownerDocument: { getElementById(id: string): Readonly<{ textContent: string | null }> | null };
+  children: ArrayLike<BrowserLocatorScopeElement>;
+  matches(selector: string): boolean;
+  querySelector(selector: string): Readonly<{ textContent: string | null }> | null;
+  getAttribute(name: string): string | null;
+  contains(node: BrowserLocatorScopeElement): boolean;
+  textContent: string | null;
+}>;
+
+/** Read the same row or section labels at observation and at the point of effect. */
+export function readBrowserElementContext(element: BrowserLocatorScopeElement): Readonly<{
+  labels: readonly string[];
+  inRow: boolean;
+}> {
+  const rowSelector = 'tr,[role="row"]';
+  const listOrArticleSelector = 'li,article,[role="listitem"],[role="article"]';
+  const scopeSelector = rowSelector + ',section,fieldset,[role="region"],[role="group"],' + listOrArticleSelector;
+  const cellSelector = 'td,th,[role="cell"],[role="gridcell"]';
+  const labels = new Set<string>();
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const scope = parent;
+    if (!scope.matches(scopeSelector)) continue;
+    const row = scope.matches(rowSelector);
+    const listOrArticle = scope.matches(listOrArticleSelector);
+    const labelledBy = (scope.getAttribute('aria-labelledby') || '').trim().split(/\s+/u);
+    const referenced = labelledBy.map(id => scope.ownerDocument.getElementById(id)?.textContent || '').join(' ');
+    const heading = ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6';
+    const directLabel = row ? ':scope > th[scope="row"],:scope > [role="rowheader"]'
+      : listOrArticle ? 'h1,h2,h3,h4,h5,h6,[role="heading"]' : heading + ',:scope > legend';
+    const label = referenced.trim() || scope.getAttribute('aria-label')?.trim()
+      || scope.querySelector(directLabel)?.textContent?.trim()
+      || (row ? Array.from(scope.children)
+        .find(cell => cell.matches(cellSelector) && !cell.contains(element))?.textContent?.trim() : undefined);
+    const normalized = label?.replace(/\s+/gu, ' ');
+    if (!normalized) continue;
+    if (row || listOrArticle) return { labels: [normalized], inRow: true };
+    labels.add(normalized);
+  }
+  return { labels: [...labels], inRow: false };
 }
 
 type BrowserLocatorElement = Readonly<{
@@ -112,9 +165,13 @@ export function readBrowserElementRole(element: BrowserLocatorElement): string {
 /** Resolve an edit at the point of effect. Serialized by both page runtimes. */
 export function resolveBrowserPointerTarget<E extends Readonly<{
   getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;
-}>>(elements: readonly E[], readVisibility: (element: E) => string, allowHidden: boolean):
+}>>(elements: readonly E[], readVisibility: (element: E) => string, allowHidden: boolean,
+  locator?: ParsedLocator, legacyFirstMatch = false, requireUniqueMatch = false):
     | Readonly<{ element: E; fragmentIndex: number | null }>
     | Readonly<{ errorCode: 'selector_ambiguous' | 'selector_not_found' }> {
+  const snapshotIdentity = locator?.strategy === 'role' && locator.context !== undefined;
+  if ((snapshotIdentity || requireUniqueMatch) && elements.length > 1) return { errorCode: 'selector_ambiguous' };
+  if (!snapshotIdentity && legacyFirstMatch && elements[0]) return { element: elements[0], fragmentIndex: null };
   let target: Readonly<{ element: E; fragmentIndex: number }> | null = null;
   for (const element of elements) {
     if (readVisibility(element) !== 'visible') continue;
@@ -132,11 +189,15 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
 /** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes the name and role readers beside it. */
 export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(locator: ParsedLocator, page: Readonly<{
   querySelectorAll(selector: string): ArrayLike<E>;
-}>, readName: (element: BrowserLocatorElement) => string, readRole: (element: BrowserLocatorElement) => string): E[] {
+}>, readName: (element: BrowserLocatorElement) => string, readRole: (element: BrowserLocatorElement) => string,
+  readContext?: typeof readBrowserElementContext, allowReadOnly = false): E[] {
   // Methods keep this function serializable even when a source runner preserves function names.
   const names = { read(element: BrowserLocatorElement) { return (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/gu, ' ').trim(); } };
   try {
-    if (locator.strategy === 'css') return Array.from(page.querySelectorAll(locator.selector));
+    if (locator.strategy === 'read-only' && !allowReadOnly) return [];
+    if (locator.strategy === 'css' || locator.strategy === 'read-only') {
+      return Array.from(page.querySelectorAll(locator.selector));
+    }
     if (locator.strategy === 'testid') {
       return Array.from(page.querySelectorAll('[data-testid]')).filter(element => element.getAttribute('data-testid') === locator.testId);
     }
@@ -157,7 +218,8 @@ export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(l
       });
     }
     return elements.filter(element => readRole(element) === locator.role
-      && (locator.name === undefined || readName(element) === locator.name));
+      && (locator.name === undefined || readName(element) === locator.name)
+      && (!locator.context || readContext?.(element as E & BrowserLocatorScopeElement).labels.includes(locator.context)));
   } catch {
     return [];
   }

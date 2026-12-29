@@ -13,7 +13,7 @@ import type {
     BrowserContextCdpViewResolver,
 } from './transport';
 import type { BrowserContextScreenshotMediaWriter } from './screenshotMedia';
-import { readSnapshotMasking, snapshotTextMasker } from './snapshotMasking';
+import { captureSnapshotMasking, snapshotTextMasker } from './snapshotMasking';
 import {
     interactiveElementsExpression,
     parseAxNodes,
@@ -218,9 +218,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
     }
 
     async function readMasking(handle: BrowserContextCdpPageHandle, scope: BrowserContextCaptureScope) {
-        return readSnapshotMasking(await dispatch(handle, 'DOMSnapshot.captureSnapshot', {
-            computedStyles: ['-webkit-text-security'],
-        }, scope));
+        return captureSnapshotMasking((method, params) => dispatch(handle, method, params, scope));
     }
 
     const source: BrowserContextSource = {
@@ -423,7 +421,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
 
                 // Interactive elements with complete synthesized selectors + layout rects.
                 const interactive = parseInteractiveElements(
-                    evaluateValue(readSettled(controls)),
+                    evaluateValue(readSettled(controls)), mask,
                 );
 
                 // AX owns current values; the privacy census owns field classification.
@@ -465,14 +463,6 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     });
                     if (written.ok) media = written.media;
                 }
-                // A selector containing a secret cannot be redacted into different executable
-                // code. Omit that control and report incompleteness instead.
-                const elements = interactive.elements.filter(element => mask(element.selector) === element.selector)
-                    .map(({ context, ...element }) => ({ ...element,
-                        ...(element.name ? { name: mask(element.name) } : {}),
-                        ...(context && mask(context) === context ? { context } : {}),
-                    }));
-
                 return {
                     ok: true,
                     ...(url ? { url: mask(url) } : {}),
@@ -482,8 +472,8 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     axNodes: ax.nodes.map(node => ({ ...node, ...(node.name ? { name: mask(node.name) } : {}),
                         ...(node.value !== undefined ? { value: mask(node.value) } : {}) })),
                     ...(ax.truncated ? { axNodesTruncated: true } : {}),
-                    interactiveElements: elements,
-                    ...(interactive.truncated || elements.length !== interactive.elements.length ? { interactiveElementsTruncated: true } : {}),
+                    interactiveElements: interactive.elements,
+                    ...(interactive.truncated ? { interactiveElementsTruncated: true } : {}),
                     ...(consoleSummary ? { consoleSummary: mask(consoleSummary.summary) } : {}),
                     ...(consoleSummary?.truncated ? { consoleTruncated: true } : {}),
                     ...(media ? { media } : {}),

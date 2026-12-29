@@ -610,10 +610,21 @@ and private-mode admission still apply. This is an unreleased 0.3 development co
 
 Controls with the same accessible name can include a distinguishing row or section label and
 the control's disabled state. A row without an explicit label uses the first cell outside the
-control's own cell. The capture owner omits context containing a masked value and marks the list
-incomplete if it was cut or masking made a selector unusable. The returned selector prefers an
-element ID or test ID, then a stable row or section. A positional selector applies to the page
-as just read. Read again after the page changes.
+control's own cell. List items and articles use an ARIA label or their first heading,
+otherwise the label of the row or section around them. The
+capture owner omits context containing a masked value and gives the control a read-only
+position when masking changes its name, context or selector. The returned selector prefers
+an element ID or test ID, then a stable row or section. Otherwise the snapshot uses a role
+and name. Controls inside a row, list item or article carry that scope's label even when
+their role and name are unique. Without a label, a unique control keeps its role and name and
+a repeated one has a read-only position.
+Repeated controls outside rows can use a distinguishing section label. The name can be empty. These
+references resolve against the current page and refuse an effect if the identity is missing
+or ambiguous, including ambiguity from hidden copies. A `read-only=` position supports
+inspection only. Managed queries of these positions apply the capture masker to the returned
+names. When hidden copies leave exactly one visible match, an explicitly written
+role and name can target that visible control. Two visible matches are refused. Read again
+after the page changes or ask which control to use when its identity is unclear.
 Public semantic snapshot Action results retain `elements` and `interactiveElements`. Agent and Voice
 model delivery presents one list when both carry the same elements.
 
