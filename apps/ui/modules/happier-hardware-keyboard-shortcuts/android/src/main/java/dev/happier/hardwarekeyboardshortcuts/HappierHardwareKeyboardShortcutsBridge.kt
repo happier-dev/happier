@@ -5,6 +5,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
+import android.webkit.WebView
 import android.widget.EditText
 import java.lang.ref.WeakReference
 
@@ -37,7 +38,7 @@ object HappierHardwareKeyboardShortcutsBridge {
 
   fun dispatchKeyEvent(event: KeyEvent, focusedView: View?): Boolean {
     if (!enabled || event.action != KeyEvent.ACTION_DOWN) return false
-    if (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return false
+    if (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD || (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return false
     if (!event.isFromSource(InputDevice.SOURCE_KEYBOARD)) return false
 
     // Native IME navigation/commit/cancel must precede the configured host shortcuts.
@@ -46,7 +47,6 @@ object HappierHardwareKeyboardShortcutsBridge {
 
     val module = moduleRef?.get() ?: return false
     if (!module.canReceiveHardwareKeyEvents()) return false
-    val key = normalizedKey(event.keyCode) ?: return false
     val shift = event.isShiftPressed
     val ctrl = event.isCtrlPressed
     val meta = event.isMetaPressed
@@ -54,6 +54,11 @@ object HappierHardwareKeyboardShortcutsBridge {
     // Activity.currentFocus is the canonical focused native View. ReactEditText
     // reports itself as a text editor through this platform API.
     val isEditableTarget = focusedView?.onCheckIsTextEditor() == true
+    // The terminal and browser forward keys from their focused WebView.
+    val unicode = if (!isEditableTarget && focusedView !is WebView) event.getUnicodeChar(event.metaState) else 0
+    if ((unicode and KeyCharacterMap.COMBINING_ACCENT) != 0) return false
+    val characters = printableCharacter(unicode)
+    val key = normalizedKey(event.keyCode) ?: characters ?: return false
     val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt, isEditableTarget)
     // Focused input keys (plain Return and arrows) are admitted by the same
     // provider configuration that decides whether Android consumes them.
@@ -70,10 +75,10 @@ object HappierHardwareKeyboardShortcutsBridge {
     val payload = HashMap<String, Any>(10).apply {
       put("key", key)
       put("code", codeName(event.keyCode))
-      put("characters", charactersForKey(key))
+      if (characters != null) put("characters", characters)
       put("modifiers", modifiers)
       put("repeat", event.repeatCount > 0)
-      put("target", "activity")
+      put("target", if (characters == null) "activity" else "activityPrintable")
       put("isEditableTarget", isEditableTarget)
     }
     module.emitHardwareKey(payload)
@@ -112,6 +117,7 @@ object HappierHardwareKeyboardShortcutsBridge {
   private fun codeNameForPrintableKey(keyCode: Int): String = when {
     keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> CODE_LETTER_NAMES[keyCode - KeyEvent.KEYCODE_A]
     keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> CODE_DIGIT_NAMES[keyCode - KeyEvent.KEYCODE_0]
+    keyCode == KeyEvent.KEYCODE_SPACE -> "Space"
     keyCode == KeyEvent.KEYCODE_PERIOD -> "Period"
     keyCode == KeyEvent.KEYCODE_LEFT_BRACKET -> "BracketLeft"
     keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET -> "BracketRight"
@@ -119,11 +125,9 @@ object HappierHardwareKeyboardShortcutsBridge {
     else -> "Unidentified"
   }
 
-  private fun charactersForKey(key: String): String = when (key) {
-    "Enter" -> "\n"
-    "k" -> "k"
-    else -> ""
-  }
+  internal fun printableCharacter(unicode: Int): String? =
+    if (!Character.isValidCodePoint(unicode) || Character.isISOControl(unicode)) null
+    else String(Character.toChars(unicode))
 
   private fun shouldEmit(
     key: String,
@@ -136,7 +140,7 @@ object HappierHardwareKeyboardShortcutsBridge {
     return when {
       key == "Escape" -> true
       key == "Enter" -> shift || ctrl || meta
-      key.length == 1 -> !isEditableTarget || ctrl || meta || alt
+      Character.codePointCount(key, 0, key.length) == 1 -> !isEditableTarget || ctrl || meta || alt
       else -> false
     }
   }

@@ -1,4 +1,4 @@
-const { withMainActivity } = require('@expo/config-plugins');
+const { withAppDelegate, withMainActivity } = require('@expo/config-plugins');
 
 const KEY_EVENT_IMPORT_KOTLIN = 'import android.view.KeyEvent';
 const BRIDGE_IMPORT_KOTLIN = 'import dev.happier.hardwarekeyboardshortcuts.HappierHardwareKeyboardShortcutsBridge';
@@ -122,16 +122,45 @@ function addJavaDispatchKeyEvent(contents) {
   return `${next.slice(0, insertAt)}${method}${next.slice(insertAt)}`;
 }
 
-const withHappierHardwareKeyboardShortcuts = (config) => withMainActivity(config, (mainActivityConfig) => {
-  const language = mainActivityConfig.modResults.language;
-  const contents = mainActivityConfig.modResults.contents;
-  mainActivityConfig.modResults.contents = language === 'java'
-    ? addJavaDispatchKeyEvent(contents)
-    : addKotlinDispatchKeyEvent(contents);
-  return mainActivityConfig;
-});
+function addSwiftPressesBegan(contents) {
+  const bridgeCall = 'HappierHardwareKeyboardShortcutsModule.observeUnhandledPresses(presses)';
+  if (contents.includes(bridgeCall)) return contents;
+
+  const appDelegate = /class\s+AppDelegate\b[^\{]*\{/.exec(contents);
+  if (!appDelegate || /override\s+func\s+pressesBegan\s*\(/.test(contents)) {
+    throw new Error('Unable to add the Happier hardware keyboard responder to Swift AppDelegate.');
+  }
+
+  const insertAt = appDelegate.index + appDelegate[0].length;
+  return `import HappierHardwareKeyboardShortcuts
+import UIKit
+${contents.slice(0, insertAt)}
+  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    ${bridgeCall}
+    super.pressesBegan(presses, with: event)
+  }
+${contents.slice(insertAt)}`;
+}
+
+const withHappierHardwareKeyboardShortcuts = (config) => {
+  config = withAppDelegate(config, (appDelegateConfig) => {
+    if (appDelegateConfig.modResults.language === 'swift') {
+      appDelegateConfig.modResults.contents = addSwiftPressesBegan(appDelegateConfig.modResults.contents);
+    }
+    return appDelegateConfig;
+  });
+  return withMainActivity(config, (mainActivityConfig) => {
+    const language = mainActivityConfig.modResults.language;
+    const contents = mainActivityConfig.modResults.contents;
+    mainActivityConfig.modResults.contents = language === 'java'
+      ? addJavaDispatchKeyEvent(contents)
+      : addKotlinDispatchKeyEvent(contents);
+    return mainActivityConfig;
+  });
+};
 
 withHappierHardwareKeyboardShortcuts.addKotlinDispatchKeyEvent = addKotlinDispatchKeyEvent;
 withHappierHardwareKeyboardShortcuts.addJavaDispatchKeyEvent = addJavaDispatchKeyEvent;
+withHappierHardwareKeyboardShortcuts.addSwiftPressesBegan = addSwiftPressesBegan;
 
 module.exports = withHappierHardwareKeyboardShortcuts;

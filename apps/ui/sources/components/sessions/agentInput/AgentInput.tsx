@@ -2259,8 +2259,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.onPromptPickerOpenRequestChange?.(openPromptPicker);
         return () => props.onPromptPickerOpenRequestChange?.(null);
     }, [props.onPromptPickerOpenRequestChange, openPromptPicker]);
-    // A Unicode expression is text: it goes in at the caret like typed text.
-    const insertExpressionText = React.useCallback((insertedText: string) => {
+    const insertComposerText = React.useCallback((insertedText: string) => {
         const next = insertTextAtSelection({
             text: inputStateRef.current.text,
             selection: inputStateRef.current.selection,
@@ -4135,10 +4134,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         setHistoryPositionHint(position ? t('agentInput.historyPosition', position) : null);
     }, [messageHistory, stepMessageHistory]);
 
-    const handleComposerFocusShortcut = React.useCallback(() => {
+    const handleComposerFocusShortcut = React.useCallback((typedCharacter?: string) => {
         if (props.disabled || !surfacePresented) return false;
+        if (typedCharacter !== undefined) {
+            if (!dictationEditable || controlsOnly || !inputRef.current) return false;
+            insertComposerText(typedCharacter);
+        }
         requestComposerFocus();
-    }, [props.disabled, surfacePresented, requestComposerFocus]);
+    }, [props.disabled, surfacePresented, dictationEditable, controlsOnly, insertComposerText, requestComposerFocus]);
 
     const handleComposerAbortShortcut = React.useCallback(() => {
         const escapeAction = resolveComposerEscapeAction({ key: 'Escape', shiftKey: true }, {
@@ -4794,7 +4797,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             accessory={fieldAccessory}
             expression={showExpressionButton ? (
                 <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
-                    onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment}
+                    onInsertText={insertComposerText} onExpressionAttachment={props.onExpressionAttachment}
                     mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
                     onSheetHeightChange={reportExpressionSheetHeight} />
             ) : null}

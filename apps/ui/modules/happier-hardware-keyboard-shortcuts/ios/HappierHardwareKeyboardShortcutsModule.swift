@@ -138,6 +138,25 @@ private final class HardwareKeyboardTextViewInterceptor {
     return matched.consumed
   }
 
+  // Called at the end of the app's responder chain. An editor or embedded view
+  // that handled a press has already had its turn before the delegate sees it.
+  func observeUnhandledPresses(_ presses: Set<UIPress>) {
+    guard activeModes.contains(.genericHardwareKey), let onHardwareKey, !UIAccessibility.isVoiceOverRunning else {
+      return
+    }
+
+    for press in presses {
+      guard !(press.responder is UIKeyInput),
+            let key = press.key,
+            key.modifierFlags.intersection([.command, .control]).isEmpty,
+            !key.characters.isEmpty,
+            key.characters.rangeOfCharacter(from: .controlCharacters) == nil
+      else { continue }
+
+      onHardwareKey(keyPayload(key, normalizedKey: normalizeKey(key) ?? key.characters, isEditableTarget: false))
+    }
+  }
+
   private func makePayload(presses: NSSet) -> (payload: [String: Any], consumed: Bool)? {
     guard #available(iOS 13.4, *) else {
       return nil
@@ -172,29 +191,30 @@ private final class HardwareKeyboardTextViewInterceptor {
         continue
       }
 
-      let modifiers: [String: Bool] = [
-        "shift": shift,
-        "ctrl": ctrl,
-        "meta": meta,
-        "alt": alt,
-      ]
-      return (
-        payload: [
-          "key": normalizedKey,
-          "code": codeName(for: key, normalizedKey: normalizedKey),
-          "characters": key.characters,
-          "modifiers": modifiers,
-          "repeat": false,
-          "target": "reactNativeTextInput",
-          // This interceptor is installed on the first-responder RCT text input itself,
-          // so native owns an exact editable-focus fact instead of asking JS to guess.
-          "isEditableTarget": true,
-        ],
-        consumed: true
-      )
+      return (payload: keyPayload(key, normalizedKey: normalizedKey, isEditableTarget: true), consumed: true)
     }
 
     return nil
+  }
+
+  @available(iOS 13.4, *)
+  private func keyPayload(_ key: UIKey, normalizedKey: String, isEditableTarget: Bool) -> [String: Any] {
+    let flags = key.modifierFlags
+    let modifiers: [String: Bool] = [
+      "shift": flags.contains(.shift),
+      "ctrl": flags.contains(.control),
+      "meta": flags.contains(.command),
+      "alt": flags.contains(.alternate),
+    ]
+    return [
+      "key": normalizedKey,
+      "code": codeName(for: key, normalizedKey: normalizedKey),
+      "characters": key.characters,
+      "modifiers": modifiers,
+      "repeat": false,
+      "target": isEditableTarget ? "reactNativeTextInput" : "appDelegate",
+      "isEditableTarget": isEditableTarget,
+    ]
   }
 
   @available(iOS 13.4, *)
@@ -262,6 +282,7 @@ private final class HardwareKeyboardTextViewInterceptor {
       return "Digit\(key)"
     }
     switch key {
+    case " ": return "Space"
     case ".": return "Period"
     case "[": return "BracketLeft"
     case "]": return "BracketRight"
@@ -337,6 +358,10 @@ public final class HappierHardwareKeyboardShortcutsModule: Module {
   private var hardwareKeyEventsEnabled = false
   private var legacyShiftEnterEnabled = false
   private var nativeConsumableEventSignatures = Set<String>()
+
+  public static func observeUnhandledPresses(_ presses: Set<UIPress>) {
+    HardwareKeyboardTextViewInterceptor.shared.observeUnhandledPresses(presses)
+  }
 
   public func definition() -> ModuleDefinition {
     Name("HappierHardwareKeyboardShortcuts")

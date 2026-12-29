@@ -225,7 +225,7 @@ export function BaseModal({
 
     const goBack = onBack ?? onClose;
     const escapeLayer = useEscapeLayer({
-        enabled: isWeb && presented && Boolean(goBack),
+        enabled: presented && (!isWeb || Boolean(goBack)),
         priority: ESCAPE_LAYER_PRIORITIES.modal,
         allowEditableTarget: true,
         onEscape: () => { goBack?.(); },
