@@ -10,6 +10,8 @@ import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArt
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewCommentWorkspaceV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
+import { REVIEW_WORKFLOW_TRANSCRIPT_INPUT } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { isWorkflowJsonObject } from './workflowValues';
 
 import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
@@ -165,12 +167,17 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
       agentId: input.agentId,
     }),
   });
+  // The prompt materializer records incomplete input in the retained invocation values.
+  const transcriptIncomplete = input.params.input.values.some(value => isWorkflowJsonObject(value) && value.incomplete === true
+    && isWorkflowJsonObject(value.reference) && value.reference.kind === 'input'
+    && value.reference.name === REVIEW_WORKFLOW_TRANSCRIPT_INPUT);
+  const reviewOutcome = transcriptIncomplete && content.reviewOutcome === 'complete' ? 'partial' : content.reviewOutcome;
   const materialization = materialized.status === 'materialized' ? { kind: 'complete' as const }
     : { kind: materialized.status, errorCode: materialized.failures[0]?.errorCode ?? 'review_comment_request_failed' };
   return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport({
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
-    perEngineOutcome: [{ key: step.reviewerId, outcome: content.reviewOutcome === 'failed' ? 'failed' : 'completed',
-      reviewOutcome: content.reviewOutcome, quality: content.quality, materialization,
+    perEngineOutcome: [{ key: step.reviewerId, outcome: reviewOutcome === 'failed' ? 'failed' : 'completed',
+      reviewOutcome, quality: content.quality, materialization,
       ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

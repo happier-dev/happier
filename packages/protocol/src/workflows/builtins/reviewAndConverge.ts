@@ -15,6 +15,8 @@ import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '..
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
+export const REVIEW_WORKFLOW_TRANSCRIPT_INPUT = 'transcriptInput';
+
 let terminalSchema: ReturnType<typeof PluginJsonSchemaV2Schema.parse> | undefined;
 function reviewTerminalSchema() {
   return terminalSchema ??= PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(ReviewStartNativeTerminalValueV1Schema, { target: 'draft-7' }));
@@ -66,7 +68,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   const inputs: Record<string, JsonValue> = {
     reviewInput: StrictJsonValueSchema.parse(reviewInput), reviewRound,
     previousRoundContext: null,
-    ...(transcriptInput ? { transcriptInput } : {}),
+    ...(transcriptInput ? { [REVIEW_WORKFLOW_TRANSCRIPT_INPUT]: transcriptInput } : {}),
     ...(comparison ? { comparison: StrictJsonValueSchema.parse(comparison) } : {}),
     ...(comparisonCapture ? { comparisonCapture: StrictJsonValueSchema.parse(comparisonCapture) } : {}),
   };
@@ -74,7 +76,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
     { name: 'reviewInput', valueType: 'json', required: true },
     { name: 'reviewRound', valueType: 'json', required: true },
     { name: 'previousRoundContext', valueType: 'json', required: false, default: null },
-    ...(transcriptInput ? [{ name: 'transcriptInput', valueType: 'string' as const, required: true }] : []),
+    ...(transcriptInput ? [{ name: REVIEW_WORKFLOW_TRANSCRIPT_INPUT, valueType: 'string' as const, required: true }] : []),
     ...(comparison ? [{ name: 'comparison', valueType: 'json' as const, required: true }] : []),
     ...(comparisonCapture ? [{ name: 'comparisonCapture', valueType: 'json' as const, required: true }] : []),
   ];
@@ -111,7 +113,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
 Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list request. Check only findings from this share. Continue even when a page is empty if it has a cursor.`
           : baseInstructions;
         const { includeSessionTranscript, ...participant } = reviewer;
-        const transcript = includeSessionTranscript && transcriptInput ? [input('transcriptInput')] : [];
+        const transcript = includeSessionTranscript && transcriptInput ? [input(REVIEW_WORKFLOW_TRANSCRIPT_INPUT)] : [];
         const reviewerId = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);
         const onlyWhen = reviewerLeafRunsWhenV1(reviewerId);
         const verification = stage.kind === 'verify' ? { reviewVerification: round } : {};
@@ -184,7 +186,7 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
 /** The Review's program again with another engine in the named reviewers' places, or null when it can't take one. */
 export function changeReviewStepsWorkflowV1(accepted: Readonly<{ inputs: Readonly<Record<string, JsonValue>>; title?: string }>,
   changes: Readonly<Record<string, JsonValue>>): ReturnType<typeof buildReviewStepsWorkflowV1> | null {
-  const { reviewInput, reviewRound, comparison, comparisonCapture, transcriptInput } = accepted.inputs;
+  const { reviewInput, reviewRound, comparison, comparisonCapture, [REVIEW_WORKFLOW_TRANSCRIPT_INPUT]: transcriptInput } = accepted.inputs;
   const review = ReviewStartInputSchema.safeParse(reviewInput);
   const round = ReviewRoundBindingV1Schema.safeParse(reviewRound);
   if (!review.success || !round.success) return null;

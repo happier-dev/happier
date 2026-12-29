@@ -136,6 +136,7 @@ import { reviewReviewerIdsForStartV1, reviewReviewerIdForSelectionV1, type Revie
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughRequestSchema, type ReviewWalkthroughRequest } from '@happier-dev/protocol/reviews/reviewNarration';
 import * as reviewComposition from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -3178,7 +3179,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       throw new Error(`Unexpected Session wire read: ${url}`);
     });
     onTestFinished(() => { get.mockRestore(); });
-    const h = harness({ freshSessionId: sessionId, sessionInputEnqueue: enqueueWorkflowSessionInput,
+    const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId: sourceId }) => ({
+      ok: true, sessionId: sourceId, items: [{ id: 'source-reply', semanticRole: 'assistant', role: 'assistant',
+        kind: 'message', createdAt: 1, text: `OMITTED FIRST ${'x'.repeat(MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES)} RETAINED TAIL` }],
+      nextCursor: null, hasMore: false,
+      diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
+    }));
+    const h = harness({ freshSessionId: sessionId, sessionTranscriptGet: transcript,
       session: () => answer,
       commentWrite: async (_actionId, input) => {
         const finding = input as { reviewId: string; body: string; appearance: { roundOrdinal: number } };
@@ -3197,7 +3204,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     } as const;
     const start = await h.executeAction('review.start', {
       sessionId: 'origin', cwd: workspace.directory, scope: 'repository', instructions: 'Review this repository read-only.',
-      reviewers: [{ kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+      sourceSession: { serverId: 'home', sessionId: 'origin' },
+      reviewers: [{ kind: 'model', includeSessionTranscript: true, launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
         directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } }],
     }, ui);
     expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
@@ -3236,14 +3244,18 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     setFinding('Check the input bounds.');
     const secondRunId = '00000000-0000-4000-8000-000000000bef';
     const second = await runAgain(initialRun.id, secondRunId);
-    expect(second).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'completed' }]);
+    expect(h.sessionInputs[1]?.text).toContain('RETAINED TAIL');
+    expect(h.sessionInputs[1]?.text).not.toContain('OMITTED FIRST');
+    expect(second).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'partial',
+      reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'partial' }] }]);
     expect(second?.[0]).toEqual(failed);
     expect(published).toEqual([{ roundOrdinal: 2, summary: expect.stringContaining('Check the input bounds.') }]);
 
     setFinding('Handle the empty input.');
     const third = await runAgain(secondRunId, '00000000-0000-4000-8000-000000000bf0', true);
-    expect(third).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'completed' },
-      { ordinal: 3, state: 'completed' }]);
+    expect(third).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'partial' },
+      { ordinal: 3, state: 'partial', reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'partial' }] }]);
+    expect(transcript).toHaveBeenCalledTimes(1);
     expect(third?.slice(0, 2)).toEqual(second);
     expect(published[1]).toEqual({ roundOrdinal: 3, summary: expect.stringContaining('Handle the empty input.') });
   });
