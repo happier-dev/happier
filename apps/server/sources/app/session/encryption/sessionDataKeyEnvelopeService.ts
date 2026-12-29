@@ -146,6 +146,8 @@ async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promi
             UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`r.${id("ownerAccountId")}`)}
             UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`g.${id("createdByAccountId")}`)}
             UNION ${directSharers("SavedSecretAccountGrant", "SavedSecretResource", "resourceId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("TeamCredentialAccountGrant", "TeamCredentialResource", "resourceId", sql`r.${id("custodianAccountId")}`,
+                sql`AND r.${id("enabled")} = ${true}`)}
             UNION ${directSharers("PluginCollectionGrant", "PluginCollectionRow", "rowDbId", sql`r.${id("accountId")}`,
                 sql`AND r.${id("deletedAt")} IS NULL`)}
             UNION
@@ -159,40 +161,45 @@ async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promi
 }
 
 /**
- * Account key setup can make existing shares sealable.
- * Run after the Account mutation commits so it never holds its key-admission
- * locks while publishing. Apps discover resource repair work on the Team feed,
- * and daemons discover Session repair work on the share feed.
+ * A recipient key or encryption mode change can require share material to be prepared again.
+ * Publish after the Account mutation commits, outside its key-admission locks.
+ * Owners discover resource repair work on the Team feed and Session key repair on the share feed.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
         const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
-        if (!currentRecipient) return;
-        const sessionIds = await readGrantedSessionIdsForAccountInTx(tx, accountId);
-        const shareRecipientsBySession = new Map<string, readonly string[]>();
-        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-            const candidates = await tx.session.findMany({
-                where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
-                    dataKeyEnvelopes: { some: {} } },
-                select: { id: true, accountId: true, dataKeyEnvelopes: {
-                    where: { recipientAccountId: accountId }, select: STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
-                } },
-            });
-            const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
-                row.dataKeyEnvelopes[0] ?? null, currentRecipient.recipient.bindingFingerprint,
-            ) !== "prepared");
-            if (owed.length === 0) continue;
-            const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
-                sessionIds: owed.map(row => row.id), accountIds: [accountId],
-            });
-            for (const row of owed) {
-                const recipient = access.get(row.id)?.get(accountId);
-                if (recipient?.capabilities.readTranscript) {
-                    shareRecipientsBySession.set(row.id, [row.accountId]);
+        if (!currentRecipient && !await tx.account.findFirst({
+            where: { id: accountId, status: "active", encryptionMode: "plain" },
+            select: { id: true },
+        })) return;
+
+        if (currentRecipient) {
+            const sessionIds = await readGrantedSessionIdsForAccountInTx(tx, accountId);
+            const shareRecipientsBySession = new Map<string, readonly string[]>();
+            for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const candidates = await tx.session.findMany({
+                    where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
+                        dataKeyEnvelopes: { some: {} } },
+                    select: { id: true, accountId: true, dataKeyEnvelopes: {
+                        where: { recipientAccountId: accountId }, select: STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
+                    } },
+                });
+                const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
+                    row.dataKeyEnvelopes[0] ?? null, currentRecipient.recipient.bindingFingerprint,
+                ) !== "prepared");
+                if (owed.length === 0) continue;
+                const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+                    sessionIds: owed.map(row => row.id), accountIds: [accountId],
+                });
+                for (const row of owed) {
+                    const recipient = access.get(row.id)?.get(accountId);
+                    if (recipient?.capabilities.readTranscript) {
+                        shareRecipientsBySession.set(row.id, [row.accountId]);
+                    }
                 }
             }
+            await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
         }
-        await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
         await markAccountsChanged(tx, {
             accountIds: await readRecipientRepairAudienceInTx(tx, accountId),
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,

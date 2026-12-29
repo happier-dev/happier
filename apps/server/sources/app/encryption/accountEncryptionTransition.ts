@@ -297,7 +297,7 @@ export async function applyAccountEncryptionTransitionInTx(
         );
     }
     await publishAccountEncryptionCurrentnessAfterTx(tx, params.accountId);
-    if (sourceMode.mode === "plain" && mode.mode === "e2ee") {
+    if (sourceMode.mode !== mode.mode) {
         publishSessionRecipientReadinessAfterTx(tx, params.accountId);
     }
     return {

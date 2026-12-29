@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 
@@ -295,6 +296,52 @@ describe("Session envelope due storage", () => {
             })).toEqual([]);
         } finally {
             emitUpdate.mockRestore();
+        }
+    });
+
+    it("wakes only the live direct Account grant owners across the storage schema", async () => {
+        const recipient = await createEnrolledE2eeFixtureAccount();
+        const createOwner = () => db.account.create({ data: { encryptionMode: "plain" } });
+        const fixtures = {
+            SavedSecretAccountGrant: async () => {
+                const owner = await createOwner();
+                await db.savedSecretResource.create({ data: {
+                    ownerAccountId: owner.id, displayName: "Shared secret", kind: "apiKey", encryptionMode: "plain",
+                    storedContent: JSON.stringify({ t: "plain", v: "fixture" }),
+                    accountGrants: { create: { accountId: recipient.id, createdByAccountId: owner.id } },
+                } });
+                return owner.id;
+            },
+            TeamCredentialAccountGrant: async () => {
+                const owner = await createOwner();
+                const disabledOwner = await createOwner();
+                const withdrawnOwner = await createOwner();
+                const createResource = (custodianAccountId: string, enabled = true) => db.teamCredentialResource.create({ data: {
+                    custodianAccountId, enabled, displayName: "Shared sign-in", disclosureCeiling: "direct_allowed",
+                    sessionUsePolicy: "personal_allowed", sourceBindingJson: "{}",
+                    accountGrants: { create: { accountId: recipient.id, deliveryMode: "direct" } },
+                } });
+                await createResource(owner.id);
+                await createResource(owner.id);
+                await createResource(disabledOwner.id, false);
+                const withdrawn = await createResource(withdrawnOwner.id);
+                await db.teamCredentialAccountGrant.delete({ where: { resourceId_accountId: {
+                    resourceId: withdrawn.id, accountId: recipient.id,
+                } } });
+                return owner.id;
+            },
+        };
+        const schema = readFileSync(new URL("../../../../prisma/schema.prisma", import.meta.url), "utf8");
+        const accountGrantModels = [...schema.matchAll(/^model (\w*AccountGrant) \{/gm)].map(([, model]) => model);
+        expect(Object.keys(fixtures).sort()).toEqual(accountGrantModels.sort());
+        const owners = await Promise.all(Object.values(fixtures).map(createFixture => createFixture()));
+        const emit = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await publishSessionRecipientReadinessWake(recipient.id);
+            expect(emit.mock.calls.flatMap(([event]) => event.payload.body.t === "account-change"
+                ? [event.userId] : []).sort()).toEqual(owners.sort());
+        } finally {
+            emit.mockRestore();
         }
     });
 
