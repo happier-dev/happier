@@ -111,7 +111,7 @@ describe('resource data key envelopes', () => {
         bindings: [{ purpose: 'review' }, { purpose: 'artifact' }],
         history: { read: history.read, openAtRoot },
       })).resolves.toMatchObject({ dataKey: saved.dataKey, historical: true });
-      expect(openAtRoot.mock.calls.map(([, binding, root]) => [root, binding.purpose])).toEqual([
+      expect(openAtRoot.mock.calls.map(([, binding, root]) => [root, typeof binding === 'string' ? binding : binding.purpose])).toEqual([
         [current, 'review'], [current, 'artifact'], [predecessor, 'review'], [predecessor, 'artifact'],
       ]);
     } finally { history.dispose(); }

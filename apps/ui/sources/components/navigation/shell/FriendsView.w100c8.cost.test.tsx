@@ -48,7 +48,7 @@ const peopleProfiles = [
     { id: 'friend-alice', name: 'Alice Adams', username: 'alice' },
     { id: 'friend-bob', name: 'Bob Brown', username: 'bob' },
     { id: 'friend-carol', name: 'Carol Clark', username: 'carol' },
-].map(person => ({ ...person, firstName: '', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null } satisfies UserProfile));
+].map(person => ({ ...person, firstName: '', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null, badges: [] } satisfies UserProfile));
 
 function buildSeedSessions(serverId: string, myId: string): Record<string, Session> {
     const sessions: Record<string, Session> = {};
