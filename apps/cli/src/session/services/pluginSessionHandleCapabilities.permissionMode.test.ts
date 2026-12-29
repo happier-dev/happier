@@ -52,7 +52,8 @@ describe('native permission mode application through Session capabilities', () =
     let rejectNative = true;
     const live = {
       scopeId: Symbol('native-mode-live'), permissionHandler: handler, readPermissionMode: () => 'default',
-      applyPermissionModeIntent: async (permissionMode: Parameters<typeof applyPermissionModeIntentSessionMetadata>[1]['permissionMode']) => {
+      preparePermissionModeIntent: () => async ({ mode: permissionMode }: { mode?: Parameters<typeof applyPermissionModeIntentSessionMetadata>[1]['permissionMode'] }) => {
+        if (permissionMode === undefined) return;
         effects.push('metadata-start');
         await metadataSaved.promise;
         session.metadata = applyPermissionModeIntentSessionMetadata(session.metadata, { v: 1, permissionMode, updatedAt: 1 });

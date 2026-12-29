@@ -6,7 +6,7 @@ import {
   withDevinEngine, withGeminiEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
   withOpenCodeAcpEngine, withQwenEngine,
 } from './acp';
-import { openSession, startRun } from './host';
+import { openSession, startRun, type EngineConversation } from './host';
 
 const standardPlan = 'https://agentclientprotocol.com/protocol/session-modes#plan';
 
@@ -128,3 +128,197 @@ it.each(['Run', 'Workflow step'] as const)('delivers the first Gemini input in P
       expect(run.shown()).toContain('SAYPLANTEXT');
     } finally { await run.dispose(); }
   }, undefined, ['default', 'plan', 'autoEdit', 'yolo']));
+
+// The vendor requests from the audit's plan-approve-session recordings (Kimi, Qwen and CodeBuddy).
+const planRequests = {
+  kimi: {
+    id: 'plan-review', method: 'session/request_permission',
+    params: {
+      sessionId: '$conversation',
+      options: [
+        {"optionId": "plan_approve", "name": "Approve", "kind": "allow_once"},
+        {"optionId": "plan_revise", "name": "Revise", "kind": "reject_once"},
+        {"optionId": "plan_reject_and_exit", "name": "Reject and Exit", "kind": "reject_once"},
+      ],
+      toolCall: {
+        toolCallId: "0:plan-review", // First native turn in the Kimi test journal.
+        title: "ExitPlanMode",
+        content: [{"type": "content", "content": {"type": "text", "text": "# Plan\n\n1. Write made.txt SAYPLAN\n"}}, {"type": "content", "content": {"type": "text", "text": "Requesting approval to Presenting plan and exiting plan mode"}}],
+      },
+    },
+  },
+  qwen: {
+    id: 'plan-review', method: 'session/request_permission',
+    params: {
+      sessionId: '$conversation',
+      options: [
+        {"optionId": "restore_previous", "name": "Yes, restore previous mode (auto)", "kind": "allow_once"},
+        {"optionId": "proceed_always", "name": "Yes, and auto-accept edits", "kind": "allow_always"},
+        {"optionId": "proceed_once", "name": "Yes, and manually approve edits", "kind": "allow_once"},
+        {"optionId": "cancel", "name": "No, keep planning (esc)", "kind": "reject_once"},
+      ],
+      toolCall: {
+        toolCallId: "plan-review",
+        status: "pending",
+        title: "Plan:",
+        content: [{"type": "content", "content": {"type": "text", "text": "# Plan\n\n1. Write made.txt SAYPLAN\n"}}],
+        locations: [],
+        kind: "switch_mode",
+        rawInput: {"plan": "# Plan\n\n1. Write made.txt SAYPLAN\n"},
+        _meta: {"toolName": "exit_plan_mode"},
+      },
+    },
+  },
+  codebuddy: {
+    id: 'plan-review', method: 'session/request_permission',
+    params: {
+      sessionId: '$conversation',
+      options: [
+        {"kind": "allow_always", "name": "Always Allow", "optionId": "allow_always"},
+        {"kind": "allow_once", "name": "Allow", "optionId": "allow"},
+        {"kind": "reject_once", "name": "Reject", "optionId": "reject"},
+        {"kind": "reject_once", "name": "Exit plan mode", "optionId": "reject_and_exit_plan"},
+      ],
+      toolCall: {
+        toolCallId: "plan-review",
+        rawInput: {},
+        _meta: {"codebuddy.ai/toolName": "ExitPlanMode", "codebuddy.ai/plan": "# Plan\n\n1. Write made.txt SAYPLAN\n"},
+      },
+    },
+  },
+};
+
+const planEngines = [
+  { withEngine: withKimiPlanEngine, request: planRequests.kimi, name: 'Kimi' },
+  { withEngine: withQwenEngine, request: planRequests.qwen, name: 'Qwen' },
+  { withEngine: withCodeBuddyEngine, request: planRequests.codebuddy, name: 'CodeBuddy' },
+] as const;
+
+async function answerPlan(conversation: EngineConversation, reply: 'approved' | 'denied') {
+  await vi.waitFor(() => {
+    expect(Object.values(conversation.pendingAsks)).toContainEqual(expect.objectContaining({
+      tool: 'ExitPlanMode',
+    }));
+  });
+  await conversation.answer(reply);
+}
+
+async function expectWorkspaceEdit(
+  conversation: EngineConversation,
+  edit: Promise<string>,
+  expected: 'asked' | 'refused',
+) {
+  const asked = vi.waitFor(() => expect(conversation.openAsks).toBe(1)).then(() => 'asked');
+  await expect(Promise.race([edit, asked])).resolves.toBe(expected);
+  if (expected === 'asked') {
+    await conversation.answer('approved');
+    await expect(edit).resolves.toBe('allowed');
+  }
+}
+
+it.each(planEngines)('lets $name build immediately after approval and on the next Session input', ({ withEngine, request }) =>
+  withEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      const permissionUpdatedAt = session.readMetadata()?.permissionModeUpdatedAt;
+      await vendor.replay!([request]);
+      await answerPlan(session, 'approved');
+      await vendor.replay!([]); // Wait for the vendor to receive its recorded approval option.
+      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+        path: 'made.txt', oldText: 'draft', newText: 'revision',
+      }), 'asked');
+      expect(session.readMetadata()).toMatchObject({
+        permissionMode: 'default', sessionModeOverrideV1: { modeId: null },
+      });
+
+      expect(session.readMetadata()?.permissionModeUpdatedAt).toBe(permissionUpdatedAt);
+      await vendor.say('The first edit is done.');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await session.send('Make another edit');
+      await vi.waitFor(() => expect(vendor.prompts[1]).toBeDefined());
+      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+        path: 'next.txt', oldText: 'draft', newText: 'revision',
+      }), 'asked');
+      await vendor.say('The second edit is done.');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan']));
+
+it.each([
+  { permission: 'read-only', decision: 'approved', remainingMode: null },
+  { permission: 'default', decision: 'denied', remainingMode: 'plan' },
+] as const)('keeps Qwen writes refused after $decision with $permission permissions', ({ permission, decision, remainingMode }) =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan',
+      undefined, undefined, undefined, permission);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.replay!([planRequests.qwen]);
+      await answerPlan(session, decision);
+      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+        path: 'made.txt', oldText: 'draft', newText: 'revision',
+      }), 'refused');
+      expect(session.readMetadata()).toMatchObject({
+        permissionMode: permission, sessionModeOverrideV1: { modeId: remainingMode },
+      });
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan']));
+
+it('keeps a newer Plan selection after an earlier Qwen plan is approved', () =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.replay!([planRequests.qwen]);
+      await vi.waitFor(() => expect(session.openAsks).toBe(1));
+      const original = session.readMetadata()?.sessionModeOverrideV1;
+      await session.chooseMode('plan');
+      const reselected = session.readMetadata()?.sessionModeOverrideV1;
+      expect(reselected?.updatedAt).toBeGreaterThan(original!.updatedAt);
+      await answerPlan(session, 'approved');
+      await vendor.replay!([]);
+      expect(session.readMetadata()?.sessionModeOverrideV1).toEqual(reselected);
+      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+        path: 'made.txt', oldText: 'draft', newText: 'revision',
+      }), 'refused');
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan']));
+
+it('keeps Qwen in Plan after a different tool is approved', () =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      const read = vendor.askForTool({ name: 'Bash', input: { command: 'cat draft.txt' } });
+      await expect(read).resolves.toBe('allowed');
+      expect(session.readMetadata()).toMatchObject({ sessionModeOverrideV1: { modeId: 'plan' } });
+      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+        path: 'made.txt', oldText: 'draft', newText: 'revision',
+      }), 'refused');
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan']));
+
+it('returns Kimi’s plan approval in a detached Run and permits the following edit', () =>
+  withKimiPlanEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan', { permissionMode: 'default' });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.replay!([planRequests.kimi]);
+      await answerPlan(run, 'approved');
+      await vendor.replay!([]);
+      await expectWorkspaceEdit(run, vendor.askForFileEdit!({
+        path: 'made.txt', oldText: 'draft', newText: 'revision',
+      }), 'asked');
+      await vendor.say('The edit is done.');
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await run.dispose(); }
+  }, undefined, ['default', 'plan']));

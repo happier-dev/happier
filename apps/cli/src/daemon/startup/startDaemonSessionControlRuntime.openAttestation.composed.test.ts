@@ -439,7 +439,8 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   // Its Agent added a Skill, so this process replaces the one that ran without it.
   const chosenSkills = { v: 1 as const, forceIncludeSkillIds: ['created-skill'], forceExcludeSkillIds: [] };
   const fields = sealMetadata(writeSessionCapabilitySelectionToMetadataV1(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open',
-    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5 }),
+    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5,
+    sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 7 } }),
   { skills: chosenSkills }, { sessionActive: true }));
   row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
@@ -625,6 +626,18 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
       permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1_700_000_000_001,
       sessionModelsV1: { currentModelId: 'applied-model', activeSelectionV1,
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'applied-model', name: 'Applied model' })]) },
+    } },
+  });
+  // An approval for the consumed Plan may arrive after the person changes Permissions.
+  const completedMode = { modeId: 'plan', updatedAt: 7 };
+  const completion = { ...opening, requestId: 'owner-plan-completed', ownerRuntimeFacts: {
+    permissionModeIntent: { completedMode, updatedAt: 1_700_000_000_002 },
+  } };
+  expect(await fixture.dispatch(completion)).toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
+    ownerMetadata: { runtime: {
+      permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1_700_000_000_001,
+      sessionModeOverrideV1: { v: 1, modeId: null, updatedAt: 1_700_000_000_002 },
     } },
   });
   // A native-runtime boundary emits a command catalog to the real host producer with a Session key only.

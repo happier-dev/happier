@@ -27,6 +27,7 @@ import type { PluginSessionHandleCapabilities } from './pluginSessionsInventory'
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import { readActiveTurnPermissionContext } from '@/plugins/runtime/invocation/services/interactions';
+import type { CurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { isAgentStructuredQuestionToolName } from '@/agent/permissions/requestKind';
 
 export type PluginSessionLiveCapabilities = Readonly<{
@@ -34,7 +35,7 @@ export type PluginSessionLiveCapabilities = Readonly<{
   permissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'> & Partial<Pick<ProviderEnforcedPermissionHandler, 'settleObservedDecision'>>;
   interactions?: InteractionsService;
   readPermissionMode: () => string;
-  applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>, approvedToolName?: string) => Promise<void>;
+  preparePermissionModeIntent?: CurrentSessionCapabilityBinding['preparePermissionModeIntent'];
   media?: SessionMediaService;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
@@ -113,9 +114,9 @@ type NativePermissionChoiceOptions = Pick<NonNullable<Parameters<ProviderEnforce
 /** Use the same mode owner for the offered choices and their application. */
 export function bindNativePermissionChoices(
   { nativeChoices, buildNativeChoices }: NativePermissionChoiceOptions,
-  applyPermissionModeIntent: PluginSessionLiveCapabilities['applyPermissionModeIntent'],
+  preparePermissionModeIntent: PluginSessionLiveCapabilities['preparePermissionModeIntent'],
 ): NativePermissionChoiceOptions {
-  if (applyPermissionModeIntent) return { nativeChoices, buildNativeChoices };
+  if (preparePermissionModeIntent) return { nativeChoices, buildNativeChoices };
 
   const withoutModeChanges = (offer: NonNullable<NativePermissionChoiceOptions['nativeChoices']>) => ({
     ...offer, choices: offer.choices.filter(choice => choice.response.mode === undefined),
@@ -134,16 +135,15 @@ export function bindNativePermissionChoices(
 export function createNativePermissionDecisionApplication(params: Readonly<{
   toolName?: string;
   acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
-  applyPermissionModeIntent?: PluginSessionLiveCapabilities['applyPermissionModeIntent'];
+  preparePermissionModeIntent?: PluginSessionLiveCapabilities['preparePermissionModeIntent'];
 }>): (decision: PermissionResult) => Promise<void> {
+  const applyPermissionModeIntent = params.preparePermissionModeIntent?.(params.toolName);
   return async decision => {
-    if (decision.mode !== undefined && !params.applyPermissionModeIntent) {
+    if (decision.mode !== undefined && !applyPermissionModeIntent) {
       return permissionUnavailable('plugin_session_permission_scope_unavailable');
     }
     await params.acknowledgeDecisionApplication?.(decision);
-    if (decision.mode !== undefined && params.applyPermissionModeIntent) {
-      await params.applyPermissionModeIntent(decision.mode, decision.decision === 'approved' ? params.toolName : undefined);
-    }
+    await applyPermissionModeIntent?.(decision);
   };
 }
 
@@ -156,7 +156,7 @@ export async function requestNativePermissionDecision(params: Readonly<{
   signal?: AbortSignal;
   permissionContext?: ReturnType<typeof readActiveTurnPermissionContext>;
   acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
-  applyPermissionModeIntent?: PluginSessionLiveCapabilities['applyPermissionModeIntent'];
+  preparePermissionModeIntent?: PluginSessionLiveCapabilities['preparePermissionModeIntent'];
 }>): ReturnType<SessionHandle['permissions']['requestDecision']> {
   const { request } = params;
   const toolName = request.toolName?.trim();
@@ -165,7 +165,7 @@ export async function requestNativePermissionDecision(params: Readonly<{
   const requestId = toolCallId || request.requestId?.trim()
     || `plugin-session-permission:${randomUUID()}`;
   const acknowledgeDecisionApplication = request.nativeChoices || params.buildNativeChoices
-    ? createNativePermissionDecisionApplication(params) : params.acknowledgeDecisionApplication;
+    ? createNativePermissionDecisionApplication({ ...params, toolName }) : params.acknowledgeDecisionApplication;
   const result = await params.permissionHandler.handleToolCall(requestId, toolName,
     request.input ?? Object.freeze({}), {
       owner: params.owner,
@@ -177,7 +177,7 @@ export async function requestNativePermissionDecision(params: Readonly<{
       ...(request.source?.trim() ? { source: request.source.trim() } : {}),
       ...(request.traceSummary ? { traceSummary: request.traceSummary } : {}),
       ...bindNativePermissionChoices({ nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices },
-        params.applyPermissionModeIntent),
+        params.preparePermissionModeIntent),
       signal: params.signal,
       ...(acknowledgeDecisionApplication ? { acknowledgeDecisionApplication } : {}),
     });
@@ -320,7 +320,7 @@ export function createPluginSessionHandleCapabilitiesFactory(
           signal: operationSignal(live, options?.signal),
           acknowledgeDecisionApplication: options?.acknowledgeDecisionApplication,
           buildNativeChoices: options?.buildNativeChoices,
-          applyPermissionModeIntent: live.applyPermissionModeIntent,
+          preparePermissionModeIntent: live.preparePermissionModeIntent,
         });
         if (!isSameLive(live) || !isLiveCurrent(live)) {
           return permissionUnavailable('plugin_session_permission_scope_retired');

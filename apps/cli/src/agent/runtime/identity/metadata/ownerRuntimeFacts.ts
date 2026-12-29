@@ -163,15 +163,15 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   nativeResumeIdentity: z.optional(z.strictObject({
     providerSessionId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
   })),
-  /** The person's permission choice and the matching Mode, if the approval completes it. */
+  /** The person's permission choice, completion of their matching Mode, or both. */
   permissionModeIntent: z.optional(z.strictObject({
-    permissionMode: z.enum(PERMISSION_INTENTS),
+    permissionMode: z.optional(z.enum(PERMISSION_INTENTS)),
     updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
     completedMode: z.optional(z.strictObject({
       modeId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
       updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
     })),
-  })),
+  }).check(z.refine(fact => fact.permissionMode !== undefined || fact.completedMode !== undefined))),
   /** A changed Role of the Session: one edit, or the configuration a lead copied to it. */
   sessionRoles: z.optional(z.union([
     z.strictObject({ edit: asHostProtocolZod(SessionRoleEditSchema) }),
@@ -264,8 +264,10 @@ export function applySessionPermissionModeIntent(
   metadata: Metadata,
   fact: NonNullable<SessionOwnerRuntimeFacts['permissionModeIntent']>,
 ): Metadata {
-  const next = applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...fact });
-  if (next === metadata || !fact.completedMode) return next;
+  const next = fact.permissionMode === undefined ? metadata : applyPermissionModeIntentSessionMetadata(metadata, {
+    v: 1, permissionMode: fact.permissionMode, updatedAt: fact.updatedAt,
+  });
+  if (!fact.completedMode || (fact.permissionMode !== undefined && next === metadata)) return next;
   const mode = readAcpSessionModeIntentFromMetadata(metadata);
   if (mode?.modeId !== fact.completedMode.modeId || mode.updatedAt !== fact.completedMode.updatedAt) return next;
   return applyAcpSessionModeIntentSessionMetadata(next, { v: 1, modeId: null, updatedAt: fact.updatedAt });

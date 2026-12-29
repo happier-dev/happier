@@ -8,6 +8,7 @@ import {
     readAcpSessionModeIntentFromMetadata,
     readMetadataAliasValue,
     resolveSessionAgentModeId,
+    resolveSessionModeKind,
     SESSION_MODE_OVERRIDE_KEY,
 } from '@happier-dev/agents';
 import { resolveRequestedSessionModeId } from '@happier-dev/protocol/actions/sessionModeIds';
@@ -192,7 +193,8 @@ function computeDynamicSessionModePickerControlInternal(params: {
     }
 
     // A splitting agent projects its native approval levels onto Build (the empty id).
-    const split = readAgentModeDescriptor(params.agentId)?.agentModeIds !== undefined;
+    const descriptor = readAgentModeDescriptor(params.agentId);
+    const split = descriptor?.agentModeIds !== undefined;
     const options = filterAgentModeOptions(state.availableModes, params.agentId, params.permissionMode);
     // Build alone is no choice: an agent whose advertised modes are all approval levels has no Mode control.
     if (options.length === 0) return null;
@@ -203,13 +205,17 @@ function computeDynamicSessionModePickerControlInternal(params: {
 
     const legacy = computeLegacyRequestedModeIdFromPermissionMode(params.metadata, options);
     const requestedModeId = modeOverride ? modeOverride.modeId : legacy;
-    const effectiveModeId = requestedModeId ?? currentModeId;
+    const pickerOptions = getSessionModePickerOptions(options, params.agentId, params.permissionMode);
+    const completedPlan = modeOverride?.modeId === null && state.currentModeId === descriptor?.planModeId
+        && resolveSessionModeKind(params.metadata) !== 'plan';
+    const defaultMode = completedPlan ? pickerOptions.find((mode) => mode.id === '' || mode.id === 'default') : undefined;
+    const effectiveModeId = requestedModeId ?? defaultMode?.id ?? currentModeId;
 
     // The running mode keeps its name even when it can't be chosen under this permission mode.
-    const currentMode = [...namedOptions, ...state.availableModes,
-        ...getSessionModePickerOptions(options, params.agentId, params.permissionMode)].find((mode) => mode.id === currentModeId) ?? null;
+    const currentMode = [...namedOptions, ...state.availableModes, ...pickerOptions].find((mode) => mode.id === currentModeId) ?? null;
     const requestedMode = requestedModeId ? options.find((mode) => mode.id === requestedModeId) ?? null : null;
-    const effectiveMode = effectiveModeId === currentModeId ? currentMode : namedOptions.find((mode) => mode.id === effectiveModeId) ?? null;
+    const effectiveMode = defaultMode ?? (effectiveModeId === currentModeId
+        ? currentMode : namedOptions.find((mode) => mode.id === effectiveModeId) ?? null);
     const isPending = Boolean(requestedModeId && requestedModeId !== currentModeId);
 
     return {

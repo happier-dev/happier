@@ -61,13 +61,14 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   // What their own App or terminal told the runner comes without any other fact.
   const facts: SessionOwnerRuntimeFacts = publication.kind === 'runtimeFacts' ? publication.facts : {};
   const { actionChoices: choices, permissionModeIntent, approvalProfile, ...others } = facts;
-  if (choices || approvalProfile !== undefined || bootstrap.settingsWithheld && permissionModeIntent && Object.keys(others).length === 0) {
+  const permissionMode = permissionModeIntent?.permissionMode;
+  if (choices || approvalProfile !== undefined || bootstrap.settingsWithheld && permissionMode !== undefined && Object.keys(others).length === 0) {
     if (!bootstrap.settingsWithheld || bootstrap.getBoundSessionId() !== input.sessionId || !await input.isTrackedCurrent()) return false;
     if (approvalProfile !== undefined && (!input.followApprovalProfile || Object.keys(others).length !== 0)) return false;
-    if (permissionModeIntent) await keepScopedSessionPermissionMode(input.sessionId, permissionModeIntent.permissionMode);
+    if (permissionMode !== undefined) await keepScopedSessionPermissionMode(input.sessionId, permissionMode);
     if (choices) await retainRequesterActionChoices({ happyHomeDir: configuration.happyHomeDir, attribution: bootstrap.attribution, choices });
     if (approvalProfile !== undefined) {
-      if ((permissionModeIntent || choices) && !await input.isTrackedCurrent()) return false;
+      if ((permissionMode !== undefined || choices) && !await input.isTrackedCurrent()) return false;
       return await input.followApprovalProfile?.(approvalProfile) === true;
     }
     return true;

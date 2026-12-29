@@ -6801,6 +6801,11 @@ lead's approval profile reference and the selected predecessor Task ID. Session
 approval consents belong to the lead Session's private Artifact. Earlier
 single-Task inputs and Task rows without `planWorker` remain readable.
 
+The runner's private owner fact can carry completion of the chosen Plan Mode
+without a Permissions change. Existing facts carrying a Permissions change
+remain readable. Reload the daemon and Session runner together. An earlier
+strict daemon requires the permission field and rejects completion-only facts.
+
 Cold result-back replays can recognize the original authenticated attempt and
 expected revision on the committed Task row. This private settlement field is
 optional on stored rows and omitted from Action snapshots. It acknowledges a

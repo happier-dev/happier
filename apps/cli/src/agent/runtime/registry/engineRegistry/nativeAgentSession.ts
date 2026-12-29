@@ -92,7 +92,7 @@ import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { getAgentSessionModeDescriptor, resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { computePendingSessionModeOverrideApplication } from '@/agent/runtime/permissions/modeFromMetadata';
@@ -2962,28 +2962,43 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     return await attestOpenOutcome('commit', { ownerRuntimeFacts });
                 }
                 : undefined;
-            const applyPermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['applyPermissionModeIntent']> = async (permissionMode, approvedToolName) => {
-                const metadata = hostRuntimeParams.session.getMetadataSnapshot();
-                const mode = metadata && readAcpSessionModeIntentFromMetadata(metadata);
-                const modeKind = resolveSessionModeKind(metadata);
-                const exitsPlan = approvedToolName !== undefined && (approvedToolName === 'ExitPlanMode'
-                    || resolveCanonicalToolNameAliasV2(approvedToolName, undefined) === 'ExitPlanMode');
-                const completedMode = mode?.modeId && ((modeKind === 'ask-first' && permissionMode === 'acceptEdits')
-                    || (mode.modeId === 'plan' && modeKind === 'plan' && exitsPlan))
-                    ? { modeId: mode.modeId, updatedAt: mode.updatedAt } : undefined;
-                const permissionModeIntent = createPermissionModeIntentFact(
-                    permissionMode, completedMode ? Math.max(Date.now(), completedMode.updatedAt + 1) : Date.now(),
-                );
-                if (!permissionModeIntent) return;
-                if (completedMode) permissionModeIntent.completedMode = completedMode;
-                await writeSessionOwnerRuntimeFacts({
-                    session: hostRuntimeParams.session,
-                    facts: { permissionModeIntent },
-                    writeLocally: () => hostRuntimeParams.session.updateMetadataAsCurrentPublisher((metadata) => (
-                        applySessionPermissionModeIntent(metadata, permissionModeIntent)
-                    )),
-                    publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
-                });
+            const preparePermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['preparePermissionModeIntent']> = (toolName) => {
+                const session = hostRuntimeParams.session;
+                const exitsPlan = toolName !== undefined && (toolName === 'ExitPlanMode'
+                    || resolveCanonicalToolNameAliasV2(toolName, undefined) === 'ExitPlanMode');
+                const planModeId = exitsPlan
+                    ? getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(identity.agentId))?.planModeId
+                    : undefined;
+                // The approval belongs to the Plan selected when the request was opened.
+                const requestMetadata = planModeId ? session.getMetadataSnapshot() : null;
+                const plan = requestMetadata && readAcpSessionModeIntentFromMetadata(requestMetadata);
+                return async ({ mode: permissionMode, decision }) => {
+                    let completedMode = decision === 'approved' && plan?.modeId && plan.modeId === planModeId ? plan : null;
+                    if (!completedMode && permissionMode === 'acceptEdits') {
+                        const metadata = session.getMetadataSnapshot();
+                        if (metadata && resolveSessionModeKind(metadata) === 'ask-first') {
+                            completedMode = readAcpSessionModeIntentFromMetadata(metadata);
+                        }
+                    }
+                    const completed = completedMode?.modeId
+                        ? { modeId: completedMode.modeId, updatedAt: completedMode.updatedAt }
+                        : undefined;
+                    if (permissionMode === undefined && !completed) return;
+                    const updatedAt = completed ? Math.max(Date.now(), completed.updatedAt + 1) : Date.now();
+                    const permissionModeIntent = permissionMode !== undefined
+                        ? createPermissionModeIntentFact(permissionMode, updatedAt)
+                        : completed ? { completedMode: completed, updatedAt } : null;
+                    if (!permissionModeIntent) return;
+                    if (permissionMode !== undefined && completed) permissionModeIntent.completedMode = completed;
+                    await writeSessionOwnerRuntimeFacts({
+                        session,
+                        facts: { permissionModeIntent },
+                        writeLocally: () => session.updateMetadataAsCurrentPublisher((metadata) => (
+                            applySessionPermissionModeIntent(metadata, permissionModeIntent)
+                        )),
+                        publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
+                    });
+                };
             };
             const nativeSessionServiceParams = {
                 permissionHandler: livePermissionHandler,
@@ -2994,7 +3009,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }
                     : {}),
                 readPermissionMode: hostRuntimeParams.getPermissionMode,
-                applyPermissionModeIntent,
+                preparePermissionModeIntent,
                 pluginId: identity.pluginId,
                 contributionId,
                 runtimeId: identity.agentId,
@@ -3036,7 +3051,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...(livePermissionHandler ? { permissionHandler: livePermissionHandler } : {}),
                     readPermissionMode: hostRuntimeParams.getPermissionMode,
                     readTurnStartingInputId: (turnId) => operations?.readTurnStartingInputId?.(turnId) ?? null,
-                    applyPermissionModeIntent,
+                    preparePermissionModeIntent,
                     ...(mediaAdapter ? {
                         createMediaService: (authorizeSourceRoot) => (
                             mediaAdapter.forAuthorizedSession(sessionId, authorizeSourceRoot)

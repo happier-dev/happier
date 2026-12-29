@@ -65,6 +65,24 @@ describe('sessionModeControl', () => {
     expect(control).toMatchObject({ requestedModeId: null, effectiveModeId: 'ask', isPending: false });
   });
 
+  it('shows Build after Plan completion until the Agent reports a newer Mode', () => {
+    const metadata = createMetadata({
+      flavor: 'qwen',
+      permissionMode: 'read-only',
+      sessionModesV2: { v: 2, agentId: 'qwen', updatedAt: 2, currentModeId: 'plan', availableModes: [
+        { id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }, { id: 'auto', name: 'Auto' },
+      ] },
+      sessionModeOverrideV1: { v: 1, updatedAt: 3, modeId: null },
+    });
+    expect(computeSessionModePickerControl({ agentId: 'qwen', metadata })).toMatchObject({
+      requestedModeId: null, effectiveModeId: '', isPending: false,
+    });
+    metadata.sessionModesV2 = { ...metadata.sessionModesV2!, updatedAt: 4 };
+    expect(computeSessionModePickerControl({ agentId: 'qwen', metadata })).toMatchObject({
+      effectiveModeId: 'plan', isPending: false,
+    });
+  });
+
   it('hides a saved Kimi Plan once the advertised workflow only offers Build', () => {
     const metadata = createMetadata({ sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'plan' } });
     expect(computeSessionModePickerControl({ agentId: 'kimi', metadata })).toMatchObject({

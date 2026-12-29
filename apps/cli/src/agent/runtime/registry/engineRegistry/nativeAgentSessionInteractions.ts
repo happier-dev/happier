@@ -19,7 +19,6 @@ import {
     type PluginMachineMaterializationRefV1,
 } from '@happier-dev/protocol';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { InteractionTransientStrictJsonValueV1Schema, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { normalizeQuestionAnswers, type QuestionAnswerWireValue } from '@/agent/permissions/structuredQuestionAnswers';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
@@ -34,7 +33,7 @@ import {
     createPluginSessionsInventory,
     readPluginSessionsSubagentObservation,
 } from '@/session/services/pluginSessionsInventory';
-import { bindNativePermissionChoices, combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
+import { bindNativePermissionChoices, combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision, type PluginSessionLiveCapabilities } from '@/session/services/pluginSessionHandleCapabilities';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -115,7 +114,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     /** The daemon's already-retained snapshot for this exact Home. */
     resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
     readPermissionMode?: () => string;
-    applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>, approvedToolName?: string) => Promise<void>;
+    preparePermissionModeIntent?: PluginSessionLiveCapabilities['preparePermissionModeIntent'];
     media?: SessionMediaService;
     presentation?: HostCurrentSessionUiServices['presentation'];
     currentSessionUi?: HostCurrentSessionUiServices;
@@ -210,7 +209,7 @@ async function presentBoundPermissionRequest(
         permissionHandler: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
         request: InteractionTransientRequestV1;
         signal: AbortSignal;
-        applyPermissionModeIntent?: NativeAgentSessionInteractionParams['applyPermissionModeIntent'];
+        preparePermissionModeIntent?: NativeAgentSessionInteractionParams['preparePermissionModeIntent'];
         runSidechainId?: string;
     }> & NativePermissionPresentationContext,
 ): Promise<InteractionTransientResultV1> {
@@ -231,7 +230,7 @@ async function presentBoundPermissionRequest(
         ? request.subject.name
         : 'AskUserQuestion';
     const acknowledgeDecisionApplication = createNativePermissionDecisionApplication({
-        applyPermissionModeIntent: params.applyPermissionModeIntent,
+        preparePermissionModeIntent: params.preparePermissionModeIntent,
         toolName,
     });
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
@@ -248,7 +247,7 @@ async function presentBoundPermissionRequest(
                 ...(request.kind === 'approval' && toolCallId ? { toolCallId } : {}),
                 ...(request.kind === 'approval' ? bindNativePermissionChoices({
                     nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices,
-                }, params.applyPermissionModeIntent) : {}),
+                }, params.preparePermissionModeIntent) : {}),
                 ...(request.kind === 'questions' && permissionContext?.lifetime === 'occurrence'
                     ? { origin: 'host_occurrence_question' as const }
                     : permissionContext?.origin ? { origin: permissionContext.origin } : {}),
@@ -372,7 +371,7 @@ function createNativeCurrentInteractionOwner(
             permissionHandler,
             request,
             signal: options.signal,
-            applyPermissionModeIntent: params.applyPermissionModeIntent,
+            preparePermissionModeIntent: params.preparePermissionModeIntent,
             runSidechainId: params.runSidechainId,
             ...options.presentationContext as NativePermissionPresentationContext | undefined,
         })) satisfies Parameters<typeof createCurrentSessionInteractionOwner>[0]['present'],
@@ -617,7 +616,7 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                                         ...(permissionHandler ? { permissionHandler } : {}),
                                         interactions,
                                         readPermissionMode: params.readPermissionMode ?? (() => 'unavailable'),
-                                        ...(params.applyPermissionModeIntent ? { applyPermissionModeIntent: params.applyPermissionModeIntent } : {}),
+                                        ...(params.preparePermissionModeIntent ? { preparePermissionModeIntent: params.preparePermissionModeIntent } : {}),
                                         ...(params.readActiveTurnAdmissionWitness
                                             ? { readActiveTurnAdmissionWitness: params.readActiveTurnAdmissionWitness }
                                             : {}),
