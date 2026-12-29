@@ -102,13 +102,13 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         const app = createTestApp();
         registerMtlsAuthRoutes(app);
-        const enter = (subject: string, upn = subject) => app.inject({
+        const enter = (subject: string, upn = subject, provisionPlain?: true) => app.inject({
             method: "POST",
             url: "/v1/auth/mtls",
             headers: { "x-happier-client-cert-email": subject, "x-happier-client-cert-upn": upn },
             ...(mode === "keyed" ? {
                 payload: { purpose: "mtls_account_enrollment", proofHash: createHash("sha256").update(subject).digest("hex") },
-            } : {}),
+            } : { payload: { provisionPlain } }),
         });
         return { app, enter };
     }
@@ -117,9 +117,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         const { app, enter } = useDeploymentCertificateMapping("keyless");
         if (source === "san_email") delete process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE;
         await app.ready();
-        const first = await enter("alice@example.com");
+        const first = await enter("alice@example.com", undefined, true);
         expect(first.statusCode, first.body).toBe(200);
-        const second = await enter("bob@example.com");
+        const second = await enter("bob@example.com", undefined, true);
         expect(second.statusCode, second.body).toBe(200);
         expect(first.json().token).not.toBe(second.json().token);
         const settings = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
@@ -206,7 +206,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             expect(await db.account.count()).toBe(before);
             // A resembling name, or Alice's own email in another field, is not Alice.
             for (const [email, upn] of [[`alice.${newcomer}@example.com`, `alice.${newcomer}@directory.example.com`], [`${newcomer}@example.com`, "alice@example.com"]]) {
-                const admitted = await enter(email!, upn);
+                const admitted = await enter(email!, upn, true);
                 expect(admitted.statusCode, admitted.body).toBe(200);
                 if (mode === "keyed") expect(admitted.json()).toMatchObject({ pending: expect.any(String) });
             }
@@ -238,13 +238,14 @@ describe("authRoutes (mTLS) (integration)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
         } } });
         await app.ready();
-        const enterSam = (email: string) => app.inject({
+        const enterSam = (email: string, provisionPlain?: true) => app.inject({
             method: "POST", url: "/v1/auth/mtls",
+            payload: { provisionPlain },
             headers: { "x-happier-client-cert-email": email, "x-happier-client-cert-subject": "CN=Sam Lee" },
         });
         const own = await enterSam("sam.old@example.com");
         expect(own.statusCode, own.body).toBe(403);
-        const namesake = await enterSam("sam.new@example.com");
+        const namesake = await enterSam("sam.new@example.com", true);
         expect(namesake.statusCode, namesake.body).toBe(200);
     });
 
@@ -328,7 +329,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await setHomeSettings({
             actorAccountId: owner.id, write: { ...write, mtlsMappingConfirmation: preview.review.confirmation },
         })).toMatchObject({ status: "applied" });
-        expect((await enter("carol@example.com")).statusCode).toBe(200);
+        expect((await enter("carol@example.com", undefined, true)).statusCode).toBe(200);
     });
 
     it("reviews the first recording of the deployed forwarding format even when the source is saved", async () => {
@@ -368,7 +369,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         })).toMatchObject({ status: "applied" });
         registerAuthEntryRoute(app, { isEmailDeliveryReady: () => false });
         await app.ready();
-        expect((await enter("member@example.com")).statusCode).toBe(200);
+        expect((await enter("member@example.com", undefined, true)).statusCode).toBe(200);
         const binding = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls" } });
         await db.accountIdentity.create({ data: {
             accountId: binding.accountId, provider: "email", providerUserId: "member@example.com",
@@ -572,6 +573,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                 "x-happier-client-cert-email": "alice@example.com",
                 "x-happier-client-cert-upn": "alice@directory.example.com",
             },
+            payload: { provisionPlain: true },
             remoteAddress: "127.0.0.1",
         } as const;
         const stale = await app.inject(certificate);
@@ -584,7 +586,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             .toEqual([{ providerUserId: "alice@directory.example.com" }]);
     });
 
-    it("auto-provisions with saved Home mTLS policy and refuses provisioning after it is disabled", async () => {
+    it("requires a choice before provisioning with saved Home mTLS policy and refuses provisioning after it is disabled", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
@@ -614,15 +616,20 @@ describe("authRoutes (mTLS) (integration)", () => {
         const app = createTestApp();
         registerMtlsAuthRoutes(app);
         await app.ready();
-        const res = await app.inject({
-            method: "POST",
+        const request = {
+            method: "POST" as const,
             url: "/v1/auth/mtls",
             headers: {
                 "x-happier-client-cert-email": "alice@example.com",
                 "x-happier-client-cert-sha256": "sha256:abc123",
                 "x-happier-client-cert-issuer": "  CN=Example Root CA  ",
             },
-        });
+        };
+        const unanswered = await app.inject(request);
+        expect(unanswered.statusCode).toBe(403);
+        expect(unanswered.json()).toEqual({ error: "keyed-authentication-required" });
+        expect(await db.account.count()).toBe(0);
+        const res = await app.inject({ ...request, payload: { provisionPlain: true } });
 
         expect(res.statusCode, res.body).toBe(200);
         const body = res.json() as any;
@@ -636,6 +643,10 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         expect(accounts).toHaveLength(1);
         expect(accounts[0]?.publicKey).toBeNull();
+        expect(accounts[0]?.encryptionMode).toBe("plain");
+        const returning = await app.inject(request);
+        expect(returning.statusCode).toBe(200);
+        expect(await auth.verifyToken(returning.json().token)).toMatchObject({ userId: accounts[0]?.id });
         expect(accounts[0]?.AccountIdentity?.[0]?.provider).toBe("mtls");
         expect(accounts[0]?.AccountIdentity?.[0]?.providerUserId).toBe("alice@example.com");
 
@@ -767,6 +778,16 @@ describe("authRoutes (mTLS) (integration)", () => {
         })).resolves.toEqual({ acceptedAt: null, acceptedByAccountId: null });
         delete process.env.HAPPIER_BUILD_FEATURES_DENY;
 
+        const unanswered = await app.inject({
+            method: "POST",
+            url: "/v1/auth/mtls",
+            headers,
+            payload: { admission: { kind: "team_invitation", token: invitationToken } },
+        });
+        expect(unanswered.statusCode).toBe(403);
+        expect(unanswered.json()).toEqual({ error: "keyed-authentication-required" });
+        expect(await db.account.count()).toBe(1);
+
         // The database boundary changes the newly admitted Account before the
         // real token owner revalidates it. No internal finalizer is mocked out.
         await db.$executeRawUnsafe(`CREATE TRIGGER mtls_invitation_mint_failure
@@ -776,7 +797,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             method: "POST",
             url: "/v1/auth/mtls",
             headers,
-            payload: { admission: { kind: "team_invitation", token: invitationToken } },
+            payload: { provisionPlain: true, admission: { kind: "team_invitation", token: invitationToken } },
         });
         expect(failed.statusCode).toBe(403);
         expect(await db.accountIdentity.findFirst({
@@ -794,7 +815,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             method: "POST",
             url: "/v1/auth/mtls",
             headers,
-            payload: { admission: { kind: "team_invitation", token: invitationToken } },
+            payload: { provisionPlain: true, admission: { kind: "team_invitation", token: invitationToken } },
         });
 
         expect(response.statusCode, JSON.stringify({
@@ -869,7 +890,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             const response = await app.inject({
                 method: "POST", url: "/v1/auth/mtls",
                 headers: { "x-happier-client-cert-email": "wait@example.com", "x-happier-client-cert-sha256": "sha256:mtls-seat" },
-                payload: { teamId: team.id, admission: { kind: "team_invitation", token } },
+                payload: { provisionPlain: true, teamId: team.id, admission: { kind: "team_invitation", token } },
             });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ token: expect.any(String), teamId: null });
@@ -1048,6 +1069,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                 method: "POST",
                 url: "/v1/auth/mtls",
                 headers: { "x-happier-client-cert-email": "alice@example.com" },
+                payload: { provisionPlain: true },
             });
             expect(response.statusCode).toBe(500);
             expect(await db.account.count()).toBe(0);
@@ -1570,6 +1592,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls",
+            payload: { provisionPlain: true },
             headers: {
                 "x-happier-client-cert-email": "alice@example.com",
                 "x-happier-client-cert-issuer": "C=US, O=Example Corp, CN=Example Root CA",
@@ -1690,7 +1713,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             headers: { "x-happier-client-cert-email": `${entry.replace(" ", "-")}@example.com` },
             remoteAddress: "127.0.0.1",
         } as const;
-        const initial = await app.inject({ method: "POST", url: "/v1/auth/mtls", ...certificate });
+        const initial = await app.inject({ method: "POST", url: "/v1/auth/mtls", payload: { provisionPlain: true }, ...certificate });
         expect(initial.statusCode, initial.body).toBe(200);
         const created = await auth.verifyToken(initial.json().token);
         if (!created) throw new Error("expected a verified starting credential");
@@ -1895,10 +1918,18 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(proofless.json()).toEqual({ error: "invalid-code" });
         const wrongProof = await app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code, proof: "different-initiating-app" } });
         expect(wrongProof.statusCode).toBe(401);
-        const claimRes = await app.inject({
+        const unanswered = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls/claim",
             payload: { proof, code },
+        });
+        expect(unanswered.statusCode).toBe(403);
+        expect(unanswered.json()).toEqual({ error: "keyed-authentication-required" });
+        expect(await db.account.count()).toBe(0);
+        const claimRes = await app.inject({
+            method: "POST",
+            url: "/v1/auth/mtls/claim",
+            payload: { proof, code, provisionPlain: true },
         });
         expect(claimRes.statusCode).toBe(200);
         const claimBody = claimRes.json() as any;
@@ -2308,7 +2339,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const claimed = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls/claim",
-            payload: { proof, code, admissionReference: preparation.admissionReference },
+            payload: { proof, code, admissionReference: preparation.admissionReference, ...(returning ? {} : { provisionPlain: true }) },
         });
         expect(claimed.statusCode).toBe(returning ? 409 : 200);
         const identity = await db.accountIdentity.findFirstOrThrow({
@@ -2652,8 +2683,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(code).toBeTruthy();
 
         const [c1, c2] = await Promise.all([
-            app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { proof, code } }),
-            app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { proof, code } }),
+            app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { proof, code, provisionPlain: true } }),
+            app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { proof, code, provisionPlain: true } }),
         ]);
 
         const statuses = [c1.statusCode, c2.statusCode].sort();

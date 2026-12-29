@@ -215,8 +215,10 @@ Recommendation:
 ## Auto-provisioning
 
 With auto-provisioning enabled, a verified personal certificate can start setup
-for an unlinked identity when Home admission allows it. A known identity returns
-to the Account already linked to it. When auto-provisioning is disabled, an
+for an unlinked identity when Home admission allows it. In 0.3 development,
+the App and CLI ask for confirmation before creating an Account without
+end-to-end encryption. Opening the App can still sign in a returning certificate
+to its linked Account automatically. When auto-provisioning is disabled, an
 unlinked identity needs another permitted Account setup method.
 
 ### Encrypted Account setup (0.3 development)

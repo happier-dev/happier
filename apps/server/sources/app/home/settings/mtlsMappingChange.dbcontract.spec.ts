@@ -53,7 +53,7 @@ it.each(["sequential", "concurrent"] as const)("records the default mapping once
             email, upn: null, subject: null, fingerprint: null, issuer: null,
         }, readAuthMtlsFeatureEnv(env));
         if (!identity) throw new Error("expected a certificate identity");
-        return await finalizeMtlsAuthenticationInTx(tx, { env, homeGovernancePolicy, identity, requestIp: "127.0.0.1" });
+        return await finalizeMtlsAuthenticationInTx(tx, { env, homeGovernancePolicy, identity, provisionPlain: true, requestIp: "127.0.0.1" });
     }, { isolationLevel: "Serializable" }).catch(error => {
         bothReadSettings.resolve();
         throw error;

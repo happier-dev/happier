@@ -15336,6 +15336,7 @@ settingsSession: {
         chooseEncryptionBody: '此Home支援加密與不加密帳戶。請選擇你希望如何儲存帳戶資料。',
         chooseEncryptionEncrypted: '繼續使用端對端加密',
         chooseEncryptionPlain: '繼續不加密',
+        certificateCreatePlain: '第一次來這裡？這會建立一個不使用端對端加密的帳戶。',
         signUpWithProvider: ({ provider }: { provider: string }) => `使用 ${provider} 繼續`,
         signInWithCertificate: '使用憑證登入',
         continueWithCertificate: '使用憑證繼續',

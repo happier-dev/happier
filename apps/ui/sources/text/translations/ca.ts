@@ -17396,6 +17396,7 @@ settingsSession: {
         chooseEncryptionBody: 'Aquest Home admet comptes xifrats i no xifrats. Tria com vols emmagatzemar les dades del teu compte.',
         chooseEncryptionEncrypted: "Continua amb xifratge d'extrem a extrem",
         chooseEncryptionPlain: 'Continua sense xifratge',
+        certificateCreatePlain: 'És el primer cop? Això crea un compte sense xifratge d’extrem a extrem.',
         signUpWithProvider: ({ provider }: { provider: string }) => `Continua amb ${provider}`,
         signInWithCertificate: 'Inicia sessió amb certificat',
         continueWithCertificate: 'Continua amb un certificat',

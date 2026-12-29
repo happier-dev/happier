@@ -18596,6 +18596,7 @@ settingsSession: {
     chooseEncryptionBody: "このHomeは暗号化あり／なしのアカウントに対応しています。アカウントデータの保存方法を選択してください。",
     chooseEncryptionEncrypted: "エンドツーエンド暗号化で続行",
     chooseEncryptionPlain: "暗号化なしで続行",
+    certificateCreatePlain: '初めてのご利用ですか？エンドツーエンド暗号化を使用しないアカウントが作成されます。',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `${provider}で続行`,
     signInWithCertificate: "証明書でサインイン",

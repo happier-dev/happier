@@ -2,6 +2,8 @@ import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import type { HomeClientCertificateDisplay, NativeCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
@@ -15,6 +17,19 @@ export function resolveHomeCertificateSignInSources(
         device: binding?.status === 'available' && (binding.managed || !binding.locked) ? binding : null,
         browser: !managedLock && !(binding && 'locked' in binding && binding.locked),
     };
+}
+
+export function isCertificateAccountCreationRequired(status: number, payload: unknown): boolean {
+    return status === 403 && typeof payload === 'object' && payload !== null
+        && 'error' in payload && payload.error === 'keyed-authentication-required';
+}
+
+export function confirmCertificateAccountCreation(mode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<boolean> {
+    return Modal.confirm(
+        t('welcome.createAccount'),
+        t(mode === 'e2ee' ? 'welcome.chooseEncryptionEncrypted' : 'welcome.certificateCreatePlain'),
+        { confirmText: t('welcome.createAccount'), cancelText: t('common.cancel'), signal },
+    );
 }
 
 export async function prepareCertificateBrowserProof(webOrigin: string | undefined, desktop: boolean) {

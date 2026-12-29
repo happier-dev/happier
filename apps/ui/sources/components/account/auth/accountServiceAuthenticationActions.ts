@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { Modal } from '@/modal';
+import { confirmCertificateAccountCreation } from '@/auth/flows/homeCertificateSignIn';
 import { beginAccountDirectoryCertificateSignIn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
@@ -164,11 +164,9 @@ export async function launchAccountServiceCertificateAuthentication(input: Reado
             ? input.execution.mode === 'keyed' ? 'e2ee'
                 : input.execution.mode === 'keyless' ? 'plain' : input.execution.recommendedProvisionMode ?? 'e2ee'
             : undefined;
-        if (provisioningMode && (input.automatic || !await Modal.confirm(
-            t('welcome.createAccount'),
-            t(provisioningMode === 'e2ee' ? 'welcome.chooseEncryptionEncrypted' : 'welcome.chooseEncryptionPlain'),
-            { confirmText: t('welcome.createAccount'), cancelText: t('common.cancel'), signal: input.signal },
-        ))) return { kind: 'cancelled' };
+        if (provisioningMode && (input.automatic || !await confirmCertificateAccountCreation(provisioningMode, input.signal))) {
+            return { kind: 'cancelled' };
+        }
         const result = await beginAccountDirectoryCertificateSignIn({
             service: input.authority, intent: input.intent, returnTo: input.returnTo, accountEntryReturnTo: input.accountEntryReturnTo,
             provisioningMode, signal: input.signal, automatic: input.automatic,

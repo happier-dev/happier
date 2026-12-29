@@ -219,6 +219,26 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe(home.serverUrl);
     });
+    it.each([true, false])('honors the plain Account choice on the browser return (%s)', async accepted => {
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(accepted);
+        const defaultRequest = request.getMockImplementation()!;
+        request.mockImplementation(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/auth/mtls/claim') return defaultRequest(input, init);
+            return JSON.parse(String(init?.body)).provisionPlain === true
+                ? json({ token }) : json({ error: 'keyed-authentication-required' }, 403);
+        });
+
+        await mountRoute();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(claimCalls().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+            { code: 'mtls-code', proof: 'client-held-attempt-proof' },
+            ...(accepted ? [{ code: 'mtls-code', proof: 'client-held-attempt-proof', provisionPlain: true }] : []),
+        ]);
+        if (accepted) expect(login).toHaveBeenCalledOnce();
+        else expect(login).not.toHaveBeenCalled();
+    });
+
     it('goes back to where the person started when they keep the key this certificate sign-in would replace', async () => {
         const stored = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'earlier-account' })).toString('base64url')}.sig`,
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };

@@ -18534,6 +18534,7 @@ settingsSession: {
     chooseEncryptionBody: "Questo Home supporta account crittografati e non crittografati. Scegli come vuoi archiviare i dati del tuo account.",
     chooseEncryptionEncrypted: "Continua con crittografia end‑to‑end",
     chooseEncryptionPlain: "Continua senza crittografia",
+    certificateCreatePlain: 'È la prima volta qui? Verrà creato un account senza crittografia end-to-end.',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Continua con ${provider}`,
     signInWithCertificate: "Accedi con certificato",

@@ -18405,6 +18405,7 @@ settingsSession: {
         chooseEncryptionBody: 'Dieses Home unterstützt verschlüsselte und unverschlüsselte Konten. Wähl, wie deine Kontodaten gespeichert werden sollen.',
         chooseEncryptionEncrypted: 'Mit Ende-zu-Ende-Verschlüsselung weiter',
         chooseEncryptionPlain: 'Ohne Verschlüsselung weiter',
+        certificateCreatePlain: 'Neu hier? Dadurch wird ein Konto ohne Ende-zu-Ende-Verschlüsselung erstellt.',
         signUpWithProvider: ({ provider }: { provider: string }) => `Weiter mit ${provider}`,
         signInWithCertificate: 'Mit Zertifikat anmelden',
         continueWithCertificate: 'Mit Zertifikat fortfahren',

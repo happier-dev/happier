@@ -108,6 +108,20 @@ function readRefusal(response: Response, payload: CertificatePayload): Certifica
   return { kind: response.status === 409 && payload.error === 'restore-required' ? 'restore' : 'refused' };
 }
 
+export async function confirmCliCertificateAccountCreation(input: Readonly<{
+  keyed: boolean;
+  hosted: boolean;
+  signal?: AbortSignal;
+  prompt?: typeof promptInput;
+}>): Promise<boolean> {
+  const terms = 'accept the Happier Terms of Service (https://docs.happier.dev/legal/terms)';
+  const question = input.keyed
+    ? `Create an Account for this certificate with end-to-end encryption${input.hosted ? ` and ${terms}` : ''}`
+    : `New here? This makes an Account without end-to-end encryption.${input.hosted ? ` To continue, ${terms}.` : ''}`;
+  const decision = await input.prompt?.(`${question} [y/N]? `, { signal: input.signal });
+  return decision !== undefined && /^y(?:es)?$/iu.test(decision.trim());
+}
+
 /** Runs once this computer is registered. The Account exists and its key was shown, so a failure never undoes the sign-in. */
 export async function finishCreatedHomeAccountSetup(input: Readonly<{
   token: string;
@@ -159,11 +173,23 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   const credentialKind = 'account';
   // The wire only sends a credential kind when requesting a terminal sign-in.
   input.signal?.throwIfAborted();
-  const started = await postBeforeClaim(gateway, '/v1/auth/mtls', proof
+  let started = await postBeforeClaim(gateway, '/v1/auth/mtls', proof
     ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash }
     : {});
   if (!started) return { kind: 'connection_unavailable' };
-  const pending = await readPayload(started);
+  let pending = await readPayload(started);
+  if (!keyed && started.status === 403 && pending.error === 'keyed-authentication-required' && !input.automatic) {
+    input.signal?.throwIfAborted();
+    if (!input.current()) return { kind: 'cancelled' };
+    if (!await confirmCliCertificateAccountCreation({
+      keyed: false, hosted: false, signal: input.signal, prompt: promptInput,
+    })) return { kind: 'declined' };
+    input.signal?.throwIfAborted();
+    if (!input.current()) return { kind: 'cancelled' };
+    started = await postBeforeClaim(gateway, '/v1/auth/mtls', { provisionPlain: true });
+    if (!started) return { kind: 'connection_unavailable' };
+    pending = await readPayload(started);
+  }
   if (!started.ok) return readRefusal(started, pending);
   const existingToken = readToken(pending);
   if (existingToken) return { kind: 'authenticated', response: {

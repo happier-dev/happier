@@ -14,16 +14,19 @@ export type TeamInvitationAccountAdmissionV1 = z.infer<
   typeof TeamInvitationAccountAdmissionV1Schema
 >;
 
+const mtlsPlainProvisionChoice = () => z.optional(z.literal(true));
+
 /** The initiating Home and optional Team selected for direct certificate sign-in. */
 export const MtlsDirectHomeSignInInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
   credentialKind: z.optional(z.literal('terminal')),
+  provisionPlain: mtlsPlainProvisionChoice(),
 }));
 
 /** Explicit creation choices for a certificate sign-in at an Account Service. */
 export const MtlsDirectoryPlainSignInOptionsV1Schema = lazyZodSchema(() => z.strictObject({
-  provisionPlain: z.optional(z.literal(true)),
+  provisionPlain: mtlsPlainProvisionChoice(),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 

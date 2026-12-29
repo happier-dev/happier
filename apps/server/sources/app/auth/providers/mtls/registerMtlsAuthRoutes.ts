@@ -146,7 +146,11 @@ const MTLS_DIRECTORY_CLAIM_FIELDS = {
 };
 
 const MTLS_CLAIM_REQUEST_SCHEMA = z.union([
-    z.strictObject({ ...MTLS_CLAIM_PROOF_FIELDS, admissionReference: z.optional(z.string()) }),
+    z.strictObject({
+        ...MTLS_CLAIM_PROOF_FIELDS,
+        admissionReference: z.optional(z.string()),
+        provisionPlain: MtlsDirectHomeSignInInputV1Schema.shape.provisionPlain,
+    }),
     MTLS_IDENTITY_PREVIEW_SCHEMA,
     MTLS_ENROLLMENT_CLAIM_STEP_SCHEMA,
     z.extend(MTLS_ENROLLMENT_CLAIM_STEP_SCHEMA, {
@@ -767,7 +771,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             }) };
                         }
                         return await finalizeMtlsAuthenticationInTx(tx, {
-                            ...context, directory: { ...body, preparation },
+                            ...context,
+                            provisionPlain: body.provisionPlain,
+                            directory: { preparation, termsAcceptance: body.termsAcceptance },
                         });
                     }, { isolationLevel: "Serializable" });
                     if ("pending" in finalized) return reply.send({ success: true, pending: finalized.pending });
@@ -786,7 +792,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     return reply.code(403).send({ error: error.code });
                 }
             }
-            const { teamId: selectedTeam, admission: invitationAdmission, credentialKind } = direct.data;
+            const { teamId: selectedTeam, admission: invitationAdmission, credentialKind, provisionPlain } = direct.data;
             if (stepUp) {
                 const [linkedIdentity, account] =
                     await Promise.all([
@@ -865,6 +871,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         env,
                         homeGovernancePolicy,
                         credentialKind,
+                        provisionPlain,
                         ...(team ? { team } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS finalization composes Account creation/currentness with invitation and Team-policy admission. */ });
@@ -884,7 +891,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (!(error instanceof MtlsFinalizationAbort)) throw error;
                 if (error.code === "restore-required") return reply.code(409).send({ error: "restore-required" });
                 if (error.code === "account-disabled") return reply.code(403).send({ error: "account-disabled" });
-                if (error.code === "e2ee-required") return reply.code(403).send({ error: "e2ee-required" });
+                if (error.code === "e2ee-required" || error.code === "keyed-authentication-required") {
+                    return reply.code(403).send({ error: error.code });
+                }
                 return reply.code(403).send({ error: "not-eligible" });
             }
         },
@@ -965,7 +974,10 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             return { pending: code, teamInvitation: undefined };
                         }
                         return await finalizeMtlsAuthenticationInTx(tx, {
-                            ...context, directory: { ...body, preparation }, claim: acquired,
+                            ...context,
+                            provisionPlain: body.provisionPlain,
+                            directory: { preparation, termsAcceptance: body.termsAcceptance },
+                            claim: acquired,
                         });
                     }
                     if ("accountId" in authorization) {
@@ -1012,6 +1024,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         identity: acquired.claim.identity,
                         requestIp: request.ip,
                         claim: acquired,
+                        provisionPlain: "provisionPlain" in body ? body.provisionPlain : undefined,
                         env,
                         homeGovernancePolicy,
                         ...(team ? {

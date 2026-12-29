@@ -106,6 +106,7 @@ describe("external identity disconnect route", () => {
                 url: "/v1/auth/mtls",
                 headers: { "x-happier-client-cert-email": subject },
                 remoteAddress: "127.0.0.1",
+                payload: { provisionPlain: true },
             });
             expect(login.statusCode, login.body).toBe(200);
             const certificate = await db.accountIdentity.findFirstOrThrow({

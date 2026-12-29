@@ -5,6 +5,7 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
+import { confirmCertificateAccountCreation, isCertificateAccountCreationRequired } from '@/auth/flows/homeCertificateSignIn';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -305,7 +306,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                 });
 
-                let res = await requestAtTarget(
+                const claim = (provisionPlain?: true) => requestAtTarget(
                     '/v1/auth/mtls/claim',
                     {
                         method: 'POST',
@@ -313,6 +314,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         body: JSON.stringify({
                             code,
                             proof,
+                            provisionPlain,
                             ...(keyedEnrollment ? { purpose: 'mtls_account_enrollment' } : {}),
                             ...(pending.teamContinuation
                                 ? { admissionReference: pending.teamContinuation.admissionReference }
@@ -330,8 +332,20 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         bodyFailure: readHomeTransportFailure(error),
                     }),
                 );
+                let res = await claim();
                 let { json, bodyFailure } = await readClaimBody(res);
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                if (!keyedEnrollment && isCertificateAccountCreationRequired(res.status, json)) {
+                    const accepted = await confirmCertificateAccountCreation('plain', controller.signal);
+                    if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                    if (!accepted) {
+                        if (await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                        return;
+                    }
+                    res = await claim(true);
+                    ({ json, bodyFailure } = await readClaimBody(res));
+                    if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                }
                 const savedHome = { kind: 'saved_profile' as const, profileRef: serverId };
                 const enrollmentHome = keyedEnrollment ? resolveHomeAuthenticationTarget(savedHome) : null;
                 if (res.ok && keyedEnrollment && json?.success === true && json.pending === code) {

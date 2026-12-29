@@ -60,7 +60,7 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
-import { prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
+import { confirmCertificateAccountCreation, isCertificateAccountCreationRequired, prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
@@ -926,7 +926,7 @@ async function runExecutableHomeAuthentication(
             if (!attempt) return;
             trial = { address, attempt };
         }
-        const { response, payload } = await withApprovedHomeCertificateDispatch({
+        const signIn = (provisionPlain?: true) => withApprovedHomeCertificateDispatch({
             target: certificateTarget,
             canonicalAuthUrl: resolvedTarget.canonicalServerUrl,
             expectedHome: { serverIdentityId: resolvedTarget.serverIdentityId, verification: { kind: 'enrollment' } },
@@ -937,20 +937,31 @@ async function runExecutableHomeAuthentication(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                provisionPlain,
                 ...(options.teamAdmission ? { teamId: options.teamAdmission.teamId } : {}),
                 ...(options.teamAdmission?.invitationToken
                     ? { admission: { kind: 'team_invitation', token: options.teamAdmission.invitationToken } }
                     : {}),
             }),
         }, async response => ({ response, payload: await response.json().catch(() => null) })));
-        const currentHome = resolveHomeAuthenticationTarget(request.authority.target);
-        if (currentHome?.serverIdentityId !== resolvedTarget.serverIdentityId
-            || currentHome.serverId !== resolvedTarget.serverId
-            || currentHome.certificateTarget.status !== 'ready'
-            || currentHome.certificateTarget.applicationUrl !== certificateTarget.applicationUrl) {
-            return { kind: 'certificate_failed', reason: 'destination_unavailable' };
-        }
+        const targetIsCurrent = () => {
+            const currentHome = resolveHomeAuthenticationTarget(request.authority.target);
+            return currentHome?.serverIdentityId === resolvedTarget.serverIdentityId
+                && currentHome.serverId === resolvedTarget.serverId
+                && currentHome.certificateTarget.status === 'ready'
+                && currentHome.certificateTarget.applicationUrl === certificateTarget.applicationUrl;
+        };
+        let { response, payload } = await signIn();
         if (options.signal?.aborted) return;
+        if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        if (isCertificateAccountCreationRequired(response.status, payload)) {
+            if (options.automatic) return { kind: 'certificate_failed', reason: 'consent_required' };
+            if (!await confirmCertificateAccountCreation('plain', options.signal) || options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            ({ response, payload } = await signIn(true));
+            if (options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        }
         const refusal = readCertificateAccountRefusal(response.status, payload);
         if (refusal) {
             return refusal.reason === 'account_not_eligible' && canChooseAnotherCertificate

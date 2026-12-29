@@ -72,7 +72,7 @@ describe("Account Service certificate entry (integration)", () => {
             headers: { "x-happier-client-cert-email": subject, "x-happier-client-cert-upn": upn },
             ...(mode === "keyed" ? {
                 payload: { purpose: "mtls_account_enrollment", proofHash: createHash("sha256").update(subject).digest("hex") },
-            } : {}),
+            } : { payload: { provisionPlain: true } }),
         });
         return { app, enter };
     }
@@ -206,6 +206,14 @@ describe("Account Service certificate entry (integration)", () => {
         const refused = await enter("home-only@example.com");
         expect(refused.statusCode).toBe(403);
         expect(refused.json()).toMatchObject({ error: "not-eligible" });
+    });
+
+    it("asks an unanswered newcomer to choose when the Account Service offers only encrypted signup", async () => {
+        const { enter } = service("keyed");
+        const response = await enter("newcomer@example.com");
+        expect(response.statusCode).toBe(403);
+        expect(response.json()).toEqual({ error: "keyed-authentication-required" });
+        expect(await db.account.count()).toBe(0);
     });
 
     it("requires explicit consent and a directory proof for fresh encrypted enrollment", async () => {

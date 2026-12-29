@@ -18414,6 +18414,7 @@ settingsSession: {
     chooseEncryptionBody: "Este Home oferece suporte a contas criptografadas e não criptografadas. Escolha como você quer armazenar os dados da sua conta.",
     chooseEncryptionEncrypted: "Continuar com criptografia de ponta a ponta",
     chooseEncryptionPlain: "Continuar sem criptografia",
+    certificateCreatePlain: 'É a sua primeira vez aqui? Isso cria uma conta sem criptografia de ponta a ponta.',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Continuar com ${provider}`,
     signInWithCertificate: "Entrar com certificado",

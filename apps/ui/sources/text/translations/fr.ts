@@ -18185,6 +18185,7 @@ settingsSession: {
     chooseEncryptionBody: "Ce Home accepte les comptes chiffrés et non chiffrés. Choisis comment stocker les données de ton compte.",
     chooseEncryptionEncrypted: "Continuer avec le chiffrement de bout en bout",
     chooseEncryptionPlain: "Continuer sans chiffrement",
+    certificateCreatePlain: 'Première visite ? Cela crée un compte sans chiffrement de bout en bout.',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Continuer avec ${provider}`,
     signInWithCertificate: "Se connecter avec un certificat",

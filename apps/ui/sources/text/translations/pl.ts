@@ -18136,6 +18136,7 @@ settingsSession: {
     chooseEncryptionBody: "Ten Home obsługuje konta szyfrowane i nieszyfrowane. Wybierz, jak chcesz przechowywać dane konta.",
     chooseEncryptionEncrypted: "Kontynuuj z szyfrowaniem end‑to‑end",
     chooseEncryptionPlain: "Kontynuuj bez szyfrowania",
+    certificateCreatePlain: 'Jesteś tu po raz pierwszy? Spowoduje to utworzenie konta bez szyfrowania od końca do końca.',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Kontynuuj z ${provider}`,
     signInWithCertificate: "Zaloguj się certyfikatem",

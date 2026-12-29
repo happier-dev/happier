@@ -477,7 +477,7 @@ describe('executeHomeAuthentication native mTLS', () => {
 
     it.each([
         ['keyed', 'welcome.chooseEncryptionEncrypted'],
-        ['keyless', 'welcome.chooseEncryptionPlain'],
+        ['keyless', 'welcome.certificateCreatePlain'],
     ] as const)('names the encryption choice before creating a %s Directory Account', async (mode, choice) => {
         const input = directoryIntent('srv_directory_certificate_confirm');
         vi.mocked(Modal.confirm).mockClear();
@@ -638,6 +638,42 @@ describe('executeHomeAuthentication native mTLS', () => {
             Platform.OS = originalOs;
         }
     });
+
+    it.each(['accepted', 'declined', 'automatic', 'managed refusal'] as const)(
+        'handles a first certificate sign-in when the choice is %s', async decision => {
+            const gateway = 'https://edge.example.test';
+            boundary.approvedCertificateOrigin.current = gateway;
+            const confirm = vi.mocked(Modal.confirm);
+            confirm.mockClear();
+            if (decision === 'accepted' || decision === 'declined') confirm.mockResolvedValueOnce(decision === 'accepted');
+            const signIns: unknown[] = [];
+            boundary.request.mockImplementation(async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/features') {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+                }
+                if (path === '/health') return Response.json({});
+                expect(path).toBe('/v1/auth/mtls');
+                const body = JSON.parse(String(init?.body));
+                signIns.push(body);
+                return body.provisionPlain === true
+                    ? Response.json({ success: true, token: 'new-account' })
+                    : Response.json({ error: decision === 'managed refusal' ? 'not-eligible' : 'keyed-authentication-required' }, { status: 403 });
+            });
+            const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+            const outcome = await executeHomeAuthentication({
+                request, loginWithCredentials, returnTo: '/', automatic: decision === 'automatic' ? true : undefined,
+            });
+            expect(confirm).toHaveBeenCalledTimes(decision === 'accepted' || decision === 'declined' ? 1 : 0);
+            expect(signIns).toEqual(decision === 'accepted' ? [{}, { provisionPlain: true }] : [{}]);
+            if (decision === 'accepted') expect(loginWithCredentials).toHaveBeenCalledWith(
+                { token: 'new-account' }, expect.objectContaining({ signInMethodId: 'mtls' }),
+            );
+            else expect(loginWithCredentials).not.toHaveBeenCalled();
+            if (decision === 'automatic') expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'consent_required' });
+            if (decision === 'managed refusal') expect(outcome).toMatchObject({ reason: 'account_not_eligible' });
+        },
+    );
 
     it.each(['accepted', 'refused', 'cancelled', 'local cancellation', 'Welcome closes during save', 'saving the certificate fails'] as const)(
         'uses the new gateway certificate for the intended Home login and settles it when %s', async decision => {

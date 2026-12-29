@@ -84,7 +84,9 @@ describe("saved certificate gateway withdrawal (integration)", () => {
             const certificate = (subject: string) => ({
                 headers: { "x-happier-client-cert-email": subject }, remoteAddress: "127.0.0.1",
             });
-            const enter = (subject: string) => app.inject({ method: "POST", url: "/v1/auth/mtls", ...certificate(subject) });
+            const enter = (subject: string, provisionPlain?: true) => app.inject({
+                method: "POST", url: "/v1/auth/mtls", ...certificate(subject), payload: { provisionPlain },
+            });
             const enterInBrowser = async (subject: string) => {
                 const proof = `browser proof of ${subject}`;
                 const query = new URLSearchParams({
@@ -114,7 +116,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
     it.each([false, true])("protects fresh certificate sign-in across withdrawal (password fallback: %s)", async (fallback) => {
         const { enter, restart, withdraw } = await startHomeWithSavedGateway();
         const existing = "existing@example.test";
-        const login = await enter(existing);
+        const login = await enter(existing, true);
         expect(login.statusCode).toBe(200);
         const { accountId } = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId: existing } });
         if (fallback) {
@@ -132,7 +134,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         expect((await enter(existing)).statusCode).toBe(200);
         const fresh = "fresh@example.test";
         const before = await db.account.count();
-        const signup = await enter(fresh);
+        const signup = await enter(fresh, fallback ? undefined : true);
         if (fallback) {
             expect(signup.statusCode).toBe(403);
             expect(signup.json()).toMatchObject({ error: "not-eligible" });

@@ -20556,6 +20556,7 @@ const enWelcome = {
     'This Home supports both encrypted and non-encrypted accounts. Choose how you want to store your account data.',
   chooseEncryptionEncrypted: 'Continue with end-to-end encryption',
   chooseEncryptionPlain: 'Continue without encryption',
+  certificateCreatePlain: 'New here? This makes an Account without end-to-end encryption.',
   signUpWithProvider: ({ provider }: { provider: string }) =>
     `Continue with ${provider}`,
   signInWithCertificate: 'Sign in with certificate',

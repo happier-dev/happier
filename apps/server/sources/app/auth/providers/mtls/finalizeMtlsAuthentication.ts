@@ -161,9 +161,9 @@ export async function finalizeMtlsAuthenticationInTx(
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
         credentialKind?: "terminal";
+        provisionPlain?: true;
         directory?: Readonly<{
             preparation: SameServiceHomeEntryPreparation;
-            provisionPlain?: true;
             termsAcceptance?: HostedTermsAcceptance;
         }>;
         env: NodeJS.ProcessEnv;
@@ -193,6 +193,7 @@ export async function finalizeMtlsAuthenticationInTx(
     const mapping = readMtlsMappingAdmission(env, settings);
     if (mapping === "changed") abort("not-eligible");
     const invitation = params.team?.invitation;
+    if (invitation && team?.admissionMode !== "invite_only") abort("not-eligible");
     const admission = resolveMtlsHomeAdmission({
         env,
         homeAuthenticationPolicy: homeGovernancePolicy.authentication,
@@ -216,14 +217,14 @@ export async function finalizeMtlsAuthenticationInTx(
             existingAccountMode = existing.account.encryptionMode;
         }
         if (directory) {
-            if (directory.provisionPlain || (existingAccountMode === "e2ee"
+            if (params.provisionPlain || (existingAccountMode === "e2ee"
                 ? !admission.restoreExisting : !admission.keylessLogin)) abort("not-eligible");
         } else if (!admission.keylessLogin) abort("not-eligible");
         accountId = existingIdentity.accountId;
         if (directory) await ensureSameServiceHomeEntryInTx(tx, { accountId, preparation: directory.preparation, env });
     } else {
         if (directory) {
-            if (!directory.provisionPlain || directory.preparation.status !== "ready") abort("keyed-authentication-required");
+            if (!params.provisionPlain || directory.preparation.status !== "ready") abort("keyed-authentication-required");
             if (!isAuthSignupProviderEnabled(env, "mtls")) abort("signup-provider-disabled");
         }
         if (!admission.provision.plain
@@ -244,6 +245,10 @@ export async function finalizeMtlsAuthenticationInTx(
         if (!eligibility.ok) abort(eligibility.error);
         const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, params.identity.profile, mapping);
         if (newMapping === "inherited") abort("not-eligible");
+        if (!directory && !params.provisionPlain) {
+            if (invitation && params.claim && !await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("invalid-code");
+            abort("keyed-authentication-required");
+        }
         if (newMapping === "first_link") await recordFirstMtlsMappingInTx(tx, settings);
         accountId = randomUUID();
         await provisionFreshAccountInTx(tx, {
@@ -283,7 +288,6 @@ export async function finalizeMtlsAuthenticationInTx(
 
     let pendingSeat = false;
     if (invitation) {
-        if (!team || team.admissionMode !== "invite_only") abort("not-eligible");
         if (existingAccount) {
             if (!await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("not-eligible");
         } else {
@@ -291,7 +295,7 @@ export async function finalizeMtlsAuthenticationInTx(
                 ...invitation,
                 accountId,
             });
-            if (admitted.teamId !== team.id) abort("not-eligible");
+            if (admitted.teamId !== invitation.teamId) abort("not-eligible");
             pendingSeat = admitted.outcome === "seat_pending";
         }
     }

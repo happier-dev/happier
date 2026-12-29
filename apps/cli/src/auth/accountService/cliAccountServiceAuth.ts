@@ -23,6 +23,7 @@ import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError
 import { configuration } from '@/configuration';
 import { signInWithUnansweredKey } from '@/auth/signInWithUnansweredKey';
 import type { promptInput } from '@/terminal/prompts/promptInput';
+import { confirmCliCertificateAccountCreation } from '@/auth/cliHomeCertificateSignIn';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -298,14 +299,9 @@ export async function authenticateCliAccountService(
       const provision = input.method.action === 'provision';
       const keyed = provision && input.method.mode === 'keyed';
       const hosted = provision && isHappierCloudServerUrl(input.service.canonicalServerUrl);
-      if (provision) {
-        const decision = await deps.prompt?.(
-          `Create an Account for this certificate ${keyed ? 'with end-to-end encryption' : 'without encryption'}${hosted
-            ? ' and accept the Happier Terms of Service (https://docs.happier.dev/legal/terms)'
-            : ''} [y/N]? `, { signal: input.signal },
-        );
-        if (!decision || !/^y(?:es)?$/iu.test(decision.trim())) return { kind: 'cancelled' };
-      }
+      if (provision && !await confirmCliCertificateAccountCreation({
+        keyed, hosted, signal: input.signal, prompt: deps.prompt,
+      })) return { kind: 'cancelled' };
       const terms = hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {};
       const proof = keyed ? createExternalAuthProof(deps.randomBytes) : null;
       input.signal?.throwIfAborted();

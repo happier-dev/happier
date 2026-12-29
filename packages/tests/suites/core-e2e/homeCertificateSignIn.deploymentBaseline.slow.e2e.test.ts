@@ -46,7 +46,7 @@ test.each([
     for (const person of ['A', 'B'] as const) {
       const client = await connectToStrictHomeGateway(gateway, 'protected', person);
       const response = await client.requestJson<{ success?: boolean; token?: string; error?: string }>(
-        `${protectedHome}/v1/auth/mtls`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+        `${protectedHome}/v1/auth/mtls`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provisionPlain: true }) },
       );
       expect(response.status, `${person} signs in for the first time (${response.data?.error ?? 'no error code'})`).toBe(200);
       expect(response.data?.success).toBe(true);

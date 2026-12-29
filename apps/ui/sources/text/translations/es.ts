@@ -18310,6 +18310,7 @@ settingsSession: {
     chooseEncryptionBody: "Este Home admite cuentas cifradas y no cifradas. Elige cómo quieres almacenar los datos de tu cuenta.",
     chooseEncryptionEncrypted: "Continuar con cifrado de extremo a extremo",
     chooseEncryptionPlain: "Continuar sin cifrado",
+    certificateCreatePlain: '¿Es tu primera vez aquí? Esto crea una cuenta sin cifrado de extremo a extremo.',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Continuar con ${provider}`,
     signInWithCertificate: "Iniciar sesión con certificado",

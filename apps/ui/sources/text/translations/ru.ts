@@ -18135,6 +18135,7 @@ settingsSession: {
     chooseEncryptionBody: "Этот Home поддерживает как зашифрованные, так и незашифрованные аккаунты. Выберите, как вы хотите хранить данные аккаунта.",
     chooseEncryptionEncrypted: "Продолжить со сквозным шифрованием",
     chooseEncryptionPlain: "Продолжить без шифрования",
+    certificateCreatePlain: 'Вы здесь впервые? Будет создана учётная запись без сквозного шифрования.',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Продолжить через ${provider}`,
     signInWithCertificate: "Войти по сертификату",

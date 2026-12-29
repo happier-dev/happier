@@ -215,7 +215,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 });
 
 it.each([
-  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'certificate retries after refusal',
+  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'keyless newcomer accepts', 'keyless newcomer declines', 'certificate retries after refusal',
   'keyed, Home without an address', 'challenge hides the address',
   'HTTP-only Home offers certificate sign-in', 'first challenge disconnected', 'first challenge response malformed',
   'untrusted gateway', 'redirected gateway', 'unreachable gateway', 'without a TTY',
@@ -231,7 +231,13 @@ it.each([
     const interactive = scenario !== 'without a TTY';
     const restoreOnly = scenario === 'returning after enrollment closes';
     const retry = scenario === 'certificate retries after refusal';
-    const keyless = scenario === 'keyless' || retry;
+    const newcomer = scenario === 'keyless newcomer accepts' || scenario === 'keyless newcomer declines';
+    const accepts = scenario === 'keyless newcomer accepts';
+    const keyless = scenario === 'keyless' || retry || newcomer;
+    if (newcomer) {
+      terminal.answers = [accepts ? 'y' : 'n'];
+      terminal.beforeAnswer = () => { if (!accepts) terminal.choice = 'cancel'; };
+    }
     const restoreTty = setStdioTtyForTest({ stdin: interactive, stdout: interactive });
     terminal.choice = keyless || restoreOnly ? 'certificate' : 'certificate-enroll';
     const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
@@ -359,6 +365,12 @@ it.each([
         if (retry && requests.filter(path => path === '/v1/auth/mtls').length === 1) {
           return Response.json({ error: 'certificate-refused' }, { status: 401 });
         }
+        if (newcomer && body.provisionPlain !== true) {
+          expect(body).toEqual({});
+          // If the chooser comes back without asking, cancel the fixture rather than loop.
+          terminal.choice = 'cancel';
+          return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+        }
         if (keyless) {
           return Response.json({ success: true, token: certificateToken(body.credentialKind ?? 'account') });
         }
@@ -419,6 +431,13 @@ it.each([
         expect(keySignIns.every(request => request.requireExistingAccount === true)).toBe(true);
         return;
       }
+      if (newcomer && !accepts) {
+        await expect(doAuth({ callerIntent: 'setup-managed' })).rejects.toThrow('Authentication cancelled');
+        expect(terminal.answers).toEqual([]);
+        await expect(readStoredCredentials()).resolves.toBeNull();
+        expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(1);
+        return;
+      }
       const outcome = await doAuth({
         callerIntent: 'setup-managed',
         ...(creates ? { onAuthenticated: async () => {
@@ -442,6 +461,10 @@ it.each([
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: { type: 'dataKey' } });
         expect(keysShown()).toHaveLength(1);
       } else if (keyless) {
+        if (accepts) {
+          expect(terminal.answers).toEqual([]);
+          expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(2);
+        }
         expect(outcome).toMatchObject({ token, encryption: null });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: null });
         expect(requests).not.toContain('/v1/auth/challenge');

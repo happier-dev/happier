@@ -20391,6 +20391,13 @@ omit the wire field, and the enrollment proof signs the Account kind.
 Pairing continues to issue a terminal credential. Previously issued terminal
 credentials retain their authority until replaced by a new sign-in.
 
+Home and Account Service certificate sign-in return the existing HTTP 403
+`keyed-authentication-required` for eligible plain Account creation without
+`provisionPlain: true`. The current App and CLI resend that choice after
+confirmation. An older App shows permission denied and an older CLI shows
+its existing certificate sign-in refusal. Returning certificate sign-in still works
+with these clients. Update the Home first to enforce confirmation.
+
 ### Native email/password authentication (0.3 development)
 
 The following describes the current development source, not a released feature.

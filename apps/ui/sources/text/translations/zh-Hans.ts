@@ -17823,6 +17823,7 @@ settingsSession: {
     chooseEncryptionBody: "此Home支持加密与不加密账户。请选择你希望如何存储账户数据。",
     chooseEncryptionEncrypted: "继续使用端到端加密",
     chooseEncryptionPlain: "继续不加密",
+    certificateCreatePlain: '第一次来这里？这将创建一个不使用端到端加密的账户。',
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `使用 ${provider} 继续`,
     signInWithCertificate: "使用证书登录",
