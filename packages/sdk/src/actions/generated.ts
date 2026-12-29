@@ -1167,6 +1167,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "ui.voice_global.transcript.set_visible",
   "ui.voice_global.turn_control",
   "ui.voice_global.watch.start",
+  "ui.voice_global.watch.stop",
   "updates.batch.start",
   "updates.batch.stop",
   "updates.check",
@@ -4619,7 +4620,9 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.turn_control">>;
       readonly watch: Readonly<{
+        readonly get: (input: PublicActionInputById["ui.voice_global.watch.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.get">>;
         readonly start: (input: PublicActionInputById["ui.voice_global.watch.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.start">>;
+        readonly stop: (input: PublicActionInputById["ui.voice_global.watch.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.stop">>;
       }> ;
     }> ;
   }> ;
@@ -8439,7 +8442,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
           turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => execute("ui.voice_global.turn_control", input, options),
           watch: {
+            get: (input: PublicActionInputById["ui.voice_global.watch.get"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.get", input, options),
             start: (input: PublicActionInputById["ui.voice_global.watch.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.start", input, options),
+            stop: (input: PublicActionInputById["ui.voice_global.watch.stop"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.stop", input, options),
           },
         },
       }) as GeneratedActions["ui"];

@@ -2728,6 +2728,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/reviews/comments/actions': () => import('../../reviews/comments/actions.js'),
     '@happier-dev/protocol/reviews/comments/content': () => import('../../reviews/comments/content.js'),
     '@happier-dev/protocol/reviews/comments/findingIdentity': () => import('../../reviews/comments/findingIdentity.js'),
+    '@happier-dev/protocol/reviews/comments/forgePublicationActionsV1': () => import('../../reviews/comments/forgePublicationActionsV1.js'),
     '@happier-dev/protocol/reviews/comments/index': () => import('../../reviews/comments/index.js'),
     '@happier-dev/protocol/reviews/comments/mutation': () => import('../../reviews/comments/mutation.js'),
     '@happier-dev/protocol/reviews/comments/proposals': () => import('../../reviews/comments/proposals.js'),

@@ -8872,6 +8872,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.bingImpactPageCoverage'
     | 'plugins.seo.ui.bingImpactTotals'
     | 'plugins.seo.ui.bingImpactUnavailable'
+    | 'plugins.seo.ui.bingKeywordsNotYet'
     | 'plugins.seo.ui.bingSiteImpact'
     | 'plugins.seo.ui.blocked'
     | 'plugins.seo.ui.blockedByRobotsTxt'
@@ -9007,7 +9008,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.environmentsCouldNotBeRead'
     | 'plugins.seo.ui.everyTwoWeeks'
     | 'plugins.seo.ui.example'
-    | 'plugins.seo.ui.excluded'
     | 'plugins.seo.ui.experimental'
     | 'plugins.seo.ui.fallsBackToSummary'
     | 'plugins.seo.ui.fetchAPageWhenSomeone'
@@ -9042,10 +9042,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.goalEvent'
     | 'plugins.seo.ui.good'
     | 'plugins.seo.ui.googleAiOverviews'
-    | 'plugins.seo.ui.googleChoseADifferentCanonical'
+    | 'plugins.seo.ui.googleCanShow'
+    | 'plugins.seo.ui.googleCanShowWithProblems'
+    | 'plugins.seo.ui.googleDoesNotShow'
     | 'plugins.seo.ui.googleHasNoApiTo'
+    | 'plugins.seo.ui.googleHasNotSaid'
     | 'plugins.seo.ui.googleLoadsThePageOnce'
     | 'plugins.seo.ui.googleSelectedCanonical'
+    | 'plugins.seo.ui.googleShowsAnotherAddress'
     | 'plugins.seo.ui.growth'
     | 'plugins.seo.ui.happierAnalyticsIsntOnThis'
     | 'plugins.seo.ui.happierAuditsEveryPageAfter'
@@ -9185,6 +9189,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.noRunYet'
     | 'plugins.seo.ui.noSavedOverviewRuns'
     | 'plugins.seo.ui.noSearchConsole'
+    | 'plugins.seo.ui.noSearchDataForSite'
     | 'plugins.seo.ui.noTaggedPostHasSent'
     | 'plugins.seo.ui.none'
     | 'plugins.seo.ui.noneSeen'
@@ -9196,7 +9201,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.notLinkedToAPost'
     | 'plugins.seo.ui.notMeasured'
     | 'plugins.seo.ui.notObserved'
-    | 'plugins.seo.ui.notOnGoogle'
     | 'plugins.seo.ui.notOnTheSite'
     | 'plugins.seo.ui.notReportedByGoogle'
     | 'plugins.seo.ui.nothingChangedNotSent'
@@ -9209,8 +9213,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.off'
     | 'plugins.seo.ui.on'
     | 'plugins.seo.ui.onATeamItComes'
-    | 'plugins.seo.ui.onGoogle'
-    | 'plugins.seo.ui.onGoogleWithProblems'
     | 'plugins.seo.ui.oneKeywordPerLine'
     | 'plugins.seo.ui.oneLibraryOfTheWords'
     | 'plugins.seo.ui.oneQuestionPerLine'
@@ -9234,8 +9236,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.outsideTheReportedTopPages'
     | 'plugins.seo.ui.over1000'
     | 'plugins.seo.ui.overview'
-    | 'plugins.seo.ui.overviewCounts'
-    | 'plugins.seo.ui.overviewRange'
+    | 'plugins.seo.ui.overviewCitedFor'
+    | 'plugins.seo.ui.overviewNotMeasured'
     | 'plugins.seo.ui.overviewSiteCited'
     | 'plugins.seo.ui.overviewSiteNotCited'
     | 'plugins.seo.ui.overviewTotalPrice'
@@ -20827,6 +20829,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.bingImpactPageCoverage",
   "plugins.seo.ui.bingImpactTotals",
   "plugins.seo.ui.bingImpactUnavailable",
+  "plugins.seo.ui.bingKeywordsNotYet",
   "plugins.seo.ui.bingSiteImpact",
   "plugins.seo.ui.blocked",
   "plugins.seo.ui.blockedByRobotsTxt",
@@ -20962,7 +20965,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.environmentsCouldNotBeRead",
   "plugins.seo.ui.everyTwoWeeks",
   "plugins.seo.ui.example",
-  "plugins.seo.ui.excluded",
   "plugins.seo.ui.experimental",
   "plugins.seo.ui.fallsBackToSummary",
   "plugins.seo.ui.fetchAPageWhenSomeone",
@@ -20997,10 +20999,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.goalEvent",
   "plugins.seo.ui.good",
   "plugins.seo.ui.googleAiOverviews",
-  "plugins.seo.ui.googleChoseADifferentCanonical",
+  "plugins.seo.ui.googleCanShow",
+  "plugins.seo.ui.googleCanShowWithProblems",
+  "plugins.seo.ui.googleDoesNotShow",
   "plugins.seo.ui.googleHasNoApiTo",
+  "plugins.seo.ui.googleHasNotSaid",
   "plugins.seo.ui.googleLoadsThePageOnce",
   "plugins.seo.ui.googleSelectedCanonical",
+  "plugins.seo.ui.googleShowsAnotherAddress",
   "plugins.seo.ui.growth",
   "plugins.seo.ui.happierAnalyticsIsntOnThis",
   "plugins.seo.ui.happierAuditsEveryPageAfter",
@@ -21140,6 +21146,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.noRunYet",
   "plugins.seo.ui.noSavedOverviewRuns",
   "plugins.seo.ui.noSearchConsole",
+  "plugins.seo.ui.noSearchDataForSite",
   "plugins.seo.ui.noTaggedPostHasSent",
   "plugins.seo.ui.none",
   "plugins.seo.ui.noneSeen",
@@ -21151,7 +21158,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.notLinkedToAPost",
   "plugins.seo.ui.notMeasured",
   "plugins.seo.ui.notObserved",
-  "plugins.seo.ui.notOnGoogle",
   "plugins.seo.ui.notOnTheSite",
   "plugins.seo.ui.notReportedByGoogle",
   "plugins.seo.ui.nothingChangedNotSent",
@@ -21164,8 +21170,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.off",
   "plugins.seo.ui.on",
   "plugins.seo.ui.onATeamItComes",
-  "plugins.seo.ui.onGoogle",
-  "plugins.seo.ui.onGoogleWithProblems",
   "plugins.seo.ui.oneKeywordPerLine",
   "plugins.seo.ui.oneLibraryOfTheWords",
   "plugins.seo.ui.oneQuestionPerLine",
@@ -21189,8 +21193,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.outsideTheReportedTopPages",
   "plugins.seo.ui.over1000",
   "plugins.seo.ui.overview",
-  "plugins.seo.ui.overviewCounts",
-  "plugins.seo.ui.overviewRange",
+  "plugins.seo.ui.overviewCitedFor",
+  "plugins.seo.ui.overviewNotMeasured",
   "plugins.seo.ui.overviewSiteCited",
   "plugins.seo.ui.overviewSiteNotCited",
   "plugins.seo.ui.overviewTotalPrice",
