@@ -536,24 +536,27 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         const claude = { pluginId: 'happier.agent.claude', localId: 'claude' };
         const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
         const subscription = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
-        const revision = `csr_${'a'.repeat(22)}`;
+        let revision = `csr_${'a'.repeat(22)}`;
         const profileRow = (ref: { service: typeof service; accountId: string }, kind: 'token' | 'oauth', displayName: string) => ({ ref, kind, displayName,
             revisionSemantics: 'revisioned', credentialRevision: revision, status: 'connected', authenticationModeId: null,
             configurationReady: true, configurationRevision: null, providerIdentity: {}, expiresAt: null });
-        storage.setState({ profile: AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [
-            profileRow({ service, accountId: 'usual' }, 'token', 'Studio key'), profileRow({ service: subscription, accountId: 'plan' }, 'oauth', 'My plan')] }) });
+        const publishProfile = () => storage.getState().applyProfile(AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [
+            profileRow({ service, accountId: 'usual' }, 'token', 'Studio key'), profileRow({ service: subscription, accountId: 'plan' }, 'oauth', 'My plan')] }));
+        publishProfile();
         home.defaults.replace(writeAgentConnectedAccountPurposeDefault({ consumer: claude, purpose: 'model_upstream_api_key',
             target: { kind: 'account', account: { service, accountId: 'usual' } } }).connectedAccountPurposeBindingsV1);
         const account = await captureLazyActionAccountContext(home.serverId);
         const content = await createUiConnectedAccountContent(account).seal('credential', 'e2ee', { v: 1, values: { token: 'the-key' } });
         account.dispose();
-        harness.answer(home.serverId, '/v4/connect/qualified/credential', { body: { ref: { service, accountId: 'usual' }, credentialRevision: revision,
-            revisionSemantics: 'revisioned', configurationRevision: null, authenticationModeId: 'api-key', content, metadata: { kind: 'token', scopes: [] } } });
+        harness.answer(home.serverId, '/v4/connect/qualified/credential', { select: () => ({ body: { ref: { service, accountId: 'usual' }, credentialRevision: revision,
+            revisionSemantics: 'revisioned', configurationRevision: null, authenticationModeId: 'api-key', content, metadata: { kind: 'token', scopes: [] } } }) });
         const allowed: unknown[] = [];
+        let allowedRevision: string | undefined;
         harness.answer(home.serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'], { select: () => ({
-            body: { resources: [], ...(allowed.length > 0 ? { cloudSelection: 'ready' } : {}) } }) });
+            body: { resources: [], ...(allowedRevision === revision ? { cloudSelection: 'ready' } : {}) } }) });
         harness.answer(home.serverId, `POST ${SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']}`, { select: input => {
             allowed.push(input);
+            allowedRevision = revision;
             return { body: { resourceId: (input as { resourceId: string }).resourceId, revision: 1 } };
         } });
         type Section = React.ComponentProps<typeof WorkflowTriggerSection>;
@@ -577,6 +580,14 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
                 cloudSessionCredential: { credentialRevision: revision, values: { token: 'the-key' } } } } }]);
             expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.optIn.allowed'));
+            revision = `csr_${'b'.repeat(22)}`;
+            await act(async () => { publishProfile(); });
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).not.toBeNull());
+            await asking.pressByTestIdAsync(allow);
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).toBeNull());
+            expect(allowed[1]).toMatchObject({ storedContent: { t: 'plain', v: {
+                cloudSessionCredential: { credentialRevision: revision } } } });
+
             // The Home can't hold a subscription, nor an account of a Team.
             for (const step of [using({ source: 'connected', selection: 'profile', profileId: 'plan' }, 'claude-subscription'),
                 using({ source: 'team_resource', resourceId: 'team-key', deliveryMode: 'brokered' })]) {

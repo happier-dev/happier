@@ -50,6 +50,7 @@ export function useHomeCloudConsent(
         binding: NonNullable<typeof binding>;
         account: QualifiedConnectedAccountRef;
         attempt: number;
+        credentialRevision: typeof credentialRevision;
         pins: readonly HomeCloudConsentPin[] | null;
         ambiguous?: boolean;
         /** The Home holds a copy of the account's current key. */
@@ -57,7 +58,8 @@ export function useHomeCloudConsent(
         /** The Allow was there when this page last looked, and somebody else than this page ended it. */
         ended?: boolean;
     }>();
-    const snapshot = loaded && loaded.binding === binding && loaded.account === account && loaded.attempt === attempt ? loaded : null;
+    const snapshot = loaded && loaded.binding === binding && loaded.account === account && loaded.attempt === attempt
+        && loaded.credentialRevision === credentialRevision ? loaded : null;
     const allowAgain = encrypted && snapshot?.ended === true;
     const canGrant = Boolean(snapshot?.pins && !snapshot.ambiguous
         && (encrypted ? surface === 'start' || allowAgain : snapshot.pins.length === 0));
@@ -81,14 +83,14 @@ export function useHomeCloudConsent(
                 if (!signal.aborted && binding.isCurrent()) {
                     const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
                     const pins = parsed?.success ? parsed.data.resources : null;
-                    setLoaded(previous => ({ binding, account, attempt, pins,
+                    setLoaded(previous => ({ binding, account, attempt, credentialRevision, pins,
                         ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous',
                         ready: parsed?.success && parsed.data.cloudSelection === 'ready',
                         ended: surface === 'settings' && pins?.length === 0 && previous?.binding === binding
                             && Boolean(previous.pins?.length || previous.ended) }));
                 }
             })().catch(() => {
-                if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, pins: null });
+                if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, credentialRevision, pins: null });
             });
             return () => {
                 retirement.dispose();
@@ -126,7 +128,7 @@ export function useHomeCloudConsent(
                         return;
                     }
                 }
-                setLoaded({ binding, account, attempt, pins: [] });
+                setLoaded({ binding, account, attempt, credentialRevision, pins: [] });
                 return;
             }
 
