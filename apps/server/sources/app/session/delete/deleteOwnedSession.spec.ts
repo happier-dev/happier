@@ -28,7 +28,7 @@ const allocateAccountSeq = vi.fn(async (params: { where: { id: string } }) => ({
     seq: params.where.id === 'owner' ? 301 : 302,
 }));
 const findAudienceAccounts = vi.fn();
-const findMachine = vi.fn(async () => ({ active: false, installationId: 'installation-1' }));
+const findMachine = vi.fn(async () => ({ active: false, accountId: 'machine-owner', installationId: 'installation-1' }));
 const findSession = vi.fn(async () => ({
     accountId: 'owner',
     account: { status: 'active' },
@@ -105,7 +105,7 @@ describe('deleteOwnedSession', () => {
         findFirst.mockReset().mockResolvedValue(null);
         claimSession.mockReset().mockResolvedValue({ count: 1 });
         deleteSession.mockReset().mockResolvedValue({ count: 1 });
-        findMachine.mockReset().mockResolvedValue({ active: false, installationId: 'installation-1' });
+        findMachine.mockReset().mockResolvedValue({ active: false, accountId: 'machine-owner', installationId: 'installation-1' });
     });
 
     it('contains an after-commit deletion publication failure without an unhandled rejection', async () => {
@@ -149,7 +149,7 @@ describe('deleteOwnedSession', () => {
 
     it.each([false, true])('deletes an own active Session on a stopped shared Machine only; machine active=%s', async active => {
         const { SessionInputMachineTargetV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
-        findMachine.mockResolvedValueOnce({ active, installationId: 'installation-1' });
+        findMachine.mockResolvedValue({ active, accountId: 'machine-owner', installationId: 'installation-1' });
         findFirst.mockResolvedValue({ id: 's1', accountId: 'owner', active: true, archivedAt: null,
             runtimeMachineTarget: SessionInputMachineTargetV1Schema.parse({ homeId: 'home-1', accountId: 'owner',
                 sessionId: 's1', machineId: 'shared-machine', installationId: 'installation-1' }),

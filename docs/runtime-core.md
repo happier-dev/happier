@@ -6392,6 +6392,12 @@ admission; the registry's existing per-Run writer joins pending checkpoints and
 removes the retained state and visibility marker, including predecessor filenames.
 Deletion leaves the native conversation at the Agent untouched.
 
+The same history writer handles attached Runs after the Session's physical
+deletion. The registry checkpoints the Home identity with the Session ID so
+the installed Account's Account-change feed can retire all attached histories
+for that conversation. The feed's Account scope still owns the computer's
+existing Session operation records. See [the deletion Action](actions.md).
+
 Current development readers also recover the registry's former identity-encoded
 sealed basenames. After checking the payload identity, the existing per-Run
 writer publishes the current basename without replacing an existing current

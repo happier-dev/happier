@@ -4,7 +4,7 @@ import type { AccountStoredContentCompatibilityEvaluation } from "@/app/clientCo
 import { resolveSessionHostReferencesForAuthenticationInTx } from "@/app/session/pluginCollectionHostReferenceAdapter";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
-import { readAuthoritativeSessionDeletionChangeV1, type ChangesResponse } from '@happier-dev/protocol/changes';
+import { readAuthoritativeSessionDeletionChangeV1, SessionDeletionChangeHintSchema, type ChangesResponse } from '@happier-dev/protocol/changes';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { ExecutionRunIdSchema, SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
@@ -19,8 +19,7 @@ import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContex
 function canProjectPendingExecutionRunTargets(value: unknown): boolean {
     if (value === null || value === undefined) return true;
     if (typeof value !== "object" || Array.isArray(value)) return false;
-    const hint = value as Record<string, unknown>;
-    return !(hint.v === 1 && hint.lifecycle === "deleted");
+    return !('lifecycle' in value && value.lifecycle === 'deleted' && SessionDeletionChangeHintSchema.safeParse(value).success);
 }
 
 const EMPTY_PENDING_RUN_IDS: ReadonlyMap<string, readonly string[]> = new Map();

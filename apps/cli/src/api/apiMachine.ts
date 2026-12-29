@@ -578,6 +578,8 @@ export type SessionChangeNotification = Readonly<{
 export type SessionDeletedChangeNotification = Readonly<{
     sessionId: string;
     cursor: number;
+    /** Home identity when its feed attests to physical deletion. */
+    deletedFromHomeId?: string;
     /**
      * Pinned operation scope of the authenticated Account whose changes feed
      * delivered this durable deletion fact. Authoritative cleanup targets
@@ -9137,10 +9139,18 @@ export class ApiMachineClient {
                         configuration.activeServerDir,
                         this.token,
                     );
-                    if (!accountScope) {
+                    const homeId = deletion.physicalDeletion
+                        ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.()
+                        : null;
+                    if (!accountScope || (deletion.physicalDeletion && !homeId)) {
                         throw new Error('account_changes_account_scope_unavailable');
                     }
-                    return [{ ...deletion, accountScope }];
+                    return [{
+                        sessionId: deletion.sessionId,
+                        cursor: deletion.cursor,
+                        accountScope,
+                        ...(homeId ? { deletedFromHomeId: homeId } : {}),
+                    }];
                 });
 
                 if (hasRelevantMachineChange) {

@@ -14490,6 +14490,14 @@ Follow progress is not availability. These optional presentation leaves are
 safely ignorable by old readers; the closed Session-deletion hint remains exact.
 No wire epoch, transport, store, timer or Account setting is added.
 
+The closed Session deletion hint distinguishes Account-relative retirement
+(`v: 1`) from committed physical deletion (`v: 2`). The 0.3 Home, daemon and
+App use the shared reader and keep the existing Account-change transport.
+Physical deletion reaches the installed Account of the computer in the
+Session's committed placement. For attached Run cleanup, the daemon matches
+the authenticated Home and Session ID against its sealed retained Run record.
+A record without a Home identity remains outside automatic cleanup.
+
 Active publisher touches no longer write a durable Session publication in 0.3.
 Released UI `ui-web-v0.2.19` (`63829e3cd6a8f1f48b10891af0c8b2313e51ac7e`) shared
 viewers kept runtime freshness from those updates because heartbeat ephemerals

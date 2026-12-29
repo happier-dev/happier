@@ -233,8 +233,10 @@ delete its messages and data. Happier stops the session before deleting it,
 without archiving it first. If stopping fails, the session is kept. If stopping
 succeeds but deletion fails, the stopped session remains so you can retry.
 
-When no stop is needed, the existing delete confirmation applies. Deleting is
-permanent and cannot be undone.
+When no stop is needed, the existing delete confirmation applies. Deletion is
+permanent. It also removes the session's attached Runs from the computer that
+keeps them, including Runs started by guests. If the computer is offline,
+their history clears when it reconnects to the Home.
 
 ## Going to a session's project
 

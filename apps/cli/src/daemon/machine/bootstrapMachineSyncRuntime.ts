@@ -73,6 +73,7 @@ import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
+import { deleteAttachedExecutionRunHistory } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
@@ -1084,7 +1085,12 @@ export async function bootstrapMachineSyncRuntime(
         token: storedCredentials.token,
         stopSession: params.stopSession,
         purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
-        onSessionDeletedChange: (listener) => connectedApiMachine.onSessionDeletedChange(listener),
+        onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {
+          await listener(change);
+          if (change.deletedFromHomeId !== undefined) {
+            await deleteAttachedExecutionRunHistory({ sessionId: change.sessionId, homeId: change.deletedFromHomeId });
+          }
+        }),
         onSessionAccessReset: (listener) => connectedApiMachine.onSessionAccessReset(listener),
         requesterCustody: {
           happyHomeDir: configuration.happyHomeDir,

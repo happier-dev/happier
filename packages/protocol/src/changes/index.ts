@@ -737,9 +737,9 @@ export function readSessionUpdatedMessageChangeHintV1(
 }
 
 /**
- * Durable Account-change fact emitted only after the Server has committed the
- * physical Session deletion. Ordinary Account-relative unavailability (for
- * example share revocation) deliberately carries no such hint.
+ * Durable Account-change fact retiring the recipient's Session projection.
+ * Version 1 was also used for Account-relative removal such as cloud-copy
+ * withdrawal, so it cannot authorize deleting another Account's local work.
  */
 export const SessionDeletedChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -750,23 +750,30 @@ export type SessionDeletedChangeHintV1 = z.infer<
   typeof SessionDeletedChangeHintV1Schema
 >;
 
+export const SessionPhysicallyDeletedChangeHintV2Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2),
+  lifecycle: z.literal('deleted'),
+}));
+
+export const SessionDeletionChangeHintSchema = lazyZodSchema(() => z.union([
+  SessionDeletedChangeHintV1Schema,
+  SessionPhysicallyDeletedChangeHintV2Schema,
+]));
+
 const ChangeSessionIdSchema = asProtocolZod(SessionIdSchema);
 
 export function readAuthoritativeSessionDeletionChangeV1(
   value: unknown,
-): Readonly<{ sessionId: string; cursor: number }> | null {
+): Readonly<{ sessionId: string; cursor: number; physicalDeletion?: true }> | null {
   const entry = ChangeEntrySchema.safeParse(value);
   if (!entry.success || entry.data.kind !== 'session') return null;
   const sessionId = ChangeSessionIdSchema.safeParse(entry.data.entityId);
-  if (
-    !sessionId.success
-    || !SessionDeletedChangeHintV1Schema.safeParse(entry.data.hint).success
-  ) {
-    return null;
-  }
+  const hint = SessionDeletionChangeHintSchema.safeParse(entry.data.hint);
+  if (!sessionId.success || !hint.success) return null;
   return Object.freeze({
     sessionId: sessionId.data,
     cursor: entry.data.cursor,
+    ...(hint.data.v === 2 ? { physicalDeletion: true as const } : {}),
   });
 }
 

@@ -11147,6 +11147,15 @@ route reads also retire stale local state when the Home proves Session absence.
 An ambiguous 404 or a failed Stop is not absence evidence. Delete adds no separate
 liveness read.
 
+In 0.3 development, the Home removes the Session transcript and Live Activity
+targets and clears Session links on retained Workflow Runs. The computer's
+installed Account receives the durable deletion even if a guest owned the
+Session. After runner retirement, the computer uses the detached Run history
+writer to remove attached Runs for that Home and Session, including Runs
+started by guests and pending results addressed to the Session. Archive and
+handoff keep Run history. An attached Run in a living Session keeps its row
+and answer in the Session transcript.
+
 In 0.3 development, the same `session.delete` Action also accepts
 `{ machineId, runId }` for a terminal detached conversation. This operand reaches
 the exact online Machine through the existing Machine RPC transport. The daemon

@@ -3802,10 +3802,11 @@ describe('bootstrapMachineSyncRuntime', () => {
             return 'published' as const;
         });
         const stopSessionForRemoval = vi.fn(async (_sessionId: string) => ({ status: 'stopped' as const }));
-        let onDeletedSession: ((change: Readonly<{ sessionId: string }>) => void | Promise<void>) | undefined;
+        type SessionDeletedListener = Parameters<ConnectedApiMachineForBootstrap['onSessionDeletedChange']>[0];
+        let onDeletedSession: SessionDeletedListener | undefined;
         const fakeConnectedApiMachine = {
             ...createApiMachineTransportFixture(),
-            onSessionDeletedChange: vi.fn((listener: (change: Readonly<{ sessionId: string }>) => void | Promise<void>) => {
+            onSessionDeletedChange: vi.fn((listener: SessionDeletedListener) => {
                 onDeletedSession = listener;
                 return () => { onDeletedSession = undefined; };
             }),
@@ -3890,7 +3891,8 @@ describe('bootstrapMachineSyncRuntime', () => {
         const onConnect = connectOptionsRef.current?.onConnect;
         if (!onConnect) throw new Error('expected machine connect options');
         if (!onDeletedSession) throw new Error('expected managed directory deletion subscription');
-        await onDeletedSession({ sessionId: 'deleted-session' });
+        await onDeletedSession({ sessionId: 'deleted-session', cursor: 1,
+            accountScope: { activeServerDir: configuration.activeServerDir, accountSubject: 'machine-owner' } });
         expect(stopSessionForRemoval).toHaveBeenCalledWith('deleted-session');
         // This obligation appears after bootstrap; reconnect must discover the
         // canonical marker rather than relying on the initial in-memory list.

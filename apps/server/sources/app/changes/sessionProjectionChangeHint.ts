@@ -1,10 +1,10 @@
-import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryIndexableAppendUnchangedSinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryIndexableAppendUnchangedSinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletionChangeHintSchema } from '@happier-dev/protocol/changes';
 import { SESSION_UPDATED_MESSAGE_HINT_KEYS, SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { Tx } from '@/storage/inTx';
 
 function readDeletionHint(hint: unknown) {
     if (!hint || typeof hint !== 'object' || !('lifecycle' in hint) || hint.lifecycle !== 'deleted') return null;
-    const deletion = SessionDeletedChangeHintV1Schema.safeParse(hint);
+    const deletion = SessionDeletionChangeHintSchema.safeParse(hint);
     return deletion.success ? deletion.data : null;
 }
 
@@ -80,7 +80,7 @@ export function mergeSessionCoalescedHint(
     current: { hint: unknown; cursor: number } | null | undefined, hint: unknown, cursor: number,
 ): Record<string, unknown> {
     const next = sessionChangeHint(hint);
-    // Physical deletion has a closed authority envelope, not an open row hint.
+    // Session retirement uses a closed hint envelope.
     if (readDeletionHint(next)) return next;
     const previous = current?.hint && typeof current.hint === 'object' && !Array.isArray(current.hint)
         ? current.hint as Record<string, unknown> : {};

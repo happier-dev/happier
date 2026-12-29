@@ -1,4 +1,5 @@
 import { configuration } from '../configuration';
+import { readKnownServerProfileHomeIdentityIdSync } from '../server/serverProfiles';
 import { logger } from '../ui/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
@@ -627,7 +628,12 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
     const guestWorkKey = state.guestWorkKey ?? current?.guestWorkKey;
     const pendingEventId = terminalWorkerUpdate ? state.terminalOccurrenceId : state.status !== 'running'
       && current?.state.finishedAtMs === state.finishedAtMs ? current?.terminalEventId : undefined;
+    const sessionHomeId = current ? current.sessionHomeId
+      : state.sessionId === null ? undefined
+        : state.executionAuthorization?.binding.serverIdentityId
+          ?? readKnownServerProfileHomeIdentityIdSync(configuration.activeServerId);
     const record: RetainedExecutionRunRecord = {
+      ...(sessionHomeId ? { sessionHomeId } : {}),
       ownerPid,
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
@@ -1345,13 +1351,36 @@ export async function removeExecutionRunMarker(runId: string): Promise<void> {
 }
 
 /** The bridge admits deletion; this writer removes only Happier-owned history. */
-export async function deleteRetainedExecutionRunHistory(runId: string): Promise<void> {
+export async function deleteRetainedExecutionRunHistory(runId: string, pendingLocalIds: readonly string[] = []): Promise<void> {
   await serializeRetainedStateWrite(runId, async () => {
     await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
     await removeExecutionRunMarkerFiles(runId);
+    for (const localId of pendingLocalIds) {
+      try { await removeProtectedLocalStateFile(retainedExecutionRunWorkerUpdatePath(runId, localId)); }
+      catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+    }
     await removeRetainedRunStateFiles(runId);
     notifyExecutionRunLiveWorkChanged();
   });
+}
+
+/** Consume Home's deletion after the Session runner has settled its Run writes. */
+export async function deleteAttachedExecutionRunHistory(scope: Readonly<{ sessionId: string; homeId: string }>): Promise<void> {
+  const pendingByRun = new Map<string, string[]>();
+  for (const record of await readRetainedExecutionRunRecords()) {
+    if (record.state.sessionId === scope.sessionId && record.sessionHomeId === scope.homeId) {
+      pendingByRun.set(record.state.runId, []);
+    }
+  }
+  if (pendingByRun.size === 0) return;
+
+  // An undelivered report can still contain the Run's answer. Its destination is gone.
+  for (const update of await readPendingExecutionRunWorkerUpdates()) {
+    if (update.sessionId === scope.sessionId) pendingByRun.get(update.update.workerId)?.push(update.localId);
+  }
+  for (const [runId, pendingLocalIds] of pendingByRun) {
+    await deleteRetainedExecutionRunHistory(runId, pendingLocalIds);
+  }
 }
 
 function finiteReviewWorkRoot(runId: string): string {
