@@ -313,11 +313,12 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
     const webRole = Platform.OS === 'web' && props.onPress && (!disabled || explicitWebRole)
         ? (explicitWebRole ?? 'button')
         : undefined;
-    const isRadio = props.accessibilityRole !== undefined || webRole === 'radio' || webRole === 'checkbox';
+    const role = Platform.OS === 'web' ? webRole : props.accessibilityRole;
+    const isCheckable = role === 'radio' || role === 'checkbox';
     const accessibilityLabel = props.accessibilityLabel ?? (
         webRole ? buildActionRowAccessibilityLabel([props.title, props.value, props.subtitle]) : undefined
     );
-    const accessibilityState = isRadio
+    const accessibilityState = isCheckable
         ? {
             checked: props.accessibilityChecked ?? selected,
             ...(disabled ? { disabled: true } : {}),
@@ -364,8 +365,8 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         accessibilityRole: Platform.OS === 'web' ? undefined : (props.accessibilityRole ?? (props.onPress ? 'button' : undefined)),
         accessibilityLabel,
         ...(webRole ? { role: webRole } : undefined),
-        ...(isRadio && Platform.OS === 'web' ? { 'aria-checked': props.accessibilityChecked ?? selected } : undefined),
-        ...(Platform.OS === 'web' && props.accessibilityButtonSelected !== undefined
+        ...(isCheckable && Platform.OS === 'web' ? { 'aria-checked': props.accessibilityChecked ?? selected } : undefined),
+        ...(webRole === 'button' && props.accessibilityButtonSelected !== undefined
             ? { 'aria-pressed': props.accessibilityButtonSelected }
             : undefined),
         ...(Platform.OS === 'web' && props.tabIndex !== undefined ? { tabIndex: props.tabIndex } : undefined),
