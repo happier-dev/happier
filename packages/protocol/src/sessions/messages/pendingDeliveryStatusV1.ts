@@ -1,4 +1,4 @@
-import { SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS, readSpawnSessionRefusalCode, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
 import { SessionSpawnChildExitV1Schema, SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
 import { SpawnFailureV1Schema } from '../../machines/processes/spawnFailureV1.js';
@@ -108,6 +108,18 @@ export const PendingDeliveryFailureV1Schema = lazyZodSchema(() => z.strictObject
   errorDetail: z.optional(PendingDeliveryFailureCauseV1Schema),
 }));
 export type PendingDeliveryFailureV1 = z.infer<typeof PendingDeliveryFailureV1Schema>;
+
+/** The retained cause as the issue that readers of the refused input's outcome present. */
+export function projectPendingDeliveryFailureRuntimeIssueV1(
+  cause: PendingDeliveryFailureV1['errorDetail'], occurredAt: number,
+): SessionRuntimeIssueV1 | undefined {
+  if (cause?.kind !== K.LAUNCH_ERROR) return undefined;
+  const { code, failureCause } = cause;
+  return { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', occurredAt,
+    // A runner that ended before it was ready can carry the refusal that ended it.
+    code: readSpawnSessionRefusalCode({ kind: K.LAUNCH_ERROR, code, message: code, ...(failureCause ? { failureCause } : {}) }) ?? code,
+    ...(failureCause ? { failureCause } : {}) };
+}
 
 /** Read-only custody eligibility; recovery mutations still check current server state. */
 export const PendingDeliveryRecoveryV1Schema = lazyZodSchema(() => z.strictObject({

@@ -359,6 +359,8 @@ describe('Ask record row', () => {
         </AppSessionTranscriptSourceProvider>);
         await vi.waitFor(() => expect(label(screen, `session-ask-record-state:${message.id}`)).toBe(t('session.askRecord.notAnswered')));
         expect(screen.getTextContent()).toContain(t(reason));
+        // It arrived, so its text has left the composer and can't be sent again from there.
+        expect(screen.findHostByTestId(`session-ask-record-retry:${message.id}`)).toBeNull();
         await screen.unmount();
     });
 
@@ -385,7 +387,12 @@ describe('Ask record row', () => {
     it('counts a target whose delivery is unknown as unsure in the summary, never as not delivered', async () => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
-        answerReplies(serverId, { a: 'answer' });
+        // The Home finds nothing under b's id, so its send stays unsure.
+        homes.answer(serverId, 'POST /v2/sessions/messages/replies/read-batch', { body: { results: [
+            { sessionId: 'a', localId: 'attempt', reply: { v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: 'source' },
+                disposition: 'returned', outcome: { kind: 'answer', result: { sessionId: 'a', messageId: 'answer-a' } } } } },
+            { sessionId: 'b', localId: 'attempt', reply: { v: 1, status: 'unavailable' } },
+        ] } });
         const unknown = { ok: false, errorCode: 'outcome_unknown', error: 'Lost' } as const satisfies ActionExecuteResult;
         const message = composerEntry(serverId, { selector: 'siblings' }, [['a', accepted], ['b', unknown]]);
         const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>

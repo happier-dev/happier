@@ -737,7 +737,8 @@ export function SessionAskRecordContent(
           {t('session.askRecord.answerWaitingForComputer')}
         </Text>
       ) : null}
-      {record.origin === 'composer' && targets.some((target) => target.status === 'failed') ? (
+      {/* Only an Ask that wasn't sent still has its text in the composer; one that arrived has left it. */}
+      {record.origin === 'composer' && targets.some((target) => target.status === 'failed' && !target.requestBound) ? (
         <Text
           variant="meta"
           style={[hint, { color: theme.colors.text.tertiary }]}

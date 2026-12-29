@@ -1746,6 +1746,26 @@ describe('original Session input reply custody', () => {
         expect(await updatePendingMessage({ ...ordinary, content: { t: 'plain', v: { text: 'ordinary change' } } })).toMatchObject({ ok: true });
     });
 
+    it.each([
+        { errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null } }, issue: { code: 'CHILD_EXITED_BEFORE_WEBHOOK' } },
+        // The ended runner's own refusal says more than that it ended.
+        { errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', failureCause: { phase: 'client_start', failureReason: 'unknown', code: 'agent_cli_missing' } },
+            issue: { code: 'agent_cli_missing', failureCause: { phase: 'client_start' } } },
+        { errorDetail: undefined, issue: undefined },
+    ] as const)('tells the asker why the asked Session could not start ($issue.code)', async ({ errorDetail, issue }) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const request = { actorUserId: account.id, sessionId: session.id, localId: 'refused-start', authentication };
+        expect(await enqueuePendingMessage({ ...request, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'question' } } },
+            requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
+        expect(await discardPendingMessage({ ...request, reason: 'resume_failed', ...(errorDetail ? { errorDetail } : {}) })).toMatchObject({ ok: true });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const reply = (await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/messages/by-local-id/refused-start/reply`, headers: { 'x-test-user-id': account.id } })).json();
+            expect(reply).toMatchObject({ status: 'available', progress: { outcome: { kind: 'failed', ...(issue ? { runtimeIssueV1: issue } : {}) } } });
+            if (!issue) expect(reply.progress.outcome).toEqual({ kind: 'failed' });
+        });
+    });
+
     it('retains actual failed, cancelled and terminal-no-result outcomes without inventing answers', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });

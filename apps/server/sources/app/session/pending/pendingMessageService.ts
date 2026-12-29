@@ -53,6 +53,7 @@ import { asksWithLimitedAccess, readEmbedVisitorSender, type EmbedVisitorSender,
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { PendingResetStartBindingV1, PendingResetStartReleaseRequestV1, PendingResetStartsReadInputV1, PendingResetStartsReadResultV1, TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
@@ -5978,7 +5979,8 @@ export async function discardPendingMessage(params: {
                     ...(reason === 'resume_failed' ? { deliveryFailure: { code: 'resume_failed', ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}) } } : {}),
                 },
             });
-            await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, reason === 'resume_failed' ? 'failed' : 'cancelled');
+            await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, reason === 'resume_failed' ? 'failed' : 'cancelled',
+                reason === 'resume_failed' ? projectPendingDeliveryFailureRuntimeIssueV1(params.errorDetail, now.getTime()) : undefined);
             await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 
             const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({

@@ -2,6 +2,7 @@ import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessi
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { configuration } from '@/configuration';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -491,17 +492,13 @@ function readPendingDeliveryStatusFromRecord(record: Record<string, unknown>) {
             discardedReason: record.discardedReason,
         });
     if (status.status !== 'discarded' || status.reason !== 'resume_failed' || status.runtimeIssueV1) return status;
-    const cause = PendingDeliveryFailureV1Schema.safeParse(record.failure).data?.errorDetail;
-    if (cause?.kind !== 'launch_error') return status;
-    const preview = cause.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing.'
-        : cause.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? AGENT_CLI_MISSING_PREVIEW : undefined;
-    if (!preview) return status;
     const discardedAt = typeof record.discardedAt === 'string' ? Date.parse(record.discardedAt) : record.discardedAt;
     const occurredAt = typeof discardedAt === 'number' && discardedAt >= 0 && Number.isSafeInteger(discardedAt)
         ? discardedAt : Date.now();
-    const runtimeIssueV1: SessionRuntimeIssueV1 = { v: 1, code: cause.code, source: 'dependency_failure',
-        scope: 'primary_session', status: 'failed', sanitizedPreview: preview, occurredAt };
-    return { ...status, runtimeIssueV1 };
+    const issue = projectPendingDeliveryFailureRuntimeIssueV1(PendingDeliveryFailureV1Schema.safeParse(record.failure).data?.errorDetail, occurredAt);
+    const sanitizedPreview = issue?.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing.'
+        : issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? AGENT_CLI_MISSING_PREVIEW : undefined;
+    return issue && sanitizedPreview ? { ...status, runtimeIssueV1: { ...issue, sanitizedPreview } } : status;
 }
 
 function readPendingMaterializePayload(payload: unknown): PendingMaterializePayload {

@@ -38,6 +38,16 @@ function hasAdmittedRequest(row: SessionMessageInvocationV1['targets'][number]):
     return Boolean(row.localId) && row.immediate.status !== 'rejected' && row.immediate.status !== 'outcomeUnknown';
 }
 
+/** The send ended without a confirmation, yet the request can sit at the Home under this same id. An identity
+ * conflict can point at an older question with the same operation key, so it never does. */
+function mayHaveArrived(row: SessionMessageInvocationV1['targets'][number]): boolean {
+    const { status, code } = row.immediate;
+    return Boolean(row.localId) && (status === 'outcomeUnknown'
+        ? code !== 'session_input_admission_identity_mismatch' && code !== 'session_input_idempotency_conflict'
+        // A send cut off at the Home's database, as the failure dialog says.
+        : status === 'rejected' && readTransientAvailabilityFailure(code)?.effectMayHaveApplied === true);
+}
+
 function outcomeStatus(outcome: string): SessionMessageInvocationTarget['status'] {
     if (outcome === 'answer') return 'answered';
     if (outcome === 'pass') return 'passed';
@@ -56,7 +66,7 @@ export function useSessionMessageInvocation(input: Readonly<{
     [input.active, input.message, input.scope?.serverId, input.sessionId]);
     const invocation = entry?.invocation ?? null;
     const requests = React.useMemo(() => input.active && invocation && input.scope && invocation.reply !== 'none'
-        ? invocation.targets.filter(row => hasAdmittedRequest(row) && !row.immediate.outcome
+        ? invocation.targets.filter(row => (hasAdmittedRequest(row) || mayHaveArrived(row)) && !row.immediate.outcome
             && areServerProfileIdentifiersEquivalent(row.target.serverId, input.scope!.serverId))
             .map(row => ({ sessionId: row.target.sessionId, localId: row.localId! })) : [],
     [input.active, invocation, input.scope?.serverId]);
@@ -122,21 +132,16 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
         const sameHome = areServerProfileIdentifiersEquivalent(row.target.serverId, homeServerId);
         const admitted = hasAdmittedRequest(row);
         const key = sameHome && row.localId ? sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId }) : null;
-        const reply = admitted && key ? replies?.get(key) : undefined;
-        // A return in this transcript can settle a lost acknowledgement. An identity
-        // conflict can point at an older question with the same operation key.
-        const mayHaveArrived = row.immediate.status === 'outcomeUnknown'
-            && row.immediate.code !== 'session_input_admission_identity_mismatch'
-            && row.immediate.code !== 'session_input_idempotency_conflict';
-        const answer = key && (admitted || mayHaveArrived) ? returned.get(key) : undefined;
-        const requestBound = admitted || answer !== undefined;
+        const unconfirmed = mayHaveArrived(row);
+        const reply = key && (admitted || unconfirmed) ? replies?.get(key) : undefined;
+        const answer = key && (admitted || unconfirmed) ? returned.get(key) : undefined;
+        // The Home's own reading, or a return in this transcript, settles a lost acknowledgement.
+        const requestBound = admitted || answer !== undefined || reply?.status === 'available';
         const outcome = reply?.status === 'available' ? reply.progress.outcome : undefined;
         const status = outcome ? outcomeStatus(outcome.kind) : answer ? outcomeStatus(answer.outcome)
             : row.immediate.outcome ? outcomeStatus(row.immediate.outcome)
-            : row.immediate.status === 'held' && !(reply?.status === 'available' && reply.progress.acceptedTurnId) ? 'held' : row.immediate.status === 'outcomeUnknown' ? 'unknown'
-            // A send cut off at the Home's database may have arrived, as the failure dialog says.
-            : readTransientAvailabilityFailure(row.immediate.code)?.effectMayHaveApplied ? 'unknown'
-            : row.immediate.status === 'rejected' || row.immediate.status === 'failed' ? 'failed'
+            : row.immediate.status === 'held' && !(reply?.status === 'available' && reply.progress.acceptedTurnId) ? 'held' : !requestBound && (unconfirmed || row.immediate.status === 'outcomeUnknown') ? 'unknown'
+            : !requestBound && row.immediate.status === 'rejected' || row.immediate.status === 'failed' ? 'failed'
             : row.immediate.status === 'cancelled' ? 'cancelled' : 'queued';
         const resultRef: CoordinationMessageRefV1 | null = outcome
             ? 'result' in outcome
@@ -148,10 +153,10 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
                 && reply.progress.humanOrigin ? { answerWaitingForDelivery: true as const } : {}),
             ...((status === 'queued' || status === 'held') && reply?.status === 'available' && !reply.progress.acceptedTurnId
                 ? { canWithdraw: true as const } : {}),
-            ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome ? { code: row.immediate.code } : {}),
+            ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome && (admitted || !requestBound) ? { code: row.immediate.code } : {}),
             ...(outcome?.kind === 'failed' && outcome.runtimeIssueV1 ? { runtimeIssueV1: outcome.runtimeIssueV1 } : {}),
             resultRef,
-            replyStatus: row.immediate.status === 'outcomeUnknown' ? answer ? 'not_requested' : 'unavailable'
+            replyStatus: reply?.status === 'available' ? 'available' : row.immediate.status === 'outcomeUnknown' ? answer ? 'not_requested' : 'unavailable'
                 : invocation.reply === 'none' || row.immediate.outcome || row.immediate.status === 'rejected' ? 'not_requested'
                 : reply?.status ?? (sameHome && row.localId ? 'loading' : 'unavailable') };
     });
