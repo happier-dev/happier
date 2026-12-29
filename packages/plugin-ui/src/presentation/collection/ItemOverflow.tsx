@@ -7,6 +7,8 @@ export type HappierItemOverflowAction = Readonly<{
   disabled?: boolean;
   destructive?: boolean;
   icon?: ReactNode;
+  /** A quiet second line: what choosing it does. A function is read when the menu opens, never for a closed row. */
+  subtitle?: string | (() => string | undefined);
 }>;
 
 export type HappierItemOverflowRenderInput = Readonly<{

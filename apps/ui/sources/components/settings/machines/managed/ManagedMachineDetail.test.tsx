@@ -105,6 +105,7 @@ import { Modal, ModalProvider } from '@/modal';
 import { Dimensions, Text } from 'react-native';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatCloudComputerHoursReset } from './cloudComputerPresentation';
 import { formatRetentionDuration } from './managedRetentionPresentation';
@@ -2445,9 +2446,12 @@ describe('managed Machine detail', () => {
                 expect(receipt.props.model.secondaryNote).toBeUndefined();
                 expect(keep.consequence(retention)).not.toContain(afterStop);
             } else {
-                const warning = at === null ? afterStop : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(at) });
-                expect(receipt.props.model.secondaryNote).toBe(warning);
-                expect(screen.getTextContent()).toContain(warning);
+                // Beside Stop a rule of days is the day it would be now; the Keep rule stops it some other day.
+                const beside = at === null ? t('cloudComputers.filesDeletedIfStoppedNow', { date: formatCalendarDate(Date.now() + 14 * 86_400_000).replace(/ /g, '\u00a0') })
+                    : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(at) });
+                const warning = at === null ? afterStop : beside;
+                expect(receipt.props.model.secondaryNote).toBe(beside);
+                expect(screen.getTextContent()).toContain(beside);
                 expect(keep.consequence(retention)).toContain(warning);
                 expect(keep.consequence({ kind: 'until-delete' })).not.toContain(warning);
             }
@@ -2490,8 +2494,9 @@ describe('managed Machine detail', () => {
             await waitForHomeGovernance(() => expect(screen.findByType(ManagedMachinePolicySection).props.keep.capabilitiesAvailable).toBe(true));
             const text = screen.getTextContent();
             expect(text).not.toContain(t('cloudComputers.keptAfterStop', { days: 14 }));
-            // Beside Stop and under the rule that stops it; once it stopped, its date alone.
-            expect(text.split(t('cloudComputers.keptAfterStop', { days: 30 }))).toHaveLength(power === 'running' ? 3 : 1);
+            // Its day beside Stop and its days under the rule that stops it; once it stopped, its date alone.
+            expect(text.split(t('cloudComputers.filesDeletedIfStoppedNow', { date: formatCalendarDate(deleteAt).replace(/ /g, '\u00a0') }))).toHaveLength(power === 'running' ? 2 : 1);
+            expect(text.split(t('cloudComputers.keptAfterStop', { days: 30 }))).toHaveLength(power === 'running' ? 2 : 1);
             expect(text.includes(t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(deleteAt) }))).toBe(power === 'stopped');
         } finally { await screen.unmount(); }
     });

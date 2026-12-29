@@ -361,8 +361,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         return { kind: 'notFound', ...(provider ? { provider } : {}) };
     }
     if (isManagedMachineResourceAbsent(machine)) {
-        const capabilities = machine.reviewedFacts?.retentionCapabilities
-            ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.retention : undefined);
+        const capabilities = readManagedMachineRetentionCapabilities(machine);
         const canDelete = machine.desired !== 'delete' && managedControlRetentionIntents(machine, capabilities).includes('delete');
         return canDelete ? { kind: 'absent', deletable: true } : { kind: 'absent' };
     }
@@ -479,6 +478,12 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
 /** Its Delete is still to be done. One that couldn't be done says so (`unavailable`), and its person may start it again. */
 export function isManagedMachineBeingDeleted(machine: Pick<ManagedMachineReadSnapshotV1, 'desired' | 'cleanup'>): boolean {
     return machine.desired === 'delete' && machine.cleanup?.disposition === 'pending';
+}
+
+/** What its provider can do to it, and what that does to its files: as reviewed when it was made, else as declared now. */
+export function readManagedMachineRetentionCapabilities(machine: Pick<ManagedMachineReadSnapshotV1, 'launch' | 'reviewedFacts'>): RetentionCapabilitiesV1 | undefined {
+    const provider = machine.launch?.provider;
+    return machine.reviewedFacts?.retentionCapabilities ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention : undefined);
 }
 
 /**

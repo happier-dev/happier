@@ -88,7 +88,7 @@ import {
   HappierItemGroup,
   HappierItemGroupBehavior,
 } from '../presentation/collection/ItemGroup.js';
-import { HappierItemOverflow } from '../presentation/collection/ItemOverflow.js';
+import { HappierItemOverflow, type HappierItemOverflowAction } from '../presentation/collection/ItemOverflow.js';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import type { HappierTone } from '../presentation/semantics.js';
@@ -563,13 +563,7 @@ export type ListSectionProps = Readonly<{
   style?: HappierStyleProp;
 }> & Pick<HappierListSectionProps, 'count' | 'titleRole'>;
 
-type ItemSecondaryAction = Readonly<{
-  id: string;
-  label: string;
-  disabled?: boolean;
-  destructive?: boolean;
-  icon?: ReactNode;
-}>;
+type ItemSecondaryAction = HappierItemOverflowAction;
 
 type ItemSecondaryActionsProps =
   | Readonly<{
@@ -2673,6 +2667,7 @@ function renderListItem(
             label: action.label,
             disabled: action.disabled,
             destructive: action.destructive,
+            subtitle: typeof action.subtitle !== 'function' ? action.subtitle : input.open ? action.subtitle() : undefined,
           }))}
           onSelect={input.onSelect}
         />

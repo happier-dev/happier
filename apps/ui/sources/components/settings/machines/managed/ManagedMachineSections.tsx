@@ -839,7 +839,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
     ].map(action => controllerGone && canManage ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
-    const stopDeletion = describeStopDeletion(capabilities, includedHours ? { deleteAt: machine.hostedLifecycle?.deleteAt } : undefined);
+    const homePaid = includedHours ? { deleteAt: machine.hostedLifecycle?.deleteAt } : undefined;
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
@@ -862,8 +862,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
         ...(includedHours?.kind === 'home' && includedHours.size ? { spec: cloudComputerSizeText(includedHours.size) } : {}),
         ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}),
-        ...(stopDeletion && allReceiptActions.some(action => action.testID === 'managed-machine.stop')
-            ? { secondaryNote: stopDeletion } : {}) };
+        ...(allReceiptActions.some(action => action.testID === 'managed-machine.stop')
+            ? { secondaryNote: describeStopDeletion(capabilities, homePaid, Date.now()) } : {}) };
     const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
     const nativeEndState = resolveManagedNativeEndState({
         provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
@@ -898,6 +898,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 : retention.kind !== 'until-delete' && retention.effect === 'delete'
                     ? describeRetentionConsequence(retention, localFacts)
                     : describeRetention(retention, undefined, parking);
+        const stopDeletion = describeStopDeletion(capabilities, homePaid);
         return stopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
             ? `${description} ${stopDeletion}` : description;
     };

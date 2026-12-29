@@ -13,6 +13,7 @@ import { describeRetention as describeSharedRetention, formatRetentionDuration a
 
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { type ProviderPrice } from './managedMachineDisplay';
 import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
@@ -117,18 +118,21 @@ export function formatRetentionDuration(ms: number): string {
 }
 
 /**
- * How long the files stay once this computer stops. A computer the Home pays for follows the Home's rule alone, also at a
+ * How long the files stay once this computer stops; with `stoppedAt`, the day they go when it stops then (beside Stop,
+ * which is now). A computer the Home pays for follows the Home's rule alone, also at a
  * provider that would delete them earlier (the Home starts it for a moment before that); once it stopped, its state row
  * has the date. A provider's own rule is for a person's own account there.
  */
 export function describeStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined,
-  homePaid?: Readonly<{ deleteAt: number | null | undefined }>): string | undefined {
-  if (homePaid) return homePaid.deleteAt == null
-    ? t('cloudComputers.keptAfterStop', { days: HOSTED_SANDBOX_DELETE_AFTER_MS / DAY_MS }) : undefined;
+  homePaid?: Readonly<{ deleteAt: number | null | undefined }>, stoppedAt?: number): string | undefined {
+  const describeRule = (afterMs: number) => stoppedAt === undefined
+    ? t('cloudComputers.keptAfterStop', { days: afterMs / DAY_MS })
+    : t('cloudComputers.filesDeletedIfStoppedNow', { date: formatCalendarDate(stoppedAt + afterMs).replace(/ /g, '\u00a0') });
+  if (homePaid) return homePaid.deleteAt == null ? describeRule(HOSTED_SANDBOX_DELETE_AFTER_MS) : undefined;
   const notice = resolveProviderDeletionNoticeV1({ retentionCapabilities });
   if (!notice) return undefined;
   return notice.at === undefined
-    ? t('cloudComputers.keptAfterStop', { days: notice.rule.afterMs / DAY_MS })
+    ? describeRule(notice.rule.afterMs)
     : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(notice.at) });
 }
 

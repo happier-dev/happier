@@ -1475,6 +1475,49 @@ describe('All machines (the Settings door index)', () => {
     expect(alert).toHaveBeenCalledOnce();
   });
 
+  it('says in an opened Stop menu on which day the files would go, and nothing where no rule is known', async () => {
+    const text = await import('@/text');
+    const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
+    const translate = vi.spyOn(text, 't').mockImplementation((key: string, params?: unknown) =>
+      params && typeof params === 'object' && 'date' in params ? `${key} ${params.date}` : key);
+    onTestFinished(() => translate.mockRestore());
+    const cloud = (id: string, localId: string): ManagedMachineV1 => {
+      const provider = { pluginId: `happier.machine.${localId}`, localId };
+      return { id, homeId: 'srv_a', custodianAccountId: 'account-a', allocation: 'bound', creationState: 'active',
+        launch: { provider, schemaVersion: 1, name: id, choices: {} },
+        resource: { contributionRef: provider, schemaVersion: 1, value: { nativeId: id } },
+        desired: 'start', desiredWhen: 'now', intentRevision: 3, wakeOnAcceptedMessage: false, retention: { kind: 'until-delete' },
+        observation: { availability: 'present', observedAt: 1, power: 'running' } };
+    };
+    // At the same provider, but the Home pays: as the Home sends it, with the preset that says so.
+    const { launch, resource, ...lifecycle } = cloud('paid', 'boat') as Extract<ManagedMachineV1, { launch: unknown }>;
+    const paid = { machine: { ...lifecycle, preset: { id: 'paid-preset', revision: 1, contentEncryptionMode: 'plain' },
+        hostedLifecycle: { state: 'running', deleteAt: null } },
+      presetContent: { recipientEnvelope: null, content: { t: 'plain', v: { v: 1, name: 'paid', launch,
+        funding: { kind: 'home', size: 'small' }, nativeResult: { kind: 'bound', resource } } } } };
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [machine('studio', 'Studio', 'studio.local')] }],
+      { currentAccount: true });
+    home.answer(homeProfiles.get('srv_a')!, 'POST /v1/machines/managed/actions/list',
+      { body: { machines: [cloud('own', 'boat'), cloud('unruled', 'hetzner'), paid] } });
+    const tree = await renderPage();
+    const trigger = (id: string) => tree.findAll(node => node.props.testID === `machines.index.row.managed:srv_a:${id}`)
+      .flatMap(node => node.findAll(child => child.props.triggerIcon === 'more'))[0]!;
+    // What the shared menu is given to draw, once this row's own menu is open.
+    const stopItem = async (id: string) => {
+      await act(async () => trigger(id).props.onOpenChange(true));
+      const item = tree.findAll(node => Array.isArray(node.props.items) && node.props.open === true && node.props.popoverAccessibilityLabel)
+        .flatMap(node => node.props.items as readonly { id: string; title: string; subtitle?: string }[]).find(row => row.id === 'stop');
+      await act(async () => trigger(id).props.onOpenChange(false));
+      return { title: item?.title, subtitle: item?.subtitle };
+    };
+    const day = (days: number) => `cloudComputers.filesDeletedIfStoppedNow ${formatCalendarDate(Date.now() + days * 86_400_000).replace(/ /g, '\u00a0')}`;
+    // A person's own account follows its provider's rule; a computer the Home pays for follows the Home's.
+    const title = 'managedMachines.actions.stop';
+    expect.soft(await stopItem('own')).toEqual({ title, subtitle: day(14) });
+    expect.soft(await stopItem('paid')).toEqual({ title, subtitle: day(30) });
+    expect.soft(await stopItem('unruled')).toEqual({ title, subtitle: undefined });
+  });
+
   it('opens retained pending compute in the same Home without ordinary Machine RPC glyphs', async () => {
     const row: ManagedMachineV1 = {
       id: 'pending',

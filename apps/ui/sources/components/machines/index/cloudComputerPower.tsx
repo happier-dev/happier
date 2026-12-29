@@ -2,11 +2,14 @@ import * as React from 'react';
 import type { CollectionRowActions } from '@happier-dev/plugin-ui';
 
 import type { MachineCollectionCloudFacts } from '@/components/settings/machines/collection/machineCollectionModel';
+import { readManagedMachineRetentionCapabilities } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { describeStopDeletion } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { useManagedMachinePower } from '@/components/settings/machines/managed/useManagedMachineStart';
 import type { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -20,7 +23,9 @@ const NO_BUSY: ReadonlySet<string> = new Set();
 const CloudComputerPowerContext = React.createContext<Readonly<{
     busy: ReadonlySet<string>;
     press(row: CloudRow, intent: CloudPower): void;
-}>>({ busy: NO_BUSY, press() {} });
+    /** What Stop does to the files now, read when a row's menu opens. */
+    describeStop(row: CloudRow): string | undefined;
+}>>({ busy: NO_BUSY, press() {}, describeStop: () => undefined });
 
 /** One pressed row's request. Rows nobody pressed read and subscribe to nothing. */
 function CloudComputerPowerRequest(props: Readonly<{
@@ -64,7 +69,12 @@ export function CloudComputerPowerProvider(props: Readonly<{ inventory: Inventor
         setRequests(current => [...current.filter(request => request.key !== row.key),
             { key: row.key, serverId: row.serverId, managedId, intent, press: (current.find(request => request.key === row.key)?.press ?? 0) + 1 }]);
     }, []);
-    const value = React.useMemo(() => ({ busy, press }), [busy, press]);
+    const describeStop = useEventCallback((row: CloudRow) => {
+        const machine = props.inventory.machinesByServerId[row.serverId]?.find(candidate => candidate.id === row.cloud?.managedId);
+        return machine && describeStopDeletion(readManagedMachineRetentionCapabilities(machine),
+            readManagedMachineIncludedHours(machine) ? { deleteAt: machine.hostedLifecycle?.deleteAt } : undefined, Date.now());
+    });
+    const value = React.useMemo(() => ({ busy, press, describeStop }), [busy, press, describeStop]);
     return (
         <CloudComputerPowerContext.Provider value={value}>
             {requests.map(request => <CloudComputerPowerRequest key={request.key} request={request} inventory={props.inventory} onBusy={onBusy} />)}
@@ -75,13 +85,15 @@ export function CloudComputerPowerProvider(props: Readonly<{ inventory: Inventor
 
 /** A cloud computer's one power change in its row's menu; every other row has none. */
 export function useCloudComputerRowActions(row: CloudRow): CollectionRowActions {
-    const { busy, press } = React.useContext(CloudComputerPowerContext);
+    const { busy, press, describeStop } = React.useContext(CloudComputerPowerContext);
     const intent = row.cloud?.power;
     const rowBusy = busy.has(row.key);
     const onSecondaryAction = useEventCallback(() => { if (intent) press(row, intent); });
+    const stopSubtitle = useEventCallback(() => describeStop(row));
     return React.useMemo(() => intent ? {
         busy: rowBusy,
-        secondaryActions: [{ id: intent, label: t(`managedMachines.actions.${intent}`), disabled: rowBusy }],
+        secondaryActions: [{ id: intent, label: t(`managedMachines.actions.${intent}`), disabled: rowBusy,
+            ...(intent === 'stop' ? { subtitle: stopSubtitle } : {}) }],
         onSecondaryAction,
-    } : NO_ACTIONS, [intent, onSecondaryAction, rowBusy]);
+    } : NO_ACTIONS, [intent, onSecondaryAction, rowBusy, stopSubtitle]);
 }
