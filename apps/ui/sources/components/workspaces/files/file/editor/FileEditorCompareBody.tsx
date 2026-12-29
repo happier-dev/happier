@@ -143,6 +143,7 @@ export const FileEditorCompareBody = React.memo(function FileEditorCompareBody(
         {/* Match the controller's immutable disk-to-draft places exactly. */}
         <DiffViewer
           mode="text"
+          virtualized
           oldText={comparison.theirsText}
           newText={comparison.mineText}
           contextLines={0}

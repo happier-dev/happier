@@ -11,7 +11,7 @@ function TextComparisonModal(props: ComparisonProps) {
     const [width, setWidth] = React.useState<number | null>(null);
     return (
         <View onLayout={props.labels ? event => setWidth(event.nativeEvent.layout.width) : undefined} style={{ flex: 1, minHeight: 240 }}>
-            <DiffViewer mode="text" oldText={props.oldText} newText={props.newText} filePath={props.filePath} wrapLines showLineNumbers showPrefix
+            <DiffViewer mode="text" oldText={props.oldText} newText={props.newText} filePath={props.filePath} virtualized wrapLines showLineNumbers showPrefix
                 {...(props.labels ? { face: 'prose', prose: props.labels, presentationStyleOverride: resolveProseDiffPresentation(width) } : {})} />
         </View>
     );

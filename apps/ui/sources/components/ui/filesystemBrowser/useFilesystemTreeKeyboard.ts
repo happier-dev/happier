@@ -44,7 +44,7 @@ export function useFilesystemTreeKeyboard(nodes: readonly FilesystemTreeKeyboard
         const ancestors: FilesystemTreeKeyboardNode[] = [];
         const result: HappierTreeNode[] = [];
         for (const node of nodes) {
-            if (node.type === 'info') continue;
+            if (node.type === 'info' || node.type === 'error') continue;
             while (ancestors.length && ancestors[ancestors.length - 1].depth >= node.depth) ancestors.pop();
             result.push({ key: node.path,
                 parentKey: node.parentPath === undefined ? ancestors[ancestors.length - 1]?.path ?? null : node.parentPath,

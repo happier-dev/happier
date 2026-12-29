@@ -50,6 +50,17 @@ describe('filesystem tree keyboard', () => {
         expect(hook.getCurrent().activePath.get()).toBe('src-other');
     });
 
+    it('moves past an expanded folder whose listing failed without stopping on its status row', async () => {
+        const failed = { ...folder, isExpanded: true };
+        const status = { ...file, path: folder.path, parentPath: folder.path, type: 'error' };
+        const hook = await renderHook(() => useFilesystemTreeKeyboard([failed, status, other]));
+        await act(async () => rowProps(hook.getCurrent(), failed).onFocus?.());
+        await act(async () => rowProps(hook.getCurrent(), failed).onKeyDown?.({ key: 'ArrowDown' }));
+        expect(rowProps(hook.getCurrent(), other).webTabIndex).toBe(0);
+        await act(async () => rowProps(hook.getCurrent(), other).onKeyDown?.({ key: 'ArrowUp' }));
+        expect(rowProps(hook.getCurrent(), failed).webTabIndex).toBe(0);
+    });
+
     it('expands, traverses children, returns to parent and retains one active row after collapse', async () => {
         const activate = vi.fn();
         const pin = vi.fn();

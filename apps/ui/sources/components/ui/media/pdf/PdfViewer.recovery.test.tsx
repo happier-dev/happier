@@ -25,8 +25,9 @@ import { useFilePreviewSource, type FilePreviewSourceState, type UseFilePreviewS
 
 const files = vi.hoisted(() => new Map<string, { exists: boolean; bytes: number[] }>());
 const pages = vi.hoisted(() => [] as Array<{
-    loaded: boolean; scripts: string[]; opened: Uint8Array | null; documentId: string | null;
+    loaded: boolean; scripts: string[]; opened: Uint8Array | null; documentId: string | null; document: Document;
 }>);
+const appearance = vi.hoisted(() => ({ well: '#f0f0f0' }));
 const protectedDocument = vi.hoisted(() => ({ active: false, webLoads: 0, textPages: [''] as string[] }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -34,7 +35,11 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    return createUnistylesMock();
+    const runtime = await createUnistylesMock();
+    return { ...runtime, useUnistyles: () => {
+        const { theme, rt } = runtime.useUnistyles();
+        return { rt, theme: { ...theme, colors: { ...theme.colors, surface: { ...theme.colors.surface, inset: appearance.well } } } };
+    } };
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -70,17 +75,24 @@ vi.mock('react-native-webview', async () => {
     const React = await import('react');
     return { WebView: React.forwardRef(function WebView(props: Record<string, unknown>, ref) {
         const [page] = React.useState(() => {
-            const value = { loaded: false, scripts: [] as string[], opened: null as Uint8Array | null, documentId: null as string | null };
+            const value = { loaded: false, scripts: [] as string[], opened: null as Uint8Array | null,
+                documentId: null as string | null, document: document.implementation.createHTMLDocument() };
             pages.push(value); return value;
         });
         const assembler = React.useRef<ReturnType<typeof createPdfSliceAssembler> | null>(null);
+        const html = (props.source as { html: string }).html;
+        React.useLayoutEffect(() => {
+            page.loaded = false;
+            page.opened = null;
+            page.document.documentElement.innerHTML = html;
+        }, [html, page]);
         React.useImperativeHandle(ref, () => ({ injectJavaScript(script: string) {
             page.scripts.push(script);
             if (!page.loaded) return;
             const post = (message: Record<string, unknown>) => {
                 (props.onMessage as (event: unknown) => void)({ nativeEvent: { data: JSON.stringify({ ...message, documentId: page.documentId }) } });
             };
-            Function('window', script)({
+            Function('window', 'document', script)({
                 __pdfRestore() {}, __pdfZoom() {}, __pdfDispose() {},
                 __pdfBind(identity: string) { page.documentId = identity; },
                 __pdfBegin(size: number) { assembler.current = createPdfSliceAssembler(size); },
@@ -95,7 +107,7 @@ vi.mock('react-native-webview', async () => {
                     if (identity !== page.documentId) throw new Error('Password sent to the wrong WebView');
                     post(value === 'read-page-one' ? { type: 'ready', pages: 1 } : { type: 'password', reason: 'incorrect' });
                 },
-            });
+            }, page.document);
         } }), [page, props.onMessage]);
         return React.createElement('WebView', { ...props, onLoadEnd: () => {
             page.loaded = true; (props.onLoadEnd as () => void)();
@@ -144,6 +156,7 @@ describe('PDF rendered recovery', () => {
     const bytes = new TextEncoder().encode('%PDF-1.7');
     beforeAll(prepareSessionFilesViewTestkit);
     beforeEach(() => {
+        appearance.well = '#f0f0f0';
         Platform.OS = 'ios'; files.clear(); pages.length = 0;
         protectedDocument.active = false; protectedDocument.webLoads = 0; protectedDocument.textPages = [''];
     });
@@ -267,6 +280,24 @@ describe('PDF rendered recovery', () => {
         } finally {
             await reopened.unmount();
         }
+    });
+
+    it('keeps the open native PDF while applying the changed appearance to its page', async () => {
+        const fixture = await setupWorkspace();
+        const view = (title: string) => <NativePdfViewer {...base} title={title} source={{
+            enabled: true, source: { kind: 'workspace', scope: fixture.scope, filePath: 'appearance.pdf' },
+            cacheKey: 'appearance', mimeType: 'application/pdf', sizeBytes: bytes.length,
+        }} />;
+        const screen = await renderScreen(view(base.title));
+        await vi.waitFor(() => expect(screen.findAllByType('WebView')).toHaveLength(1));
+        await act(async () => screen.findByType('WebView').props.onLoadEnd());
+        const page = pages.at(-1)!;
+        await vi.waitFor(() => expect(page.opened).toEqual(bytes));
+        const opened = page.opened;
+        appearance.well = '#202020';
+        await screen.update(view(base.title));
+        expect(page.opened).toBe(opened);
+        expect(page.document.head.textContent).toContain(appearance.well);
     });
 
     it('retries a failed native preview transfer and waits for the replacement WebView load', async () => {
