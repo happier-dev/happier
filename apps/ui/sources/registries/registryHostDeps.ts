@@ -21,6 +21,9 @@ import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { z } from 'zod/mini';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
@@ -106,6 +109,13 @@ function* registryCarriersForSource(scope: ServerAccountScope, source?: Registry
         }
     }
 }
+
+export const RegistryUpdateMachineFailureSchema = z.object({
+    machineId: z.string(),
+    kind: z.enum(['browserExtension', 'plugin']),
+    errorCode: z.string(),
+});
+export type RegistryUpdateMachineFailure = Readonly<z.infer<typeof RegistryUpdateMachineFailureSchema>>;
 
 /** No polling: a held needs_machine result observes only the carrier owner's recovery inputs. `plainRead`: the held read is an item list or read. */
 export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sourceIds: readonly string[]) => Promise<void>,
@@ -369,7 +379,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const checkOnMachine = async (target: string, selection: typeof filter) => {
                     const result = await executeOnMachine(target, 'registries.updates.check', selection ?? {});
                     assertAccountStillCurrent(); readSignal?.throwIfAborted();
-                    if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                    if (!result.ok) throw createActionExecuteFailureError(result);
                     const checked = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(result.result);
                     return { ...checked, results: checked.results.map(item => item.kind === 'browserExtension' || item.kind === 'plugin'
                         ? { ...item, machineId: target } : item) };
@@ -416,13 +426,31 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 // Native plugins and browser profiles are local to each Machine.
                 const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';
                 const includePlugins = filter?.kind === undefined || filter.kind === 'plugin';
-                const checks = await Promise.allSettled([...carriers].flatMap(target => [
-                    ...(includeExtensions ? [checkOnMachine(target, { ...filter, kind: 'browserExtension' })] : []),
-                    ...(includePlugins ? [checkOnMachine(target, { ...filter, kind: 'plugin' })] : []),
-                ]));
-                const successful = [first, ...checks.flatMap(check => check.status === 'fulfilled' ? [check.value] : [])];
-                return { checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), successful[0].checkedAt),
-                    results: successful.flatMap(check => check.results) };
+                const checks = await Promise.all([...carriers].flatMap(machineId => [
+                    ...(includeExtensions ? [{ machineId, kind: 'browserExtension' as const }] : []),
+                    ...(includePlugins ? [{ machineId, kind: 'plugin' as const }] : []),
+                ]).map(async target => {
+                    try {
+                        return { checked: await checkOnMachine(target.machineId, { ...filter, kind: target.kind }) };
+                    } catch (error) {
+                        const failure = normalizeActionExecutorThrownError(error);
+                        const diagnostic: RegistryUpdateMachineFailure = { ...target, errorCode: failure.errorCode };
+                        return { failure, diagnostic };
+                    }
+                }));
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                const successful = [first, ...checks.flatMap(check => check.checked ? [check.checked] : [])];
+                const completed = {
+                    checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), first.checkedAt),
+                    results: successful.flatMap(check => check.results),
+                };
+                const failure = checks.find(check => check.failure)?.failure;
+                if (!failure) return completed;
+                throw createActionExecuteFailureError({ ...failure, ok: false, details: {
+                    ...readRecord(failure.details),
+                    machineFailures: checks.flatMap(check => check.diagnostic ? [check.diagnostic] : []),
+                    partialUpdateCheck: completed,
+                } });
             },
             createSourceOnDaemon: async input => {
                 assertAccountStillCurrent(); readSignal?.throwIfAborted();

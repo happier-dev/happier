@@ -69,6 +69,7 @@ function useUpdateChecks(query: StoreInstalledInput, presented: boolean, externa
             attemptedAt: Math.max(...checks.map(check => check.attemptedAt ?? 0)) || null,
             failed: checks.some(check => check.failed),
             code: checks.find(check => check.code !== null)?.code ?? null,
+            machineFailures: checks.flatMap(check => check.machineFailures ?? []),
             results: checks.flatMap(check => check.results),
             basis: new Map(checks.flatMap(check => [...(check.basis ?? [])])),
         };

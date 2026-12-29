@@ -176,9 +176,8 @@ export function StoreUpdatesScreen(): React.ReactNode {
                       </>
                     ) : undefined
                   }
-                  diagnosticCode={
-                    unchecked > 0 ? undefined : (check.code ?? undefined)
-                  }
+                  diagnosticCode={check.machineFailures?.map(({ machineId, kind, errorCode }) =>
+                    `${machineId} · ${kind} · ${errorCode}`).join('\n') || (unchecked > 0 ? undefined : (check.code ?? undefined))}
                   action={{
                     label: t('capabilities.store.retry'),
                     onPress: checkAll,

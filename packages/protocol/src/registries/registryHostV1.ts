@@ -826,19 +826,23 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           else {
             if (!deps.updates) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
             const [other, themes] = await Promise.allSettled([deps.updates(args), checkThemes()]);
+            const withThemes = (native: RegistryUpdateCheckResultV1, theme: RegistryUpdateCheckResultV1): RegistryUpdateCheckResultV1 => ({
+              checkedAt: Math.min(native.checkedAt, theme.checkedAt),
+              results: [...native.results.filter(item => item.kind !== 'theme'), ...theme.results],
+            });
             if (other.status === 'rejected') {
               deps.signal?.throwIfAborted();
               if (themes.status === 'fulfilled' && themes.value.results.length > 0) {
                 const failure = normalizeActionExecutorThrownError(other.reason);
-                throw createActionExecuteFailureError({ ...failure, ok: false,
-                  details: { ...readRecord(failure.details), partialUpdateCheck: themes.value },
-                });
+                const details = readRecord(failure.details);
+                const native = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(details.partialUpdateCheck);
+                const partialUpdateCheck = native.success ? withThemes(native.data, themes.value) : themes.value;
+                throw createActionExecuteFailureError({ ...failure, ok: false, details: { ...details, partialUpdateCheck } });
               }
               throw other.reason;
             }
             if (themes.status === 'rejected') throw themes.reason;
-            output = { checkedAt: Math.min(other.value.checkedAt, themes.value.checkedAt),
-              results: [...other.value.results.filter(item => item.kind !== 'theme'), ...themes.value.results] };
+            output = withThemes(other.value, themes.value);
           }
           break;
         }

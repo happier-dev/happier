@@ -36,12 +36,13 @@ const { StoreMachineScopeContext } = await import('@/components/settings/plugins
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 
-it.each([false, true])('keeps theme updates visible when the computer refuses: %s', async (refused) => {
+it.each(['none', 'only', 'sibling'] as const)('keeps theme updates visible with this computer refusal: %s', async refusal => {
+    const refused = refusal !== 'none';
     const themeCount = refused ? 1 : 200;
-    const home = await account.restore({ currentAccount: true, serverIdentityId: refused ? 'srv_store_theme_partial_updates' : 'srv_store_theme_updates',
-        machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now(), metadata: {
+    const home = await account.restore({ currentAccount: true, serverIdentityId: `srv_store_theme_updates_${refusal}`,
+        machines: [createMachineFixture({ id: 'updates-machine', createdAt: 2, activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
-        } })] });
+        } }), ...(refusal === 'sibling' ? [createMachineFixture({ id: 'second-machine', createdAt: 1, activeAt: Date.now() })] : [])] });
     const scope = storage.getState().settingsScope!;
     const rows: Extract<DecryptedArtifact, { isDecrypted: true }>[] = Array.from({ length: themeCount }, (_, index) => ({
         id: `update-theme-${index}`, sourceServerId: scope.serverId, ownerAccountId: scope.accountId, access: 'owner',
@@ -77,12 +78,16 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
         return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
             execution: { ok: true, result: { status: 'ready', entries: [] } } } };
     } });
-    let checks = 0;
+    const checks: Array<{ machineId: string; kind: unknown }> = [];
     account.home.answer(home.serverId, '/v1/actions/registries.updates.check', { select: body => {
-        checks++;
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        if (envelope.target?.kind !== 'machine') throw new Error('Expected a Machine update carrier');
+        const { machineId } = envelope.target;
+        const { kind } = envelope.input as { kind?: string };
+        checks.push({ machineId, kind });
+        const machineRefused = refusal === 'only' || (refusal === 'sibling' && machineId === 'second-machine' && kind === 'browserExtension');
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
-            execution: refused
+            execution: machineRefused
                 ? { ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check' }
                 : { ok: true, result: { checkedAt: 10, results: [] } } } };
     } });
@@ -93,7 +98,12 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
         .find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(themeCount));
     await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('store.updates.checkNow');
-    await vi.waitFor(() => expect(checks).toBe(1));
+    if (refusal === 'sibling') {
+        await vi.waitFor(() => expect(checks).toContainEqual({ machineId: 'second-machine', kind: 'browserExtension' }));
+        expect(checks[0]).toEqual({ machineId: 'updates-machine', kind: undefined });
+    } else {
+        await vi.waitFor(() => expect(checks).toHaveLength(1));
+    }
     await vi.waitFor(() => expect(screen.tree.findAllByType(StoreUpdateRow).length, JSON.stringify({
         themeRows: screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
             .find((family: { kind: string }) => family.kind === 'theme')?.result.rows.length,
@@ -107,8 +117,13 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
     if (refused) {
         expect(mounted).toHaveLength(1);
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-        expect(screen.tree.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'store.updates.checkFailed')
-            ?.props.diagnosticCode).toBe('machine_unavailable');
+        await vi.waitFor(() => {
+            const notices = screen.tree.findAllByType(SurfaceStateCard).filter(card => card.props.testID === 'store.updates.checkFailed');
+            expect(notices[0]?.props.diagnosticCode).toBe(
+                refusal === 'sibling' ? 'second-machine · browserExtension · machine_unavailable' : 'machine_unavailable',
+            );
+            expect(notices).toHaveLength(1);
+        });
     } else {
         expect(mounted.length).toBeLessThan(themeCount);
     }
