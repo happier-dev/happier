@@ -2011,7 +2011,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(confirmRef()).toHaveBeenCalledTimes(1);
     });
 
-    it('derives the two authority-safe recovery actions from durable inspection facts after reopening settings', async () => {
+    it.each([false, true])('returns to the original Home with cleanup remaining: %s', async (cleanupRemains) => {
         const harness = createScriptedRunnerHarness();
         const prepareRecovery = vi.fn(async (recovery: Readonly<{
             operationId: string;
@@ -2058,6 +2058,56 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
             recoveryAction: 'return_to_source',
         });
         expect(confirmRef()).not.toHaveBeenCalled();
+
+        const returnTaskId = harness.taskIdByKind('remote.ssh.manageHost.v1')!;
+        await renderer.act(async () => {
+            harness.resolveResult(returnTaskId, true, {
+                action: 'personalHome.relocate',
+                personalHome: {
+                    status: 'returned',
+                    ...(cleanupRemains ? { destinationTransferCleanupNeedsAttention: true } : {}),
+                    operationId: 'relocation-1',
+                    destinationMachineId: 'managed-host-1',
+                    sourceDescriptorRevision: 1,
+                    publishedDescriptor: {
+                        v: 1, revision: 1, homeServerIdentityId: 'home-identity-1',
+                        canonicalServerUrl: 'https://source.example.test',
+                        endpoints: [{ kind: 'https', url: 'https://source.example.test' }],
+                    },
+                },
+            });
+        });
+        if (!cleanupRemains) {
+            expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocation')).toBeNull();
+            expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocationReturn')).toBeNull();
+            return;
+        }
+
+        expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocation')).toBeTruthy();
+        const initialInspectionId = harness.taskIdByKind('relay.runtime.personal_home.inspect.v1');
+        const cleanupInspectionId = harness.startedTaskIds.find((taskId) =>
+            taskId !== initialInspectionId && taskId.endsWith('relay.runtime.personal_home.inspect.v1'));
+        if (!cleanupInspectionId) throw new Error('cleanup inspection was not started');
+        await renderer.act(async () => {
+            harness.resolveResult(cleanupInspectionId, true, {
+                ...INSPECT_RESULT_DATA,
+                relocationRecovery: {
+                    status: 'recovery_available',
+                    operationId: 'relocation-1',
+                    destinationMachineId: 'managed-host-1',
+                    sourceDescriptorRevision: 1,
+                    primaryAction: 'finish_move',
+                },
+            });
+        });
+        expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocationReturn')).toBeNull();
+        await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRelocation');
+        expect(prepareRecovery).toHaveBeenLastCalledWith({
+            operationId: 'relocation-1',
+            destinationMachineId: 'managed-host-1',
+            sourceDescriptorRevision: 1,
+            recoveryAction: 'finish_move',
+        });
     });
 
     it('offers only Finish Moving once the durable facts no longer carry a safe return action', async () => {
