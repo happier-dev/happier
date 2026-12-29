@@ -98,8 +98,8 @@ Before briefing a lane whose change renders anything (new state, control, copy, 
   safe procedure and state the blast radius; a bare NEVER does not correct a wrong mental model (a
   lane wrote `cd <package> && git stash` believing it was directory-scoped).
 - **Everybody works in the shared checkout**, helpers included: [Testing and landing](../docs/testing.md).
-  See RED there before the repair and GREEN after it. Never write older bytes over a shared file; compare
-  with an older version in a separate `git worktree add`. A guard refuses destructive Git commands and
+  See RED there before the repair and GREEN after it. Never write older bytes over a shared file and
+  don't create worktrees; compare with an older version through `hstack-exec --base=<commit>`. A guard refuses destructive Git commands and
   searches over the whole computer; search with a narrow path.
 - **A blocked row names a live holder.** A blocked row records its missing prerequisite and, for another lane’s deliverable, the active owner who knows it holds the row. "Needs a fixture", "needs credentials" or an ended lane's name is unowned work: build the fixture, look for the credential, or relaunch the lane. In one review, 56 rows sat unowned behind a completion claim.
 - **Every open QA row has an owner; briefs carry no size caps.** Before reporting "nothing remains", list each
