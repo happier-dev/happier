@@ -1591,6 +1591,32 @@ it("keeps a confirmed edit when paging restarts the newest read under a changed 
   }
 });
 
+it("retries the first comments read without clearing the guest's draft", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const firstRead = createDeferred<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockReturnValueOnce(firstRead.promise)
+    .mockResolvedValueOnce(Response.json({
+      ...openReview, nextBeforeSeq: null, comments: [plainComment("existing", "Recovered comment", 1)],
+    }));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    const text = panel.querySelector<HTMLTextAreaElement>("[data-comments-composer] textarea")!;
+    text.value = "My first draft";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    firstRead.resolve(new Response(null, { status: 503 }));
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
+
+    clickButton(panel, "Try again");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Recovered comment"));
+    expect(panel.querySelector<HTMLTextAreaElement>("[data-comments-composer] textarea")?.value).toBe("My first draft");
+  } finally {
+    controller.abort();
+  }
+});
+
 it("offers a guest a retry after a refused tab refresh and keeps their reply", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();

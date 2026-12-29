@@ -619,7 +619,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const reviewAtRequest = review;
         const result = await client.list(beforeSeq);
         if (signal.aborted || review !== reviewAtRequest || (beforeSeq !== undefined && beforeSeq !== nextBeforeSeq)) return;
-        if (!result.ok) fail(result.failure);
+        if (!result.ok) fail(result.failure, beforeSeq === undefined);
         else if (beforeSeq === undefined) acceptNewest(result.value, reviewAtRequest);
         else if (sameReviewPolicy(reviewAtRequest, result.value.review)) {
             // Paging extends the rows and cursor. Only the newest page replaces the review policy.
