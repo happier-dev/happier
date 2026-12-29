@@ -628,6 +628,42 @@ const hostedViewCustodyRequired = { kind: 'refused', code: 'offline_delivery_req
 const hostedAlertRetryEvent = 'hosted_data_view_alert_retry';
 const hostedAlertRetryKeyPath = (accountId: string, runId: string) =>
     ['storage', 'dataViews', accountId, 'alert-retry', runId];
+const hostedAlertReplaySchema = z.union([
+    z.tuple([WorkflowAlertConditionStateV1Schema, z.string()]),
+    z.pipe(WorkflowAlertConditionStateV1Schema, z.transform(observation => [observation, undefined] as const)),
+]);
+
+/** Retain the delivery input before the worker can create custody or call the provider. */
+export async function retainHostedDataViewDeliveryInput(input: Readonly<{
+    claim: CloudDataViewClaim; workerId: string; templateVersion: number; signal: AbortSignal;
+}> & (Readonly<{ alert: readonly [WorkflowAlertConditionStateV1, string] }>
+    | Readonly<{ projection: Readonly<{ ciphertext: Uint8Array; rowCount: number }> }>)): Promise<boolean> {
+    const { claim } = input;
+    const { requesterAccountId: accountId, automationId, runId } = claim;
+    return inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [automationId], runIds: [runId] });
+        const now = new Date();
+        const where = activeCloudDataViewRunWhere({ ...input, now });
+        const run = await tx.automationRun.findFirst({ where, select: { startedAt: true } });
+        if (!run?.startedAt) return false;
+        if ('projection' in input) {
+            if (!await retainHostedDataViewResultInTx(tx, {
+                id: claim.dataViewId, accountId, revision: claim.dataViewRevision, runStartedAt: run.startedAt,
+            })) return false;
+            const updated = await tx.automationRun.updateMany({ where, data: {
+                dataViewResultCiphertext: new Uint8Array(input.projection.ciphertext),
+                dataViewResultRowCount: input.projection.rowCount,
+            } });
+            return updated.count === 1;
+        }
+        await tx.automationRunEvent.create({
+            data: { runId, ts: now, type: hostedAlertRetryEvent, payload: { sealed: encodeBase64(encryptString(
+                hostedAlertRetryKeyPath(accountId, runId), JSON.stringify(input.alert),
+            )) } },
+        });
+        return true;
+    }, { transactionClass: 'automation-cloud-view-alert', signal: input.signal });
+}
 
 export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
     const { claim } = input;
@@ -661,18 +697,19 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
         })();
         if (!ready) return hostedViewCustodyRequired;
         if ('kind' in ready) return ready;
+        const recoverCustody = fence.account.currentness.encryptionMode === 'e2ee';
         if (ready.intent === 'digest') {
-            return { kind: 'ready' as const, templateVersion, ...ready,
+            return { kind: 'ready' as const, templateVersion, ...ready, recoverCustody,
                 retry: claim.attempt > 1 ? run.dataViewResultCiphertext ?? undefined : undefined };
         }
 
         const priorAttempt = claim.attempt > 1 ? await tx.automationRunEvent.findFirst({
             where: { runId, type: hostedAlertRetryEvent }, select: { payload: true },
         }) : null;
-        const retry = priorAttempt ? WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
+        const retry = priorAttempt ? hostedAlertReplaySchema.parse(JSON.parse(decryptString(
             hostedAlertRetryKeyPath(accountId, runId), decodeBase64(z.object({ sealed: z.string() }).parse(priorAttempt.payload).sealed),
         ))) : undefined;
-        return { kind: 'ready' as const, templateVersion, ...ready, retry };
+        return { kind: 'ready' as const, templateVersion, ...ready, recoverCustody, retry };
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-view-alert' });
 }
 

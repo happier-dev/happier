@@ -1169,6 +1169,86 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(await ownerKeyFor(stored.id)).toEqual(oldKey);
                 current = { claim: nextClaim, delivery: renewed, record: renewedRow.record };
             }
+            if (rotated) {
+                async function replaceWorker(occurrence: typeof claim) {
+                    await db.automationRun.update({
+                        where: { id: occurrence.runId }, data: { leaseExpiresAt: new Date(0) },
+                    });
+                    const replacement = randomUUID();
+                    const resumed = await claimNextCloudAutomationRun({ workerId: replacement });
+                    if (resumed?.jobKind !== 'data_view_run') throw new Error('Expected the interrupted View Run');
+                    expect(resumed.runId).toBe(occurrence.runId);
+                    expect(await startCloudAutomationRun({
+                        runId: resumed.runId, workerId: replacement, attempt: resumed.attempt,
+                    })).toBe(true);
+                    return { claim: resumed, workerId: replacement };
+                }
+
+                const occurrence = await startOccurrence(scheduledFor + 1_950);
+                const alert = await readHostedDataViewDeliveryForClaim({ claim: occurrence, workerId });
+                if (alert.kind !== 'ready' || alert.intent !== 'alert') throw new Error('Expected the current leased alert');
+                const interruptedAlert = {
+                    claim: occurrence, workerId, alert, signal: request.signal, series: {
+                        ...series,
+                        periods: series.periods.map((point, index) => ({
+                            period: { from: point.period.from + 10 * 3_600_000, to: point.period.to + 10 * 3_600_000 },
+                            value: index === 1 ? 10 : point.value,
+                        })),
+                    },
+                };
+                const sendsBefore = providerRequests.length;
+                const methodsBefore = providerMethods.length;
+                expect(await runArmedHostedDataViewAlert(interruptedAlert, fetchTelegram))
+                    .toMatchObject({ kind: 'succeeded', deliveryOutcome: 'delivered' });
+                const resumed = await replaceWorker(occurrence);
+                const replay = await readHostedDataViewDeliveryForClaim(resumed);
+                if (replay.kind !== 'ready' || replay.intent !== 'alert') throw new Error('Expected the reclaimed alert');
+                const replayed = await runArmedHostedDataViewAlert({
+                    ...resumed, alert: replay, signal: request.signal,
+                }, fetchTelegram);
+                expect(replayed).toMatchObject({ kind: 'succeeded', deliveryOutcome: 'delivered' });
+                expect(providerRequests).toHaveLength(sendsBefore + 1);
+                expect(await settleCloudAutomationRun({
+                    runId: resumed.claim.runId, workerId: resumed.workerId, attempt: resumed.claim.attempt, outcome: replayed,
+                })).toBe(true);
+
+                for (const [index, phase] of (['ready', 'retryDue', 'attempting'] as const).entries()) {
+                    const original = await startOccurrence(scheduledFor + 1_960 + index);
+                    const selectedRequest = { ...request, resultId: original.runId };
+                    const grant = await acquireHostedChannelsDelivery({ claim: original, workerId }, selectedRequest);
+                    if (grant.kind !== 'admitted') throw new Error(grant.code);
+                    const prepared = await grant.store.ensure({
+                        ...obligation, source: { kind: 'automationResult', resultDelivery: 'finalResult',
+                            automationRunId: original.runId, automationId: original.automationId, resultId: original.runId },
+                    });
+                    if (prepared.kind !== 'created') throw new Error('Expected a retained delivery');
+                    if (phase !== 'ready') {
+                        expect(await grant.store.compareAndSwap({
+                            custodyId: prepared.record.custodyId, expectedRevision: prepared.record.revision,
+                            custody: phase === 'retryDue'
+                                ? { ...prepared.record.custody, state: phase, attemptCount: 1, retryNotBefore: 1 }
+                                : { ...prepared.record.custody, state: phase, attemptCount: 1, attemptId: 'stopped-attempt' },
+                        })).toMatchObject({ kind: 'updated' });
+                    }
+                    const replacement = await replaceWorker(original);
+                    const before = providerRequests.length;
+                    const settled = await runHostedDataViewDelivery({
+                        ...replacement, ...selectedRequest, replay: true, recoverRetained: true,
+                    }, fetchTelegram);
+                    const attempting = phase === 'attempting';
+                    expect(settled).toMatchObject({
+                        kind: 'settled', custody: { state: attempting ? 'outcomeUnknown' : 'delivered' },
+                    });
+                    expect(providerRequests).toHaveLength(before + (attempting ? 0 : 1));
+                    expect(await settleCloudAutomationRun({
+                        runId: replacement.claim.runId, workerId: replacement.workerId, attempt: replacement.claim.attempt,
+                        outcome: attempting ? { kind: 'outcome_uncertain' } : { kind: 'succeeded' },
+                    })).toBe(true);
+                }
+                providerMethods.length = methodsBefore;
+                providerRequests.length = sendsBefore;
+            }
+
             const expiredClaim = await startOccurrence(scheduledFor + 2_000);
             const expiredInput = { ...input, claim: expiredClaim, resultId: expiredClaim.runId };
             await expect(runHostedDataViewDelivery({

@@ -256,6 +256,7 @@ function logOutwardDeliverySupervisorDeliveryOutcome(
   result: ConversationOutwardDeliveryResult | ConversationOutwardDeliveryRecoveryResult,
   retryable: boolean,
 ): boolean {
+  if (result.kind === 'notAttempted' && result.reason === 'keyCopyNotAccountMade') return false;
   if (result.kind === 'settled' && result.attemptSettlement === undefined) return false;
   const settlement = 'attemptSettlement' in result ? result.attemptSettlement : undefined;
   const providerResult = settlement?.providerResult;
@@ -576,6 +577,7 @@ export async function runConversationOutwardDeliveryCycle(
   const redriveRetainedDelivery = async (
     record: ConversationOutwardDeliveryRecord,
   ): Promise<void> => {
+    if (record.keyCopyNotAccountMade) return;
     const prefetched = prefetchedRetainedConnections.has(record.obligation.connectionId)
       ? prefetchedRetainedConnections.get(record.obligation.connectionId)
       : undefined;

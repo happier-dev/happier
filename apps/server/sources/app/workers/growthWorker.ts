@@ -343,6 +343,15 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     });
                     return;
                 }
+                if (delivery.kind === 'ready' && delivery.recoverCustody && claim.attempt > 1) {
+                    const { recoverUnpreparedHostedDataViewDelivery } = await import('./hostedWorkerExecution');
+                    const outcome = await recoverUnpreparedHostedDataViewDelivery({ claim, workerId, signal, delivery });
+                    if (signal.aborted) return;
+                    if (outcome) {
+                        await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
+                        return;
+                    }
+                }
                 const source = await db.dataView.findFirst({
                     where: { id: view.id, accountId: view.accountId, revision: claim.dataViewRevision, invalidatedAt: null },
                     select: { hostedSourceCiphertext: true },
@@ -379,7 +388,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 } else if (delivery.kind === 'ready') {
                     if (result.reportSnapshot) {
                         const { runArmedHostedDataViewDigest } = await import('./hostedWorkerExecution');
-                        outcome = await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report: result.reportSnapshot, signal });
+                        outcome = await runArmedHostedDataViewDigest({
+                            claim, workerId, digest: delivery, report: result.reportSnapshot, signal, projection,
+                        });
                     } else {
                         outcome = { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
                     }

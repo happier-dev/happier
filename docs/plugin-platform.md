@@ -8589,6 +8589,13 @@ supervisor watches both input kinds through one Collection selection per
 connection and reads their revisions together. Binding and checkpoint changes
 retain their respective scheduling effects.
 
+On encrypted Accounts, the computer acts only on delivery rows whose key
+copy was made by the Account. Other rows remain readable in delivery history
+and do not hold up unlink or deletion. The Home uses its scoped armed
+credential to resume its own scheduled deliveries under the reclaimed Run.
+If Telegram might already have accepted an interrupted send, the Home records
+the outcome as unknown without sending a second message.
+
 In unreleased 0.3 source, Channels `channel-deliveries` V6 adds the
 `by-terminal-updated-at` index through an identity V5→V6 migration. Retention
 selects expired terminal rows in the Collection query and reads one future row

@@ -834,6 +834,7 @@ async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plugi
     encryptionMode: 'plain' | 'e2ee';
     material: AccountScopedContentCryptoMaterial | null;
     reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>;
+    keyCopyNotAccountMade?: true;
 }> & PluginCollectionRowKeyV1): Promise<PluginCollectionRow<TValue>> {
     const rowKey: PluginCollectionRowKeyV1 = input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {};
     const opening = {
@@ -852,6 +853,7 @@ async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plugi
         rowId: decoded.rowId,
         revision: decoded.revision,
         value: decoded.value,
+        ...(input.keyCopyNotAccountMade ? { keyCopyNotAccountMade: true as const } : {}),
     });
 }
 
@@ -3215,6 +3217,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             throw collectionDecodeFailureError('content-mode-mismatch');
                         }
                         decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
+                            ...(opened?.mode === 'e2ee' && opened.authoredBy !== 'account' ? { keyCopyNotAccountMade: true } : {}),
                             ...collectionRowKey(opened?.dataKey, credentials) });
                     } catch (error) {
                         throw isPluginError(error) && error.code === COLLECTION_PROTOCOL_INVALID_CODE

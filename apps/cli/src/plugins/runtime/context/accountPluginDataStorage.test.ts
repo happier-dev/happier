@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/plugins/availability/actions';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -205,6 +206,7 @@ function createAccountKvWireStore(initialRow?: unknown) {
 }
 
 function bindHost(params: Readonly<{
+    pluginId?: string;
     contracts?: readonly NormalizedPluginAccountCollectionContractV1[];
     credentials?: StoredCredentials;
     get?: (url: string, config: Readonly<Record<string, unknown>>) => Promise<Readonly<{ status: number; data: unknown }>>;
@@ -263,7 +265,7 @@ function bindHost(params: Readonly<{
     });
     const controller = new AbortController();
     const account = host.bind({
-        pluginId: PLUGIN_ID,
+        pluginId: params.pluginId ?? PLUGIN_ID,
         occurrenceId: '1',
         signal: params.signal ?? controller.signal,
         isOccurrenceCurrent: params.isOccurrenceCurrent ?? (() => true),
@@ -273,6 +275,45 @@ function bindHost(params: Readonly<{
 }
 
 describe('Account plugin Data storage host', () => {
+    it('preserves authenticated key-copy authorship when reading encrypted delivery rows', async () => {
+        const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+        const accountId = 'delivery-account';
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+        const credentials = { token, encryption: { ...encryptedCredentials.encryption, contentRoot: new Uint8Array(32).fill(8) } };
+        const pluginId = CONVERSATION_CORE_PLUGIN_ID_V1;
+        const definition = { ...collectionDefinition, id: CHANNEL_DELIVERIES_COLLECTION_ID };
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution: { ...definition, migrations: [] } });
+        const rows = await Promise.all((['self', 'legacy'] as const).map(async suite => {
+            const key = await createResourceDataKey({ credentials, mode: 'e2ee', suite, purpose: 'collection' });
+            if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Collection key');
+            const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
+                contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema),
+                value: { id: suite, status: 'open', privateNote: 'retained' },
+                encryptionMode: 'e2ee', material: null, writePolicy: null,
+                resourceDataKey: key.dataKey, ownerAccountId: accountId, randomBytes: tweetnacl.randomBytes,
+            });
+            if (encoded.status !== 'encoded') throw new Error('Expected an encrypted Collection row');
+            return { rowId: encoded.rowId, content: encoded.content, projection: encoded.projection,
+                revision: 1, encryptedDataKey: key.dataEncryptionKey };
+        }));
+        const collection = bindHost({
+            pluginId, contracts: [contract], credentials,
+            post: async (_url, body) => {
+                const request = JSON.parse(body) as { rowId?: string };
+                const data = request.rowId === undefined ? { rows, changeCursor: 1 }
+                    : { row: rows.find(row => row.rowId === request.rowId) ?? null, absenceEpoch: 0 };
+                return { status: 200, data };
+            },
+            get: async () => ({ status: 200, data: { row: rows[1], absenceEpoch: 0 } }),
+        }).collection(definition);
+        const result = await collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' });
+        expect(result.rows).toHaveLength(2);
+        expect(result.rows[0]).not.toHaveProperty('keyCopyNotAccountMade');
+        expect(result.rows[1]).toMatchObject({ keyCopyNotAccountMade: true, value: { privateNote: 'retained' } });
+        await expect(collection.get('legacy')).resolves.toMatchObject({
+            keyCopyNotAccountMade: true, value: { privateNote: 'retained' },
+        });
+    });
     it('preserves a terminal Collection update refusal with a Machine recovery step', async () => {
         const account = bindHost({
             get: async url => url.endsWith('/v1/plugins/data/get')

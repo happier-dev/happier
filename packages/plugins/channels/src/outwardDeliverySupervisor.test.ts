@@ -736,6 +736,60 @@ function permissionWaitOutwardObligation(): ConversationOutwardDeliveryObligatio
 }
 
 describe('Channels outward-delivery supervisor', () => {
+  it('only drives computer-owned custody after restarting with retained encrypted deliveries', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never, deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal, now: () => 1,
+    });
+    const retained: StoredRow[] = [];
+    for (const phase of ['ready', 'attempting', 'retryDue'] as const) {
+      const { bindingId: _bindingId, ...bound } = outwardObligation();
+      const foreign = await store.ensure({
+        ...bound,
+        routeAuthority: { connectionAuthorityEpoch: 4 },
+        source: { kind: 'automationResult', resultDelivery: 'finalResult', automationId: 'schedule', automationRunId: phase, resultId: phase },
+        deliveryKey: phase,
+      });
+      if (foreign.kind !== 'created') throw new Error('Expected retained Home custody');
+      if (phase !== 'ready') {
+        expect(await store.compareAndSwap({
+          custodyId: foreign.record.custodyId, expectedRevision: foreign.record.revision,
+          custody: {
+            ...foreign.record.custody, state: phase, attemptCount: 1,
+            ...(phase === 'attempting' ? { attemptId: 'original' } : { retryNotBefore: 80_000 }),
+          },
+        })).toMatchObject({ kind: 'updated' });
+      }
+      const row = deliveries.rows.get(foreign.record.custodyId)!;
+      const marked = { ...row, keyCopyNotAccountMade: true };
+      deliveries.rows.set(foreign.record.custodyId, marked);
+      retained.push(deliveries.rows.get(foreign.record.custodyId)!);
+    }
+
+    const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+      ? emptyPendingPermissionPage() : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['account-send'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+    const options = { state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver };
+    const cycle = await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => 40_000 });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(cycle.hasPendingRetainedDeliveries).toBeUndefined();
+    expect(cycle.nextWakeAt).toBeUndefined();
+
+    const own = await store.ensure(outwardObligation());
+    if (own.kind !== 'created') throw new Error('Expected retained computer custody');
+    await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => 90_000 });
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(await deliveries.get(own.record.custodyId)).toMatchObject({ value: { payload: { state: 'delivered' } } });
+    for (const row of retained) expect(deliveries.rows.get(row.rowId)).toEqual(row);
+  });
+
   it.each([false, true, undefined])('gates empty-turn continuation on exact tool evidence (%s)', async toolsRan => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
@@ -4188,11 +4242,23 @@ describe('Channels outward-delivery supervisor', () => {
     expect(await state.get(BINDING_DELETE_BINDING_ID)).toBeNull();
   });
 
-  it('retains a direct-delete binding while its outward custody may have reached the provider', async () => {
+  it.each([
+    { scope: 'binding', homeCustody: false },
+    { scope: 'binding', homeCustody: true },
+    { scope: 'connection', homeCustody: true },
+  ])('waits only for computer custody during $scope deletion (Home custody: $homeCustody)', async ({ scope, homeCustody }) => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
-    await state.put(bindingDeleteConnectionRow(), { expectedRevision: 'absent' });
-    await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
+    const connection = scope === 'connection' ? finalizingConnectionRow() : bindingDeleteConnectionRow();
+    const binding = scope === 'connection' ? finalizingBindingRow() : finalizingBindingDeleteRow();
+    await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(binding, { expectedRevision: 'absent' });
+    if (scope === 'connection') {
+      await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+        'created-at': 0, 'updated-at': 0,
+        payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY } }, { expectedRevision: 'absent' });
+      await state.put(await finalizingReservationRow(), { expectedRevision: 'absent' });
+    }
     const signal = new AbortController().signal;
     const custodyStore = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never,
@@ -4200,10 +4266,11 @@ describe('Channels outward-delivery supervisor', () => {
       signal,
       now: () => 1,
     });
-    const custody = await custodyStore.ensure(bindingDeleteOutwardObligation(
-      BINDING_DELETE_BINDING_ID,
+    const obligation = scope === 'connection' ? finalizingOutwardObligation() : bindingDeleteOutwardObligation(
+      binding.id,
       'channels:delivery:v1:binding-delete-attempting',
-    ));
+    );
+    const custody = await custodyStore.ensure(obligation);
     if (custody.kind !== 'created') throw new Error('Expected retained direct-delete custody.');
     const claimed = await custodyStore.compareAndSwap({
       custodyId: custody.record.custodyId,
@@ -4217,6 +4284,11 @@ describe('Channels outward-delivery supervisor', () => {
       },
     });
     if (claimed.kind !== 'updated') throw new Error('Expected direct-delete custody claim.');
+    if (homeCustody) {
+      const row = deliveries.rows.get(custody.record.custodyId)!;
+      const marked = { ...row, keyCopyNotAccountMade: true };
+      deliveries.rows.set(custody.record.custodyId, marked);
+    }
     const context = backgroundContext({
       state,
       deliveries,
@@ -4226,7 +4298,11 @@ describe('Channels outward-delivery supervisor', () => {
 
     await finalizeConversationConnectionDeletesForInvocation(context as never);
 
-    expect(state.rows.get(BINDING_DELETE_BINDING_ID)?.deleted).not.toBe(true);
+    expect(state.rows.get(binding.id)?.deleted === true).toBe(homeCustody);
+    if (scope === 'connection') {
+      await finalizeConversationConnectionDeletesForInvocation(context as never);
+      expect(await state.get(connection.id)).toBeNull();
+    }
     expect(deliveries.rows.get(custody.record.custodyId)?.value).toMatchObject({
       payload: { state: 'attempting', attemptId: 'binding-delete-attempt-1' },
       terminal: false,

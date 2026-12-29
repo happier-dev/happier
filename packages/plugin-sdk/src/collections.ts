@@ -113,6 +113,8 @@ export type PluginCollectionRow<TValue extends Readonly<Record<string, JsonValue
     rowId: string;
     revision: number;
     value: TValue;
+    /** The host opened an encrypted row key copy that the Account did not make. */
+    keyCopyNotAccountMade?: true;
 }>;
 
 /** One item retains its owner's identity when read or edited by a grantee. */

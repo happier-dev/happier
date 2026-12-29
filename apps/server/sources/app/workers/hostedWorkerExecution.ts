@@ -2,7 +2,7 @@ import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol
 import { DeploymentTargetFindPreviewResultV1Schema, type DeploymentTargetFindPreviewInputV1,
     type DeploymentTargetFindPreviewResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
-import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, type ArmedHostedDataViewDigest,
+import { decideHostedDataViewAlertObservation, retainHostedDataViewDeliveryInput, type ArmedHostedDataViewAlert, type ArmedHostedDataViewDigest,
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
 import { evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
@@ -147,7 +147,11 @@ class HostedDeliveryNotStarted extends Error {
 
 type HostedDataViewDeliveryResult =
     | Awaited<ReturnType<typeof import('@happier-dev/plugins-channels').deliverHostedScheduledAutomationResult>>
-    | Extract<Awaited<ReturnType<typeof acquireHostedChannelsDelivery>>, { kind: 'refused' }>;
+    | Awaited<ReturnType<typeof import('@happier-dev/plugins-channels').reconcileConversationOutwardDeliveryAttempt>>
+    | Extract<Awaited<ReturnType<typeof acquireHostedChannelsDelivery>>, { kind: 'refused' }>
+    | Readonly<{ kind: 'noRetainedDelivery' }>;
+
+const hostedDeliveryCustodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
 
 /** Deliver an admitted result for the original leased View Run, through Channels outward custody. */
 export async function runHostedDataViewDelivery(input: Readonly<{
@@ -157,19 +161,22 @@ export async function runHostedDataViewDelivery(input: Readonly<{
     destination: ConversationNotificationDestinationV1;
     resultId: string;
     signal: AbortSignal;
-}> & (Readonly<{ text: string }> | Readonly<{ replay: true }>) & Readonly<{ report?: HostedDataViewReportSnapshotV1 }>,
+}> & (Readonly<{ text: string }> | Readonly<{ replay: true }>) & Readonly<{
+    report?: HostedDataViewReportSnapshotV1;
+    recoverRetained?: boolean;
+}>,
 fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryResult> {
     const { claim, signal, resultId } = input;
     const grant = await acquireHostedChannelsDelivery(input, input);
     if (grant.kind === 'refused') return grant;
-    const [{ deliverHostedScheduledAutomationResult, redriveConversationOutwardDelivery }, telegram] = await Promise.all([
+    const [{ deliverHostedScheduledAutomationResult, reconcileConversationOutwardDeliveryAttempt, redriveConversationOutwardDelivery }, telegram] = await Promise.all([
         import('@happier-dev/plugins-channels'),
         import('@happier-dev/plugins-channel-telegram/hosted'),
     ]);
     const { runId, automationId } = claim;
     const { connection, destination, openCredential } = grant;
     const http = createFetchPluginHttpRuntime(fetchProvider);
-    const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
+    const custodyRequired = hostedDeliveryCustodyRequired;
     const delivery: Parameters<typeof deliverHostedScheduledAutomationResult>[0]['delivery'] = {
         store: grant.store, authority: grant.authority, outboundTextLimit: grant.outboundTextLimit,
         attemptId: `${runId}:${claim.attempt}`, now: Date.now, signal,
@@ -236,11 +243,22 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
         },
     };
     let result: HostedDataViewDeliveryResult;
-    if ('replay' in input) {
-        const retained = await grant.readRetained();
-        if (retained.kind !== 'rejoined') return custodyRequired;
-        result = await redriveConversationOutwardDelivery({ ...delivery, record: retained.record });
+    const retained = input.recoverRetained || 'replay' in input ? await grant.readRetained() : undefined;
+    if (retained?.kind === 'rejoined') {
+        const { record } = retained;
+        if (input.recoverRetained && record.custody.state === 'attempting') {
+            result = await reconcileConversationOutwardDeliveryAttempt({ ...delivery, record });
+        } else {
+            result = await redriveConversationOutwardDelivery({ ...delivery, record });
+            if (input.recoverRetained && result.kind === 'notAttempted' && result.reason === 'notDue') {
+                return { kind: 'settled', custody: record.custody };
+            }
+        }
     } else {
+        if ('replay' in input && input.recoverRetained && retained?.kind === 'absent') {
+            return { kind: 'noRetainedDelivery' };
+        }
+        if ('replay' in input || (retained && retained.kind !== 'absent')) return custodyRequired;
         result = await deliverHostedScheduledAutomationResult({
             caller: { kind: 'automationRun', runId, automationId, cause: { kind: 'trigger', triggerKind: 'schedule' } },
             input: {
@@ -257,11 +275,24 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
     }
     if ((result.kind === 'suppressed' && result.reason === 'currentnessUnavailable')
         || (result.kind === 'settlementPending' && result.suppressionReason === 'currentnessUnavailable')) return custodyRequired;
-    if (result.kind === 'notAttempted' && (result.failureCause?.code === custodyRequired.code
+    if (result.kind === 'notAttempted' && 'failureCause' in result && (result.failureCause?.code === custodyRequired.code
         || result.failureCause?.code === 'offline_delivery_destination_mismatch')) {
         return { kind: 'refused' as const, code: result.failureCause.code };
     }
     return result;
+}
+
+/** Older workers could leave custody before retaining the alert or report inputs. */
+export async function recoverUnpreparedHostedDataViewDelivery(input: Readonly<{
+    claim: CloudDataViewClaim; workerId: string; signal: AbortSignal;
+    delivery: ArmedHostedDataViewAlert | ArmedHostedDataViewDigest;
+}>): Promise<CloudAutomationRunOutcome | null> {
+    const { claim, workerId, signal, delivery } = input;
+    const result = await runHostedDataViewDelivery({
+        claim, workerId, signal, templateVersion: delivery.templateVersion, destination: delivery.destination,
+        resultId: claim.runId, replay: true, recoverRetained: true,
+    });
+    return result.kind === 'noRetainedDelivery' ? null : settleHostedDataViewDelivery(result, delivery.intent);
 }
 
 /** Evaluate the armed View series and settle only a current, independently confirmed delivery. */
@@ -273,8 +304,7 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
     signal: AbortSignal;
 }>, fetchProvider?: typeof fetch): Promise<CloudAutomationRunOutcome> {
     const { claim, workerId, alert, signal } = input;
-    let observation = alert.retry;
-    let message: Readonly<{ text: string }> | Readonly<{ replay: true }> = { replay: true };
+    let [observation, text] = alert.retry ?? [];
     if (!observation) {
         const series = WorkflowMetricSeriesV1Schema.safeParse(input.series);
         if (!series.success) {
@@ -288,14 +318,18 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
         if (decision.kind === 'cooldown') return { kind: 'succeeded', deliveryOutcome: 'cooldown', alertObservation: decision.state };
         const latest = series.data.periods.at(-1)!;
         const title = decision.kind === 'deliverRecovery' ? 'Back to normal' : 'Data View alert';
-        const text = `${title} for ${formatWorkflowMetricAlertPeriod(decision.state.lastObservedPeriodTo, latest.value)}`;
+        text = `${title} for ${formatWorkflowMetricAlertPeriod(decision.state.lastObservedPeriodTo, latest.value)}`;
         observation = decision.state;
-        message = { text };
+        if (alert.recoverCustody && !await retainHostedDataViewDeliveryInput({
+            claim, workerId, templateVersion: alert.templateVersion, signal, alert: [observation, text],
+        })) return settleHostedDataViewDelivery(hostedDeliveryCustodyRequired, 'alert');
     }
     signal.throwIfAborted();
     const result = await runHostedDataViewDelivery({
         claim, workerId, templateVersion: alert.templateVersion,
-        destination: alert.destination, resultId: claim.runId, ...message, signal,
+        destination: alert.destination, resultId: claim.runId, signal,
+        recoverRetained: alert.recoverCustody && claim.attempt > 1,
+        ...(text === undefined ? { replay: true } : { text }),
     }, fetchProvider);
     const outcome = settleHostedDataViewDelivery(result, 'alert');
     if (outcome.kind === 'succeeded') {
@@ -305,7 +339,8 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
     if (outcome.kind === 'retry' && observation.signal === 'recovered') {
         return { kind: 'failed', errorCode: 'hosted_data_view_alert_not_delivered' };
     }
-    return outcome.kind === 'retry' && !alert.retry ? { ...outcome, alertObservation: observation } : outcome;
+    return outcome.kind === 'retry' && !alert.retry && !alert.recoverCustody
+        ? { ...outcome, alertObservation: observation } : outcome;
 }
 
 async function renderHostedDataViewAttachment(snapshot: HostedDataViewReportSnapshotV1) {
@@ -322,13 +357,18 @@ async function renderHostedDataViewAttachment(snapshot: HostedDataViewReportSnap
 export async function runArmedHostedDataViewDigest(input: Readonly<{
     claim: CloudDataViewClaim; workerId: string; digest: ArmedHostedDataViewDigest;
     report: HostedDataViewReportSnapshotV1; signal: AbortSignal;
+    projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
 }>): Promise<CloudAutomationRunOutcome> {
-    const { claim, workerId, digest, report, signal } = input;
+    const { claim, workerId, digest, report, signal, projection } = input;
+    if (digest.recoverCustody && !digest.retry && (!projection || !await retainHostedDataViewDeliveryInput({
+        claim, workerId, templateVersion: digest.templateVersion, signal, projection,
+    }))) return settleHostedDataViewDelivery(hostedDeliveryCustodyRequired, 'digest');
     const { hostedDataViewDigestText } = await import('@/app/dataViews/hostedDataViewReport');
     const outcome = await runHostedDataViewDelivery({
         claim, workerId, templateVersion: digest.templateVersion, destination: digest.destination,
         signal, report, resultId: claim.runId,
-        ...(digest.retry ? { replay: true } : { text: hostedDataViewDigestText(report) }),
+        recoverRetained: digest.recoverCustody && claim.attempt > 1,
+        ...(digest.retry && !digest.recoverCustody ? { replay: true } : { text: hostedDataViewDigestText(report) }),
     });
     return settleHostedDataViewDelivery(outcome, 'digest');
 }

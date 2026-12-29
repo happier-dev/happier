@@ -529,8 +529,8 @@ function shouldProjectItem(input: Readonly<{
   return true;
 }
 
-function isProjectionDeliveryTerminal(result: ConversationOutwardDeliveryResult): boolean {
-  if (result.kind === 'retired') return true;
+export function isProjectionDeliveryTerminal(result: ConversationOutwardDeliveryResult): boolean {
+  if (result.kind === 'retired' || (result.kind === 'notAttempted' && result.reason === 'keyCopyNotAccountMade')) return true;
   return (result.kind === 'settled' || result.kind === 'suppressed')
     && isConversationDeliveryAutomaticTerminal(result.custody);
 }
