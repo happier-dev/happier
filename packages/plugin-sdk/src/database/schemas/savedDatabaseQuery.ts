@@ -25,6 +25,7 @@ export const SavedDatabaseQueryV1Schema = z.extend(SavedDatabaseQueryRevisionCon
     deprecatedAtMs: z.optional(time),
 });
 export const SavedDatabaseQueryReadResultV1Schema = z.extend(definitionMetadata, {
+    chartParameterSources: z.optional(z.array(z.nullable(z.number().check(z.int(), z.nonnegative())))),
     visibility: z.optional(visibility),
     status: SavedDatabaseQueryTrustStatusV1Schema, sql: z.optional(id),
     access: z.enum(['owner', 'edit', 'view']),

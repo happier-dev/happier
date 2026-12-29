@@ -53,7 +53,6 @@ import {
   isOwnSavedQuery,
   listedSavedQueryRevisions,
   retainBigQueryParameters,
-  savedQueryParameterKey,
   savedQueryRowKey,
   listSavedQueries,
   listSavedQueryTeams,
@@ -64,6 +63,7 @@ import {
   type SavedQueryBadge,
   type SavedQueryTeam,
 } from '../savedQueries.js';
+import { savedQueryParameterKey } from '../../statementParameters.js';
 import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { createResource } from '../resource.js';
 import { useResource } from '../resourceHooks.js';
@@ -279,10 +279,9 @@ export function SaveQueryFlow(
   const statement = savedSql !== undefined && badge !== 'edited' ? savedSql : normalizeSavedQuerySql(sql);
   const layout = readConsoleStatementLayout(sql, descriptor.engine);
   const single = layout.length === 1;
-  // Editing an unchanged revision starts from its saved defaults. Saving SQL can seed defaults from Console inputs.
-  const defaults = single && (!own || badge === 'edited')
-    ? console.parameterInputs.get('parameters')[0] : undefined;
   const slots = single ? consoleParameterSlots(layout[0]!) : [];
+  // Editing an unchanged revision starts from its saved defaults. Saving SQL can seed defaults from Console inputs.
+  const defaults = single && (!own || badge === 'edited') ? console.readStatementInputs(0, slots) : undefined;
   const shownDefaults: ConsoleParameterInput[] = [];
   const shownNames: Record<number, string> = {};
   let invalidDefault = false;

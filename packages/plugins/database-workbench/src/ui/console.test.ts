@@ -276,7 +276,7 @@ it('publishes typed parameter inputs locally and submits them without persisting
     expect(console.execution.get('run').error).toEqual({ code: 'invalid_parameters', message: 'A parameter does not match its selected type.' });
     expect(JSON.stringify(console.execution.get('run'))).not.toContain('invalid private value');
     console.setStatementInputs(0, [{ type: 'integer', text: '9007199254740993' }, { type: 'text', text: 'secret parameter' }]);
-    expect(console.parameterInputs.get('parameters')[0]?.[0]).toEqual({ type: 'integer', text: '9007199254740993' });
+    expect(console.readStatementInputs(0, console.selectedStatements('read')[0]!.slots)[0]).toEqual({ type: 'integer', text: '9007199254740993' });
     const binding = console.run();
     expect(await binding.controller.prepare({ signal: new AbortController().signal })).toMatchObject({ input: { statement: { parameters: [
         { type: 'integer', value: '9007199254740993' }, { type: 'text', value: 'secret parameter' }] } } });

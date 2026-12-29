@@ -1,8 +1,9 @@
+import { savedQueryParameterKey } from '../statementParameters.js';
 import {
   type SavedDatabaseQueryReadResultV1,
   type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
-import { bigQueryParameterSlots, type DatabaseStatementParameterSlotV1 } from '@happier-dev/databases/statements';
+import { bigQueryParameterSlots } from '@happier-dev/databases/statements';
 import { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -57,10 +58,6 @@ export function isOwnSavedQuery(
   query: Pick<SavedQuery, 'access'>,
 ): boolean {
   return query.access === 'owner';
-}
-
-export function savedQueryParameterKey({ index, placeholder }: DatabaseStatementParameterSlotV1, engine: string): number | string {
-  return engine === 'postgresql' || placeholder.startsWith('?') ? index : placeholder;
 }
 
 export function retainBigQueryParameters(savedSql: string, sql: string, parameters: SavedQuery['parameters']): SavedQuery['parameters'] {

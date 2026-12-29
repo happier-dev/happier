@@ -55,7 +55,6 @@ import { ConnectDatabaseSheet } from './DatabaseConnection.js';
 import type { WorktreeScope } from './oneTimeConnection.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
-const NO_PARAMETERS: readonly never[] = Object.freeze([]);
 const NO_PEOPLE_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 const historyClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -413,7 +412,7 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
         <ConsoleParameters
           key={statementIndex}
           slots={slots}
-          inputs={sql.parameterInputs[statementIndex] ?? NO_PARAMETERS}
+          inputs={sql.readStatementInputs(statementIndex, slots)}
           onChange={(inputs) => sql.setStatementInputs(statementIndex, inputs)}
         />
       ))}

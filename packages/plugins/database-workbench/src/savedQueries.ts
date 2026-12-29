@@ -16,6 +16,8 @@ import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { admitConnection, connectionActionContext } from './connectionRecords.js';
+import { savedQueryParameterKeys } from './statementParameters.js';
 import type { AccountDataContext } from './accountDataContext.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { collectionMigrations, projectSavedDatabaseQueryConnection, SAVED_DATABASE_QUERY_MIGRATION_ARTIFACT_ID } from './savedQueryMigrationArtifact.js';
@@ -272,7 +274,20 @@ export const readSavedDatabaseQueryAction = {
         if (isChartRevisionRead(read)) {
             const admitted = await readRevisionForRequester(read.preferLatestVerifiedFor, context);
             const { revision } = await latestQueryRevision(admitted, context.signal, 'verified');
-            return projectSavedDatabaseQuery(revision);
+            const result = projectSavedDatabaseQuery(revision);
+            const previous = admitted.revision.value;
+            const current = revision.value;
+            if (previous.revision === current.revision || previous.parameters.length === 0 || current.parameters.length === 0) return result;
+            // A chart still opens when its connection can't be read; its fields then start from the query's defaults.
+            const engine = await admitConnection({ kind: 'connection', ...current.connectionRef }, 'read', connectionActionContext(context))
+                .then(({ value }) => value?.engine, () => undefined);
+            context.signal.throwIfAborted();
+            if (!engine) return result;
+            const previousKeys = savedQueryParameterKeys(previous.sql, engine, previous.parameters.length);
+            const previousPositions = new Map(previousKeys.flatMap((key, index) => key === undefined ? [] : [[key, index] as const]));
+            const chartParameterSources = savedQueryParameterKeys(current.sql, engine, current.parameters.length)
+                .map(key => key === undefined ? null : previousPositions.get(key) ?? null);
+            return { ...result, chartParameterSources };
         }
         if (isEditRevisionRead(read)) {
             const { collection, accountId } = queryAccount(context);

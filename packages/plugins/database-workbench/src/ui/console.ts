@@ -12,6 +12,7 @@ import {
     type DatabaseStatementV1,
     type DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseStatementParameterSlotV1 } from '@happier-dev/databases/statements';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
@@ -20,11 +21,12 @@ import type { createConsoleState } from './consoleState.js';
 import type { WorkbenchClient, WorkbenchOptions, WorkbenchControlBinding } from './models.js';
 import { createKeyedState } from './state.js';
 import { projectConsoleBindSlots, readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
-import { parameterInput, readConsoleParameter, type ConsoleParameterInputs } from './consoleParameters.js';
+import { parameterInput, readConsoleParameter, type ConsoleParameterInput, type ConsoleParameterInputs } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { nativeStatementParameters } from '../statementParameters.js';
 import { matchesSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
+import { savedQueryParameterKey } from '../statementParameters.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
@@ -79,7 +81,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const text = instance.consoleState(targetKey);
     const selection = createKeyedState<ConsoleSelection>(() => ({ start: 0, end: 0 }));
     const execution = createKeyedState<ConsoleExecution>(() => ({ mode: 'read', running: false }));
-    const parameterInputs = createKeyedState<readonly ConsoleParameterInputs[]>(() => []);
+    const parameterInputs = createKeyedState<readonly ReadonlyMap<string | number, ConsoleParameterInput>[]>(() => []);
     // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
     const { saved, savedListRevision } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
@@ -92,15 +94,38 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     let originalTarget: DatabaseDescriptorV1['target'] | undefined;
     let requestedOffset = 0;
     let draft: { sql: string; engine: string; layout: ReturnType<typeof readConsoleStatementLayout> } | undefined;
-    function selectedStatements(mode: ConsoleExecution['mode'], includeSavedOperand = false) {
+    function statementLayout() {
         const sql = text.get().sql;
         const { engine } = instance.target(targetKey);
-        const selected = selection.get('selection');
         if (draft?.sql !== sql || draft.engine !== engine) {
             const layout = readConsoleStatementLayout(sql, engine);
             draft = { sql, engine, layout };
         }
-        const { layout } = draft;
+        return draft;
+    }
+    function keyInputs(statementIndex: number, inputs: ConsoleParameterInputs) {
+        const { engine, layout } = statementLayout();
+        const keyed = new Map<string | number, ConsoleParameterInput>();
+        for (const slot of layout[statementIndex]?.parameterSlots ?? []) {
+            const input = inputs[slot.index - 1];
+            if (input !== undefined) keyed.set(savedQueryParameterKey(slot, engine), input);
+        }
+        return keyed;
+    }
+    function readStatementInputs(statementIndex: number, slots: readonly DatabaseStatementParameterSlotV1[]): ConsoleParameterInputs {
+        const keyed = parameterInputs.get('parameters')[statementIndex];
+        if (!keyed?.size) return [];
+        const { engine } = statementLayout();
+        const inputs: (ConsoleParameterInput | undefined)[] = [];
+        for (const slot of slots) {
+            const input = keyed.get(savedQueryParameterKey(slot, engine));
+            if (input !== undefined) inputs[slot.index - 1] = input;
+        }
+        return inputs;
+    }
+    function selectedStatements(mode: ConsoleExecution['mode'], includeSavedOperand = false) {
+        const { sql, engine, layout } = statementLayout();
+        const selected = selection.get('selection');
         const held = saved.get('saved');
         return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => {
             const { slots, unmatched } = projectConsoleBindSlots(statement, engine, layout);
@@ -159,7 +184,6 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     return null;
                 }
                 void flushDraft();
-                const inputsByStatement = parameterInputs.get('parameters');
                 // The saved-query Action resolves the pinned revision and its connection itself.
                 const savedOperand = explainMode ? null : statements[0]!.savedQuery;
                 let operands: DatabaseStatementV1[];
@@ -169,15 +193,15 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                             code: 'invalid_parameters', message: 'A parameter does not match its selected type.',
                         });
                         if (unmatched) throw invalidParameter();
-                        const inputs = inputsByStatement[statementIndex];
+                        const inputs = readStatementInputs(statementIndex, slots);
                         const overrides = slots.map(slot => {
-                            const draft = inputs?.[slot.index - 1];
+                            const draft = inputs[slot.index - 1];
                             if (draft === undefined) return undefined;
                             const value = readConsoleParameter(draft);
                             if (value === undefined) throw invalidParameter();
                             return value;
                         });
-                        if ((savedOperand && !overrides.some(value => value !== undefined)) || (!savedQuery && !inputs?.length)) {
+                        if ((savedOperand && !overrides.some(value => value !== undefined)) || (!savedQuery && !inputs.length)) {
                             return { sql: statementSql, parameters: [] };
                         }
                         const values: readonly DatabaseValueV1[] = savedQuery
@@ -291,7 +315,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
-        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements,
+        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements, readStatementInputs,
         /** The Console holds one saved query: reading the next one to open ends an earlier read still under way. */
         beginOpening() {
             opening.abort();
@@ -334,10 +358,11 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         },
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
-        setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },
+        setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map((inputs, index) => keyInputs(index, inputs.map(parameterInput)))); },
         setStatementInputs(statementIndex: number, inputs: ConsoleParameterInputs) {
             const next = parameterInputs.get('parameters').slice();
-            next[statementIndex] = inputs;
+            const keyed = keyInputs(statementIndex, inputs);
+            next[statementIndex] = new Map([...next[statementIndex] ?? [], ...keyed]);
             parameterInputs.set('parameters', next);
         },
         run: () => run, estimate: () => estimate, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => nextStatementPage(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,

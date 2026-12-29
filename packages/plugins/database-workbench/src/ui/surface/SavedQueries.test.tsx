@@ -1028,9 +1028,14 @@ describe('saved queries in the Console', () => {
     expect.soft(aliasRevision).toMatchObject({ revision: 2, status: 'draft', sql: aliasEdit, parameters });
     // Reopen the original revision so the second edit checks removal and reordering independently.
     await open(first);
+    const editedParameters = [...parameters];
+    if (!address) {
+      await act(async () => console.setStatementInputs(0, [{ type: 'integer', text: '9' }]));
+      editedParameters[0] = { name: 'period', defaultValue: { type: 'integer', value: '9' } };
+    }
     const next = await saveEdit(placeholderEdit);
     expect(next).toMatchObject({ revision: 3, status: 'draft', sql: placeholderEdit,
-      parameters: [...retained.map(index => parameters[index]), ...added] });
+      parameters: [...retained.map(index => editedParameters[index]), ...added] });
   });
 
   it('saves edited SQL from the older Verified tab as the next draft', async () => {
@@ -1687,7 +1692,7 @@ describe('saved queries in the Console', () => {
   it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
-    const sql = "SELECT day AS period, ?1 AS orders, ?1 * 2 AS total, ?2 AS description FROM report_days";
+    const sql = "SELECT day AS period, :period AS orders, :period * 2 AS total, :region AS description FROM report_days";
     const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
     cleanups.push(() => kit.dispose());
     const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
@@ -1753,7 +1758,7 @@ describe('saved queries in the Console', () => {
     });
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Daily orders', connectionRef, sql,
-      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '7' } }, { name: '?2' }],
+      parameters: [{ name: 'period', defaultValue: { type: 'integer', value: '7' } }, { name: 'region' }],
     }));
     await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
     await settle();
@@ -1765,10 +1770,10 @@ describe('saved queries in the Console', () => {
 
     expect(await page.getByText('Presentation')).toBeTruthy();
     expect.soft(control.presentation('Save Data View')?.disabled, 'a required value is untouched').toBe(true);
-    await act(async () => typeInto('Value of ?1', '4', consoleInputs));
+    await act(async () => typeInto('Value of period', '4', consoleInputs));
     await settle();
     expect.soft(control.presentation('Save Data View')?.disabled, 'editing a different slot leaves the required value unset').toBe(true);
-    await act(async () => typeInto('Value of ?2', 'Unknown', consoleInputs));
+    await act(async () => typeInto('Value of region', 'Unknown', consoleInputs));
     await settle();
     expect(control.presentation('Save Data View')?.disabled).toBe(false);
     expect(writes).toHaveLength(0);
@@ -1969,13 +1974,13 @@ describe('saved queries in the Console', () => {
     // The owner once gave the Cloud access to this View.
     if (saved) saved = { ...saved, body: JSON.stringify({ ...JSON.parse(saved.body), hostedDataViewId: 'hosted-orders' }) };
     const { surface: editor, returnToView, unsaved, notices } = await openChartEditor(beforeEdit, 'edit-orders-chart');
-    const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of ?1"]')]
+    const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of period"]')]
       .find(input => !consoleInputs.has(input));
     await vi.waitFor(() => {
       expect(mountedParameter()?.value,
         'The standalone editor should open with the saved View parameter').toBe('4');
     });
-    await act(async () => typeInto('Value of ?1', '6', consoleInputs));
+    await act(async () => typeInto('Value of period', '6', consoleInputs));
     await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Read columns' })).toBeDefined());
     await editor.press(await editor.getByRole('button', { name: 'Read columns' }));
     await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Measure column: orders' })).toBeDefined());
@@ -2056,8 +2061,8 @@ describe('saved queries in the Console', () => {
 
       const correction = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
         previous: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision },
-        label: query.label, connectionRef, parameters: query.parameters.slice(0, 1),
-        sql: 'SELECT renamed_day AS repaired_period, ?1 * 3 AS repaired_total FROM report_days',
+        label: query.label, connectionRef, parameters: [query.parameters[1], query.parameters[0]],
+        sql: 'SELECT :region AS description, renamed_day AS repaired_period, :period * 3 AS repaired_total FROM report_days',
       }));
       expect(correction).toMatchObject({ queryId: query.queryId, revision: 2, status: 'draft' });
       const correctionRef = { ownerAccountId: owner, rowId: correction.rowId, revision: correction.revision };
@@ -2111,7 +2116,7 @@ describe('saved queries in the Console', () => {
       expect(saved && JSON.parse(saved.body)).toMatchObject({
         source: { kind: 'database-query', savedQuery: correctionRef },
         presentation: { kind: 'chart', series: { periodColumn: 'repaired_period', measureColumn: 'repaired_total' } },
-        parameters: [{ type: 'integer', value: '6' }],
+        parameters: [{ type: 'text', value: 'Unknown' }, { type: 'integer', value: '6' }],
       });
       await repair.surface.dispose();
 
@@ -2367,7 +2372,7 @@ describe('saved queries in the Console', () => {
     await page.press(await page.getByRole('button', { name: 'Refresh' }));
     const retry = await page.getByRole('button', { name: 'Retry' });
     expect(await page.queryByText('Daily orders')).toBeTruthy();
-    expect(await page.queryByText('Plugin content may be out of date')).toBeTruthy();
+    expect(await page.queryByText('This database isn’t available. Check its connection and its Machine, then try again.')).toBeTruthy();
     await expectChart(42, '12:05');
 
     vi.setSystemTime(new Date('2026-12-10T12:10:00Z'));

@@ -206,8 +206,10 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
     onUnsavedEdits?.(unsaved);
   }, [onUnsavedEdits, unsaved]);
 
+  const upgrading = edit !== undefined && query.revision > edit.source.savedQuery.revision;
   const slots = query.parameters.map(({ name, defaultValue }, index) => {
-    const value = edit?.parameters?.[index] ?? defaultValue;
+    const source = upgrading ? query.chartParameterSources?.[index] : index;
+    const value = (source == null ? undefined : edit?.parameters?.[source]) ?? defaultValue;
     return { index: index + 1, placeholder: name, defaultInput: value === undefined ? blankParameter : parameterInput(value) };
   });
   const inputs = draftParameters ?? [];
@@ -217,10 +219,8 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
   });
   const parameters = values.filter((value): value is DatabaseValueV1 => value !== undefined);
   const invalidParameters = parameters.length !== values.length;
-  const previousParameters = edit && query.revision > edit.source.savedQuery.revision
-    ? edit.parameters?.slice(0, slots.length)
-    : edit?.parameters;
-  const submittedParameters = draftParameters === null ? previousParameters : parameters;
+  const submittedParameters = draftParameters !== null || (upgrading && edit?.parameters !== undefined)
+    ? parameters : edit?.parameters;
   const table = {
     title: edit?.title ?? query.label,
     source: { kind: 'database-query', savedQuery: savedQueryRef(query) },

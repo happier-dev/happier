@@ -434,8 +434,8 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
     const parameterSlots = useSyncExternalStore(subscribeSlots, getSlots, getSlots);
     const subscribeParameters = useCallback((listener: () => void) => controller.parameterInputs.subscribe('parameters', listener), [controller]);
     const getParameters = useCallback(() => controller.parameterInputs.get('parameters'), [controller]);
-    const parameterInputs = useSyncExternalStore(subscribeParameters, getParameters, getParameters);
-    return { parameterInputs, parameterSlots, setStatementInputs: controller.setStatementInputs };
+    useSyncExternalStore(subscribeParameters, getParameters, getParameters);
+    return { parameterSlots, readStatementInputs: controller.readStatementInputs, setStatementInputs: controller.setStatementInputs };
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {
     const instance = useWorkbenchInstance();
