@@ -807,6 +807,10 @@ export function createAccountArtifactStore(params: Readonly<{
       return withResourceContentRoot(credentials.encryption, root => derive(selectOriginalArtifactContentRootV1(root, history)));
     });
   };
+  /** The same key for a new item. A computer that can only seal for this Account has no key for its ids. */
+  const withCreateSourceKey: typeof withSourceIdKey = async (mode, derive, options, useContentRoot) =>
+    !contentCredentials.encryption && contentCredentials.accountXWingPublicKey
+      ? derive(null) : await withSourceIdKey(mode, derive, options, useContentRoot);
   // A saved profile holds the Home id only once the Home published its connection descriptor, so the Home
   // names itself to this Account's own credential, as for the Account's other sealed records;
   // requireOwnAccountSealRecipient still verifies the recipient signed with the Account's own key.
@@ -2263,8 +2267,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const derive = (key: Uint8Array | null) => ownedId && key
         ? { artifactId: makeOwnedLibraryArtifactIdV1(key, [contentAccountId, creationSource]), idScope: undefined }
         : deriveAccountPrivateArtifactCreateIdentityV1(contentAccountId, creationSource, key);
-      ({ artifactId, idScope } = !encryption && contentCredentials.accountXWingPublicKey
-        ? derive(null) : await withSourceIdKey(mode, derive, input, Boolean(ownedId)));
+      ({ artifactId, idScope } = await withCreateSourceKey(mode, derive, input, Boolean(ownedId)));
     } else if (ownedId && !idScope && input.header.migratedFromV0_2 !== true) {
       artifactId = withResourceContentRoot(encryption, root => makeOwnedLibraryArtifactIdV1(root, randomBytes));
     } else artifactId = randomUUID();
@@ -2492,6 +2495,12 @@ export function createAccountArtifactStore(params: Readonly<{
       const mode = await readAccountMode(options);
       if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
       return await withSourceIdKey(mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), options);
+    },
+    /** A repeatable id for one new item that isn't in the library, for a caller that looks for it before it creates it. */
+    resolveCreateSourceId: async (source: string, options?: Parameters<typeof readAccountMode>[0]) => {
+      const mode = await readAccountMode(options);
+      if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
+      return await withCreateSourceKey(mode, key => derivePrivateArtifactSourceIdV1(source, key), options);
     },
     /** Keyholder delivery after a committed audience change: census + key-envelope commit per Artifact.
      * Rejects when any Artifact could not be prepared; the others still commit. */

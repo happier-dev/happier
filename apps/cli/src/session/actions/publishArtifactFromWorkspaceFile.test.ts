@@ -10,10 +10,12 @@ import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protoc
 import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import type { ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { decryptWithDataKey } from '@/api/encryption';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createKeepingArtifactHome, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile } from './publishArtifactFromWorkspaceFile';
 
 const http = { post: vi.fn(), get: vi.fn() };
@@ -215,6 +217,60 @@ describe('explicit Artifact publication from the caller workspace', () => {
     } });
     expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
     expect(await open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined, 'artifact-provenance')).toMatchObject({ provenance: { source: { path: 'binary', sessionId: 'session' } } });
+  });
+
+  const keepingHome = () => {
+    const home = createKeepingArtifactHome('owner', {});
+    http.post.mockImplementation(async (url: string, body: unknown, config) => {
+      const { pathname } = new URL(url);
+      return home.handle('POST', pathname === ARTIFACT_UPLOAD_PATH_V1 ? '/v1/artifacts' : pathname, body, config);
+    });
+    http.get.mockImplementation(async (url: string, config) => {
+      const { pathname } = new URL(url);
+      return pathname.includes('/blobs/') ? { status: 200, data: home.rows.get(pathname.split('/')[3]!)?.blob }
+        : home.handle('GET', pathname, undefined, config);
+    });
+    return home;
+  };
+  const publishReturned = (target: ReturnType<typeof store>, path: string) => publishArtifactFromWorkspaceFile({ store: target,
+    caller: { sessionId: 'session', machineId: 'machine', directory: join(root, 'workspace') }, input: { path },
+    returnPublication: { eventId: 'report-1', returned: { v: 1, at: 1, by: { kind: 'session', id: 'session' } } } });
+
+  it('opens a returned text, picture and page folder again on an encrypted Account, and finds them when the return is repeated', async () => {
+    const home = keepingHome();
+    const workspace = join(root, 'workspace');
+    const picture = Buffer.from([137, 80, 78, 71, 0, 255]);
+    await writeFile(join(workspace, 'notes.txt'), 'first');
+    await writeFile(join(workspace, 'photo.png'), picture);
+    await mkdir(join(workspace, 'site'));
+    await writeFile(join(workspace, 'site', 'index.html'), '<img src="photo.png">');
+    await writeFile(join(workspace, 'site', 'photo.png'), picture);
+    const paths = ['notes.txt', 'photo.png', 'site'];
+    const first: string[] = [];
+    for (const path of paths) first.push((await publishReturned(store('e2ee'), path)).artifactId);
+    // Only a library id makes an opener ask for the Account's own key copy; the App asks the same question.
+    expect(first.map(mayRecognizeOwnedResourceIdV1)).toEqual([false, false, false]);
+
+    await writeFile(join(workspace, 'notes.txt'), 'second');
+    await writeFile(join(workspace, 'photo.png'), 'second');
+    await rm(join(workspace, 'site'), { recursive: true });
+    const reopen = store('e2ee');
+    const bytesOf = async (artifactId: string) => reopen.readBinary({ artifactId, body: (await reopen.read(artifactId))!.body! });
+    expect(await reopen.read(first[0]!)).toMatchObject({ body: 'first', header: { title: 'notes.txt' } });
+    expect(Buffer.from(await bytesOf(first[1]!))).toEqual(picture);
+    expect(JSON.parse(Buffer.from(await bytesOf(first[2]!)).toString('utf8'))).toMatchObject({ entrypoint: 'index.html',
+      files: { 'photo.png': { contentBase64: picture.toString('base64') } } });
+    for (const [index, path] of paths.entries()) expect(await publishReturned(reopen, path)).toMatchObject({ artifactId: first[index] });
+    expect([...home.rows.keys()]).toEqual(first);
+  });
+
+  it('keeps a returned file for an Account that this computer can only seal for', async () => {
+    keepingHome();
+    await writeFile(join(root, 'workspace', 'notes.txt'), 'first');
+    const sealing = createAccountArtifactStore({ serverIdentityId: homeId, credentials: { token, encryption: null, accountXWingPublicKey: owner.xWingPublicKey },
+      savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'session' }, getAccountEncryptionMode: async () => 'e2ee' });
+    const { artifactId } = await publishReturned(sealing, 'notes.txt');
+    expect(await store('e2ee').read(artifactId)).toMatchObject({ body: 'first' });
   });
 
   it('does not create an Artifact when transfer fails or cancellation precedes it', async () => {

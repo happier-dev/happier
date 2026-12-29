@@ -522,9 +522,10 @@ describe('accountArtifactStore private source ids through the Home recovery hist
       const ids = async (target: ReturnType<typeof store>) => {
         boundary.artifactIds.length = 0;
         const sourceId = await target.resolvePrivateSourceId('approval-occurrence');
+        const returnedId = await target.resolveCreateSourceId('returned-file');
         await expect(target.writeNotice(resolvedNotice)).rejects.toBe(request);
         await target.readOpenServiceHealthNotices({ accountId, subjects: [...subjects] });
-        return { sourceId, requests: boundary.artifactIds.map(batch => [...batch]) };
+        return { sourceId, returnedId, requests: boundary.artifactIds.map(batch => [...batch]) };
       };
       const before = await ids(originalStore);
       expect(boundary.historyReads).toBe(0);
@@ -532,7 +533,7 @@ describe('accountArtifactStore private source ids through the Home recovery hist
       await expect(ids(pairedStore)).resolves.toEqual(before);
       expect(boundary.historyReads).toBe(0);
       await expect(ids(store(withoutOriginal))).resolves.toEqual(before);
-      expect(boundary.historyReads).toBe(3);
+      expect(boundary.historyReads).toBe(4);
 
       // No authorized original history: the typed cause, and no Artifact request.
       const refusals: Array<[string, () => void, typeof withoutOriginal]> = [
@@ -546,7 +547,7 @@ describe('accountArtifactStore private source ids through the Home recovery hist
         await expect(store(credentials).writeNotice(resolvedNotice)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
         expect(boundary.artifactIds).toEqual([]);
       }
-      expect(boundary.historyReads).toBe(5);
+      expect(boundary.historyReads).toBe(6);
     });
   });
 

@@ -77,6 +77,15 @@ describe('files a worker lists in its report', () => {
     expect(textOf(first.artifactId)).toEqual({ body: 'first' });
   });
 
+  it('are not taken as kept when the entry belongs to somebody who shared it', async () => {
+    await writeFile(join(folder, 'notes.txt'), 'first');
+    await post([file('notes.txt')]);
+    const { artifactId } = entryOf();
+    home.rows.set(artifactId, { ...home.rows.get(artifactId), ownerAccountId: 'somebody-else', access: 'view' });
+    await post([file('notes.txt')]);
+    expect(committed.at(-1)?.report.deliverables).toEqual([{ ...file('notes.txt'), notKept: { code: 'conflict' } }]);
+  });
+
   it('get their own entry in a later return, and cost nothing when none is listed', async () => {
     await writeFile(join(folder, 'notes.txt'), 'first');
     await post([file('notes.txt')]);

@@ -232,9 +232,9 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   const options = { savedBy: params.savedBy, ...(params.signal ? { signal: params.signal } : {}) };
   // The same path of the same report is one entry, whatever happened to the file since. A repeat gets what was
   // returned the first time: its first version, even when somebody has edited the entry or the file is gone.
-  const artifactId = returnPublication && await store.allocateLibraryArtifactId(JSON.stringify(
+  const artifactId = returnPublication && await store.resolveCreateSourceId(JSON.stringify(
     ['returned', returnPublication.returned.by.kind, returnPublication.returned.by.id, returnPublication.eventId, params.input.path]), options);
-  const kept = artifactId && await store.read(artifactId, { signal: params.signal, prepareRecipients: false, includeSharedAudience: false });
+  const kept = artifactId && await store.read(artifactId, { signal: params.signal, ownerOnly: true, prepareRecipients: false, includeSharedAudience: false });
   if (kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: ARTIFACT_RETURNED_BODY_VERSION_V1 },
     ...(typeof kept.header.mime === 'string' ? { mime: kept.header.mime } : {}) };
   const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
