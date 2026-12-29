@@ -1307,6 +1307,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.completionStates).toEqual([
             expect.objectContaining({
                 sessionId: 'session-ready',
+                completedAtMs: 990,
                 serverId: 'server-1',
                 title: 'Ready session',
                 summary: expect.any(String),

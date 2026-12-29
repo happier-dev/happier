@@ -275,7 +275,7 @@ export function buildDesktopActivityOverlayExpandedCards(
     for (const completionState of snapshot.completionStates) {
         cards.push({
             id: buildSessionScopedCardId(
-                'completion',
+                `completion:${completionState.completedAtMs}`,
                 completionState.sessionId,
                 completionState.serverId,
             ),

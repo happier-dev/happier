@@ -79,6 +79,7 @@ export type DesktopActivityOverlayQuotaSummarySnapshot = Readonly<{
 }>;
 
 export type DesktopActivityOverlayCompletionStateSnapshot = Readonly<{
+    completedAtMs: number;
     sessionId: string;
     serverId: string | null;
     title: string;
