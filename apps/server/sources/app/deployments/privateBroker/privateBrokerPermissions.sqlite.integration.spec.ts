@@ -18,9 +18,11 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { createGrowthMediaDelivery, type AdmittedGrowthMedia } from '@/app/growth/growthMediaDelivery';
+import { claimNextCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
@@ -46,6 +48,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
     const home = await createLightSqliteHarness({
         initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-permission-',
         env: {
+            HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
             HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
@@ -82,6 +85,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             const uploads: unknown[] = [];
             let providerStatus: 429 | 500 | undefined;
             let rejectContinuationPart = false;
+            let holdPostNow: (() => Promise<void>) | undefined;
             let blockNext: (() => Promise<Response>) | undefined;
             let disconnectHome: (() => void) | undefined;
             const disconnectedSettlement = Promise.withResolvers<unknown>();
@@ -131,6 +135,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         return Response.json({ data: { id: 'media-id' } });
                     }
                     expect(url).toMatch(/tweets$/);
+                    if (holdPostNow && sent.text === 'Held Post now') await holdPostNow();
                     sends.push(sent);
                     if (disconnectHome && sent.text === 'Second target in flight') disconnectHome();
                     if (blockNext && sent.text === 'Second target in flight') return blockNext();
@@ -158,6 +163,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             });
             try {
                 registerHomeBrokerRoutes(homeApi);
+                registerAutomationV3Routes(homeApi);
                 const fromHome = (url: string, payload: object) => homeApi.inject({
                     method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload,
                 });
@@ -843,6 +849,114 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: dueRun.id } }))
                             .toMatchObject({ state: 'outcome_uncertain', errorCode: 'social_partial' });
                     } finally {
+                        await worker.stop();
+                        vi.useRealTimers();
+                    }
+                }
+
+                // Keep a manual admission in flight while the due worker admits the same saved post.
+                for (const groupedPress of encryptionMode === 'plain' ? [false, true] : []) {
+                    const beforeSend = sends.length;
+                    const targets = groupedPress ? groupedInput.targets : [{ ...visibleTarget, parts: [{ text: 'Held Post now' }] }];
+                    const draft = { targets };
+                    const postIds = targets.map(() => randomUUID());
+                    const now = Date.now();
+                    const slot = now + 10_000;
+                    const rule = await db.automation.create({ data: {
+                        accountId, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition', templateVersion: 1,
+                        cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: postIds[0]!,
+                        ...(groupedPress ? { cloudGrowthTarget: { additionalScheduledPostIds: postIds.slice(1) } } : {}),
+                        triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                            scheduledAt: new Date(slot), nextRunAt: new Date(slot) } },
+                    }, include: { triggers: true } });
+                    const entryDigests = targets.map(target => target.entryDigest);
+                    const signed = await enrollment({ draft, slot, signedAt: now,
+                        automationId: rule.id, triggerId: rule.triggers[0]!.id, entryDigests });
+                    const enrolled = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, signed.body);
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    for (const [index, target] of targets.entries()) {
+                        expect(await store.createScheduledSocialPost({
+                            ...row, id: postIds[index]!, automationId: rule.id, account: target.destination,
+                            parts: target.parts, scheduledAt: slot,
+                            brokerPublication: { brokerId, permission: signed.ref, entryDigest: target.entryDigest },
+                        })).toMatchObject({ ok: true, revision: 1 });
+                    }
+                    const press = await prepareInstalledBrokerPress(authority, {
+                        actionId, brokerId, entries: entryDigests.map(digest => entries.get(digest)!), proofLifetimeMs, input: draft,
+                    });
+                    if (!press) throw new Error('Expected the App to sign the saved publication');
+                    const url = `/v3/automations/${rule.id}`;
+                    const headers = { authorization: `Bearer ${token}` };
+                    const runNow = () => homeApi.inject({
+                        method: 'POST', url: `${url}/run-now`, headers,
+                        payload: { socialBrokerPress: press.press, ...(groupedPress ? {} : { scheduledSocialPostId: postIds[0] }) },
+                    });
+                    const usage = async () => (await db.hostedUsageBucket.findMany({
+                        where: { ownerId: accountId, metric: 'growth_social_jobs' },
+                        select: { reserved: true, settled: true },
+                    })).reduce((totals, bucket) => ({
+                        reserved: totals.reserved + Number(bucket.reserved),
+                        settled: totals.settled + Number(bucket.settled),
+                    }), { reserved: 0, settled: 0 });
+                    const usageBefore = await usage();
+                    const admitted = await runNow();
+                    expect(admitted.statusCode, admitted.body).toBe(200);
+                    expect(admitted.body).not.toContain(press.press.signature);
+                    const runId = admitted.json().run.id;
+                    const release = Promise.withResolvers<void>();
+                    let held = false;
+                    holdPostNow = () => { held = true; return release.promise; };
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    vi.setSystemTime(new Date(now));
+                    const worker = startGrowthWorker();
+                    const admitDueRun = async () => {
+                        vi.setSystemTime(new Date(slot + 1));
+                        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
+                            failed: false, progressed: true,
+                        });
+                        return (await db.automationRun.findFirstOrThrow({
+                            where: { automationId: rule.id, causeKind: 'trigger' },
+                        })).id;
+                    };
+                    let dueId: string | undefined;
+                    try {
+                        if (!groupedPress) {
+                            await vi.waitFor(() => expect(held).toBe(true), { timeout: 10_000 });
+                            expect(sends).toHaveLength(beforeSend);
+                            dueId = await admitDueRun();
+                            expect((await runNow()).json()).toMatchObject({ run: { id: runId } });
+                            expect(await claimNextCloudAutomationRun({ workerId: 'competing-due-worker' })).toBeNull();
+                            expect(await db.automationRun.findUniqueOrThrow({ where: { id: dueId } }))
+                                .toMatchObject({ state: 'queued', attempt: 0 });
+                            release.resolve();
+                        }
+                        await vi.waitFor(async () => {
+                            const finished = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                            expect(finished.finishedAt, finished.errorCode ?? finished.state).not.toBeNull();
+                        }, { timeout: 10_000 });
+                        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } }))
+                            .toMatchObject({ state: 'succeeded', triggerEvidenceEnvelope: null });
+                        const scheduledRunId = dueId ?? await admitDueRun();
+                        await vi.waitFor(async () => {
+                            expect(await db.automationRun.findUniqueOrThrow({ where: { id: scheduledRunId } }))
+                                .toMatchObject({ state: 'succeeded', attempt: 0 });
+                        }, { timeout: 10_000 });
+                        expect((await runNow()).json()).toMatchObject({ run: { id: runId } });
+                        expect(sends.slice(beforeSend)).toEqual(targets.map(target =>
+                            expect.objectContaining({ text: target.parts[0]!.text })));
+                        const history = await Promise.all(postIds.map(id => store.readScheduledSocialPost(id)));
+                        for (const receipt of history) expect(receipt).toMatchObject({
+                            revision: 2, value: { outcome: { status: 'published', brokerOperationId: press.press.request.operationId } },
+                        });
+                        expect(await usage()).toEqual({ reserved: usageBefore.reserved, settled: usageBefore.settled + targets.length });
+                        for (const path of [`${url}/runs`, `${url}/runs/${runId}`]) {
+                            const answer = await homeApi.inject({ method: 'GET', url: path, headers });
+                            expect(answer.statusCode, answer.body).toBe(200);
+                            expect(answer.body).not.toContain(press.press.signature);
+                        }
+                    } finally {
+                        release.resolve();
+                        holdPostNow = undefined;
                         await worker.stop();
                         vi.useRealTimers();
                     }

@@ -285,7 +285,8 @@ export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
   socialBrokerPress: z.optional(SignedBrokerPressV1Schema),
 }).check(z.refine(body => body.scheduledSocialPostId !== undefined
-    || (body.scheduledSocialDraftRevision === undefined && body.privateProvisionPress !== undefined))));
+    || (body.scheduledSocialDraftRevision === undefined
+      && (body.privateProvisionPress !== undefined || body.socialBrokerPress !== undefined)))));
 export type AutomationRunNowBodyV1 = z.infer<typeof AutomationRunNowBodyV1Schema>;
 
 /** Older Homes rejected the extended body before admitting a Run. */

@@ -3,11 +3,12 @@ import type { Prisma } from "@prisma/client";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
 import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from "node:crypto";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from '../machines/machineDriveReach';
 import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
-import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
+import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -278,6 +279,7 @@ const {
 
 const automationRunRejoinProbeSelect = {
     ...automationRunRejoinProjection,
+    admittedPresetPlacement: true,
     cloudJobKind: true,
     cloudScheduledPostId: true,
     cloudGrowthTarget: true,
@@ -704,8 +706,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 || (cause.kind === 'trigger' && handoff.binding.scheduledAt !== cause.evidence.scheduledFor)
             ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
             if (cause.kind === 'manual') {
-                if (requestedSocialPost === undefined && postIds.length > 1
-                    || requestedSocialPost !== undefined && !postIds.includes(requestedSocialPost)) {
+                const press = params.request.invokedByOwner && params.request.socialBrokerPress;
+                if ((requestedSocialPost === undefined && postIds.length > 1 && (!press || press.request.entries.length !== postIds.length))
+                    || (requestedSocialPost !== undefined && !postIds.includes(requestedSocialPost))
+                    || (press && requestedSocialPost !== undefined && press.request.entries.length !== 1)) {
                     return { kind: 'ineligible', reason: 'target_unavailable' };
                 }
                 if (requestedSocialPost !== undefined && postIds.length > 1) {
@@ -1011,12 +1015,16 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         ? workflowSource.artifactId
         : null;
     const manualSocial = cause.kind === 'manual' && automation.cloudJobKind === 'social_publish';
-    const socialBrokerPress = manualSocial && request.invokedByOwner && request.scheduledSocialPostId
-        ? request.socialBrokerPress : undefined;
+    const socialBrokerPress = manualSocial && request.invokedByOwner ? request.socialBrokerPress : undefined;
     if (manualSocial && automation.cloudScheduledPostId) {
-        const refusal = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
-            automation.cloudScheduledPostId, request.scheduledSocialDraftRevision);
-        if (refusal) return { kind: 'ineligible', reason: refusal };
+        const postIds = request.scheduledSocialPostId !== undefined
+            ? [request.scheduledSocialPostId]
+            : readCloudSocialScheduledPostIds(automation) ?? [];
+        for (const postId of postIds) {
+            const refusal = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
+                postId, request.scheduledSocialDraftRevision);
+            if (refusal) return { kind: 'ineligible', reason: refusal };
+        }
     }
     const inserted = await params.tx.automationRun.create({
         data: {
@@ -1056,14 +1064,13 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     ?? (automation.cloudJobKind === 'social_publish' && cause.kind === 'manual' ? randomUUID() : undefined),
             }),
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
-            triggerEvidenceEnvelope: socialBrokerPress
-                ? JSON.stringify({ t: 'plain', v: socialBrokerPress }) : request.triggerEvidenceEnvelope ?? null,
+            triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
             admittedPresetPlacement: withAdmittedTriggerDefinition(
                 presetTarget && (!scheduledPreset || managedCreationId)
                     ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
                         ...(privateProvisionPress ? { privateProvisionPress } : {}) }
-                    : { kind: 'none' },
+                    : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) },
                 terminal === null ? params.admission.triggerDefinitionEnvelope : null,
             ),
             executionDispatchState: null,
@@ -1332,9 +1339,18 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const newAdmissions = parsedAdmissions.flatMap(({ request, cause }, position) => {
         const existing = findExistingRun({ rows: existingRuns, ...request, cause });
         if (!existing) return [{ request, cause, position }];
-        if (cause.kind === 'manual' && (request.scheduledSocialPostId !== undefined
-            ? existing.cloudScheduledPostId !== request.scheduledSocialPostId
-            : existing.cloudJobKind === 'social_publish' && existing.cloudGrowthTarget !== null)) {
+        if (cause.kind === 'manual' && existing.cloudJobKind === 'social_publish') {
+            const target = readCloudSocialRunTarget(existing);
+            const requestedPress = request.invokedByOwner ? request.socialBrokerPress : undefined;
+            const differentPress = !isDeepStrictEqual(target?.press, requestedPress);
+            const differentTarget = request.scheduledSocialPostId !== undefined
+                ? target?.postIds.length !== 1 || target.postIds[0] !== request.scheduledSocialPostId
+                : existing.cloudGrowthTarget !== null && (target?.postIds.length ?? 0) <= 1;
+            if (differentPress || differentTarget) {
+                results[position] = { kind: 'ineligible', reason: 'target_unavailable' };
+                return [];
+            }
+        } else if (cause.kind === 'manual' && request.scheduledSocialPostId !== undefined) {
             results[position] = { kind: 'ineligible', reason: 'target_unavailable' };
             return [];
         }

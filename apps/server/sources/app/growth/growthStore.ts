@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
-import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
+import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
 import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
@@ -221,17 +221,17 @@ function didSocialPublicationSettle(
     return outcome != null && !isSocialPublicationInProgress(outcome) && !isDeepStrictEqual(outcome, previous);
 }
 
-async function activeScheduledSocialRunInTx(
-    tx: Tx, accountId: string, id: string, automationId: string | null, causeKind?: 'manual',
+export async function hasActiveScheduledSocialRunInTx(
+    tx: Tx, accountId: string, ids: readonly string[], automationId: string | null, causeKind?: 'manual',
 ): Promise<boolean> {
-    const target = { cloudScheduledPostId: id };
-    const selection = causeKind ? { ...target, causeKind } : automationId ? { OR: [target, { automationId }] } : target;
+    const target = { cloudScheduledPostId: { in: [...ids] } };
     const active = await tx.automationRun.findMany({
-        where: { accountId, cloudJobKind: 'social_publish', ...selection, state: { in: ['queued', 'claimed', 'running'] } },
-        select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true },
+        where: { accountId, cloudJobKind: 'social_publish',
+            ...(automationId ? { OR: [target, { automationId }] } : target),
+            ...(causeKind ? { causeKind } : {}), state: { in: ['queued', 'claimed', 'running'] } },
+        select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true, admittedPresetPlacement: true },
     });
-    return active.some(run => run.causeKind === 'manual' ? run.cloudScheduledPostId === id
-        : readCloudSocialScheduledPostIds(run)?.includes(id));
+    return active.some(run => readCloudSocialRunTarget(run)?.postIds.some(id => ids.includes(id)));
 }
 
 /** Check the one-shot for an active manual Run and project any activated draft before admitting another. */
@@ -243,7 +243,7 @@ export async function projectActivatedScheduledSocialDraftInTx(
         return reviewedRevision === undefined ? undefined : 'target_unavailable';
     }
     // A previously admitted manual Run can still read this post at claim time.
-    if (await activeScheduledSocialRunInTx(tx, accountId, id, automationId, 'manual')) return 'currentness_conflict';
+    if (await hasActiveScheduledSocialRunInTx(tx, accountId, [id], automationId, 'manual')) return 'currentness_conflict';
     if (!row.value.approvedDrafts && reviewedRevision === undefined) return;
     const schedule = await tx.automationTrigger.findFirst({
         where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
@@ -411,7 +411,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const valid = prior === null
                     ? next === null || boundCancellation || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
-                if (await activeScheduledSocialRunInTx(tx, accountId, parsed.id, current.value.automationId)) {
+                if (await hasActiveScheduledSocialRunInTx(tx, accountId, [parsed.id], current.value.automationId)) {
                     return { ok: false, error: 'scheduled_post_active' } as const;
                 }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
@@ -745,7 +745,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         putAuthoringScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, true),
         deleteScheduledSocialPost: (id, expectedRevision) => inTx(async tx => {
             const current = await readScheduledSocialInTx(tx, id);
-            if (current && await activeScheduledSocialRunInTx(tx, accountId, id, current.value.automationId)) {
+            if (current && await hasActiveScheduledSocialRunInTx(tx, accountId, [id], current.value.automationId)) {
                 return { ok: false, error: 'scheduled_post_active' } as const;
             }
             const deleted = await tx.userKVStore.deleteMany({ where: { accountId, key: scheduledSocialKey(id),

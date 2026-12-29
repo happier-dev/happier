@@ -1,3 +1,4 @@
+import { SignedBrokerPressV1Schema, type SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { PrivateProvisionBrokerPressV1Schema, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { z } from 'zod';
@@ -33,6 +34,11 @@ export function withAdmittedTriggerDefinition(
 export function readAdmittedPrivateProvisionPress(document: unknown): PrivateProvisionBrokerPressV1 | undefined {
     if (typeof document !== 'object' || document === null || !('privateProvisionPress' in document)) return undefined;
     return PrivateProvisionBrokerPressV1Schema.safeParse(document.privateProvisionPress).data;
+}
+
+export function readAdmittedSocialBrokerPress(document: unknown): SignedBrokerPressV1 | undefined {
+    if (typeof document !== 'object' || document === null || !('socialBrokerPress' in document)) return undefined;
+    return SignedBrokerPressV1Schema.safeParse(document.socialBrokerPress).data;
 }
 
 export function readAdmittedTriggerDefinition(document: unknown): string | undefined {

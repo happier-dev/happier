@@ -7462,10 +7462,11 @@ export async function runAutomationNow(params: {
     io?: MachineDaemonPresenceSocketServer;
 
 }): Promise<AutomationRunItem | null> {
-    const idempotencyKey = params.idempotencyKey?.trim();
-    if (params.idempotencyKey !== undefined && !idempotencyKey) {
+    const explicitKey = params.idempotencyKey?.trim();
+    if (params.idempotencyKey !== undefined && !explicitKey) {
         throw new AutomationValidationError("Idempotency-Key must not be empty");
     }
+    const idempotencyKey = explicitKey ?? (params.invokedByOwner ? params.socialBrokerPress?.request.operationId : undefined);
     const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
         accountId: params.accountId, io: params.io,
         requests: [{ automationId: params.automationId,

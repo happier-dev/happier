@@ -14,7 +14,7 @@ import { settleCloudWorkflowTemplateOutputInTx, type CloudWorkflowTemplateOutput
 import { CloudGrowthLearningOccurrenceSchema, isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx,
-    repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
+    hasActiveScheduledSocialRunInTx, repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
@@ -38,9 +38,9 @@ import { validateAutomationStoredContentEnvelopeOuterForMode } from './automatio
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 
-import { SignedBrokerPressV1Schema, type SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
-import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
+import { readCloudSocialRunTarget } from './automationCloudSocialTarget';
 export { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
 
 type CloudClaimBase = Readonly<{
@@ -83,6 +83,7 @@ const cloudRunSelect = {
     state: true, dueAt: true, leaseExpiresAt: true, claimedByWorkerId: true,
     attempt: true, revision: true, triggerId: true, causeTriggerRevision: true,
     causeKind: true, causeTriggerKind: true, causeScheduledFor: true, occurrenceKey: true, triggerEvidenceEnvelope: true,
+    admittedPresetPlacement: true,
 } as const;
 
 function readCloudSeoDeployment(raw: string | null) {
@@ -177,10 +178,11 @@ export async function retainCloudSocialPublicationReceipt({ requesterAccountId: 
         const active = await tx.automationRun.findFirst({ where: { id: runId, accountId,
             cloudJobKind: 'social_publish', claimedByWorkerId: workerId, attempt,
             state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now) },
-            select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true } });
-        if (!active) return false;
-        const grouped = active.causeKind !== 'manual' && active.cloudGrowthTarget !== null;
-        if (grouped ? postId === undefined || !readCloudSocialScheduledPostIds(active)?.includes(postId) : postId !== undefined) return false;
+            select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true, admittedPresetPlacement: true } });
+        const target = active && readCloudSocialRunTarget(active);
+        if (!target || (target.postIds.length > 1 ? postId === undefined || !target.postIds.includes(postId) : postId !== undefined)) {
+            return false;
+        }
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
         if (fence.status !== 'ready') return false;
         if (await readCloudSocialPublicationReceiptInTx(tx, accountId, runId, postId)) return true;
@@ -258,6 +260,26 @@ type CloudClaimTxOutcome =
         unreadyAccount?: true;
         sqlCap?: Readonly<{ tenantCapped: boolean; globalCapped: boolean }>;
     }>;
+
+async function readMatchingSocialDraftOutcomeInTx(
+    tx: Tx,
+    run: Pick<Prisma.AutomationRunGetPayload<{ select: typeof cloudRunSelect }>, 'accountId' | 'automationId' | 'cloudSiteId' | 'cloudTeamId'>,
+    postId: string,
+    revision: number | undefined,
+    scheduledFor: number | undefined,
+) {
+    const { value: saved } = await readScheduledSocialPostInTx(tx, run.accountId, postId).catch(() => null) ?? {};
+    if (!saved || saved.automationId !== run.automationId || saved.siteId !== run.cloudSiteId
+        || (saved.teamId ?? null) !== run.cloudTeamId) return null;
+    const draft = revision === undefined ? saved : selectedScheduledDraft(saved, revision);
+    if (!draft || draft.scheduledAt !== scheduledFor) return null;
+    const outcome = selectedScheduledOutcome(saved, revision);
+    const status = outcome && typeof outcome === 'object' && !Array.isArray(outcome)
+        && 'status' in outcome ? outcome.status : null;
+    const brokerPinned = draft.brokerPublication !== undefined;
+    const brokerEffect = brokerPinned && (status === 'published' || status === 'partial' || status === 'outcome_unknown');
+    return { outcome, status, brokerPinned, brokerEffect };
+}
 
 /** Claims one durable Cloud occurrence; the frozen Run remains the execution authority. */
 export async function claimNextCloudAutomationRun(params: { workerId: string }): Promise<CloudAutomationClaim | null> {
@@ -417,13 +439,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             const socialCause = scheduledCause ?? (manualSocialRow && run?.occurrenceKey
                 ? { causeScheduledFor: manualSocialRow.value.scheduledAt, occurrenceKey: run.occurrenceKey, manual: true as const }
                 : null);
-            const manualEvidence = manualSocial && run.triggerEvidenceEnvelope
-                ? validateAutomationStoredContentEnvelopeOuterForMode({ raw: run.triggerEvidenceEnvelope, mode: 'plain' })
-                : null;
-            const socialBrokerPress = manualEvidence?.kind === 'available' && manualEvidence.envelope.t === 'plain'
-                ? SignedBrokerPressV1Schema.safeParse(manualEvidence.envelope.v).data : undefined;
-            const socialPostIds = run?.cloudJobKind === 'social_publish' ? readCloudSocialScheduledPostIds(run) : null;
-            const groupedSocial = !manualSocial && socialPostIds !== null && socialPostIds.length > 1;
+            const socialTarget = run?.cloudJobKind === 'social_publish' ? readCloudSocialRunTarget(run) : null;
+            const socialBrokerPress = socialTarget?.press;
+            const socialPostIds = socialTarget?.postIds ?? null;
+            const groupedSocial = socialPostIds !== null && socialPostIds.length > 1;
             const learning = run?.cloudJobKind === 'workflow_template'
                 ? CloudGrowthLearningOccurrenceSchema.safeParse(run.cloudGrowthTarget) : null;
             if (!run || (run.cloudJobKind !== 'social_publish' && run.cloudJobKind !== 'gsc_sync'
@@ -446,6 +465,24 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             if (run.state !== 'queued' && groupedSocial
                 && !await repairCloudSocialGroupReceiptsInTx(tx, run.id, run, socialPostIds)) return { kind: 'skip' as const };
             const recoveringSocial = run.state !== 'queued';
+            if (!recoveringSocial && scheduledCause && socialPostIds
+                && await hasActiveScheduledSocialRunInTx(tx, run.accountId, socialPostIds, run.automationId, 'manual')) {
+                // The admitted press can settle History before the due occurrence reads it.
+                return { kind: 'skip' as const };
+            }
+            if (!recoveringSocial && groupedSocial && scheduledCause) {
+                const receipts = await Promise.all(socialPostIds.map(id => readMatchingSocialDraftOutcomeInTx(
+                    tx, run, id, scheduledCause.causeTriggerRevision, scheduledCause.causeScheduledFor,
+                )));
+                if (receipts.some(receipt => receipt?.brokerEffect)) {
+                    // The scheduled permission covers the exact group. A prior effect forbids resending it.
+                    const complete = receipts.every(receipt => receipt?.brokerEffect && receipt.status === 'published');
+                    await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId, previousState,
+                        state: complete ? 'succeeded' : 'outcome_uncertain',
+                        errorCode: complete ? null : 'social_partial', now, revision: run.revision, run });
+                    return { kind: 'skip' as const };
+                }
+            }
             if (run.cloudJobKind === 'social_publish' && !groupedSocial && (recoveringSocial || scheduledCause)) {
                 const retainedReceipt = recoveringSocial
                     ? await readCloudSocialPublicationReceiptInTx(tx, run.accountId, run.id) : null;
@@ -463,31 +500,20 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                         now, revision: run.revision, run });
                     return { kind: 'skip' as const };
                 }
-                let receipt: Awaited<ReturnType<typeof readScheduledSocialPostInTx>> = null;
-                if (run.cloudScheduledPostId) {
-                    try { receipt = await readScheduledSocialPostInTx(tx, run.accountId, run.cloudScheduledPostId); }
-                    catch { /* An unreadable receipt cannot prove the provider outcome. */ }
-                }
-                const saved = receipt?.value;
-                const selected = saved && socialDraftRevision !== undefined ? selectedScheduledDraft(saved, socialDraftRevision) : saved;
-                const matching = selected != null && saved?.automationId === run.automationId && saved.siteId === run.cloudSiteId
-                    && (saved.teamId ?? null) === run.cloudTeamId
-                    && selected.scheduledAt === socialCause?.causeScheduledFor;
-                const outcome = matching && saved
-                    ? selectedScheduledOutcome(saved, socialDraftRevision) : null;
-                const status = outcome && typeof outcome === 'object' && !Array.isArray(outcome)
-                    && 'status' in outcome ? outcome.status : null;
+                const receipt = run.cloudScheduledPostId ? await readMatchingSocialDraftOutcomeInTx(
+                    tx, run, run.cloudScheduledPostId, socialDraftRevision, socialCause?.causeScheduledFor,
+                ) : null;
+                const { outcome, status } = receipt ?? {};
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
                     && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code : null;
-                // A due permission can't continue a prefix already published by a separate press.
-                const priorPartial = selected?.brokerPublication !== undefined && status === 'partial';
-                replayingBroker = recoveringSocial && matching && selected?.brokerPublication !== undefined
+                // A due permission can't repeat or continue work published by a separate press.
+                replayingBroker = recoveringSocial && receipt?.brokerPinned === true
                     && outcome == null && (!manualSocial || !!socialBrokerPress);
                 recoveryOnly = recoveringSocial && (retainedScheduledPublication(outcome) !== undefined || replayingBroker);
-                const settledState = !recoveringSocial && !priorPartial ? null
+                const settledState = !recoveringSocial && !receipt?.brokerEffect ? null
                     : status === 'published' ? 'succeeded'
                         : status === 'failed' && errorCode ? 'failed'
-                            : (status === 'partial' || (run.state === 'running' && !recoveryOnly))
+                            : (status === 'partial' || status === 'outcome_unknown' || (run.state === 'running' && !recoveryOnly))
                                 ? 'outcome_uncertain' : null;
                 if (settledState !== null) {
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
@@ -809,7 +835,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true, revision: true,
             cloudDataViewId: true, cloudDataViewRevision: true, startedAt: true, cloudJobKind: true,
             cloudSiteId: true, cloudScheduledPostId: true, cloudTeamId: true, cloudGrowthTarget: true,
-            causeTriggerRevision: true, automationId: true, causeKind: true } });
+            causeTriggerRevision: true, automationId: true, causeKind: true, admittedPresetPlacement: true } });
         if (!run) return false;
         const intent = params.workflowOutput?.document ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content';
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId],
@@ -818,8 +844,8 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 ? { automationIds: [run.automationId] } : {}) }, { intent });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, intent);
         if (fence.status !== 'ready') return false;
-        const postIds = run.cloudJobKind === 'social_publish' ? readCloudSocialScheduledPostIds(run) : null;
-        const grouped = run.causeKind !== 'manual' && postIds && postIds.length > 1;
+        const postIds = run.cloudJobKind === 'social_publish' ? readCloudSocialRunTarget(run)?.postIds : undefined;
+        const grouped = postIds && postIds.length > 1;
         if (grouped && !await repairCloudSocialGroupReceiptsInTx(tx, params.runId, run, postIds)) return false;
         const socialReceipt = postIds && !grouped
             ? await readCloudSocialPublicationReceiptInTx(tx, run.accountId, params.runId) : null;
