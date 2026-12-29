@@ -50,7 +50,6 @@ const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // runs at the same time with the ordinary tests of a round
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
-const CONTRACTS_EVERY = 6 * 3600_000; // all contracts with the database: an hour in one place
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
 // files a round of it takes: new ones, a quarter of them the oldest, and repeated ones. An ordinary run gets about a hundred
 // of them: it waits behind everybody, and with 40 each the round then waited for its last run with four places empty.
@@ -193,7 +192,6 @@ export function diagnostics(output, folder) {
 }
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const AGENT_CODE = /^(?:apps\/cli\/src\/agent|packages\/(?:agents|plugins))\//u;
 const ENGINE_TEST = /^apps\/cli\/src\/(?:testkit\/engines|agent\/runtime\/bridges\/executionRun)\//u;
 const DATABASE_TEST = /^apps\/server\/.*\.dbcontract\./u;
 const APP_RUN_TEST = /^apps\/ui\/sources\/(?:components\/(?:sessions|machines)\/runs|sync\/(?:runtime|domains)\/executionRuns)\//u;
@@ -591,6 +589,9 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
   const leave = (group, reason, next) => { for (const file of group) if (same(file)) entry.open[file] = { ...entry.open[file], reason, next, tried: Date.now() }; };
   const noMemory = run => run.code === 137 && run.output.includes('OUT OF MEMORY');
   const waits = file => ['round', 'revision'].includes(entry.open[file]?.next);
+  // Tests of the engines and of the database find faults in code far from them. They run again when code beside them changed,
+  // and all of them once a night (UTC).
+  const repeat = chosen => { for (const file of known) if ((ENGINE_TEST.test(file) || DATABASE_TEST.test(file)) && isTest(file) && !waits(file) && entry.open[file]?.next !== 'change' && chosen(file)) entry.open[file] = { from: entry.ran[file] ?? null, reason: AGAIN, next: 'round', tried: Date.now() }; };
   const moved = entry.sha !== sha;
   if (moved) {
     entry.notRun = entry.notRun.filter(line => !line.startsWith('tests: '));
@@ -601,18 +602,13 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
     const before = changed.length ? listed(entry.sha) : undefined;
     // A failure is somebody's only when the same file ran before, or did not exist.
     for (const [i, file] of changed.entries()) entry.open[file] = { from: waits(file) ? entry.open[file].from : entry.ran[file] ?? (before.has(file) ? null : entry.sha), reason: WAITS, next: 'round', since: landed.get(file) - i };
-    // One changed file of an Agent can break any engine, and no test beside it says so. They take turns with the repeated ones.
-    if ([...landed.keys()].some(file => AGENT_CODE.test(file) && SOURCE.test(file) && !isTest(file))) {
-      for (const file of known) if (ENGINE_TEST.test(file) && isTest(file) && !waits(file) && entry.open[file]?.next !== 'change') entry.open[file] = { from: entry.ran[file] ?? null, reason: AGENTS, next: 'round', tried: Date.now() };
-    }
+    const folders = new Set([...landed.keys()].filter(file => SOURCE.test(file) && !isTest(file)).map(file => posix.dirname(file)));
+    repeat(file => folders.has(posix.dirname(file)));
     if (!changed.length) entry.notRun.push('tests: no edited test files at this commit');
     entry.sha = entry.at = sha;
   }
-  // They find what SQLite hides, often in code far from them, so what changed doesn't say which of them to run.
-  if (Date.now() - (entry.contracts ??= Date.now()) > CONTRACTS_EVERY) {
-    entry.contracts = Date.now();
-    for (const file of known) if (DATABASE_TEST.test(file) && !waits(file)) entry.open[file] = { from: entry.ran[file] ?? null, reason: CONTRACTS, next: 'round', tried: Date.now() };
-  }
+  const today = new Date().toISOString().slice(0, 10);
+  if ((entry.night ??= today) !== today) { entry.night = today; repeat(() => true); }
   for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file) || !isTest(file)) delete list[file];
   const removed = compare(entry, { failures: new Map(), keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && isTest(failure.file) }, sha, 'tests', read);
   if (moved || removed.length) tell({ events: removed });
@@ -904,8 +900,7 @@ const MARK = '\t';
 /** One line of a complete list: the failure, how sure the commit is, the commit, its Lane. */
 export const row = ({ file, text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, !known ? 'first look' : inTests({ file }) ? 'new in a test' : 'new', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const WAITS = 'waits for its turn';
-const AGENTS = 'code of an Agent changed, they run again';
-const CONTRACTS = 'contracts with the database, all run again every six hours';
+const AGAIN = 'they run again, as each night or after a change beside them';
 // What a worker can run of these files has run. They aren't open: only an edit brings them back.
 const STACK_ONLY = 'needs the Node integration runner';
 const LEFT_OUT = 'the configuration leaves it out';
@@ -921,7 +916,7 @@ const ELSEWHERE = {
 /** How many test files landed and did not run yet, and since when. */
 export function untried({ open = {} } = {}) {
   const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
-  return since.length ? `${since.length} edited test files wait for their turn, three quarters of a round are the last landed and a quarter the oldest; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
+  return since.length ? `${since.length} edited test files are waiting to be checked, red or green is not known, three quarters of a round are the last landed and a quarter the oldest; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
 }
 const elsewhere = ({ open = {} } = {}) => Object.entries(open).filter(([, { reason }]) => ELSEWHERE[reason]);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -939,7 +934,7 @@ function took({ seconds, waited, prepared, projects = [], worker }) {
 
 /** Results are of different ages: what was read at the newest commit, at which older ones, and never. Each with its own errors. */
 function apart(name, entry, newest) {
-  const [what, done] = name === 'types' ? ['packages', 'read'] : ['test files', 'run'];
+  const [what, done, bad] = name === 'types' ? ['packages', 'read', 'errors'] : ['test files', 'run', 'red'];
   const readAt = name === 'types' ? new Map(Object.entries(entry.packages ?? {}).filter(([, one]) => one.sha).map(([folder, one]) => [folder, one.sha])) : new Map(Object.entries(entry.ran ?? {}));
   const all = Object.keys(entry.packages ?? {}).length;
   const errors = Map.groupBy(Object.entries(entry.failures).filter(([, failure]) => !borrowed(entry, failure)), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
@@ -951,8 +946,8 @@ function apart(name, entry, newest) {
   const unread = Object.keys(entry.packages ?? {}).filter(folder => !readAt.has(folder));
   const inPart = Object.entries(entry.open ?? {}).filter(([file, { next }]) => next === 'part' && readAt.get(file) === newest).length;
   return [
-    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length}${all ? ` of ${all}` : ''} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} errors`,
-    ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} errors (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} errors`).join('; ')})`] : [],
+    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length}${all ? ` of ${all}` : ''} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} ${bad}`,
+    ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} ${bad} (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} ${bad}`).join('; ')})`] : [],
     ...unread.length ? [`never read: ${unread.length} packages (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})`] : [],
     ...starts,
   ];
@@ -969,6 +964,8 @@ export function lastChecked({ packages = {}, failures = {} } = {}) {
 export function render(state, { running = {}, landing, note, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
   out.push('The follower runs edited or added test files and retries red or interrupted ones. It says nothing about the other tests: whole runs of every package are on GitHub, workflow "CI — Tests" (.github/workflows/tests.yml).', '');
+  const red = name => Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).length;
+  out.push(`Red now: ${red('types')} type errors, ${red('tests')} tests. Waiting to be checked, red or green not known: ${Object.values(state.tests?.open ?? {}).filter(({ next }) => next === 'round').length} test files.`, '');
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
@@ -981,7 +978,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (untried(entry)) own.push(`tests: ${untried(entry)}`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
-      own.push(`${group}: ${group.endsWith(AGENTS) || group.endsWith(CONTRACTS) ? `${names.length} files` : names.join(', ')}`);
+      own.push(`${group}: ${group.endsWith(AGAIN) ? `${names.length} files` : names.join(', ')}`);
     }
     const packages = Object.entries(entry.packages ?? {});
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));

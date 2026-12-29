@@ -737,17 +737,22 @@ test('contracts of the Server with its database run through the command that sta
   assert.deepEqual([Object.keys(rows).some(key => key.startsWith(crashed)), open[crashed]?.next], [false, 'round']);
   rmSync(join(repo, crashed));
   commit('test: remove it', 'BESIDE');
-  // Such a test reaches far more code than its name says, so all of them run again after six hours, in one run.
+  // Such a test reaches far more code than its name says: all of them run again once a night, in one run.
   const others = Array.from({ length: 6 }, (_, i) => `apps/server/src/other${i}.dbcontract.spec.ts`);
   for (const other of others) write(other, "import './own';\n");
   commit('test: add six', 'TWO');
   const { sha: first } = await tests();
-  write('apps/server/src/own.ts', 'export {};\n');
-  commit('fix: change what they use', 'TWO');
-  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => first));
+  write('apps/server/src/far/away.ts', 'export {};\n');
+  commit('fix: change code elsewhere', 'TWO');
   await tests();
-  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => first), 'less than six hours later nothing runs again');
-  entry.contracts -= 7 * 3600_000;
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => first), 'the same day nothing runs again');
+  write('apps/server/src/own.ts', 'export {};\n');
+  commit('fix: change code beside them', 'TWO');
+  const { sha: beside } = await tests();
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => beside));
+  write('apps/server/src/far/away.ts', 'export const more = 1;\n');
+  commit('fix: change code elsewhere again', 'TWO');
+  entry.night = '2026-12-28';
   const { sha, failures } = await tests();
   assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => sha));
   assert.match(Object.values(failures)[0].text, /broke, 1 of 7$/u);
@@ -787,7 +792,7 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   commit('test: skip one, add two and three', 'THREE');
   const open = await tests();
   assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
-  assert.match(open.page, /\*\*tests\*\*: NOT GREEN at [^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors [^\n]*\n  - not open here: 2 test files/u);
+  assert.match(open.page, /\*\*tests\*\*: NOT GREEN at [^\n]*\n  - at this commit: 1 test files run, 0 red\n  - at older commits: 1 test files, 1 red [^\n]*\n  - not open here: 2 test files/u);
   assert.match(open.page, /- skipped, [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
   assert.match(open.page, /- the configuration leaves [^\n]*\n  - packages\/a: src\/two\.integration\.test\.ts/u);
   assert.doesNotMatch(open.page, /three/u);
@@ -811,8 +816,8 @@ test('a revision that selects no tests keeps the previous results at their own r
   commit('docs: add a note', 'THREE');
   const { page, sha } = await tests();
   assert.notEqual(sha, passed.sha);
-  assert.match(page, /at this commit: 0 test files run, 0 errors/u);
-  assert.ok(page.includes(`at older commits: 1 test files, 0 errors (${passed.sha.slice(0, 11)}: 1 test files, 0 errors)`));
+  assert.match(page, /at this commit: 0 test files run, 0 red/u);
+  assert.ok(page.includes(`at older commits: 1 test files, 0 red (${passed.sha.slice(0, 11)}: 1 test files, 0 red)`));
   assert.doesNotMatch(page, /\*\*tests\*\*: green at /u);
   assert.match(page, /not run: tests: no edited test files/u);
 });
@@ -822,10 +827,10 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   file('one', "it('is one', () => expect(value).toBe(1)); it.skip('is two', () => expect(value).toBe(2));");
   commit('test: add one', 'TWO');
   const open = await tests();
-  assert.match(open.page, /\*\*tests\*\*: green at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 errors\n  - not open here: 1 test files, listed below with who runs the rest\n/u);
+  assert.match(open.page, /\*\*tests\*\*: green at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 red\n  - not open here: 1 test files, listed below with who runs the rest\n/u);
   assert.doesNotMatch(open.page, /not run: tests of packages\/a/u);
   assert.match(open.page, /## Not open here[^\n]*\n(?:[^#][^\n]*\n|\n)*- ran in part, some of its cases did not run: [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
-  assert.doesNotMatch(open.page, /wait for their turn/u);
+  assert.doesNotMatch(open.page, /waiting to be checked/u);
   write('notes.md', 'x\n');
   commit('docs: note', 'THREE');
   assert.equal(Object.values((await tests()).ran)[0], open.sha, 'a source-only landing leaves the partial result at its tested revision');
@@ -1031,7 +1036,8 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.ok(first.ran['packages/a/src/first9.test.ts'], 'the one that waits longest has its turn');
   assert.ok(first.ran[run], 'a changed test of Runs does not wait for its turn');
   assert.equal(Object.keys(first.ran).length, 480);
-  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
+  assert.match(first.page, /^Red now: 0 type errors, 0 tests\. Waiting to be checked, red or green not known: 8 test files\.$/mu);
+  assert.match(first.page, /not run: tests: 8 edited test files are waiting to be checked, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
   // What a restart reads is what the follower wrote.
   const kept = JSON.parse(JSON.stringify(entry));
@@ -1070,7 +1076,7 @@ test('ordinary tests have one place in the line, the others let every run go fir
   assert.deepEqual(asked.map(line => (line.match(/--(?:queue-last|queue-first|large)/gu) ?? []).join(' ')).sort(), ['', '--large --queue-first', '--queue-last']);
 });
 
-test('a change of an Agent brings the tests of the engines and of Runs back, each once', async t => {
+test('the tests of the engines and of Runs run again after a change beside them, and all of them at night', async t => {
   const { entry, write, commit, file, tests } = await repositoryWithTests(t);
   const engine = 'apps/cli/src/testkit/engines/one.composed.test.ts';
   const run = 'apps/cli/src/agent/runtime/bridges/executionRun/two.test.ts';
@@ -1086,6 +1092,14 @@ test('a change of an Agent brings the tests of the engines and of Runs back, eac
   assert.equal((await tests()).ran[engine], first.sha);
   write('packages/plugins/x/src/index.ts', 'export const x = 1;\n');
   commit('feat: change a plugin', 'FOUR');
+  assert.equal((await tests()).ran[engine], first.sha);
+  write('apps/cli/src/testkit/engines/claude.ts', 'export const x = 1;\n');
+  commit('feat: change what lies beside one', 'FIVE');
+  const beside = await tests();
+  assert.deepEqual([beside.ran[engine], beside.ran[run]], [beside.sha, first.sha]);
+  entry.night = '2026-12-28';
+  file('one', "it('is one again', () => expect(value).toBe(1));");
+  commit('test: change the one elsewhere', 'SIX');
   const after = await tests();
   assert.deepEqual([after.ran[engine], after.ran[run], waiting()], [after.sha, after.sha, []]);
   assert.doesNotMatch(after.page, /no tests ran/u);
@@ -1402,7 +1416,7 @@ test('says apart what was read at this commit, what at an older one and what nev
   assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 1 errors \(old1: 2 packages, 1 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
   const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') } } }, { restart: 'R' });
   assert.doesNotMatch(tests, /start files|never run:/u);
-  assert.match(tests, /tests\*\*: NOT GREEN at new[^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n/u);
+  assert.match(tests, /tests\*\*: NOT GREEN at new[^\n]*\n  - at this commit: 1 test files run, 0 red\n  - at older commits: 1 test files, 2 red \(before: 1 test files, 2 red\)\n/u);
 });
 
 test('reads messages with and without a file and shows what did not run', () => {
