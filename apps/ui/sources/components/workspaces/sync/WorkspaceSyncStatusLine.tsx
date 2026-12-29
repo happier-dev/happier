@@ -13,6 +13,8 @@ import {
   resolveWorkspaceSyncErrorTranslationKey,
   type WorkspaceSyncRelationshipStateLabelKey,
 } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { WorkspaceSyncStatusV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 export type WorkspaceSyncStatusLineModel = Readonly<{
@@ -73,8 +75,14 @@ export function presentWorkspaceSyncStatusLine(
   switch (input.stateKey) {
     case 'workspaceSync.state.controllerUnavailable': {
       const failure = presentWorkspaceSyncFailure(input.readError);
+      // A status read changes nothing, so a lost answer leaves no outcome to confirm.
+      const answerLost = isActionOutcomeUnknownErrorCodeV1(failure?.code);
+      const unanswered = answerLost || failure?.code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || resolveWorkspaceSyncErrorTranslationKey(failure?.code) === 'workspaceSync.error.machineOffline';
       return {
-        text: failure?.message ?? t(input.stateKey),
+        text: unanswered && input.offlineMachineName
+          ? t('sessionAgentActivity.roster.machineOffline', { machine: input.offlineMachineName })
+          : answerLost ? t(input.stateKey) : failure?.message ?? t(input.stateKey),
         tone: 'warn',
         busy: false,
         action: 'retry',

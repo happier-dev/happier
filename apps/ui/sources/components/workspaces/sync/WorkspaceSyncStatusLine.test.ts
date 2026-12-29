@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+
 import { t } from '@/text';
 import type { WorkspaceSyncRelationshipStateLabelKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 
@@ -24,6 +26,20 @@ describe('presentWorkspaceSyncStatusLine', () => {
         // An unclassified read failure still says what is wrong and keeps the same next step.
         expect(present('workspaceSync.state.controllerUnavailable', { readError: new Error('boom') }))
             .toEqual({ text: t('workspaceSync.state.controllerUnavailable'), tone: 'warn', busy: false, action: 'retry' });
+    });
+
+    it('names the offline computer when the status read got no answer, and only then', () => {
+        const offlineMachineName = 'Alpha Mac';
+        const failed = (code: string) => Object.assign(new Error('read failed'), { code });
+        for (const code of ['controller_unavailable', 'outcome_unknown', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE]) {
+            expect(present('workspaceSync.state.controllerUnavailable', { readError: failed(code), offlineMachineName }))
+                .toMatchObject({ text: t('sessionAgentActivity.roster.machineOffline', { machine: offlineMachineName }), action: 'retry' });
+        }
+        expect(present('workspaceSync.state.controllerUnavailable', { readError: failed('custodian_only'), offlineMachineName }))
+            .toMatchObject({ text: t('errors.custodianOnly') });
+        // Reading a status changes nothing: a lost answer never asks whether something finished.
+        expect(present('workspaceSync.state.controllerUnavailable', { readError: failed('outcome_unknown') }))
+            .toMatchObject({ text: t('workspaceSync.state.controllerUnavailable'), action: 'retry' });
     });
 
     it('carries a custody refusal to the existing failure presenter', () => {
