@@ -306,6 +306,8 @@ export type CreateAgentInvocationServices = (
         projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
         /** Told while the daemon holds this Run's launch for a person's answer about the Project's setup steps. */
         onProjectSetupQuestion?(open: boolean): void;
+        /** Admitted Run Preset for executable resolution on the installed Account's computer. */
+        presetAgentCliEnvironment?: Readonly<Record<string, string>>;
         /** Host-private exact managed launch; plugin code never receives this binding. */
         agentCliLaunch?: import('@/packagedRuntime/managedTools/agentCliLaunchSpec').BoundAgentCliLaunchSpec;
         providerBindingActive?: boolean;

@@ -445,6 +445,7 @@ import {
     createAgentCliHostResolutionEnvironment,
     createDeclaredAgentCliSystemToolService,
     readMemberAgentCliLaunchContext,
+    resolvePresetAgentCliLaunch,
 } from './exec/system/tools/agentCliBinding';
 import type {
     BoundAgentCliLaunchSpec,
@@ -7838,19 +7839,30 @@ export async function resolveExecutablePluginRuntimeRegistry(
             : undefined);
         if (nativeOperation && agentParams.auxiliaryNativeOperation) agentParams.auxiliaryNativeOperation.retainCleanup(nativeOperation);
         const agentIsolation = nativeOperation?.agentIsolation ?? params?.agentIsolation;
+        const readMemberLaunch = () => readMemberAgentCliLaunchContext(agentIsolation, 'agent_invocation_services');
+        const binding = declaredAgent.catalogEntry?.agentCliSystemTool;
+        const runtimeSpec = declaredAgent.runtimeSpec;
+        const definitions = projectPluginSystemToolContributions(
+            systemToolDefinitionsByPluginId.get(agentParams.pluginId) ?? Object.freeze([]),
+        );
+        const hostProcessEnv = createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir });
+        const definition = binding && definitions.find(candidate => candidate.toolId === binding.toolId);
+        const agentCliLaunch = agentParams.agentCliLaunch ?? (
+            agentParams.presetAgentCliEnvironment && runtimeSpec && definition && !readMemberLaunch()
+                ? await resolvePresetAgentCliLaunch({
+                    localAgentId: declaredAgentLocalId, runtimeSpec, definition, hostProcessEnv,
+                    presetEnvironment: agentParams.presetAgentCliEnvironment, cwd: agentParams.cwd, signal: agentParams.signal,
+                }) : undefined
+        );
         const agentSystemTools = createDeclaredAgentCliSystemToolService({
-            ...(!agentParams.agentCliLaunch ? { readMemberLaunch: () => readMemberAgentCliLaunchContext(agentIsolation, 'agent_invocation_services') } : {}),
+            ...(!agentCliLaunch ? { readMemberLaunch } : {}),
             agentId: agentParams.agentId,
             localAgentId: declaredAgentLocalId,
-            binding: declaredAgent.catalogEntry?.agentCliSystemTool,
-            runtimeSpec: declaredAgent.runtimeSpec,
-            agentCliLaunch: agentParams.agentCliLaunch,
-            definitions: projectPluginSystemToolContributions(
-                systemToolDefinitionsByPluginId.get(agentParams.pluginId) ?? Object.freeze([]),
-            ),
-            processEnv: createAgentCliHostResolutionEnvironment({
-                ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
-            }),
+            binding,
+            runtimeSpec,
+            agentCliLaunch,
+            definitions,
+            processEnv: hostProcessEnv,
             delegate: declaredAgent.catalogEntry?.agentCliSystemTool
                 ? systemToolServicesByPluginId.get(agentParams.pluginId)
                 : undefined,

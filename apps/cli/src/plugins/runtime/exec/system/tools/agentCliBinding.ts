@@ -4,6 +4,7 @@ import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 
 import type {
   ExecSystemToolServiceV1,
@@ -15,6 +16,7 @@ import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import {
+  bindAgentCliLaunchSpec,
   buildAgentCliLaunchSpecFromResolution,
   resolveAgentCliLaunchSpecForRuntime,
   type AgentCliLaunchSpec,
@@ -168,6 +170,33 @@ function failUnavailable(agentId: string, detail: string): never {
     });
 }
 
+function missingAgentCliError(detail?: string | null): PluginError {
+    return new PluginError({
+        code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+        message: detail ?? AGENT_CLI_MISSING_PREVIEW,
+        retryable: false,
+    });
+}
+
+/** Bind the tool to the executable selected in an installed Account's Run Preset. */
+export async function resolvePresetAgentCliLaunch(params: Readonly<{
+    localAgentId: string;
+    runtimeSpec: AgentCliRuntimeDescriptor;
+    definition: PluginExecSystemToolDefinition;
+    presetEnvironment: Readonly<Record<string, string>>;
+    hostProcessEnv: NodeJS.ProcessEnv;
+    cwd: string;
+    signal: AbortSignal;
+}>): Promise<BoundAgentCliLaunchSpec | undefined> {
+    const processEnv = mergeProcessEnv({ baseEnv: params.hostProcessEnv, explicitEnv: params.presetEnvironment });
+    if (readAgentCliOverrideForRuntime(params.runtimeSpec, processEnv) === readAgentCliOverrideForRuntime(params.runtimeSpec, params.hostProcessEnv)
+        && resolveExecutableSearchPath(processEnv) === resolveExecutableSearchPath(params.hostProcessEnv)) return undefined;
+
+    const spec = await resolveDeclaredAgentCliLaunch({ ...params, processEnv });
+    if (!spec) throw missingAgentCliError(readMissingChosenAgentProgramMessage(params.runtimeSpec, processEnv));
+    return bindAgentCliLaunchSpec({ localAgentId: params.localAgentId, spec });
+}
+
 function createBoundAgentCliSystemToolService(params: Readonly<{
     agentId: string;
     binding: AgentCliSystemToolBinding;
@@ -191,11 +220,7 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
 
             const launch = await params.resolveLaunch(request);
             if (!launch) {
-                throw new PluginError({
-                    code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-                    message: params.describeMissing?.() ?? AGENT_CLI_MISSING_PREVIEW,
-                    retryable: false,
-                });
+                throw missingAgentCliError(params.describeMissing?.());
             }
             if (!isAbsolute(launch.resolvedPath) || !isAbsolute(launch.command)) {
                 return failUnavailable(params.agentId, 'canonical Agent CLI resolution was not absolute');

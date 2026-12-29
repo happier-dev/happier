@@ -245,6 +245,8 @@ export type ExecutionRunProjectLaunchContext = ExecutionRunProjectLaunchPorts & 
 }>;
 
 export type CreateCliExecutionRunBackendParams = Readonly<{
+    /** The Run owner's admitted Preset values for Agent CLI selection. */
+    presetAgentCliEnvironment?: Readonly<Record<string, string>>;
     functionTools?: AgentSessionOpenRequest['functionTools'];
     nativeProcessOwner?: ReturnType<typeof import('@/plugins/runtime/invocation/services/exec').createNativeProcessCustodyForHost>;
     /** Host-only actual transport publication; never an Agent SDK request field. */

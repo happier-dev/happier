@@ -738,6 +738,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 };
             };
             const runtimeOpts = {
+                ...(usesHostHome && Object.keys(presetEnvironment.values).length > 0
+                    ? { presetAgentCliEnvironment: presetEnvironment.values } : {}),
                 ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
                 ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
                 ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
