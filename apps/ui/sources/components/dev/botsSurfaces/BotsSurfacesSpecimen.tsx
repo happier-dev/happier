@@ -6,7 +6,8 @@ import {
   readBundledBotTemplate,
 } from '@happier-dev/plugins-bot-templates/catalog';
 import type { BotTemplatePreviewResultV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { renderSpecimenBotTemplateCopy } from '@/components/dev/botTemplates/SpecimenBotTemplateCopy';
+import { useSpecimenBotTemplateExecution } from '@/components/dev/botTemplates/useSpecimenBotTemplateExecution';
 import { BotTemplateRecipientBody } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { openNewBotChooser } from '@/components/sessions/bots/newBot/openNewBotChooser';
 import { BundledBotTemplateSection } from '@/components/store/BundledBotTemplateSection';
@@ -69,12 +70,7 @@ function useBundledPreview(
 
 function TemplateScene(props: Readonly<{ contributionId: string }>) {
   const preview = useBundledPreview(props.contributionId);
-  const mounted = useMountedActionExecution(SPECIMEN_SERVER);
-  // Make my own reads as it does for a signed-in person; the specimen never creates anything.
-  const execution = React.useMemo(
-    () => ({ ...mounted, ready: true }),
-    [mounted],
-  );
+  const execution = useSpecimenBotTemplateExecution();
   const reader = React.useMemo(
     () => ({
       preview,
@@ -89,6 +85,7 @@ function TemplateScene(props: Readonly<{ contributionId: string }>) {
   return (
     <BotTemplateRecipientBody
       reader={reader}
+      renderCopyForm={renderSpecimenBotTemplateCopy}
       source={preview.source}
       serverId={SPECIMEN_SERVER}
     />

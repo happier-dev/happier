@@ -223,6 +223,30 @@ describe('recipient template page', () => {
         await screen.unmount();
     });
 
+    it.each(['Bot Templates', 'Bots Surfaces'])('edits a %s specimen copy without writing a signed-in Account draft', async surface => {
+        home = await createPlainArtifactHomeFixture('https://template-specimen.test', { currentAccount: true,
+            handleRequest: async path => path === '/v2/account/session-drafts/read' ? Response.json({ status: 'absent' }) : null });
+        storage.setState({ isSessionDraftsReady: true });
+        const scope = { serverId: home.home.id, accountId: 'artifact-account' };
+        const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { BotTemplatesSpecimen } = await import('@/components/dev/botTemplates/BotTemplatesSpecimen');
+        const { default: BotsSurfacesSpecimen } = await import('@/components/dev/botsSurfaces/BotsSurfacesSpecimen');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        const before = listNewSessionDraftProjections(scope);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider>{surface === 'Bot Templates'
+                ? <BotTemplatesSpecimen frame="preview" /> : <BotsSurfacesSpecimen scene="template" />}
+            </AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-make-own')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('bot-template-make-own');
+        expect(screen.findByTestId('bot-template-copy')).not.toBeNull();
+        await act(async () => screen.changeTextByTestId('bot-template-copy-name', 'Specimen rename'));
+        expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe('Specimen rename');
+        expect(listNewSessionDraftProjections(scope)).toEqual(before);
+        expect(home.requests.filter(request => request.path.endsWith('/session-drafts/mutate'))).toEqual([]);
+    });
+
     it('reopens one template draft with the edited identity and creation choices intact', async () => {
         const recipe = { pluginId: 'com.example.tools', recipeId: 'git', revision: '1' };
         const hydratedMachine = createMachineFixture({ id: 'garden-machine', activeAt: Date.now(), daemonState: {

@@ -38,16 +38,19 @@ import { t } from '@/text';
 import { BotTemplateSetup, EMPTY_BOT_TEMPLATE_SETUP, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 import { BotTemplateSetupDraftPatchSchema, useBotTemplateDraftCommands } from './useBotTemplateDraftCommands';
 
-type CopyProps = Readonly<{
+export type BotTemplateCopyContentProps = Readonly<{
     preview: BotTemplatePreviewResultV1;
+    onCancel: () => void;
+    onDownloadFile: (skillKey: string, path: string) => void;
+    notice: React.ReactNode;
+}>;
+
+type CopyProps = BotTemplateCopyContentProps & Readonly<{
     execution: ReturnType<typeof useMountedActionExecution>;
     params: NewSessionHostParams;
     setParams: React.Dispatch<React.SetStateAction<NewSessionHostParams | null>>;
     onVersionChanged: () => Promise<void>;
     onHandedOff: () => void;
-    onCancel: () => void;
-    onDownloadFile: (skillKey: string, path: string) => void;
-    notice: React.ReactNode;
 }>;
 
 const COPY_PET_FEATURES = ['pets.companion', 'pets.sync'] as const;
@@ -145,9 +148,7 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
     // A Bot draft is the ordinary simple composer, including when the Account prefers the wizard.
     if (model.variant !== 'simple' || !model.botCreation || !serverId) return null;
     return <NewSessionLaunchSurface temporaryComputerLaunch={model.temporaryComputerLaunch} presentation="embedded">
-        <BotTemplatePageLayout testID="bot-template-copy" content={props.preview.release.content}
-            header={<BotTemplateHeader identity={props.preview.release.content.identity} pet={props.preview.release.content.pet} version={props.preview.release.version}
-                presentation={props.preview.presentation} descriptionPlacement="body" />} notice={props.notice}
+        <BotTemplateCopyView {...props} upkeepStartsOff={upkeepStartsOff}
             footerNote={!readiness.ready || !softwareValid
                 ? <Text variant="meta" style={styles.alert} accessibilityRole="alert">{t('botTemplateRecipient.setupIncomplete')}</Text>
                 // A disabled Create says why: the composer's own blocker, or that it is still checking where it runs.
@@ -155,29 +156,51 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
                     ? <Text variant="meta" style={styles.alert} accessibilityRole="alert" testID="bot-template-create-reason">
                         {model.simpleProps.connectionStatus?.text ?? t('botTemplates.checkingWhereItRuns')}</Text>
                     : <CopySummary botCreation={model.botCreation} software={installSummary} />}
-            footer={<><RoundButton testID="bot-template-cancel" title={t('common.cancel')} display="secondary"
-                disabled={model.simpleProps.isCreating} onPress={props.onCancel} />
-                <RoundButton testID="bot-template-create" title={t('botTemplateRecipient.create')}
-                disabled={!readiness.ready || !softwareValid || !model.simpleProps.canCreate || model.simpleProps.isCreating}
-                loading={model.simpleProps.isCreating} onPress={() => { void model.simpleProps.handleCreateSession(); }} /></>}>
-            <CopyIdentity preview={props.preview} botCreation={model.botCreation} setupSaved={props.setupSaved}
-                petsAvailable={petsAvailable} petSelected={petsAvailable && setup.pet !== false} onPetSelectedChange={selected => {
+            canCreate={readiness.ready && softwareValid && model.simpleProps.canCreate}
+            isCreating={model.simpleProps.isCreating}
+            onCreate={() => { void model.simpleProps.handleCreateSession(); }}
+            identity={{ botCreation: model.botCreation, setupSaved: props.setupSaved, petsAvailable,
+                petSelected: petsAvailable && setup.pet !== false, onPetSelectedChange: selected => {
                     const { pet: _pet, ...rest } = setup;
                     changeSetup(selected ? rest : { ...rest, pet: false });
-                }} />
-            <ItemGroup title={t('botTemplates.whereItRuns')} description={t('botTemplateRecipient.copyIntro')} surface="none">
-                <NewSessionComposerCard panelProps={model.simpleProps} layout="embedded" inputPresentation="controlsOnly"
-                    attachments={false} voiceAffordance="none" />
-            </ItemGroup>
-            <BotTemplateSetup needs={props.preview.release.content.needs} value={setup} onChange={changeSetup}
+                } }}
+            composer={<NewSessionComposerCard panelProps={model.simpleProps} layout="embedded" inputPresentation="controlsOnly"
+                attachments={false} voiceAffordance="none" />}
+            setup={<BotTemplateSetup needs={props.preview.release.content.needs} value={setup} onChange={changeSetup}
                 machineId={machineId} serverId={serverId}
                 machineOnline={presence.reachability === 'unknown' ? null : presence.reachability === 'reachable'}
-                execution={props.execution} onValidityChange={setSoftwareValid} onInstallSummaryChange={setInstallSummary} />
-            <BotTemplateWhatItDoes description={props.preview.release.content.identity.description} />
-            <BotTemplatePreview content={props.preview.release.content} onDownloadFile={props.onDownloadFile} showNeeds={false}
-                upkeepStartsOff={upkeepStartsOff} />
-        </BotTemplatePageLayout>
+                execution={props.execution} onValidityChange={setSoftwareValid} onInstallSummaryChange={setInstallSummary} />} />
     </NewSessionLaunchSurface>;
+}
+
+export function BotTemplateCopyView(props: BotTemplateCopyContentProps & Readonly<{
+    identity: Omit<React.ComponentProps<typeof CopyIdentity>, 'preview'>;
+    composer: React.ReactNode;
+    setup: React.ReactNode;
+    footerNote?: React.ReactNode;
+    upkeepStartsOff?: boolean;
+    canCreate: boolean;
+    isCreating?: boolean;
+    onCreate?: () => void;
+}>) {
+    const { content, version } = props.preview.release;
+    return <BotTemplatePageLayout testID="bot-template-copy" content={content}
+        header={<BotTemplateHeader identity={content.identity} pet={content.pet} version={version}
+            presentation={props.preview.presentation} descriptionPlacement="body" />}
+        notice={props.notice} footerNote={props.footerNote}
+        footer={<><RoundButton testID="bot-template-cancel" title={t('common.cancel')} display="secondary"
+            disabled={props.isCreating} onPress={props.onCancel} />
+            <RoundButton testID="bot-template-create" title={t('botTemplateRecipient.create')}
+                disabled={!props.canCreate || props.isCreating} loading={props.isCreating} onPress={props.onCreate} /></>}>
+        <CopyIdentity preview={props.preview} {...props.identity} />
+        <ItemGroup title={t('botTemplates.whereItRuns')} description={t('botTemplateRecipient.copyIntro')} surface="none">
+            {props.composer}
+        </ItemGroup>
+        {props.setup}
+        <BotTemplateWhatItDoes description={content.identity.description} />
+        <BotTemplatePreview content={content} onDownloadFile={props.onDownloadFile} showNeeds={false}
+            upkeepStartsOff={props.upkeepStartsOff} />
+    </BotTemplatePageLayout>;
 }
 
 function CopySummary({ botCreation, software }: Readonly<{ botCreation: NewSessionBotCreationModel; software: string }>) {

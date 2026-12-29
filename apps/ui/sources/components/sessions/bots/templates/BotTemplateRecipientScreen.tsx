@@ -16,6 +16,7 @@ import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/b
 import { resolveAgentExecutionTargetForPersistedSelection } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
+import type { BotTemplateCopyContentProps } from './BotTemplateCopyForm';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
 import { BotTemplatePreview } from './BotTemplatePreview';
@@ -63,8 +64,12 @@ function Recipient({ source, serverId }: Readonly<{ source: BotTemplateReleaseSo
 }
 
 /** The previewed release; the dev specimen renders it with seed data. */
-export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<{ reader: ReturnType<typeof useBotTemplateRecipient>;
-    source: BotTemplateReleaseSourceV2; serverId: string }>) {
+export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyForm }: Readonly<{
+    reader: ReturnType<typeof useBotTemplateRecipient>;
+    source: BotTemplateReleaseSourceV2;
+    serverId: string;
+    renderCopyForm?: (props: BotTemplateCopyContentProps) => React.ReactNode;
+}>) {
     const { preview, execution } = reader;
     const phone = useDeviceType() === 'phone';
     const [draftParams, setDraftParams] = React.useState<NewSessionHostParams | null>(null);
@@ -89,7 +94,9 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
         }
     }, [source, execution.executeValue, execution.isCurrent]);
     const makeOwn = React.useCallback(async () => {
-        if (!preview || !execution.binding) return;
+        if (!preview) return;
+        if (renderCopyForm) { setEditing(true); return; }
+        if (!execution.binding) return;
         if (draftParams) { setEditing(true); return; }
         const draftId = uuidv5(JSON.stringify(['happier.bot-template-copy-draft.v1', source]), uuidv5.URL);
         const openDraft = (entry: Readonly<{ draftId: string }>) => {
@@ -116,18 +123,21 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
             createDraftId: () => draftId,
             navigateToNewSession: openDraft,
         });
-    }, [preview, source, draftParams, execution.binding, execution.getSignal, execution.isCurrent, serverId]);
+    }, [preview, source, renderCopyForm, draftParams, execution.binding, execution.getSignal, execution.isCurrent, serverId]);
     const failure = reader.failed ? <BotTemplateOpenFailure testID="bot-template-recipient-load" refusal={reader.refusal} retry={reader.reload} /> : null;
     if (!preview) return failure ?? <SurfaceStateCard testID="bot-template-recipient-load" kind="loading" title={t('common.loading')} />;
     const notice = <>
         {changed ? <AttentionBanner testID="bot-template-release-changed" tone="warning" title={t('botTemplateRecipient.releaseChanged')} /> : null}
     </>;
-    if (editing && draftParams && execution.binding) return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
-        <CopyForm preview={preview} execution={execution} params={draftParams} setParams={setDraftParams}
-            onVersionChanged={reloadChanged} onHandedOff={() => { setDraftParams(null); setEditing(false); }}
-            onCancel={() => setEditing(false)}
-            onDownloadFile={(skillKey, path) => { void download(skillKey, path); }} notice={notice} />
-    </React.Suspense>;
+    if (editing) {
+        const content = { preview, onCancel: () => setEditing(false), notice,
+            onDownloadFile: (skillKey: string, path: string) => { void download(skillKey, path); } };
+        if (renderCopyForm) return renderCopyForm(content);
+        if (draftParams && execution.binding) return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+            <CopyForm {...content} execution={execution} params={draftParams} setParams={setDraftParams}
+                onVersionChanged={reloadChanged} onHandedOff={() => { setDraftParams(null); setEditing(false); }} />
+        </React.Suspense>;
+    }
     // One primary: beside the identity on wide layouts, pinned full width under the scroll on a phone.
     const makeOwnButton = <RoundButton testID="bot-template-make-own" title={t('botTemplates.makeOwnEllipsis')}
         disabled={!execution.ready || refreshing || reader.failed} onPress={makeOwn} />;
