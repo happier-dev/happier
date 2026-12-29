@@ -6,28 +6,19 @@ type DecorationEditor = Readonly<{
     getModel: () => Pick<editor.ITextModel, 'validateRange' | 'getLineMaxColumn' | 'getLineCount'> | null;
     createDecorationsCollection: () => Collection;
     onMouseDown: (listener: (event: editor.IEditorMouseEvent) => void) => { dispose(): void };
-    onKeyDown?: (listener: (event: import('monaco-editor').IKeyboardEvent) => void) => { dispose(): void };
     getPosition: () => IPosition | null;
     setPosition: (position: IPosition) => void;
     revealLineInCenter: (line: number) => void;
     focus: () => void;
 }>;
 
-export function createMonacoDecorations(editor: DecorationEditor, monaco: Pick<typeof import('monaco-editor'), 'editor' | 'KeyCode'>,
+export function createMonacoDecorations(editor: DecorationEditor, monaco: Pick<typeof import('monaco-editor'), 'editor'>,
     press: (layer: EditorDecorationLayer, item: EditorDecoration) => void) {
     const layers = new Map<EditorDecorationLayer, { collection: Collection; items: readonly EditorDecoration[] }>();
     function projectTrackedItem(item: EditorDecoration, range: IRange): EditorDecoration {
         if ('lineCount' in item) return { ...item, startLine: range.startLineNumber, lineCount: range.endLineNumber - range.startLineNumber + 1 };
         if ('severity' in item) return { ...item, startLine: range.startLineNumber, startCharacter: range.startColumn - 1, endLine: range.endLineNumber, endCharacter: range.endColumn - 1 };
         return { ...item, startLine: range.startLineNumber, endLine: range.endLineNumber };
-    }
-    function hasTracked(layer: EditorDecorationLayer): boolean {
-        const owned = layers.get(layer);
-        if (!owned) return false;
-        for (let index = 0; index < owned.items.length; index += 1) {
-            if (owned.collection.getRange(index)) return true;
-        }
-        return false;
     }
     const mouse = editor.onMouseDown((event) => {
         const line = event.target.position?.lineNumber;
@@ -121,11 +112,5 @@ export function createMonacoDecorations(editor: DecorationEditor, monaco: Pick<t
         editor.focus();
         press('change', item);
     }
-    const keyboard = editor.onKeyDown?.((event) => {
-        if (event.browserEvent.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.keyCode !== monaco.KeyCode.F5) return;
-        if (!hasTracked('change')) return;
-        event.preventDefault(); event.stopPropagation();
-        navigate(event.shiftKey ? -1 : 1);
-    });
-    return { set, remove, navigate, dispose: () => { keyboard?.dispose(); mouse.dispose(); for (const layer of layers.values()) layer.collection.clear(); layers.clear(); } };
+    return { set, remove, navigate, dispose: () => { mouse.dispose(); for (const layer of layers.values()) layer.collection.clear(); layers.clear(); } };
 }

@@ -52,6 +52,7 @@ export type CodeEditorAccessoryBarProps = Readonly<{
   editor: TextEditorHandle | null;
   keyboardSticky?: boolean;
   save: EditorAccessorySave;
+  onFind?: () => void;
   /** Present when the file has change marks: steps to the next change and opens its peek. */
   onChanges?: () => void;
   /**
@@ -261,12 +262,14 @@ export const CodeEditorAccessoryBar = React.memo(
           disabled={!history.canRedo}
           onPress={() => run('redo')}
         />
-        <EditorAccessoryChip
-          testID={`${testID}-find`}
-          icon="magnifying-glass"
-          label={t('find.open')}
-          onPress={() => run('find')}
-        />
+        {props.onFind ? (
+          <EditorAccessoryChip
+            testID={`${testID}-find`}
+            icon="magnifying-glass"
+            label={t('find.open')}
+            onPress={props.onFind}
+          />
+        ) : null}
         {languageKeys.selection ? <>
           <EditorAccessoryChip
             testID={`${testID}-expand-selection`}

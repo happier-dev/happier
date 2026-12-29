@@ -17,13 +17,28 @@ import { createCodeMirrorLanguageIntelligence } from './codeMirrorLanguageIntell
 import { createCodeMirrorInlineSuggestions } from './codeMirrorInlineSuggestions';
 import { CodeMirrorWebViewSurface } from '../surfaces/CodeMirrorWebViewSurface.native';
 import type { CodeEditorHandle, TextEditorHandle } from '../codeEditorTypes';
+import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { FileEditorPanel } from '@/components/workspaces/files/file/editor/FileEditorPanel';
 import { FileEditorAgentPresence } from '@/components/workspaces/files/file/editor/FileEditorAgentPresence';
-import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { KeyboardShortcutProvider, useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
 import { createEditorDocumentHistory } from '../editorDocumentHistory';
 import { renderScreen } from '@/dev/testkit';
 import { getFileLanguageFromPath } from '@/utils/code/fileLanguage';
 import { useWorkspaceFileEditorState } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
+
+const keyboard = vi.hoisted(() => ({ visible: false }));
+vi.mock('react-native-keyboard-controller', async () => {
+    const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+    return {
+        ...await createKeyboardControllerModuleMock(),
+        useKeyboardState: (select: (state: { height: number; isVisible: boolean }) => unknown) =>
+            select({ height: keyboard.visible ? 300 : 0, isVisible: keyboard.visible }),
+    };
+});
+vi.mock('@/hooks/ui/useKeyboardHeight', () => import('@/hooks/ui/useKeyboardHeight.native'));
+// Select the real native implementation, as Metro would for the Raw Markdown field.
+vi.mock('@/components/ui/code/editor/CodeEditor', () => import('../CodeEditor.native'));
 
 const nativeBoundary = vi.hoisted(() => ({
     postMessage: vi.fn<(raw: string) => void>(),
@@ -241,6 +256,39 @@ describe('native CodeMirror WebView line endings', () => {
         vi.runOnlyPendingTimers();
         expect(reveal).toHaveBeenCalledExactlyOnceWith(caret, { y: 'nearest' });
         expect(editor.state.doc.length).toBe(length + 1);
+    });
+
+    it.each([
+        { raw: false, keyId: 'code-editor-accessory-find', reader: 'code' },
+        { raw: true, keyId: 'markdown-editor-accessory-find', reader: 'Raw Markdown' },
+    ])('opens the focused shared Find input from the native $reader key row', async ({ raw, keyId }) => {
+        keyboard.visible = true;
+        const editorRef = React.createRef<TextEditorHandle>();
+        function FileEditor() {
+            const find = useFindSurfaceRuntime();
+            const accessory = {
+                save: { visible: false, enabled: false, tone: 'default' as const, onPress() {} },
+                onFind: () => find.open('file'),
+            };
+            const editor = { editorRef, accessory, resetKey: 'file', value: 'one two', onChange() {} };
+            return raw
+                ? React.createElement(MarkdownCodeEditorField, { ...editor, findSurfaceId: 'file', filePath: 'README.md', sourceOnly: true })
+                : React.createElement(FileEditorPanel, { ...editor, surfaceId: 'file', language: 'text' });
+        }
+        try {
+            const screen = await renderScreen(React.createElement(
+                KeyboardShortcutProvider,
+                { handlers: {} },
+                React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true }, React.createElement(FileEditor)),
+            ));
+            try {
+                expect(editorRef.current?.find?.presentation).toBe('shared');
+                expect(screen.findByTestId('file-editor-find.input')).toBeNull();
+                await screen.pressByTestIdAsync(keyId);
+                expect(editorRef.current?.find?.isOpen()).toBe(true);
+                expect(screen.findByTestId('file-editor-find.input')?.props.autoFocus).toBe(true);
+            } finally { await screen.unmount(); }
+        } finally { keyboard.visible = false; nativeBoundary.onMessage = null; }
     });
 
     it('sets monospace fallbacks in the isolated editor for a native-only font', () => {
@@ -613,6 +661,24 @@ describe('native CodeMirror WebView line endings', () => {
         expect(bridge.messages.some(message => message.type === 'intelligence.cancel')).toBe(true);
     });
 
+    it('requests native document, selection and save formatting with the editor tab size', () => {
+        const bridge = bootBridge(); cleanup = bridge.cleanup;
+        bridge.send('init', { doc: 'one\ntwo' });
+        bridge.send('intelligence.configure', { path: 'a.ts', inlayHints: 'off', semanticHighlighting: false,
+            capabilities: { formatting: true, rangeFormatting: true } });
+        bridge.send('command', { command: 'format' });
+        bridge.getView().dispatch({ selection: { anchor: 0, head: 3 } });
+        bridge.send('command', { command: 'formatSelection' });
+        bridge.send('intelligence.format', { id: 'save' });
+        const formattingOptions = { tabSize: 2, insertSpaces: true };
+        expect(bridge.messages.filter(message => message.type === 'intelligence.request').map(message => message.payload))
+            .toMatchObject([
+                { kind: 'formatting', options: { formattingOptions } },
+                { kind: 'rangeFormatting', options: { formattingOptions, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } } } },
+                { kind: 'formatting', options: { formattingOptions } },
+            ]);
+    });
+
     it('removes one tracked decoration through the bridge without reseeding the shifted remainder', () => {
         const bridge = bootBridge();
         cleanup = bridge.cleanup;
@@ -748,6 +814,7 @@ describe('native CodeMirror WebView line endings', () => {
         const bridge = bootBridge();
         cleanup = bridge.cleanup;
         bridge.send('init', { doc: 'one\ntwo' });
+        bridge.send('decorations.set', { layer: 'change', items: [{ id: 'two', key: 'two', kind: 'modified', startLine: 2, endLine: 2 }] });
         bridge.send('keyboard.config', { signatures: ['i|shift=false|ctrl=false|meta=true|alt=false'] });
         const editor = bridge.getView();
         const sendKey = (init: KeyboardEventInit) => {
@@ -755,6 +822,8 @@ describe('native CodeMirror WebView line endings', () => {
             editor.contentDOM.dispatchEvent(event);
             return event;
         };
+        expect(sendKey({ key: 'F5', code: 'F5', altKey: true }).defaultPrevented).toBe(false);
+        expect(bridge.messages.some(message => message.type === 'decorations.press')).toBe(false);
         expect(sendKey({ metaKey: true }).defaultPrevented).toBe(true);
         const shortcut = bridge.messages.filter((message) => message.type === 'keyboard.shortcut');
         expect(shortcut).toHaveLength(1);

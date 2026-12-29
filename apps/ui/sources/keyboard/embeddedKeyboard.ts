@@ -20,6 +20,14 @@ export function selectEmbeddedKeyboardHandlers(handlers: KeyboardShortcutHandler
         ...find,
         'files.editor.save': handlers['files.editor.save'],
         'editor.selection.ask': handlers['editor.selection.ask'],
+        'code.rename': handlers['code.rename'],
+        'code.goToDefinition': handlers['code.goToDefinition'],
+        'code.findReferences': handlers['code.findReferences'],
+        'code.peekReferences': handlers['code.peekReferences'],
+        'code.goToTypeDefinition': handlers['code.goToTypeDefinition'],
+        'code.goToImplementation': handlers['code.goToImplementation'],
+        'files.editor.change.next': handlers['files.editor.change.next'],
+        'files.editor.change.previous': handlers['files.editor.change.previous'],
         'database.console.run': handlers['database.console.run'],
     } : find;
 }

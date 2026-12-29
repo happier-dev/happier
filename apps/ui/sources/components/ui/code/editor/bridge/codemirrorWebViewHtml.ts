@@ -1,4 +1,4 @@
-import { CODE_GUTTER_METRICS, resolveCodeEditorFontMetrics } from '../codeEditorFontMetrics';
+import { CODE_EDITOR_TAB_SIZE, CODE_GUTTER_METRICS, resolveCodeEditorFontMetrics } from '../codeEditorFontMetrics';
 import { formatCodeEditorBlameMarkCss, formatCodeEditorChangeMarkCss, formatCodeEditorDiagnosticCss, formatCodeEditorNextEditCss, type CodeEditorTheme } from '../editorTheme';
 import { CODEMIRROR_DOCUMENT_HELPERS_JS, CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS, CODEMIRROR_WEBVIEW_BUNDLE_JS } from './codemirrorWebViewBundle.generated';
 
@@ -572,8 +572,6 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             { key: 'Mod-z', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('undo'); return true; } },
             { key: 'Mod-Shift-z', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('redo'); return true; } },
             { key: 'Mod-y', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('redo'); return true; } },
-            { key: 'Alt-F5', run: () => { runCommand('nextChange'); return true; } },
-            { key: 'Alt-Shift-F5', run: () => { runCommand('prevChange'); return true; } },
             // The web editor's pattern: Tab indents while editing, Escape releases the editor, and the next Tab moves on to the
             // next control. A read-only editor keeps Tab for the focus order.
             { key: 'Tab', run: editor => !editor.state.readOnly && !editor.composing && indentMore(editor) },
@@ -682,7 +680,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             php: langPhp && (langPhp.php ?? langPhp),
           });
 
-          const extensions = baseExtensions.slice();
+          const extensions = [...baseExtensions, EditorState.tabSize.of(${CODE_EDITOR_TAB_SIZE})];
           extensions.push(themeExt);
           extensions.push(EditorView.domEventHandlers({
             mousemove(event, editor) {

@@ -99,7 +99,7 @@ export type MarkdownCodeEditorFieldProps = Readonly<{
      * its formatting chips there (instead of the field header); raw mode gets the code editor's key row, with the
      * page's language-intelligence port (Suggest / Expand / Shrink) as it has for code.
      */
-    accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence'> | null;
+    accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence' | 'onFind'> | null;
     /**
      * Where rich formatting lives. `toolbar` (default): chips in the field's header. `selection`: no toolbar; a
      * bubble over selected text where the surface reports its selection (web), and the keyboard's key row on
@@ -250,7 +250,7 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                 leading={<EditorAccessoryHideKeyboardKey testID={accessoryTestID} />} />
         ) : null)
         : accessory === null ? null
-        : !showRich ? <CodeEditorAccessoryBar editor={rawHandle} save={accessory.save} languageIntelligence={accessory.languageIntelligence} testID={accessoryTestID} />
+        : !showRich ? <CodeEditorAccessoryBar editor={rawHandle} save={accessory.save} onFind={accessory.onFind} languageIntelligence={accessory.languageIntelligence} testID={accessoryTestID} />
         : richController ? (
             <MarkdownEditorToolbar controller={richController} variant="panel" testID={accessoryTestID}
                 leading={<EditorAccessoryHideKeyboardKey testID={accessoryTestID} />}

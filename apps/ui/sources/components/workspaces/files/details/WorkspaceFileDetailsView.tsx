@@ -1570,10 +1570,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             return true;
         },
     };
-    // The phone key row offers Suggest / Expand / Shrink once this page's controller reports the server can answer them.
-    const editorAccessoryWithLanguage = React.useMemo(
-        () => editorAccessory ? { ...editorAccessory, languageIntelligence: codeIntelligence.controller } : null,
-        [editorAccessory, codeIntelligence.controller]);
     // Gutter marks come from the diff of the Changes scope the person selected (this turn, the session or
     // uncommitted), the same one the Changes body shows, seeded once per saved version and scope; the engine
     // then carries them through the person's edits (P4-R9).
@@ -1674,6 +1670,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const pageFind = React.useMemo(
         () => pageFindAvailable ? { onOpen: () => findRuntime.open(findSurfaceId) } : null,
         [pageFindAvailable, findRuntime, findSurfaceId],
+    );
+    const editorAccessoryWithLanguage = React.useMemo(
+        () => editorAccessory ? { ...editorAccessory, onFind: pageFind?.onOpen, languageIntelligence: codeIntelligence.controller } : null,
+        [editorAccessory, pageFind, codeIntelligence.controller],
     );
 
     const previewTooLarge = error === t('files.fileTooLargeToPreview');
