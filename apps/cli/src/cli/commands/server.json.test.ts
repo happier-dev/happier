@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import http from 'node:http';
+import https from 'node:https';
 
 import { reloadConfiguration } from '@/configuration';
 import { writeCredentialsTokenOnlyForServerId } from '@/persistence';
@@ -390,6 +392,40 @@ describe('happier server --json', () => {
         await new Promise<void>((resolve, reject) => server!.close((e) => (e ? reject(e) : resolve())));
       }
       process.exitCode = prevExitCode;
+    }
+  });
+
+  it('reports an interrupted response body in server test JSON', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    const previousExitCode = process.exitCode;
+    const fixture = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json', 'content-length': 100 });
+      response.write('{"status":', () => response.destroy());
+    });
+    const transport = vi.spyOn(https, 'request').mockImplementation((options, callback) => {
+      const address = fixture.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP fixture');
+      if (typeof callback !== 'function' || typeof options !== 'object') throw new Error('Expected HTTP request options');
+      // Use a real Node HTTP response stream for the HTTPS request boundary.
+      return http.request({ hostname: '127.0.0.1', port: address.port, path: 'path' in options ? options.path : undefined }, callback);
+    });
+    try {
+      await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+      const url = 'https://relay.example.test';
+      await addServerProfile({ name: 'Local', serverUrl: url, webappUrl: url, use: true });
+
+      await handleServerCommand(['test', '--json']);
+
+      expect(JSON.parse(output.logs.join('\n').trim())).toMatchObject({
+        kind: 'server_test',
+        data: { ok: false, status: null, url: `${url}/health` },
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      transport.mockRestore();
+      output.restore();
+      process.exitCode = previousExitCode;
+      await new Promise<void>((resolve, reject) => fixture.close(error => error ? reject(error) : resolve()));
     }
   });
 

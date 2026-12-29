@@ -184,6 +184,10 @@ function readUrlText(parsedUrl: URL, timeoutMs: number): Promise<ReadUrlTextResu
         ? new https.Agent({ keepAlive: false })
         : new http.Agent({ keepAlive: false })
       : undefined;
+    const rejectRequest = (error: Error) => {
+      loopbackAgent?.destroy();
+      reject(error);
+    };
 
     const req = client.request(
       {
@@ -208,6 +212,7 @@ function readUrlText(parsedUrl: URL, timeoutMs: number): Promise<ReadUrlTextResu
         res.on('data', (chunk) => {
           body += chunk;
         });
+        res.on('error', rejectRequest);
         res.on('end', () => {
           loopbackAgent?.destroy();
           resolve({ status, contentType, body });
@@ -220,10 +225,7 @@ function readUrlText(parsedUrl: URL, timeoutMs: number): Promise<ReadUrlTextResu
       req.destroy(new Error('request_timeout'));
     });
 
-    req.on('error', (error) => {
-      loopbackAgent?.destroy();
-      reject(error);
-    });
+    req.on('error', rejectRequest);
     req.end();
   });
 }
