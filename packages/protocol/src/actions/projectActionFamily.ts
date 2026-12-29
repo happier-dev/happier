@@ -10,6 +10,7 @@ import { ProjectNativeRefV1Schema, ProjectMemoryDemandV1Schema } from '../worksp
 import { QualifiedProjectTrustProjectV1Schema, ProjectTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ProjectCommandActionOutputV1Schema, createProjectCommandActionCompletionV1 } from './actionCompletion.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './actionSpecs.js';
+import { redactObservationInputPaths } from './specs/observationRedaction.js';
 import { phrase } from './specs/approvalPhrase.js';
 import { actionInputServerId } from './specs/definition.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -28,7 +29,7 @@ import { ProjectComputeExecResultV1Schema, ProjectSetupConsentRequiredV1Schema, 
 export { ProjectSetupConsentRequiredV1Schema, type ProjectSetupConsentRequiredV1 } from './projectComputeExecResultV1.js';
 export { ProjectSetupConsentFailureDetailsV1Schema, ProjectSetupConsentScopeV1Schema,
   type ProjectSetupConsentFailureDetailsV1, type ProjectSetupConsentScopeV1 } from './projectSetupConsentFailure.js';
-import { PROJECT_ACTION_IDS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, isProjectFiniteActionIdV1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
+import { PROJECT_ACTION_IDS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, isProjectFiniteActionIdV1, TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
 export { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 export { PROJECT_ACTION_IDS_V1, isProjectActionIdV1, isProjectWorkspaceSyncPreparationActionV1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
 export { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1,
@@ -149,7 +150,19 @@ const projectScriptSelectionSchema = lazyZodSchema(() => z.discriminatedUnion('k
   z.strictObject({ kind: z.literal('named'), name: nonempty }),
   z.strictObject({ kind: z.literal('native'), source: ProjectNativeRefV1Schema }),
 ]));
+const testInboxAddressInput = lazyZodSchema(() => z.strictObject({}));
+export const TestInboxCodeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+  projectService: z.strictObject({ ...WorkspaceAddressV1Schema.shape, serviceId: nonempty }),
+  address: z.email(),
+  pattern: z.optional(nonempty),
+}));
+export type TestInboxCodeReadInputV1 = z.infer<typeof TestInboxCodeReadInputV1Schema>;
+const testInboxAddressOutput = lazyZodSchema(() => z.strictObject({ address: z.email() }));
+const testInboxCodeOutput = lazyZodSchema(() => z.strictObject({ code: nonempty }));
+
 export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: testInboxAddressInput,
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: TestInboxCodeReadInputV1Schema,
   'projects.pages.list': ProjectPagesListInputV1Schema,
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ project: z.optional(QualifiedProjectTrustProjectV1Schema) })),
   'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema,
@@ -273,6 +286,8 @@ function bindProjectComputeExecCliInput(raw: unknown, context: ActionCliBindCont
   return result;
 }
 export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
+    [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: typeof testInboxAddressOutput;
+    [TEST_INBOX_CODE_READ_ACTION_ID_V1]: typeof testInboxCodeOutput;
     'projects.pages.list': typeof ProjectPagesListOutputV1Schema;
     'projects.trust.list': z.ZodMiniObject<{
         trust: z.ZodMiniArray<z.ZodMiniObject<{
@@ -289,6 +304,8 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
     'projects.script.run': typeof ProjectComputeExecResultV1Schema;
     'projects.compute.exec': typeof ProjectComputeExecResultV1Schema;
 }> = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: testInboxAddressOutput,
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: testInboxCodeOutput,
   'projects.pages.list': ProjectPagesListOutputV1Schema,
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(z.strictObject({
     project: QualifiedProjectTrustProjectV1Schema, revision: z.number().check(z.int(), z.nonnegative()), value: ProjectTrustValueV1Schema,
@@ -302,6 +319,8 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
 
 // What a person reads in Settings, approvals and the form. Agents read `description`.
 const PROJECT_ACTION_COPY = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: ['Create test inbox address', 'Create a fresh email address for one test attempt.'],
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: ['Read test inbox code', 'Wait for the latest message for this address in the exact Project test mailbox. Bind the code in a deterministic Workflow step.'],
   'projects.pages.list': ['List project pages', 'See the pages available for this project on this device.'],
   'projects.trust.list': ['List trusted projects', 'See which projects you have allowed to run their setup on your machines.'],
   'projects.trust.revoke': ['Stop trusting a project', 'Take back a project\'s permission to run its setup. It asks again next time.'],
@@ -312,6 +331,12 @@ const PROJECT_ACTION_COPY = {
 
 // Forms and approval review share these operands; schemas alone do not publish review fields.
 const PROJECT_ACTION_INPUT_FIELDS = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: [],
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: [
+    { path: 'projectService', title: 'Project service', widget: 'json', required: true },
+    { path: 'address', title: 'Recipient address', widget: 'text', required: true },
+    { path: 'pattern', title: 'Code pattern', widget: 'text' },
+  ],
   'projects.pages.list': [
     { path: 'workspaceRefId', title: 'Checkout', widget: 'text', required: true },
     { path: 'serverId', title: 'Home', widget: 'text', required: true },
@@ -390,7 +415,9 @@ function formatProjectCommandApprovalSummary(
   });
 }
 
-function row<const Id extends ProjectActionIdV1>(id: Id) {
+type ProjectCommandFamilyId = Exclude<ProjectActionIdV1, typeof TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 | typeof TEST_INBOX_CODE_READ_ACTION_ID_V1>;
+
+function row<const Id extends ProjectCommandFamilyId>(id: Id) {
   const clientRead = id === 'projects.pages.list';
   const read = id === 'projects.trust.list' || clientRead;
   return {
@@ -533,8 +560,31 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
     inputHints: { title: PROJECT_ACTION_COPY[id][0], description: PROJECT_ACTION_COPY[id][1], fields: PROJECT_ACTION_INPUT_FIELDS[id] },
   } satisfies PreNormalizedActionSpec;
 }
+function testInboxRow<const Id extends typeof TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 | typeof TEST_INBOX_CODE_READ_ACTION_ID_V1>(id: Id) {
+  const read = id === TEST_INBOX_CODE_READ_ACTION_ID_V1;
+  return {
+    id,
+    title: PROJECT_ACTION_COPY[id][0],
+    description: PROJECT_ACTION_COPY[id][1],
+    approval: { result: 'required' },
+    originalExecution: { accountRoot: 'allowed', ...(read ? { machineAdmission: 'requester_use' as const } : {}) },
+    safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation',
+    executionPlacement: read ? 'machine' : 'account', placements: [],
+    surfaces: { ui: false, voice: false, agent: true, mcp: !read, cli: true, rpc: read },
+    bindings: read ? { rpcMethod: RPC_METHODS.DAEMON_TEST_INBOX_CODE_READ } : { mcpToolName: id.replaceAll('.', '_') },
+    cli: { acceptsServerId: true, commands: [{ path: ['project', 'test-inbox', read ? 'code' : 'address'], visibility: 'canonical' }] },
+    inputSchema: PROJECT_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: PROJECT_ACTION_OUTPUT_SCHEMAS_V1[id],
+    inputHints: { title: PROJECT_ACTION_COPY[id][0], description: PROJECT_ACTION_COPY[id][1], fields: PROJECT_ACTION_INPUT_FIELDS[id] },
+    ...(read ? {
+      invocationServerIdForInput: actionInputServerId(TestInboxCodeReadInputV1Schema, input => input.projectService.serverId),
+      projectObservationOutput: redactObservationInputPaths('code'),
+    } : {}),
+  } satisfies PreNormalizedActionSpec;
+}
+
 function createProjectActionSpecsV1() {
-  return PROJECT_ACTION_IDS_V1.map(id => row(id));
+  return PROJECT_ACTION_IDS_V1.map(id => id === TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 || id === TEST_INBOX_CODE_READ_ACTION_ID_V1
+    ? testInboxRow(id) : row(id));
 }
 
 export const PROJECT_ACTION_SPECS_V1: ReturnType<typeof createProjectActionSpecsV1> = lazyActionSpecArray(createProjectActionSpecsV1);

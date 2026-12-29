@@ -2492,7 +2492,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<unknown>;
   /** Authenticated Project domain transport; human setup consent stays at its producer. */
   projectAction?: (args: Readonly<{
-    actionId: Exclude<ProjectActionIdV1, 'projects.pages.list'>; input: unknown; context: ActionExecutorContext;
+    actionId: Exclude<ProjectActionIdV1, 'projects.pages.list' | typeof import('../projectActionIdsV1.js').TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1>; input: unknown; context: ActionExecutorContext;
     /** Reuse the current Action boundary for demanded placement and operation reads, never a second dispatcher or admission proof. */
     executeCanonicalAction?: (actionId: Parameters<ProjectPlacementActionExecutorV1>[0] | 'action.operations.get', input: unknown) => Promise<ActionExecuteResult>;
   }>) => Promise<unknown>;

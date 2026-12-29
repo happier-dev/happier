@@ -3054,7 +3054,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     /** One inventory pass, carrying exact mounted custody through settlement. */
     resolveMachineServiceTarget(target: Readonly<{ serverId: string; machineId: string; serviceId: string; logs?: boolean }>):
         Promise<Readonly<{ handle: WorkspaceProjectManagedServiceHandle | EnvironmentProjectManagedServiceHandle | MachineManagedServiceHandle; isMounted(): boolean }> | null>;
-    resolveProjectServiceDeclaration(targetId: string): ProjectManagedServiceHandle | null;
+    resolveProjectServiceDeclaration(targetId: string, matches?: (handle: WorkspaceProjectManagedServiceHandle) => boolean): ProjectManagedServiceHandle | null;
     listProjectServices(): readonly ProjectManagedServiceHandle[];
     listProjectServices(options: Readonly<{ requireComplete: true; workspaceRoot?: string }>): Promise<readonly ProjectManagedServiceHandle[]>;
     /** Confirmed stopped custody for a physical worktree, including nested service cwd. */
@@ -5401,8 +5401,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             }
             return null;
         },
-        resolveProjectServiceDeclaration(targetId: string) {
-            return listProjectServices().find(handle => handle.kind === 'workspace' && handle.serviceId === targetId) ?? null;
+        resolveProjectServiceDeclaration(targetId, matches) {
+            return listProjectServices().find(handle => handle.kind === 'workspace' && handle.serviceId === targetId
+                && (!matches || matches(handle))) ?? null;
         },
         isAvailable({ occurrenceId, contributionQualifiedId }) {
             return input.resolveScope({

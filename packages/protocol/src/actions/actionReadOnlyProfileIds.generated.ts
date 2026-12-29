@@ -473,6 +473,8 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "template.open",
     "template.preview",
     "template.updates.diff",
+    "testInbox.address.create",
+    "testInbox.code.read",
     "tools.call",
     "tools.describe",
     "tools.search",

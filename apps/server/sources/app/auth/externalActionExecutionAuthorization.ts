@@ -293,6 +293,7 @@ import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_MIGRATION_L
     createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigReadRequestV1Schema,
     WorkspaceExecutionConfigMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isRequesterProjectExecutionActionV1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { MACHINE_TERMINAL_ACTION_IDS, MACHINE_TERMINAL_LIST_ACTION_ID_V1,
@@ -4353,6 +4354,7 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
         }
         return opensShell && isProjectSetupTrustReadHttpPurpose(method, url.pathname, proof.body);
     }
+    if (actionId === TEST_INBOX_CODE_READ_ACTION_ID_V1) return isAccountEncryptionCurrentnessHttpRead(proof);
     // Preparation, including an unsigned proposal replayed inside its admitted
     // decision, spends the unchanged signed root. Reads confer no mutation authority.
     const readsExecutionConfig = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)

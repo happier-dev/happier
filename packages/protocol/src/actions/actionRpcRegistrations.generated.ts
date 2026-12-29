@@ -20,6 +20,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["doc.edit.propose",{"rpcMethod":"doc.edit.propose","mcpToolName":"doc_edit_propose","voiceClientToolName":"doc_edit_propose"}],
     ["doc.edit.accept",{"rpcMethod":"doc.edit.accept","mcpToolName":"doc_edit_accept"}],
     ["doc.edit.decline",{"rpcMethod":"doc.edit.decline","mcpToolName":"doc_edit_decline"}],
+    ["testInbox.code.read",{"rpcMethod":"daemon.testInbox.code.read.v1"}],
     ["projects.prepare",{"mcpToolName":"projects_prepare","voiceClientToolName":"projects_prepare","rpcMethod":"daemon.projects.prepare.v1"}],
     ["projects.script.run",{"mcpToolName":"projects_script_run","voiceClientToolName":"projects_script_run","rpcMethod":"daemon.projects.script.run.v1"}],
     ["projects.compute.exec",{"mcpToolName":"projects_compute_exec","voiceClientToolName":"projects_compute_exec","rpcMethod":"daemon.projects.compute.exec.v1"}],

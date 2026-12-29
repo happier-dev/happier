@@ -40,6 +40,7 @@ export const RPC_METHODS = {
   DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION: 'daemon.localServices.preview.admission',
   /** Same-Account exact-controller delivery of an already committed private C1 item. */
   DAEMON_SERVICE_HEALTH_DELIVER: 'daemon.serviceHealth.deliver.v1',
+  DAEMON_TEST_INBOX_CODE_READ: 'daemon.testInbox.code.read.v1',
   DAEMON_PROJECTS_PREPARE: 'daemon.projects.prepare.v1',
   DAEMON_PROJECTS_SCRIPT_RUN: 'daemon.projects.script.run.v1',
   DAEMON_PROJECTS_COMPUTE_EXEC: 'daemon.projects.compute.exec.v1',

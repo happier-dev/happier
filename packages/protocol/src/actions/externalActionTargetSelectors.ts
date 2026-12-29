@@ -8,7 +8,7 @@ import { isRetainedSessionTranscriptActionIdV1 } from './externalActionBindingAu
 import { callerInputSchema } from './executor/callerInput.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { isSessionComposerOptionsRequestV1 } from '../embed/embedSessionOptionsV1.js';
-import { isProjectFiniteActionIdV1 } from './projectActionIdsV1.js';
+import { isProjectFiniteActionIdV1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { readLocalServiceControlActionRequest } from './specs/localServices.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
 import { isSessionStateFieldActionId } from './sessionStateFieldActions.js';
@@ -30,6 +30,7 @@ const NESTED_MACHINE_SELECTOR_FIELDS: Readonly<Partial<Record<ActionId, string>>
   'projects.inspect': 'workspace',
   'projects.manifest.update': 'workspace',
   'projects.prepare': 'workspace',
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: 'projectService',
   'artifact.publish_from_file': 'workspace',
   'peerMediation.observability.subscribe': 'scope',
   'peerMediation.observability.unsubscribe': 'scope',

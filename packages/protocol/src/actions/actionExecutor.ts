@@ -339,7 +339,7 @@ import { executeUsageCoachAction } from './executor/usageCoachActions.js';
 import { isWorkspaceActionId } from './workspaceActionFamily.js';
 import { isFilesystemActionId } from './filesystemActionFamily.js';
 import { DaemonWorkspaceFileListResponseSchema } from '../machines/workspaceFiles.js';
-import { isProjectActionIdV1, isProjectFiniteActionIdV1 } from './projectActionIdsV1.js';
+import { isProjectActionIdV1, isProjectFiniteActionIdV1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../projects/openProjectV1.js';
 import { isSessionTerminalActionId } from './sessionTerminalActionFamily.js';
 import { SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS } from './sessionAgentTransitionActionFamily.js';
@@ -4271,7 +4271,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (prepared.success) admittedInput = prepared.data;
     }
     if (!existingAdmission && (isDeploymentActionIdV1(actionId) || isProjectFiniteActionIdV1(actionId))) {
-      const home = admitDeploymentHomeInputV1(admittedInput, ctx, deps.resolveServerProfileScopeId);
+      const home = admitDeploymentHomeInputV1(admittedInput, ctx, deps.resolveServerProfileScopeId,
+        actionId === TEST_INBOX_CODE_READ_ACTION_ID_V1 ? 'projectService' : 'workspace');
       if ('errorCode' in home) return home;
       // Trusted Home normalization maps a local profile serverId to its portable
       // identity; retain an already-admitted reviewed child's private proof.

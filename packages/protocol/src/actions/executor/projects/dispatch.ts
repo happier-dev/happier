@@ -8,7 +8,7 @@ import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactAction
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
 import { isWorkspaceActionId } from '../../workspaceActionFamily.js';
 import { completeActionResult } from '../resultProjection.js';
-import { isProjectActionIdV1, isProjectFiniteActionIdV1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from '../../projectActionIdsV1.js';
+import { isProjectActionIdV1, isProjectFiniteActionIdV1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../../projectActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../../../projects/projectSetupSetV1.js';
 import { isProjectDefinitionActionId } from '../../projectDefinitionActionFamily.js';
 import type { ProjectContextUpdateInputV1Schema } from '../../../projects/projectContextV1.js';
@@ -99,6 +99,14 @@ export async function dispatchProjectsDispatch1(inv: Pick<CoreInvocation, 'actio
           return completeActionResult(await deps.projectsPagesList(input, ctx));
         }
 
+        if (actionId === TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1) {
+          return { ok: true, result: { address: `qa-${globalThis.crypto.randomUUID()}@example.test` } };
+        }
+        if (actionId === TEST_INBOX_CODE_READ_ACTION_ID_V1
+          && !ctx.executionRunWorkflowRunId && ctx.actionCaller?.kind !== 'workflowRun'
+          && (ctx.actionCaller?.kind === 'session' || (ctx.surface !== 'cli' && ctx.surface !== 'rpc' && ctx.surface !== 'api'))) {
+          return { ok: false, errorCode: 'test_inbox_workflow_required', error: 'test_inbox_workflow_required' };
+        }
         if (isProjectActionIdV1(actionId)) {
           if (!deps.projectAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const reviewedParent = isProjectFiniteActionIdV1(actionId)

@@ -28,7 +28,7 @@ import { PROJECT_ACTION_INPUT_SCHEMAS_V1, ProjectWorkerNoAcceptanceFailureDetail
 import { resolveProjectExecutionChoiceV1, projectExecutionChoicesEqualV1, type ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { assertProjectReceivingPlacement, isReceivingMachineEligibleInPool } from '@/workspaces/execution/projectReceivingPlacement';
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
-import { PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { ActionExecuteResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
@@ -74,6 +74,8 @@ export type ProjectFiniteActionRuntime = ProjectRuntimeAccountAccess & Readonly<
     machineId: string;
     accountId: string;
     serverHttpBaseUrl: string;
+    readTestInboxCode?: (input: import('@happier-dev/protocol/actions/projectActionFamily').TestInboxCodeReadInputV1,
+        requester: Readonly<{ accountId: string; serverId: string }>, signal: AbortSignal) => Promise<{ code: string } | ActionExecuteFailure>;
     /** Installed native Account sink consumes only the setup owner's settled safe fact. */
     publishSetupSettlement?: (settlement: ProjectSetupSettlement) => void;
     /** Host-private sink retains the admitted requester's Account and physical operation. */
@@ -299,6 +301,20 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         requireRememberedConsent?: boolean; publishHeldReview?: boolean }>): NonNullable<ActionExecutorDeps['projectAction']> {
     const authorityRuntime = runtime;
     return async args => {
+        if (args.actionId === TEST_INBOX_CODE_READ_ACTION_ID_V1) {
+            const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[TEST_INBOX_CODE_READ_ACTION_ID_V1].safeParse(args.input);
+            if (!parsed.success) return failure('invalid_parameters');
+            const { projectService } = parsed.data;
+            const signal = args.context.signal ? AbortSignal.any([ingress.signal, args.context.signal]) : ingress.signal;
+            const denied = await readProjectRuntimeAdmissionRefusal(authorityRuntime, { ...ingress, signal });
+            if (denied) return denied;
+            if (authorityRuntime.machineId !== projectService.machineId
+                || !await isServerProfileHomeIdentity(authorityRuntime.serverId, projectService.serverId)) return failure('target_mismatch');
+            if (signal.aborted) return failure('cancelled');
+            return authorityRuntime.readTestInboxCode?.(parsed.data, authorityRuntime, signal) ?? {
+                ...failure('test_inbox_service_unavailable'), details: { serviceId: projectService.serviceId },
+            };
+        }
         const rootRequestId = args.context.actionRequestId ?? ingress.transportRequestId;
         const stage = <T>(name: string, operation: () => T | Promise<T>) =>
             runTracedExternalActionStage(args.actionId, rootRequestId, name, operation);

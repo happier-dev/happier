@@ -28,13 +28,18 @@ export function isProjectCheckoutRemovalActionIdV1(actionId: string): actionId i
     || actionId === 'projects.worker.copy.retire' || actionId === 'session.delete';
 }
 
+export const TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 = 'testInbox.address.create' as const;
+export const TEST_INBOX_CODE_READ_ACTION_ID_V1 = 'testInbox.code.read' as const;
+
 /** Pure vocabulary keeps Action identity admission independent of completion/catalog loading. */
 export const PROJECT_ACTION_IDS_V1 = [
+  TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1,
   'projects.pages.list',
   'projects.trust.list', 'projects.trust.revoke', PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_COMPUTE_EXEC_ACTION_ID_V1,
 ] as const;
 export type ProjectActionIdV1 = typeof PROJECT_ACTION_IDS_V1[number];
 export const PROJECT_FINITE_ACTION_RPC_METHODS_V1 = {
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: RPC_METHODS.DAEMON_TEST_INBOX_CODE_READ,
   [PROJECT_PREPARE_ACTION_ID_V1]: RPC_METHODS.DAEMON_PROJECTS_PREPARE,
   [PROJECT_SCRIPT_RUN_ACTION_ID_V1]: RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN,
   [PROJECT_COMPUTE_EXEC_ACTION_ID_V1]: RPC_METHODS.DAEMON_PROJECTS_COMPUTE_EXEC,

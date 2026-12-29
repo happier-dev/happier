@@ -38,6 +38,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
   nativeIo: ReturnType<typeof createProjectNativeIo>;
   agentIsolation?: ProjectFiniteActionRuntime['agentIsolation'];
   plugins?: ProjectFiniteActionRuntime['plugins'];
+  readTestInboxCode?: ProjectFiniteActionRuntime['readTestInboxCode'];
   publishSetupSettlement?: ProjectFiniteActionRuntime['publishSetupSettlement'];
   successHomeDir: string;
   isCurrent(): Promise<boolean>;
@@ -73,6 +74,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       },
     } : {}),
     workerAdmission: admission, isCurrent: runtimeCurrent,
+    readTestInboxCode: params.readTestInboxCode,
     nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
     agentIsolation: params.agentIsolation,
     ...(params.plugins ? { plugins: params.plugins } : {}),

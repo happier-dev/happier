@@ -55,6 +55,7 @@ import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.j
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
@@ -2751,6 +2752,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return WorkflowProgressEnvelopeV1Schema.parse(opened.content);
   };
 
+  /** The deterministic binder can open Inbox results. Agent inspection exposes only the invocation state. */
+  const projectProgressForCaller = (progress: WorkflowProgressEnvelopeV1, context: ActionExecutorContext): WorkflowProgressEnvelopeV1 => {
+    if (context.surface !== 'agent' && context.surface !== 'mcp' && context.actionCaller?.kind !== 'session') return progress;
+    if (progress.execution?.kind !== 'action' || progress.execution.actionId !== TEST_INBOX_CODE_READ_ACTION_ID_V1) return progress;
+    const { result: _result, execution, ...state } = progress;
+    const { output: _output, ...correspondence } = execution;
+    return { ...state, execution: correspondence };
+  };
+
   const readPriorProgress = async (
     runId: string,
     invocationId: string,
@@ -5049,9 +5059,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             if (index.runId !== input.runId) throw workflowError('content_unavailable');
             if (!Object.hasOwn(envelopes, index.id) && knownProgressRevisions?.[index.id] === index.contentRevision) return [];
             return [{ index, parentRevision: result.parentRevision,
-              progress: openProgress(input.runId, index, envelopes[index.id], {
+              progress: projectProgressForCaller(openProgress(input.runId, index, envelopes[index.id], {
                 accountId: census.ownerAccountId, enc,
-              }) }];
+              }), args.context) }];
           }),
         };
       } catch (error) {
@@ -5092,8 +5102,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         args.context.signal,
         rawInvocationPromise,
       );
+      const progressForCaller = projectProgressForCaller(opened.progress, args.context);
       if (acceptedRun.historyOnly) return WorkflowActionOutputSchemasV1[args.actionId].parse({
-        invocation: { index: opened.index, progress: opened.progress, parentRevision: opened.parentRevision },
+        invocation: { index: opened.index, progress: progressForCaller, parentRevision: opened.parentRevision },
       });
       const run = snapshot.run;
       const observeCache = new Map<string, Promise<WorkflowInvocationRecoveryEvidence>>();
@@ -5114,7 +5125,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? { discussionResultDelivery: acceptedRun.accepted.resultDelivery } : {}),
         invocation: {
           index: opened.index,
-          progress: opened.progress,
+          progress: progressForCaller,
           parentRevision: opened.parentRevision,
           recoveryAvailability: graph
             ? await recoveryAvailability(run, opened, args.context.signal, retryCausalSet, graph, restoreWorkspaces, observeCache)

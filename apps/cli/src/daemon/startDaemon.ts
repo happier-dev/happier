@@ -4986,6 +4986,19 @@ export async function startDaemon(
               isFiniteExecutionLive: () => apiMachineForSessions?.isProjectFiniteExecutionLive() === true,
               isServiceExecutionLive: () => isProjectServiceExecutionLive?.() === true });
             const createProjectFiniteRuntime = createInstalledProjectFiniteRuntime({
+              async readTestInboxCode(input, requester, signal) {
+                const { readProjectTestInboxCode } = await import('@/workspaces/projectSetup/testInbox');
+                const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
+                  happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+                }).catch((error: unknown) => {
+                  if (error instanceof PluginDaemonRuntimeUnavailableError) return null;
+                  throw error;
+                });
+                if (!lease) return { ok: false, errorCode: 'test_inbox_service_unavailable', error: 'test_inbox_service_unavailable',
+                  details: { serviceId: input.projectService.serviceId } };
+                try { return await readProjectTestInboxCode(lease.registry.projectManagedServices, input, requester, signal); }
+                finally { await lease.release().catch(() => logger.debug('[PROJECTS] Test inbox service lease release failed')); }
+              },
               publishSetupSettlement: settlement => {
                 const serverId = resolveBoundHomeServerIdentityId();
                 if (!serverId) return;

@@ -318,7 +318,7 @@ export function createCliProjectActionDeps(
       const { actionId, input, context } = args;
       const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
       if (!parsed.success) return executionRunActionFailure('invalid_parameters');
-      const workspace = parsed.data.workspace;
+      const workspace = 'projectService' in parsed.data ? parsed.data.projectService : parsed.data.workspace;
       if (!await isMachineActionServerScopeCurrent({ serverId: workspace.serverId, machineId: workspace.machineId, context, signal: context.signal })
         || !await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: workspace.machineId, context, signal: context.signal })) {
         return executionRunActionFailure('server_scope_mismatch');
