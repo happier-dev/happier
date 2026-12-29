@@ -3416,6 +3416,7 @@ export const ca: TranslationStructure = {
             savedConversationMissing: "No es troba la conversa desada. Inicia una execució nova.",
             toolRefused: "S'ha rebutjat una eina i l'agent s'ha aturat aquí sense donar cap resposta.",
             toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Aquesta execució és només de lectura, així que s'ha rebutjat ${tool}.` : `S'ha rebutjat ${tool}.`} L'agent s'ha aturat aquí sense donar cap resposta.`,
+            toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `S’ha rebutjat ${tool}. No s’ha pogut demanar l’aprovació a ningú.`,
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} és un agent que has configurat tu, i aquest ordinador no en pot llegir la configuració.` : 'Aquest ordinador no pot llegir la configuració d’un agent que has configurat tu.'} Inicia una execució nova o tria un altre agent.`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Últim resultat de l\'eina',

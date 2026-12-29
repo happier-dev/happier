@@ -801,6 +801,7 @@ export async function startRun(
     allowedTools?: Parameters<ExecutionRunHostBridge['start']>[0]['allowedTools'];
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
+    withoutApprovalTarget?: true;
     review?: true;
     /** The Home of the person who started it, which keeps their usage. */
     homeUrl?: string;
@@ -944,7 +945,7 @@ export async function startRun(
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
-    getPermissionRequestStore: readAskStore }).catch(async error => {
+    ...(!runOptions?.withoutApprovalTarget ? { getPermissionRequestStore: readAskStore } : {}) }).catch(async error => {
     await host.dispose();
     throw error;
   });
@@ -976,7 +977,8 @@ export async function startRun(
       ? {} : { requesterWorkAttributionV1: { ...attribution, accountId: options?.accountId ?? requesterAccountId } })
   );
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
-    readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
+    readAppRun: (waitForInputId?: string) => app.executionRunGet(appScope, { runId, waitForInputId }, appOptions),
+    waitForAppRun: () => app.executionRunWait(appScope, { runId }, appOptions),
     readAppTranscript,
     readAppTranscriptAfterHostExit: async (options?: TranscriptReaderOptions, installedAccount?: string) => {
       await host.dispose();

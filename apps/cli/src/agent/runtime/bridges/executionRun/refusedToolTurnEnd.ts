@@ -4,7 +4,7 @@ import type { RefusedRunTool } from '@/agent/executionRuns/policy/runScopedExecu
 import { ACP_EMPTY_PROVIDER_RESPONSE } from '@/agent/acp/runtime/publicSession/diagnostic';
 import { createExecutionRunRefusedToolDiagnostic } from './errors';
 
-type RefusedToolTurnEnd = Readonly<{ kind: 'stopped_by_person' } | { kind: 'failed'; diagnostic: AgentRuntimeDiagnosticDataV1 }>;
+type RefusedToolTurnEnd = Readonly<{ kind: 'stopped_by_person' } | { kind: 'failed' | 'completed'; diagnostic: AgentRuntimeDiagnosticDataV1 }>;
 
 /** Interpret an unanswered end in the context of the turn's last refused tool. */
 export function createRefusedToolTurnEndReader(params: Readonly<{
@@ -38,7 +38,8 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
             case 'turn-failed':
             case 'turn-cancelled': {
                 const refused = params.readRefusedTool?.() ?? null;
-                const endedOnRefusal = refused && refused !== passedRefusal;
+                const approvalUnavailable = refused?.reasonCode === 'execution_run_interaction_unavailable';
+                const endedOnRefusal = refused && (approvalUnavailable || refused !== passedRefusal);
                 const endedWithoutProviderFailure = event.kind === 'turn-complete'
                     || (event.kind === 'turn-failed' && event.diagnostic.code === ACP_EMPTY_PROVIDER_RESPONSE);
                 const unanswered = refused !== answeredAfterRefusal;
@@ -51,12 +52,13 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
                 answeredAfterRefusal = null;
                 passedRefusal = null;
                 if (stopped) return { kind: 'stopped_by_person' };
-                return failed ? { kind: 'failed',
+                const completed = approvalUnavailable && !unanswered && event.kind === 'turn-complete';
+                return refused && (failed || completed) ? { kind: failed ? 'failed' : 'completed',
                     diagnostic: createExecutionRunRefusedToolDiagnostic({
                         name: refused.toolName,
                         readOnly: params.readOnly,
                         ...(refused.reasonCode ? { reasonCode: refused.reasonCode } : {}),
-                    }) } : null;
+                    }, completed) } : null;
             }
             default:
                 return null;

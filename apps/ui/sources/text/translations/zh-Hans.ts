@@ -3394,6 +3394,7 @@ export const zhHans: TranslationStructure = {
       savedConversationMissing: "找不到已保存的对话。请开始新的运行。",
       toolRefused: "一个工具被拒绝，智能体就此停止，没有给出回答。",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `此运行为只读，因此 ${tool} 被拒绝。` : `${tool} 被拒绝。`}智能体就此停止，没有给出回答。`,
+      toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `${tool} 被拒绝。找不到可以请求批准的人。`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} 是你自己设置的智能体，这台电脑无法读取它的设置。` : '这台电脑无法读取你自己设置的智能体的设置。'}请开始新的运行，或选择其他智能体。`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "最新工具结果",

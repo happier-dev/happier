@@ -191,6 +191,15 @@ function expectNoSessionTransport() {
 }
 
 describe('WorkflowInvocationDetail canonical request cards', () => {
+    it('shows the declined tool beside the answer of a completed step', async () => {
+        const message = 'Bash was refused. Nobody could be asked to approve this Run’s tool request.';
+        const screen = await renderDetail({ lifecycle: 'completed', progress: {
+            ...progressWith({}),
+            result: 'I checked the file without changing it.',
+            reason: { code: 'execution_run_interaction_unavailable', message },
+        } });
+        expect(screen.getTextContent()).toContain(message);
+    });
     it('shows the investigation catalog refusal on a failed Run without offering a launch', async () => {
         const screen = await renderDetail({ progress: null, lifecycle: 'failed',
             investigationSubject: { kind: 'workflowRun', serverId, runId: 'failed-run' } });

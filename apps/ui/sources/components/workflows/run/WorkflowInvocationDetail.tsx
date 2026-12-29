@@ -509,8 +509,9 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     {props.cause}
                 </Text>
             )}
-            {/* A finished step's retained reason belongs to an earlier attempt; it never reads beside success. */}
-            {showRecoveryCard || props.lifecycle === 'completed' || props.progress?.reason?.message === undefined ? null : (
+            {/* An unavailable tool approval can accompany a completed step's answer. */}
+            {showRecoveryCard || props.progress?.reason?.message === undefined
+                || (props.lifecycle === 'completed' && props.progress.reason.code !== 'execution_run_interaction_unavailable') ? null : (
                 <Text style={styles.provenance}>{props.progress.reason.message}</Text>
             )}
             {executionRunTarget === null || pendingRequests.length === 0 ? null : (

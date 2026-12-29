@@ -3405,6 +3405,7 @@ export const fr: TranslationStructure = {
       savedConversationMissing: "La conversation enregistrée est introuvable. Lancez une nouvelle exécution.",
       toolRefused: "Un outil a été refusé et l’agent s’est arrêté là sans répondre.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Cette exécution est en lecture seule, donc ${tool} a été refusé.` : `${tool} a été refusé.`} L’agent s’est arrêté là sans répondre.`,
+      toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `${tool} a été refusé. Personne n’a pu être sollicité pour l’approuver.`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} est un agent que vous avez configuré vous-même, et cet ordinateur ne peut pas lire ses réglages.` : 'Cet ordinateur ne peut pas lire les réglages d’un agent que vous avez configuré vous-même.'} Lancez une nouvelle exécution ou choisissez un autre agent.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Dernier résultat d’outil",

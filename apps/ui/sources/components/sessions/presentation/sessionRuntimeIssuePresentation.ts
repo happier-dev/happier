@@ -479,6 +479,13 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
 
+function presentUnavailableToolApproval(error: ExecutionRunFailureInput): string | null {
+    const tool = error.refusedTool;
+    return tool && tool.reasonCode === 'execution_run_interaction_unavailable'
+        ? t('runs.runDetails.toolApprovalUnavailableNamed', { tool: tool.name })
+        : null;
+}
+
 /** What the Agent wrote when its answer could not be read as a result; the Run's producer has redacted it. */
 export function readUnreadableRunAnswer(error: Readonly<Pick<ExecutionRunError, 'code' | 'message'>> | undefined): string | null {
     return error?.code === 'invalid_output' ? error.message || null : null;
@@ -528,6 +535,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
     if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
     if (error.refusedTool) {
+        const unavailableApproval = presentUnavailableToolApproval(error);
+        if (unavailableApproval) return { message: unavailableApproval, reset: null, recovery: null };
         const { name, readOnly, reasonCode } = error.refusedTool;
         const summary = t('runs.runDetails.toolRefusedNamed', { tool: name, readOnly });
         const message = reasonCode ? formatSessionFailureLine([summary], reasonCode) ?? summary : summary;
@@ -568,7 +577,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null;
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null {
     if (!error) return null;
-    if (error.runtimeIssueV1 && !error.finiteCommandFailure) {
+    if (error.runtimeIssueV1 && !error.finiteCommandFailure && !error.refusedTool) {
         const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
         if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
@@ -610,6 +619,8 @@ export function readExecutionRunLimitedAnswer(run: ExecutionRunOutcome) {
 /** A succeeded Run can carry the Agent's notice or a transcript publishing issue beside its answer. */
 export function presentExecutionRunCompletionNotice(error: ExecutionRunFailureInput | null | undefined): string | null {
     if (!error || error.code === 'execution_run_transcript_custody_unavailable') return null;
+    const unavailableApproval = presentUnavailableToolApproval(error);
+    if (unavailableApproval) return unavailableApproval;
     if (isExecutionRunOutputLimit(error.code)) {
         return t('session.runtimeFailure.outputLimit');
     }

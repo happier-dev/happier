@@ -227,4 +227,46 @@ describe('a Run turn that ends on a refused tool', () => {
       expect(events.map(event => event.kind)).toContain('turn-complete');
     } finally { await host.dispose(); }
   });
+
+  it.each([null, 'I checked the file without changing it.'])(
+    'keeps the unavailable approval through a safe read in a retained Session turn with answer %s', async answer => {
+      const boundary = createNativeSessionBoundary();
+      const permissions = createRunScopedExecutionPermissionHandler({
+        runId: 'session-road', controllerOccurrenceId: 'session-road-1', parentSessionId: null,
+        handler: createExecutionRunPermissionHandler({ permissionMode: 'workspace_write', backendId: lease.agentId }),
+        readInteractionMode: () => 'interaction_unavailable',
+      });
+      const host = createNativeAgentSessionInteractionHostRuntime({
+        runtime: { sessions: { open: boundary.open } }, lease,
+        options: { cwd: '/repo', runId: 'session-road', scope: 'session_owned', backendId: lease.agentId,
+          permissionMode: 'workspace_write', start: { intent: 'delegate' } },
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        createSessionContext: Object.assign(
+          ({ services, signal }: Parameters<Parameters<typeof createNativeAgentSessionInteractionHostRuntime>[0]['createSessionContext']>[0]) =>
+            createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+          { onTurnTerminal: permissions.settleTurnPermissions, readRefusedTool: permissions.readRefusedTool },
+        ),
+      });
+      try {
+        await host.provisionRuntime({ initialPrompt: 'Write the file' });
+        const code = 'execution_run_interaction_unavailable';
+        await expect(permissions.handler.handleToolCall('bash', 'Bash', { command: 'touch draft.txt' }, {
+          origin: 'host_acp_terminal', requireExplicitApproval: 'provider',
+          nativeChoices: { source: 'fixture', requirementId: 'approval-1', choices: [
+            { id: 'allow', label: 'Allow', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+          ] },
+        })).resolves.toMatchObject({ decision: 'denied', reasonCode: code });
+        await expect(permissions.handler.handleToolCall('read', 'read_file', { path: '/repo/README.md' }))
+          .resolves.toMatchObject({ decision: 'approved' });
+        boundary.complete(answer);
+        const refusedTool = { name: 'Bash', reasonCode: code };
+        if (answer) {
+          await expect(host.waitForTurnCompletion?.()).resolves.toMatchObject({ refusedTool });
+        } else {
+          const failure = await host.waitForTurnCompletion?.().then(() => null, (error: unknown) => error);
+          expect(failure && projectExecutionRunError(failure)).toMatchObject({ refusedTool });
+        }
+      } finally { await host.dispose(); }
+    },
+  );
 });

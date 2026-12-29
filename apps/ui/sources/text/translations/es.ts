@@ -3583,6 +3583,7 @@ export const es: TranslationStructure = {
       savedConversationMissing: "No se encuentra la conversación guardada. Inicia una nueva ejecución.",
       toolRefused: "Se rechazó una herramienta y el agente se detuvo ahí sin responder.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Esta ejecución es de solo lectura, así que se rechazó ${tool}.` : `Se rechazó ${tool}.`} El agente se detuvo ahí sin responder.`,
+      toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `Se rechazó ${tool}. No se pudo pedir la aprobación a nadie.`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} es un agente que configuraste tú, y este ordenador no puede leer su configuración.` : 'Este ordenador no puede leer la configuración de un agente que configuraste tú.'} Inicia una nueva ejecución o elige otro agente.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Último resultado de la herramienta",

@@ -6644,6 +6644,65 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     },
   );
 
+  it.each([false, true])('keeps the tool refusal with the detached Workflow step (answered=%s)', async answered => {
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const answer = 'Draft checked separately.';
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [
+        step('draft', {
+          execution: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' },
+          },
+        }),
+        step('publish', { input: [{ kind: 'result', producer: { blockId: 'draft', scope: { kind: 'current' } }, path: [] }] }),
+      ],
+    };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessionInput = sessionInputBoundary();
+    const code = 'execution_run_interaction_unavailable';
+    const message = 'Bash was refused. Nobody could be asked to approve it.';
+    const detachedRun: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['detachedRun']> = {
+      buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }),
+      actionExecutor: { execute: async (actionId, input) => {
+        if (actionId === 'execution.run.start') {
+          const { localInputId } = input as { localInputId: string };
+          return { ok: true, result: { runId: localInputId, callId: 'call', sidechainId: 'sidechain' } };
+        }
+        if (actionId !== 'execution.run.get') throw new Error(`Unexpected detached Action ${actionId}`);
+        const { runId: id } = input as { runId: string };
+        return { ok: true, result: { run: {
+          runId: id, callId: 'call', sidechainId: 'sidechain', intent: 'agent',
+          backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'default',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+          inputTurns: { occurrenceId: 'occurrence', last: {
+            turnId: 'turn', inputIds: [id], state: answered ? 'completed' : 'failed',
+            error: { code, message, refusedTool: { name: 'Bash', readOnly: false, reasonCode: code } },
+            ...(answered ? { result: { kind: 'text', value: answer } } : {}),
+          } },
+        } } };
+      } },
+    };
+    await workflowDaemonProcess({ directory, storage: kit, sessionInput, detachedRun })({
+      runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+    });
+    const draft = rowFor(kit, 'draft')!;
+    expect(draft.lifecycle).toBe(answered ? 'completed' : 'failed');
+    const progress = openRowProgress(kit, draft);
+    expect(progress.reason).toMatchObject({ code, message });
+    if (answered) {
+      expect(progress.result).toBe(answer);
+      expect(rowFor(kit, 'publish')?.lifecycle).toBe('completed');
+    } else {
+      expect(progress).not.toHaveProperty('result');
+      expect(rowFor(kit, 'publish')).toBeUndefined();
+      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([
     'parallel items', 'inner loop', 'inner group', 'parallel branch', 'failure handler', 'single step', 'resume', 'attention',
   ] as const)('settles only definitive provider failures caught above the body (%s)', async shape => {

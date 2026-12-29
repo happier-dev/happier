@@ -342,6 +342,25 @@ it('shows why a Run workspace write was refused', () => {
     expect(presentExecutionRunFailure(error)?.message).toContain('writeTextFile');
 });
 
+it('explains unavailable tool approval in Run details and summaries in every language', async () => {
+    const reasonCode = 'execution_run_interaction_unavailable';
+    try {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            for (const code of [reasonCode, 'execution_run_tool_refused']) {
+                const error = { code, refusedTool: { name: 'Bash', readOnly: false, reasonCode } };
+                for (const message of [presentExecutionRunFailure(error)?.message, presentExecutionRunFailureSummary(error).summary]) {
+                    expect(message).toContain('Bash');
+                    expect(message).not.toContain(reasonCode);
+                    if (language === 'en') expect(message).toContain('Nobody could be asked to approve it.');
+                }
+            }
+        }
+    } finally {
+        await useLanguage('en');
+    }
+});
+
 it('names the refused tool of a Run that ended there, and says so without the name where only the code is known', async () => {
     const error = { code: 'execution_run_tool_refused', refusedTool: { name: 'Write', readOnly: true } };
     const summaries = new Set<string>();

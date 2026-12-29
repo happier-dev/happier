@@ -42,6 +42,18 @@ async function renderRow(onPress?: () => void) {
 }
 
 describe('ExecutionRunRow', () => {
+    it.each(['completed', 'failed'] as const)('shows who could approve the last %s kept turn', async state => {
+        const error = {
+            code: 'execution_run_tool_refused',
+            refusedTool: { name: 'Bash', readOnly: false, reasonCode: 'execution_run_interaction_unavailable' },
+        };
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, inputTurns: {
+            occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state, error },
+        } }} />);
+        expect(screen.getTextContent()).toContain('runs.runDetails.toolApprovalUnavailableNamed');
+        standardCleanup();
+    });
+
     it('says why an Agent stopped while keeping the Run marked Succeeded', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'succeeded', error: {
             code: 'codex_output_limit',

@@ -32,7 +32,7 @@ import {
   buildWorkflowSessionInputAdmissionV2,
 } from '@/session/services/sessionInputAdmissionIdentity';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject } from './workflowValues';
@@ -273,12 +273,16 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
 
 export type WorkflowDetachedExecutionRunObservation =
   | Readonly<{ kind: 'pending' }>
-  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue; consumedWorkflowImageCount?: number }>
+  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue; consumedWorkflowImageCount?: number; refusalNotice?: ExecutionRunError }>
   | Readonly<{ kind: 'failed'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1;
       uncertainPriorEffects?: WorkflowProgressEnvelopeV1['uncertainPriorEffects'] }>;
+
+export function projectWorkflowRefusedToolNotice(notice: Pick<ExecutionRunError, 'code' | 'message'> | undefined) {
+  return notice ? { reason: notice.code, reasonMessage: notice.message } : {};
+}
 
 export type WorkflowPendingExecutionRunStopObservation = Readonly<{
   kind: 'unresolved';
@@ -419,6 +423,7 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
     return { kind: 'outcome_uncertain', code: 'execution_run_result_not_observed' };
   }
   return { kind: 'completed', result: turn.result.value,
+    ...(turn.error?.refusedTool ? { refusalNotice: turn.error } : {}),
     ...(turn.consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount: turn.consumedWorkflowImageCount } : {}) };
 }
 

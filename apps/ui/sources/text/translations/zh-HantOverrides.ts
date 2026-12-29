@@ -3634,6 +3634,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             savedConversationMissing: "找不到已儲存的對話。請開始新的執行。",
             toolRefused: "一個工具被拒絕，代理就此停止，沒有給出回答。",
             toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `此執行為唯讀，因此 ${tool} 被拒絕。` : `${tool} 被拒絕。`}代理就此停止，沒有給出回答。`,
+            toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `${tool} 被拒絕。找不到可以請求核准的人。`,
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} 是你自己設定的代理，這台電腦無法讀取它的設定。` : '這台電腦無法讀取你自己設定的代理的設定。'}請開始新的執行，或選擇其他代理。`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: '最新工具結果',

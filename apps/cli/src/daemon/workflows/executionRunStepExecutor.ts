@@ -251,14 +251,17 @@ function projectObservation(
 ): WorkflowStepExecutionResult {
   switch (observation.kind) {
     case 'completed': {
+      const notice = observation.refusalNotice;
+      const result = { kind: 'completed' as const, result: observation.result, resultEncoding: 'typed' as const,
+        ...(notice ? { refusalNotice: notice } : {}) };
       if (!params.step.imageInputs?.length) {
-        return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
+        return result;
       }
       const consumedImageCount = observation.consumedWorkflowImageCount ?? 0;
       if (consumedImageCount !== (params.input.imageInputs?.length ?? 0)) {
         return { kind: 'failed', code: 'browser_media_unavailable' };
       }
-      return { kind: 'completed', result: observation.result, resultEncoding: 'typed', consumedImageCount };
+      return { ...result, consumedImageCount };
     }
     case 'failed':
     case 'needs_attention':

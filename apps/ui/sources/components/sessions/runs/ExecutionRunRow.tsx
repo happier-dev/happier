@@ -7,7 +7,7 @@ import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/execu
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveExecutionRunStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { presentExecutionRunCompletionNotice, presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunCompletionNotice, presentExecutionRunFailureSummary, readExecutionRunCompletionError, readExecutionRunIdleInputTurn } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { Text } from '@/components/ui/text/Text';
 import { resolveExecutionRunAgentMarkId, resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -30,7 +30,7 @@ export type ExecutionRunRowRun =
     Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'status' | 'display'>
     /** A Session's Run and a daemon marker name their Agent in different forms; the label owners read both. */
     & Readonly<{ backendTarget: BackendTargetRefV2Input }>
-    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor' | 'attention' | 'usageLimitRecovery'>>
+    & Partial<Pick<ExecutionRunPublicState, 'error' | 'inputTurns' | 'waitingFor' | 'attention' | 'usageLimitRecovery'>>
     & Pick<DaemonExecutionRunEntry, 'attentionKinds'>
     & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
 
@@ -75,10 +75,12 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     const { theme } = useUnistyles();
     const { run, onPress } = props;
     const backendLabel = resolveExecutionRunBackendLabel(run.backendTarget);
-    const presentedFailure = run.status === 'failed' ? presentExecutionRunFailureSummary(run.error, backendLabel) : null;
+    const lastIdleTurn = readExecutionRunIdleInputTurn(run);
+    const refusal = lastIdleTurn?.state === 'failed' && lastIdleTurn.error?.refusedTool ? lastIdleTurn.error : undefined;
+    const presentedFailure = presentExecutionRunFailureSummary(run.status === 'failed' ? run.error : refusal, backendLabel);
     const reason = presentedFailure
         ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ')
-        : run.status === 'succeeded' ? presentExecutionRunCompletionNotice(run.error) : null;
+        : presentExecutionRunCompletionNotice(readExecutionRunCompletionError(run, lastIdleTurn));
     const subtitle = reason ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
     const agentMarkId = resolveExecutionRunAgentMarkId(run.backendTarget, theme);
     // The run's state in the roster's words (sessionAgentActivityPresentation) and the shared tone (I3).

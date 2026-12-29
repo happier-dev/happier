@@ -3421,6 +3421,7 @@ export const ru: TranslationStructure = {
       savedConversationMissing: "Сохранённая беседа не найдена. Начните новый запуск.",
       toolRefused: "В использовании инструмента отказано, и агент остановился на этом без ответа.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Этот запуск только для чтения, поэтому в использовании ${tool} отказано.` : `В использовании ${tool} отказано.`} Агент остановился на этом без ответа.`,
+      toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `В использовании ${tool} отказано. Некого было попросить об одобрении.`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} — агент, которого вы настроили сами, и этот компьютер не может прочитать его настройки.` : 'Этот компьютер не может прочитать настройки агента, которого вы настроили сами.'} Начните новый запуск или выберите другого агента.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Последний результат инструмента",
