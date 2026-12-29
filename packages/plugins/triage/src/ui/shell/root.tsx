@@ -1015,10 +1015,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const settled = submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
       lens, optimistic || unchanged ? null : action, routeOptions);
     if (action.kind === 'savedViewApplied') void settled.then(accepted => {
-      if (accepted !== null) setSearchDraft(null);
+      if (accepted !== null) setSearchDraft(current => current === searchDraft ? null : current);
     });
     return settled;
-  }, [reduceSurface, releasedClaimVersions, route, routeRefused, settledSortSources, submitRoute, surface, window.setLens]);
+  }, [reduceSurface, releasedClaimVersions, route, routeRefused, searchDraft, settledSortSources, submitRoute, surface, window.setLens]);
 
   const applyLensEdit = React.useCallback((
     action: TriageSurfaceActionV1,

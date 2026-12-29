@@ -501,6 +501,38 @@ describe('the PRs & Issues saved-view lens', () => {
         expect(locations.at(-1)).toBe(settled);
     });
 
+    it('keeps a refused search entered while a saved view is settling', async () => {
+        const savedViewWrite = Promise.withResolvers<void>();
+        const savedViewReply = Promise.withResolvers<boolean>();
+        const { shell, locations } = await mountShell({
+            subPath: 'q,current',
+            rejectRoute: subPath => {
+                if (!subPath.includes(VIEW_ID)) return false;
+                savedViewWrite.resolve();
+                return savedViewReply.promise;
+            },
+        });
+        const item = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
+        try {
+            await act(async () => { await shell.press(item); });
+            await savedViewWrite.promise;
+            const input = document.querySelector<HTMLInputElement>('input');
+            if (input === null) throw new Error('Search input is missing');
+            const pasted = 'x'.repeat(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 + 1);
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, pasted);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect((await shell.getByRole('textbox')).value).toBe(pasted);
+
+            await act(async () => { savedViewReply.resolve(false); });
+            expect(locations.at(-1)).toContain(VIEW_ID);
+            expect((await shell.getByRole('textbox')).value).toBe(pasted);
+        } finally {
+            savedViewReply.resolve(false);
+        }
+    });
+
     it('keeps typed search text when the host refuses the route', async () => {
         let rejectSearch = true;
         const { shell } = await mountShell({ subPath: `q,${VIEW_QUERY}`, rejectRoute: () => rejectSearch });
