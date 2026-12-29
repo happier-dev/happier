@@ -2533,6 +2533,36 @@ describe('switchConnectionToActiveServer', () => {
         expect(lifetime?.isCurrent()).toBe(true);
     });
 
+    it('starts a sign-in that is still connecting over when its Home is opened again', async () => {
+        const home = await addHome('a', null);
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const serverIdentityId = 'srv_signing_in';
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: home.serverUrl }] } });
+        await selectHome(home);
+        await expect(connection.switchConnectionToActiveServer()).resolves.toBeNull();
+        await homes.switchAccount(home.serverId, 'account-a');
+        const firstRead = createDeferred<AbortSignal | null>();
+        const release = createDeferred<void>();
+        releases.add(() => release.resolve());
+        let reads = 0;
+        homes.answer(home.serverId, '/v1/features', {
+            select: (_input, request) => {
+                const body = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+                if (reads++ > 0) return { body };
+                firstRead.resolve(request.signal ?? null);
+                return { body, respondAfter: release.promise };
+            },
+        });
+        const signIn = connection.switchConnectionToActiveServer();
+        const signal = await firstRead.promise;
+        const opened = connection.retryActiveServerConnection();
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+        await Promise.all([signIn, opened]);
+        expect(scope.getActiveServerAccountScope()).toEqual({ serverId: serverIdentityId, accountId: 'account-a' });
+    });
+
     it('retires Sync when the same Home signs out, and restarts it for the next credential', async () => {
         const home = await addHome('a');
         await restoreHome(home);

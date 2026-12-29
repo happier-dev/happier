@@ -1014,7 +1014,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         if (!publicationTarget) continue;
         const publishesHomeAdmission = hasPendingHomeAdmission() && !isAppliedActiveServerRuntimeAvailable();
         const admission = credentials ? observeRestoreAdmission(snapshot, credentials, publishesHomeAdmission) : null;
-        switchAdmission = publishesHomeAdmission ? admission : null;
+        switchAdmission = admission;
         let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
         const handoff = createReadinessLeaseHandoff();
         try {
