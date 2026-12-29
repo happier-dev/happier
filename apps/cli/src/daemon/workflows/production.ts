@@ -4089,6 +4089,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } : undefined;
     const coordinator = createWorkflowCoordinator({
       serverId: params.execution.serverId,
+      browserAccountId: initial.keyCensus.ownerAccountId,
       cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),
       ...(settleActionObservation ? {

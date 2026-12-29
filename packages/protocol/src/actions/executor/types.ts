@@ -711,8 +711,12 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
-  /** Host-local prepared Browser ownership ends at the existing Workflow Run settlement boundary. */
+  /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
   browserRequestRulesRun?: Readonly<{
+    automaticBrowser?: {
+      pendingOpens: Set<Promise<unknown>>;
+      finish?: () => Promise<void>;
+    };
     workspace: Readonly<{ directory: string; machineId: string }>;
     retain: (finish: () => Promise<(import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 & { serviceName: string }) | undefined>) => void;
   }>;

@@ -93,7 +93,8 @@ const fallback = (declared: WorkflowInputDefinition, value: WorkflowInputDefinit
   ({ ...declared, required: false, default: value });
 
 /** A step an Agent does in the test's own page, and the generation the next recorded step continues from. */
-function agentStep(item: ReviewTestStep, id: string, secret: boolean, agentId: AgentId | null): WorkflowStep {
+function agentStep(item: ReviewTestStep, id: string, secret: boolean, agentId: AgentId | null,
+  browser: WorkflowStep['input']): WorkflowStep {
   const { expected, title } = item.step;
   const text = [
     `Do one step of a test in the browser page that is already open: “${title}”.`,
@@ -105,7 +106,7 @@ function agentStep(item: ReviewTestStep, id: string, secret: boolean, agentId: A
   return { kind: 'step', id, name: title, document: { text, references: [], attachments: [] },
     execution: agentId && isBundledAgentId(agentId) ? { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId] } }
       : { participant: input('agent') },
-    input: [input('browser_session_id'), input('view_id'), ...(secret ? [input('saved_secret')] : [])],
+    input: [...browser, ...(secret ? [input('saved_secret')] : [])],
     result: { kind: 'json', schema: { type: 'object', required: ['navigationGeneration'], additionalProperties: false,
       properties: { navigationGeneration: { type: 'integer', minimum: 0 } } } } };
 }
@@ -126,6 +127,13 @@ export function buildReviewTestDefinition(params: Readonly<{
   const kept: WorkflowDefinitionV1['blocks'] = [];
   const defaults = new Map<string, WorkflowInputDefinition['default']>();
   const dropped = new Set<string>();
+  const browser = ([
+    ['browser_session_id', 'browserSessionId'],
+    ['view_id', 'viewId'],
+  ] as const).map(([name, field]): WorkflowStep['input'][number] => definition.inputs.some(declared => declared.name === name)
+    ? input(name)
+    : { kind: 'result', producer: { blockId: 'open_app', scope: { kind: 'current' } },
+      path: ['open_page', 'events', 'last', field] });
   let usesSecret = false;
   let previous: WorkflowActionLeafV1['input'][string] | null = null;
   steps.forEach((item, index) => {
@@ -135,7 +143,7 @@ export function buildReviewTestDefinition(params: Readonly<{
       if (decision === 'leave_out') return;
       const id = `agent_${index + 1}`;
       usesSecret ||= decision === 'secret';
-      kept.push(agentStep(item, id, decision === 'secret', agentId));
+      kept.push(agentStep(item, id, decision === 'secret', agentId, browser));
       previous = { kind: 'result', producer: { blockId: id, scope: { kind: 'current' } }, path: ['navigationGeneration'] };
       return;
     }

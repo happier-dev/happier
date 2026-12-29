@@ -1,3 +1,4 @@
+import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import { resolveAutomationEventFilterScalarLeafV1, resolveAutomationEventPayloadSchemaPathV1 } from '../automations/automationEventV1.js';
 import type { WorkflowTriggerEventDeclarationV1 } from './workflowTriggerEventReferenceV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -1015,6 +1016,7 @@ function validateLeafInputContract(
     for (const field of Object.keys(spec.contextualDefaults ?? {})) {
       if (!Object.hasOwn(leaf.input, field)) deferredFields.add(field);
     }
+    for (const field of readWorkflowBrowserDefaultFieldsV1(leaf.actionId, leaf.input)) deferredFields.add(field);
     const engine = readWorkflowEngineChoiceV1(state.workflowDefaults, leaf.execution);
     const targetField = readActionWorkflowTargetInputFieldV1(leaf.actionId);
     // Admission resolves the authored Role and supplies its native target.

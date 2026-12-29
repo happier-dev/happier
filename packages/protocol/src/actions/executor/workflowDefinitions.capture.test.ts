@@ -132,20 +132,22 @@ describe('capturing a Review test through the Action owner', () => {
       if (!value.ok) throw new Error(JSON.stringify(value));
       expect(value).toMatchObject({ ok: true, result: { kind: 'review', drafts: scenarios.slice(0, count).map(selection => ({
         scenario: selection, definition: { purpose: 'test', inputs: expect.arrayContaining([
-          expect.objectContaining({ name: 'app_url' }), expect.objectContaining({ name: 'view_id' }),
+          expect.objectContaining({ name: 'app_url' }),
           expect.objectContaining({ name: 'saved_secret', required: false, inputType: { hostType: 'savedSecretReference' } })]), blocks: [
           { kind: 'group', purpose: 'setup', body: [{ kind: 'action', actionId: 'browser.view.open' }] },
           { kind: 'action', actionId: 'browser.automation.focus', input: {
-            viewId: { kind: 'input', name: 'view_id' },
             navigationGeneration: { kind: 'result', producer: { blockId: 'open_app' }, path: ['open_page', 'events', 'last', 'navigationGeneration'] },
           } },
           { kind: 'action', actionId: 'browser.automation.check', input: { payload: { kind: 'literal', value: {
             locator: '#status', expect: { kind: 'text', match: 'equals', value: 'Confirmation' },
-          } } } }],
-          alwaysAtEnd: [{ kind: 'action', actionId: 'browser.view.close', input: { viewId: { kind: 'input', name: 'view_id' } } }] },
+          } } } }] },
         unresolved: [{ stepId: 'secret', reason: 'needs_saved_secret', suggestedInput: 'saved_secret' },
           { stepId: 'coordinates', reason: 'needs_agent' }],
       })) } });
+      for (const draft of value.result.drafts) {
+        expect(draft.definition?.inputs.map(input => input.name)).toEqual(['app_url', 'saved_secret']);
+        expect(draft.definition?.alwaysAtEnd).toBeUndefined();
+      }
       expect(JSON.stringify(value)).not.toMatch(/old-view|old-tester|old-browser-session|DO_NOT_COPY_PRIVATE_REVIEW_PROSE|Unselected attempt|Unselected row/);
       expect(records.readTransportCounts()).toEqual({ ...before, reads: before.reads + 1 });
     }

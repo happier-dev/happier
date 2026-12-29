@@ -5658,6 +5658,205 @@ it.each([
   expect(definition).toEqual(saved);
 });
 
+it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as const)('owns the Browser for an ordinary %s Workflow start', async (kind) => {
+  const { captureWorkflowReviewV1 } = await import('@happier-dev/protocol/workflows/workflowReviewCaptureV1');
+  const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+  const { readBrowserSurfaceSessionAccountIdV1 } = await import('@happier-dev/protocol/browser/session/surfaceId');
+  const { createBrowserStoragePartitionOwner } = await import('../browser/storage/partitions');
+  const { createBrowserProfileStore, deriveSessionBrowserProfileId } = await import('../browser/profiles/store');
+  type BrowserCommand = import('@happier-dev/protocol/browser/control/v1').BrowserCommandV1;
+  const directory = await projectDirectory();
+  const requester = 'workflow-requester';
+  const runId = randomUUID();
+  const definitionId = randomUUID();
+  const childId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const appUrl = 'https://ledger.test/';
+  const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
+  const draft = captureWorkflowReviewV1({
+    kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1, scenarios: [scenario],
+  }, {
+    v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+    recordings: [], notCovered: [],
+    steps: [{ ...scenario, stepId: 'ready', occurrence: 1, title: 'Ledger ready', verdict: 'passed', verification: 'checked', moments: [],
+      actions: [{ actionId: 'browser.automation.check', requestId: 'recorded-check', status: 'succeeded', input: {
+        v: 1, automationRequestId: 'recorded-check', browserSessionId: 'recorded-session', viewId: 'recorded-view',
+        navigationGeneration: 1, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'review' },
+        actionKind: 'check', payload: { locator: 'text=Ready', expect: { kind: 'visible' } },
+      } }],
+    }],
+  }).drafts[0]!.definition!;
+  const rules = { v: 1, services: [{ id: 'ledger', name: 'Ledger', mode: 'answers', origins: ['https://ledger.test'], answers: [] }] };
+  const setup = draft.blocks[0]!;
+  if (setup.kind !== 'group') throw new Error('Expected captured setup');
+  const openPage = setup.body[0]!;
+  const checkPage = draft.blocks[1]!;
+  if (openPage.kind !== 'action' || checkPage.kind !== 'action') throw new Error('Expected captured open and check');
+  const secondPage = { ...openPage, id: 'second_page', input: {
+    ...openPage.input, viewId: { kind: 'literal', value: 'authored-view' } as const,
+  } };
+  const helper: WorkflowDefinitionV1 = { version: 1, inputs: draft.inputs, defaults: {}, blocks: [setup] };
+  const child: WorkflowDefinitionV1 = { ...draft, blocks: [{
+    kind: 'action', id: 'rules', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { rules: { kind: 'literal', value: rules } },
+  }, ...draft.blocks] };
+  const definition: WorkflowDefinitionV1 = kind === 'suite' ? { ...draft, purpose: 'suite', blocks: [
+    setup,
+    { kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [{
+      kind: 'workflow', id: 'member', workflowRef: childId, input: { app_url: { kind: 'input', name: 'app_url' } },
+    }] },
+  ] } : kind === 'helper' ? { ...draft, blocks: [
+    { kind: 'workflow', id: 'sign_in', workflowRef: childId, input: { app_url: { kind: 'input', name: 'app_url' } } },
+    { ...checkPage, input: { ...checkPage.input, navigationGeneration: { kind: 'literal', value: 1 } } },
+  ] } : kind === 'saved' ? { ...child, blocks: [...child.blocks, secondPage] }
+    : kind === 'late open' ? { ...draft, blocks: [{ ...setup, body: [{ ...openPage, timeoutMs: 200 }] }, checkPage] } : child;
+  const storage = createWorkflowRunStorageTestkit({ runId, accountId: requester, machineId, origin: { kind: 'direct' } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => requester,
+    storage,
+    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Ledger' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+        ? { sourceKey: childId, definitionId: childId, revision, definition: kind === 'helper' ? helper : child } : null,
+    } }),
+    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true,
+      workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
+  });
+  const source = kind === 'inline' ? { kind: 'inline', definition } as const : { kind: 'saved', definitionId, revision } as const;
+  await expect(owner.execute({
+    actionId: 'workflow.run.start',
+    input: { runId, source, inputs: { app_url: appUrl } },
+    context: { surface: kind === 'inline' ? 'ui' : 'cli', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+  })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+
+  const profileRoot = join(directory, 'browser-storage');
+  const profiles = createBrowserProfileStore({ storageRootDirectory: profileRoot,
+    partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }) });
+  const purge = vi.spyOn(profiles, 'purgeForSessionDeleted');
+  const open = new Map<string, Extract<BrowserCommand, { kind: 'openView' }>>();
+  const engines = new Set<string>();
+  const closedAtPurge: boolean[] = [];
+  let lateAnswer = false;
+  const commands: BrowserCommand[] = [];
+  const checks: ReturnType<typeof BrowserAutomationActionRequestV1Schema.parse>[] = [];
+  const broker = createBrowserDaemonControlBroker();
+  broker.registerAdapter({
+    adapterKind: 'chromiumSidecar', supportsOpenView: () => true, ownsView: ({ viewId }) => open.has(viewId),
+    listViews: sessionId => [...open.values()].filter(view => view.browserSessionId === sessionId)
+      .map(({ browserSessionId, viewId, target, platform }) => ({
+        browserSessionId, viewId, target, platform, sourceId: viewId, adapterKind: 'chromiumSidecar', events: [],
+      })),
+    async dispatchCommand(command, scope) {
+      commands.push(command);
+      if (command.kind !== 'openView' && command.kind !== 'closeView') throw new Error('Unexpected Browser command');
+      const { browserSessionId, viewId, commandId } = command;
+      if (command.kind === 'openView') {
+        const profileId = deriveSessionBrowserProfileId(browserSessionId);
+        if (!engines.has(browserSessionId)) {
+          engines.add(browserSessionId);
+          profiles.register({ profileId, storageMode: 'ephemeral', owner: { kind: 'session', id: browserSessionId },
+            cleanupOnSessionClose: true, beforePurge: async () => {
+              closedAtPurge.push(![...open.values()].some(view => view.browserSessionId === browserSessionId));
+              engines.delete(browserSessionId);
+            } });
+          await mkdir(profiles.resolveProfileDirectory(profileId), { recursive: true });
+        }
+        if (kind === 'open failure') return { v: 1, commandId, status: 'failed',
+          error: { code: 'adapter_unavailable', message: 'Open failed', retryable: false } };
+        if (kind === 'late open') {
+          const signal = scope?.signal;
+          if (!signal) throw new Error('Expected open deadline');
+          if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+          // The remote Browser accepted this Open before the Action deadline fired.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          lateAnswer = true;
+        }
+        open.set(viewId, command);
+        if (kind === 'saved' && viewId === runId) open.set('popup', { ...command, viewId: 'popup' });
+      } else {
+        open.delete(viewId);
+      }
+      return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
+        events: command.kind === 'openView' ? [{
+          kind: 'navigationCommitted', eventId: commandId, occurredAt: 1, browserSessionId, viewId,
+          navigationGeneration: 1, currentUrl: appUrl,
+        }] : [] };
+    },
+  });
+  const hasOpenView = (id: string) => commands.some(command =>
+    command.browserSessionId === id && 'viewId' in command && open.has(command.viewId));
+  const openWhenRulesStopped: string[] = [];
+  const rulesOwner = createBrowserRequestRulesOwner({ isOpen: hasOpenView, stop: async id => {
+    if (hasOpenView(id)) openWhenRulesStopped.push(id);
+  } });
+  const rulesSet = vi.spyOn(rulesOwner, 'set');
+  const control = createBrowserDaemonControlRoutes({ broker, profiles, requestRules: rulesOwner });
+  const featureGate = createBrowserDaemonFeatureGate({
+    env: { NODE_ENV: 'test' },
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+      features: { browser: { enabled: true, internal: { enabled: true }, sidecar: { enabled: true },
+        viewTargets: { enabled: true }, automation: { enabled: true } } },
+    }) }),
+  });
+  await featureGate.refresh();
+  const met = kind !== 'inline';
+  const openFailed = kind === 'open failure' || kind === 'late open';
+  const browserRuntime = createBrowserDaemonRuntimeActionExecutor({ control, featureGate });
+  const runtimeActionExecute: typeof browserRuntime = async args => {
+    if (args.actionId !== 'browser.automation.check') return await browserRuntime(args);
+    const check = BrowserAutomationActionRequestV1Schema.parse(args.input);
+    expect(open.has(check.viewId)).toBe(true);
+    checks.push(check);
+    return { v: 1, automationRequestId: check.automationRequestId, status: 'succeeded', durationMs: 1,
+      adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+      navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+      check: { met, expected: 'visible', observed: met ? 'visible' : 'missing' } };
+  };
+  const action = {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) =>
+      ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('Recorded Browser checks do not launch an Agent Run'); },
+  };
+  const result = await workflowDaemonProcess({ directory, storage, accountId: requester, sessionInput: sessionInputBoundary(), action })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+    acceptedEnvelope: storage.acceptedEnvelope()!,
+  });
+  expect(result).toMatchObject(met && !openFailed ? { state: 'succeeded' } : { state: 'failed', reason: openFailed ? 'workflow_not_set_up' : 'workflow_tests_failed' });
+  if (!met) expect(openRowProgress(storage, rowFor(storage, 'step_1')!).reason?.code).toBe('browser_check_not_met');
+  const opens = commands.filter(command => command.kind === 'openView');
+  const closes = commands.filter(command => command.kind === 'closeView');
+  expect(opens).toHaveLength(kind === 'suite' ? 3 : kind === 'saved' ? 2 : 1);
+  expect(opens[0]!.viewId).toBe(runId);
+  const sessions = [...new Set(opens.map(command => command.browserSessionId))];
+  expect(sessions).toHaveLength(kind === 'suite' ? 3 : 1);
+  expect(sessions.every(sessionId => readBrowserSurfaceSessionAccountIdV1(sessionId) === requester)).toBe(true);
+  expect(closes.map(command => command.viewId)).toEqual(kind === 'suite'
+    ? [opens[1]!.viewId, opens[2]!.viewId, runId] : kind === 'saved'
+      ? [runId, 'popup', 'authored-view'] : kind === 'open failure' ? [] : [runId]);
+  expect(purge.mock.calls.map(([{ sessionId }]) => sessionId).toSorted()).toEqual(sessions.toSorted());
+  expect(closedAtPurge).toEqual(sessions.map(() => true));
+  for (const sessionId of sessions) {
+    await expect(fsPromises.stat(profiles.resolveProfileDirectory(deriveSessionBrowserProfileId(sessionId))))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  expect(open.size).toBe(0);
+  expect(engines.size).toBe(0);
+  expect(openWhenRulesStopped).toEqual([]);
+  expect(lateAnswer).toBe(kind === 'late open');
+  const checkedOpens = openFailed ? [] : kind === 'suite' ? opens.slice(1) : opens.slice(0, 1);
+  expect(checks.map(check => [check.browserSessionId, check.viewId])).toEqual(checkedOpens
+    .map(command => [command.browserSessionId, command.viewId]));
+  if (!openFailed && kind !== 'helper') {
+    expect(rulesSet.mock.calls.map(([id]) => id)).toEqual(checks.map(check => check.browserSessionId));
+  }
+  const requests = [...commands.map(command => command.commandId), ...checks.map(check => check.automationRequestId)];
+  expect(new Set(requests).size).toBe(requests.length);
+});
+
 it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standalone', 'reclaimed', 'cancelled', 'stopped'] as const)(
   'settles prepared Browser misses at the owning test boundary (%s)', async scenario => {
     const directory = await projectDirectory();

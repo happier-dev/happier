@@ -1,3 +1,4 @@
+import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
@@ -1752,7 +1753,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           ...(contract.secretInputPaths !== undefined ? { secretInputPaths: [...contract.secretInputPaths] } : {}),
         };
         const bindingContext = sourceKey === '$root' ? input.context : { ...input.context, inputs: {} };
-        const hasDeferredBinding = Object.values(leaf.input).some((binding) => binding.kind === 'text'
+        const hasDeferredBinding = readWorkflowBrowserDefaultFieldsV1(leaf.actionId, leaf.input).length > 0
+          || Object.values(leaf.input).some((binding) => binding.kind === 'text'
           || listWorkflowActionFieldReferencesV1(binding).some((reference) =>
             reference.kind === 'origin_session_id'
               ? purpose === 'definition' && !bindingContext.origin?.originSessionId

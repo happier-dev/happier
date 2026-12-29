@@ -561,6 +561,23 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.automation.drag': createBrowserAutomationActionInputSchema('drag'),
 } as const satisfies Readonly<Record<BrowserRuntimeActionId, z.ZodMiniType>>);
 
+const workflowBrowserDefaultFields = [
+  'browserSessionId', 'viewId', 'commandId', 'automationRequestId', 'requesterRef',
+] as const;
+
+/** Only Workflow invocations supply these omitted Browser operands; the Action keeps its native input contract. */
+export function readWorkflowBrowserDefaultFieldsV1(actionId: string, authored: object) {
+  if (!Object.hasOwn(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)) return [];
+  const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+  const definition = schema._zod.def;
+  const shape = definition.type === 'intersection' && definition.left === BrowserAutomationActionRequestV1Schema
+    ? BrowserAutomationActionRequestV1Schema.shape
+    : 'shape' in schema ? schema.shape : undefined;
+  if (!shape || !Object.hasOwn(shape, 'browserSessionId')) return [];
+  return workflowBrowserDefaultFields.filter(field => Object.hasOwn(shape, field) && !Object.hasOwn(authored, field));
+}
+
+
 // Keep declaration emission tied to the named schemas rather than expanding
 // every nested Browser context/diagnostic schema into this lookup's declaration.
 const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS & typeof BROWSER_BRIDGE_ACTION_OUTPUT_SCHEMAS & {

@@ -283,7 +283,7 @@ async function executeBrowserControlAction(
       const acceptance = args.context.operationAcceptance;
       // The capture caller uses the live view during this invocation. Early completion
       // would end the scope that owns the view before the caller can capture it.
-      if (!open.retireOnAbort && acceptance?.actionId === args.actionId) {
+      if (!open.retireOnAbort && !args.context.browserRequestRulesRun?.automaticBrowser && acceptance?.actionId === args.actionId) {
         acceptance.accept(BrowserOpenViewInProgressV1Schema.parse({ v: 1, status: 'in_progress',
           phase: 'browser_runtime_provisioning', commandId: open.commandId,
           browserSessionId: open.browserSessionId, viewId: open.viewId, operationId: acceptance.operationId }));
@@ -299,7 +299,38 @@ async function executeBrowserControlAction(
   }
   if (!control) return browserRuntimeActionDisabledResult('browser_control_route_unavailable');
 
-  return await control.dispatchCommand(command.data, args.context);
+  const opened = command.data;
+  const automatic = args.context.browserRequestRulesRun?.automaticBrowser;
+  if (opened.kind !== 'openView' || !automatic || args.context.signal?.aborted) {
+    return await control.dispatchCommand(opened, args.context);
+  }
+
+  const owner = control;
+  const { browserSessionId, commandId } = opened;
+  const cleanupContext = { ...args.context, signal: undefined };
+  // Own the lifetime before sending Open. The Action deadline can end before
+  // Chromium answers, so settlement drains submitted Opens before listing views.
+  automatic.finish ??= async () => {
+    let failed = false;
+    try {
+      for (const { viewId } of owner.listViews(browserSessionId, cleanupContext)) {
+        try {
+          const result = await owner.dispatchCommand({
+            kind: 'closeView', browserSessionId, viewId, commandId: `${commandId}/close/${viewId}`,
+          }, cleanupContext);
+          failed ||= result.status === 'failed' && result.error.code !== 'view_not_found';
+        } catch { failed = true; }
+      }
+    } finally {
+      const purged = await owner.profiles?.purgeForSessionDeleted({ sessionId: browserSessionId });
+      failed ||= Boolean(purged?.failedProfileIds.length);
+    }
+    if (failed) throw new Error('Automatic Browser cleanup failed.');
+  };
+  const pending = owner.dispatchCommand(opened, args.context);
+  automatic.pendingOpens.add(pending);
+  try { return await pending; }
+  finally { automatic.pendingOpens.delete(pending); }
 }
 
 async function executeBrowserContextAction(
