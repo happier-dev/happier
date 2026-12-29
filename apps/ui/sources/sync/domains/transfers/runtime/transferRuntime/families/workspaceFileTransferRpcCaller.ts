@@ -1,3 +1,6 @@
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
 
@@ -44,10 +47,13 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
 
                 return assertRpcResponseWithSuccess<TResponse>(response);
             } catch (error) {
+                const availability = callParams.machineMethod === RPC_METHODS.STAT_FILE
+                    ? resolveMachineRpcAvailabilityFailure(error)
+                    : null;
                 return {
                     success: false,
-                    error: error instanceof Error ? error.message : 'Workspace transfer RPC failed',
-                    errorCode: readTransferFailureCode(error),
+                    error: availability?.error ?? (error instanceof Error ? error.message : 'Workspace transfer RPC failed'),
+                    errorCode: availability?.errorCode ?? readTransferFailureCode(error),
                 } as unknown as TResponse;
             }
         },

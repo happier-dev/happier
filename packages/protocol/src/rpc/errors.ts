@@ -116,6 +116,6 @@ export function isRpcMachineAdmissionUnavailableError(error: unknown): boolean {
 }
 
 export function isRpcMachineAdmissionUnavailable(code: unknown, cause: ActionFailureCauseV1 | undefined): boolean {
-  return code === RPC_ERROR_CODES.FORBIDDEN && cause?.phase === 'rpc.admission.machine'
-    && cause.errorCode === 'machine_unavailable';
+  return (code === RPC_ERROR_CODES.FORBIDDEN || code === 'target_unavailable')
+    && cause?.phase === 'rpc.admission.machine' && cause.errorCode === 'machine_unavailable';
 }

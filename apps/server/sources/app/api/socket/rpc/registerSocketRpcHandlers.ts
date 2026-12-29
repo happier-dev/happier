@@ -143,7 +143,7 @@ import { readVerifiedMachineSocketInstallationIdFromSocketData } from "../machin
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, resolveCurrentSessionMachineFromServer } from "../externalActionDispatcher";
 import type { ExternalActionDaemonDispatcher } from "../externalActionDispatcher";
 import { forwardHostResourceWatch } from "../forwardHostResourceWatch";
-import { forwardRpcCall } from "./forwardRpcCall";
+import { buildRpcTargetUnavailableResponse, forwardRpcCall } from "./forwardRpcCall";
 import { verifySocketRpcContinuationReturn } from "./continuationReturnProof";
 import type { RpcForwardTargetGuard } from "./_types";
 import { buildMachineRpcAvailabilityRoom, buildRpcMethodRoom } from "./rpcMethodRoom";
@@ -2713,6 +2713,16 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ownedStopBound = ownedStopAdmission !== null;
                     if (!admitted || admitted.kind !== 'admitted') {
                         logDeploymentChildRefusal('machine_admission');
+                        if (admitted?.code === 'machine_unavailable'
+                            && (admitted.diagnostic?.requiredFact === 'machine_online'
+                                || admitted.diagnostic?.requiredFact === 'machine_operation_capability')) {
+                            callback?.({
+                                ...buildRpcTargetUnavailableResponse(admitted.diagnostic),
+                                failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error',
+                                    errorCode: admitted.code, httpStatus: null },
+                            });
+                            return;
+                        }
                         callback?.(admitted?.code === 'machine_reach_denied' ? buildMachineReachRpcRefusal(admitted.details)
                             : admitted?.kind === 'denied'
                             ? buildForbiddenRpcResponse(admitted.code, undefined, undefined, admitted.diagnostic)

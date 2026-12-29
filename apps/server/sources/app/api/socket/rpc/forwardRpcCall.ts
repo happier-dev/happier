@@ -91,6 +91,16 @@ export type RpcForwardResult =
       }>
     | Readonly<{ ok: false } & AnyClientUpgradeRequiredV1>;
 
+export function buildRpcTargetUnavailableResponse(machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1) {
+    return {
+        ok: false,
+        error: "RPC target unavailable",
+        errorCode: "target_unavailable",
+        effectAttempted: false,
+        ...(machineAvailabilityDiagnostic ? { machineAvailabilityDiagnostic } : {}),
+    } as const;
+}
+
 function recordMethodUnavailable(params: Readonly<{
     scope: RpcMethodScope;
     callStartedAt: number;
@@ -105,11 +115,11 @@ function recordMethodUnavailable(params: Readonly<{
         durationMs: Date.now() - params.callStartedAt,
         result: "error",
     });
+    if (params.targetUnavailable) return buildRpcTargetUnavailableResponse(params.machineAvailabilityDiagnostic);
     return {
         ok: false,
-        error: params.targetUnavailable ? "RPC target unavailable" : params.methodNotFound ? RPC_ERROR_MESSAGES.METHOD_NOT_FOUND : RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-        errorCode: params.targetUnavailable ? "target_unavailable" : params.methodNotFound ? RPC_ERROR_CODES.METHOD_NOT_FOUND : RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-        ...(params.targetUnavailable ? { effectAttempted: false as const } : {}),
+        error: params.methodNotFound ? RPC_ERROR_MESSAGES.METHOD_NOT_FOUND : RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
+        errorCode: params.methodNotFound ? RPC_ERROR_CODES.METHOD_NOT_FOUND : RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         ...(params.machineAvailabilityDiagnostic ? { machineAvailabilityDiagnostic: params.machineAvailabilityDiagnostic } : {}),
     };
 }

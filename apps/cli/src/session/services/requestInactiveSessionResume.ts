@@ -505,7 +505,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       }, error.code, error);
     }
     const actionFailure = projectResumeActionFailure(error);
-    if (actionFailure) return refuse(actionFailure, undefined);
+    if (actionFailure) return refuse(actionFailure, undefined, error);
     const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : null);
     const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
     return refuseSpawn({ errorCode: code,

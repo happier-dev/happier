@@ -14,6 +14,7 @@ import {
     callAdmittedFilesystemTransferActionRpc,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from './workspaceTarget';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
@@ -151,7 +152,10 @@ export async function workspaceReadFile(
                 : { success: false, error: read.error, ...(read.errorCode ? { errorCode: read.errorCode } : {}) };
         } } : {}),
     });
-    if (!result.ok) return projectWorkspaceFileSystemActionFailure(result);
+    if (!result.ok) {
+        const availability = resolveMachineRpcAvailabilityFailure(result);
+        return availability ? { success: false, ...availability } : projectWorkspaceFileSystemActionFailure(result);
+    }
 
     const response = FilesystemReadFileOutputSchema.safeParse(result.result);
     if (!response.success) {

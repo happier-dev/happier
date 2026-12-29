@@ -9,6 +9,7 @@ import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type 
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 
+import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { type ChunkDownloadProgress, downloadInChunks } from './chunkTransferClient';
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
 import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody';
@@ -275,6 +276,8 @@ async function prepareDirectTransferExport(params: Readonly<{
             const receipt = FilesystemDownloadOutputSchema.safeParse(response);
             if (!receipt.success || !receipt.data.success || receipt.data.status !== 'accepted'
                 || receipt.data.destinationId !== filesystemDestinationId) {
+                const availability = resolveMachineRpcAvailabilityFailure(response);
+                if (availability) return { ok: false, ...availability };
                 return { ok: false, error: isObject(response) && typeof response.error === 'string'
                     ? response.error : 'Filesystem download Action did not accept destination custody',
                     ...(isObject(response) && typeof response.errorCode === 'string' ? { errorCode: response.errorCode } : {}) };
@@ -340,7 +343,8 @@ async function prepareDirectTransferExport(params: Readonly<{
         publicationCustodyTransferred = true;
         return result;
     } catch (error) {
-        return toDirectTransferExportPrepareFailure(error);
+        const availability = params.request.t === 'workspace_file_download_v1' ? resolveMachineRpcAvailabilityFailure(error) : null;
+        return availability ? { ok: false, ...availability } : toDirectTransferExportPrepareFailure(error);
     } finally {
         if (preparedTransferId && !publicationCustodyTransferred) {
             await releasePreparedDirectTransferExport({

@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { t } from '@/text';
 import {
     createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit,
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -10,14 +14,17 @@ const { refreshWorkspaceFileDetails } = await import('./refreshWorkspaceFileDeta
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let statResponse: unknown;
 let statFailure: Error | undefined;
+let readResponse: unknown;
 beforeEach(async () => {
     statResponse = undefined;
     statFailure = undefined;
+    readResponse = { success: true, content: 'b2s=' };
     fixture = await createSessionFilesViewFixture({ rootPath: '/work/artifacts', serverIdentityId: 'srv_file_metadata', rpc: request => {
         if (request.method === 'statFile') {
             if (statFailure) throw statFailure;
             return statResponse;
         }
+        if (request.method === 'daemon.filesystem.readFile') return readResponse;
         throw new Error(`Unexpected metadata request: ${request.method}`);
     } });
 });
@@ -60,5 +67,43 @@ describe('file metadata acquisition failures', () => {
         expect(result.error).toBeTruthy();
         expect(result.fileContent).toBeNull();
         expectStatTarget('clip.mp4');
+    });
+});
+
+describe('Machine admission refusals shown in the file viewer', () => {
+    const refusal = createRpcCallError({
+        error: 'RPC target unavailable',
+        errorCode: 'target_unavailable',
+        effectAttempted: false,
+        failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null },
+        machineAvailabilityDiagnostic: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    });
+
+    it('shows the Machine reason when the file metadata RPC is refused', async () => {
+        statFailure = refusal;
+        const result = await refreshWorkspaceFileDetails(input('opaque.bin'));
+        expect(result).toMatchObject({ error: t('errors.machineStopped'), errorCode: 'target_unavailable', fileContent: null });
+    });
+
+    it('shows the forwarded Machine reason without an admission failure cause', async () => {
+        const refusal = await socketRpcCodec.decodeResult({ mode: 'plain' }, {
+            ok: false,
+            error: 'RPC target unavailable',
+            errorCode: 'target_unavailable',
+            effectAttempted: false,
+            machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+        }, 'statFile').catch((error: unknown) => error);
+        if (!(refusal instanceof Error)) throw new Error('Expected the Home acknowledgement to refuse statFile');
+        statFailure = refusal;
+        const result = await refreshWorkspaceFileDetails(input('opaque.bin'));
+        expect(result).toMatchObject({ error: t('errors.machineNotAnswering'), errorCode: 'target_unavailable', fileContent: null });
+    });
+
+    it('shows the Machine reason when the content read itself is refused', async () => {
+        statResponse = { success: true, exists: true, sizeBytes: 2 };
+        expect(await refreshWorkspaceFileDetails(input('file.txt'))).toMatchObject({ error: null, fileContent: { content: 'ok' } });
+        readResponse = readActionFailureEnvelope(refusal);
+        const result = await refreshWorkspaceFileDetails(input('file.txt'));
+        expect(result).toMatchObject({ error: t('errors.machineStopped'), errorCode: 'target_unavailable', fileContent: null });
     });
 });

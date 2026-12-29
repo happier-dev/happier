@@ -1158,6 +1158,27 @@ describe('Machine current access (real SQLite)', () => {
             actionId: 'localServices.actions.copyUrl' })).toMatchObject({ kind: 'admitted', role: 'use' });
     });
 
+    it.each([false, true])('settles shared Machine access before availability (active=%s)', async active => {
+        const { owner, machine, key } = await fixture('e2ee');
+        const pending = await account('e2ee');
+        const userWithoutManage = await account('e2ee');
+        await grant(owner.id, machine.id, pending.id);
+        await grant(owner.id, machine.id, userWithoutManage.id);
+        await db.machineKeyEnvelope.create({ data: {
+            machineId: machine.id, recipientAccountId: userWithoutManage.id,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: key, recipientPublicKey: userWithoutManage.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+            machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey!),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(userWithoutManage.keys.publicKey),
+        } });
+        await db.machine.update({ where: { id: machine.id }, data: { active, operationProtocolCapabilities: {} } });
+        const target = { machineId: machine.id, requireOnline: true };
+        expect.soft(await access.resolveMachineAdmission({ ...target, actorAccountId: pending.id,
+            rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH })).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
+        expect(await access.resolveMachineAdmission({ ...target, actorAccountId: userWithoutManage.id,
+            rpcMethod: RPC_METHODS.MACHINES_REACHABILITY_INSPECT })).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+    });
+
     it('admits requester-scoped sync reads while distinguishing a daemon upgrade requirement', async () => {
         const f = await fixture();
         const requester = await account();
@@ -1434,9 +1455,18 @@ describe('Machine current access (real SQLite)', () => {
         for (const level of ['view', 'admin'] as const) {
             await grant(f.owner.id, f.machine.id, requester.id, level);
             for (const vector of vectors) {
-                expect(await call(requester.id, vector), vector.method).toHaveBeenCalledWith(expect.objectContaining({
-                    ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-                }));
+                const reply = await call(requester.id, vector);
+                if (level === 'view' && vector.method === RPC_METHODS.BASH) {
+                    expect(reply, vector.method).toHaveBeenCalledWith(expect.objectContaining({
+                        ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+                        failureCause: expect.objectContaining({ errorCode: 'access_denied' }),
+                    }));
+                } else {
+                    expect(reply, vector.method).toHaveBeenCalledWith(expect.objectContaining({
+                        ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+                        machineAvailabilityDiagnostic: capabilitiesUnconfirmed.diagnostic,
+                    }));
+                }
                 expect(emitWithAck, vector.method).not.toHaveBeenCalled();
             }
             for (const actionId of ['session.spawn_new', 'session.open']) {

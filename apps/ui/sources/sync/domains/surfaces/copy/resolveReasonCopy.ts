@@ -11,8 +11,9 @@ import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/acti
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { isRpcMachineAdmissionUnavailable } from '@happier-dev/protocol/rpcErrors';
 import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
-import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { KEEP_ENCRYPTION_KEYS_COMMAND, readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
@@ -1094,6 +1095,18 @@ export function resolveMachineTargetUnavailableReasonCopy(details: unknown, mach
 /** Why the asked Machine can't take the work, from the Home's typed refusal. */
 export function readMachineAvailabilityReason(details: unknown) {
     return MachineAvailabilityDiagnosticV1Schema.safeParse(readRecord(details).diagnostic ?? details).data?.reason;
+}
+
+/**
+ * Present the relay's closed Machine reason at boundaries whose failure shape carries only text and code.
+ * Both a thrown RPC error and a returned Action failure can carry the same Home refusal.
+ */
+export function resolveMachineRpcAvailabilityFailure(value: unknown): Readonly<{ error: string; errorCode: string }> | null {
+    const failure = readMachineDaemonRpcFailureEnvelope(value);
+    if (!failure) return null;
+    if (failure.errorCode !== 'target_unavailable' && !isRpcMachineAdmissionUnavailable(failure.errorCode, failure.failureCause)) return null;
+    const error = resolveMachineAvailabilityReasonCopy(readMachineAvailabilityReason(failure.details));
+    return error ? { error, errorCode: failure.errorCode } : null;
 }
 
 /** Home can report Machine custody directly or as the native reason inside a transport refusal. */

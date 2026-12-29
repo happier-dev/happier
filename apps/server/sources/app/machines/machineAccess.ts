@@ -1371,10 +1371,13 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
             availability };
     }
-    if (access.accessState === 'refused' && (access.reason === 'encryption_material_unavailable' || access.reason === MACHINE_OWNER_SHARE_REQUIRED)) {
-        return { kind: 'denied', code: access.reason };
-    }
+    const accessRefusal = access.accessState === 'refused' ? access.reason ?? 'recipient_encryption_incompatible'
+        : access.accessState === 'ready' ? undefined : 'recipient_key_pending';
     const availability = classifyMachineAvailabilityState(row);
+    if (accessRefusal && (accessRefusal === 'encryption_material_unavailable' || accessRefusal === MACHINE_OWNER_SHARE_REQUIRED
+        || availability !== 'available' || !row.installationId)) {
+        return { kind: 'denied', code: accessRefusal };
+    }
     if (availability === 'revoked') return { kind: 'denied', code: 'machine_unavailable',
         diagnostic: { reason: 'machine_revoked', requiredFact: 'machine_registration', remedy: 'register_machine' } };
     if (availability === 'replaced') return { kind: 'denied', code: 'machine_unavailable',
@@ -1528,6 +1531,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     if (requiredRole === 'manage' && access.role !== 'manage') return { kind: 'denied', code: 'access_denied', requiredRole,
         ...(spawnSetup ? { diagnostic: { reason: 'machine_setup_requires_manage',
             requiredFact: 'machine_manage_role', remedy: 'request_machine_manage_access' } } : {}) };
+    if (accessRefusal) return { kind: 'denied', code: accessRefusal };
     // Grants decide admission; liveness only follows it. A caller refused while the Machine
     // runs keeps that refusal while it is stopped, so "unavailable" never stands in for "refused".
     const onlineDiagnostic = readMachineOnlineAvailabilityDiagnostic(row, input.requireOnline || input.observeOffline);
@@ -1545,8 +1549,6 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             ? readManagedMachineDisconnectedDiagnostic(row.managedResource?.observation) ?? offline
             : MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC };
     }
-    if (access.accessState === 'refused') return { kind: 'denied', code: access.reason ?? 'recipient_encryption_incompatible' };
-    if (access.accessState !== 'ready') return { kind: 'denied', code: 'recipient_key_pending' };
     const admittedDisconnection = input.observeOffline ? disconnectedDiagnostic ?? onlineDiagnostic
         : input.retainDisconnectedDiagnostic ? disconnectedDiagnostic : undefined;
     return { kind: 'admitted', actorAccountId: input.actorAccountId, custodianAccountId: row.accountId,

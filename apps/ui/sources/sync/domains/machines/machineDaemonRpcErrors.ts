@@ -1,4 +1,4 @@
-import { isRpcMachineAdmissionUnavailableError, isRpcMethodNotFoundError, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMachineAdmissionUnavailable, isRpcMethodNotFoundError, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectMachineActionRpcFailure as projectPublicMachineFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
@@ -67,10 +67,9 @@ export function classifyMachineReadAccessRefusal(failure: Readonly<{
     failureCause?: MachineDaemonRpcFailure['failureCause'];
 }>):
     'access-denied' | 'authentication-required' | 'machine-unavailable' | null {
+    if (isRpcMachineAdmissionUnavailable(failure.errorCode, failure.failureCause)) return 'machine-unavailable';
     switch (failure.errorCode) {
         case RPC_ERROR_CODES.FORBIDDEN:
-            return isRpcMachineAdmissionUnavailableError(new RpcError('', failure.errorCode, failure.failureCause))
-                ? 'machine-unavailable' : 'access-denied';
         case RPC_ERROR_CODES.MACHINE_REACH_DENIED:
             return 'access-denied';
         case RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED:

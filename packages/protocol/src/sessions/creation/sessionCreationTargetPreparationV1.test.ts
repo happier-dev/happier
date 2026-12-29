@@ -16,10 +16,16 @@ describe('Session creation target preparation V1', () => {
       .toEqual({ ok: false, result: { type: 'error', code: 'spawn_failed', retryable: true, failureCause,
         launchError: { kind: 'launch_error', code: 'checkout_failed', message: 'checkout_failed' } } });
   });
-  it.each(['raw', 'transport'] as const)('distinguishes an unavailable computer from refused access through %s preflight', shape => {
+  it.each([
+    ['raw', 'RPC_FORBIDDEN'],
+    ['transport', 'RPC_FORBIDDEN'],
+    ['raw', 'target_unavailable'],
+    ['transport', 'target_unavailable'],
+  ] as const)('distinguishes Machine availability in %s preflight with %s', (shape, errorCode) => {
     const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
-      errorCode: 'machine_unavailable', httpStatus: 403 };
-    const raw = { error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause, effectAttempted: false };
+      errorCode: 'machine_unavailable', httpStatus: errorCode === 'RPC_FORBIDDEN' ? 403 : null };
+    const raw = { error: errorCode === 'RPC_FORBIDDEN' ? 'Forbidden' : 'RPC target unavailable',
+      errorCode, failureCause, effectAttempted: false };
     let refusal: unknown = raw;
     if (shape === 'transport') {
       try { readMachineActionRpcResult(raw); } catch (error) { refusal = error; }

@@ -15,7 +15,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { createSocketTransportAdapter, markRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1053,6 +1053,42 @@ it.each([
     `https://home.example/v2/sessions/${sessionId}/pending/wake-refused/delivery/block`,
     { reason: 'session_input_target_unavailable' }, expect.anything(),
   ]);
+});
+
+it.each([
+  { reason: 'machine_offline', requiredFact: 'machine_online', code: 'machine_offline', delivery: ['queued'] },
+  { reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability',
+    code: 'target_unavailable', delivery: ['queued', 'blocked'] },
+])('settles Send after a Home Machine refusal for $reason', async ({ reason, requiredFact, code, delivery }) => {
+  const localId = 'home-refused-input';
+  const deliveryEvents: string[] = [];
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/pending')) {
+      deliveryEvents.push('queued');
+      return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    }
+    if (url.endsWith(`/pending/${localId}/delivery/block`)) {
+      expect(body).toEqual({ reason: 'session_input_target_unavailable' });
+      deliveryEvents.push('blocked');
+      return { status: 200, data: { ok: true } };
+    }
+    throw new Error(`Unexpected HTTP request: ${url}`);
+  });
+  const machineAvailabilityDiagnostic = { reason, requiredFact, remedy: 'reconnect_machine' };
+  const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null };
+  const machineResumeTransport = () => socketRpcCodec.decodeResult({ mode: 'plain' }, {
+    ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable',
+    effectAttempted: false, failureCause, machineAvailabilityDiagnostic,
+  }, 'spawn');
+  await expect(sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
+    message: 'Keep this exact input', localId, wait: false, timeoutMs: 1000, machineResumeTransport,
+  })).resolves.toMatchObject({
+    ok: false, code, failureCause, requestDisposition: 'notSent', effectAttempted: false,
+    details: machineAvailabilityDiagnostic, admissionResult: { status: 'accepted', localId },
+    startFailure: { code },
+  });
+  expect(deliveryEvents).toEqual(delivery);
 });
 
 it('leaves the message waiting for its computer when Home reports the Machine offline', async () => {

@@ -260,8 +260,8 @@ describe("Session RPC final access admission on SQLite", () => {
 
         const custodian = await call(owner.id);
         expect(custodian.answer, JSON.stringify(custodian.answer)).toMatchObject(state === 'stopped'
-            ? { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
-                failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', httpStatus: 403 } }
+            ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+                failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', httpStatus: null } }
             : { ok: false, errorCode: 'target_unavailable' });
         expect(custodian.unreachable).toBe(true);
 

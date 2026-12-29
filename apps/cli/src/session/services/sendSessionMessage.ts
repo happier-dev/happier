@@ -1,5 +1,5 @@
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMachineAdmissionUnavailable, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -192,7 +192,7 @@ export type SendSessionMessageResult =
       settlementResult?: Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' | 'held' }>;
       /** Why the Session did not start for an accepted input that stays in Pending. */
       startFailure?: SpawnSessionErrorDetail;
-    }> & Pick<Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'failureCause' | 'spawnErrorCode' | 'runtimeFailureReason'>);
+    }> & Pick<Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'failureCause' | 'spawnErrorCode' | 'runtimeFailureReason' | 'details' | 'effectAttempted' | 'requestDisposition'>);
 
 /**
  * The terminal outcome for one already-admitted Session input. This Session
@@ -2788,7 +2788,8 @@ export async function sendSessionMessage(
     return machineId ? await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).describeOfflineSessionMachine({
       credentials: params.credentials, machineId, ...(params.signal ? { signal: params.signal } : {}) }) : null;
   };
-  const waitsForOfflineMachine = (message: string): SendSessionMessageResult => ({ ok: false, code: 'machine_offline', message,
+  const waitsForOfflineMachine = (message: string, refusal?: Extract<InactiveSessionResumeResult, { ok: false }>): SendSessionMessageResult => ({
+    ...refusal, ok: false, code: 'machine_offline', message,
     ...(admissionResult ? { admissionResult } : {}), startFailure: { kind: 'launch_error', code: 'machine_offline', message },
     ...(receiverDelivery ? { receiverDelivery } : {}) });
   if (startsWithoutRequesterSignIn) {
@@ -2836,12 +2837,14 @@ export async function sendSessionMessage(
       if (!informationDelivery && resumeResult.spawnErrorCode === undefined && resumeResult.effectAttempted !== true) {
         const offline = await describeOfflineMachine()
           ?? (resumeResult === offlineResume || isOfflineRefusal(resumeResult) ? SESSION_COMPUTER_OFFLINE_MESSAGE : null);
-        if (offline) return waitsForOfflineMachine(offline);
+        if (offline) return waitsForOfflineMachine(offline, resumeResult);
       }
       // A settled launch failure closes the Pending delivery using its existing failure reason.
       // Keep holds, a Stop during the start, access refusals and timeouts on their own lifecycle paths.
       const authorityRefused = resumeResult.code === 'authority_unavailable'
         || resumeResult.failureCause?.phase === 'execution_authorization';
+      const machineUnavailable = resumeResult.requestDisposition === 'notSent'
+        && isRpcMachineAdmissionUnavailable(resumeResult.code, resumeResult.failureCause);
       const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
         && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'intent_changed' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
       const refusalCode = readSpawnSessionRefusalCode(resumeResult.errorDetail) ?? resumeResult.spawnErrorCode;
@@ -2855,9 +2858,9 @@ export async function sendSessionMessage(
       const settleResumeFailure = !informationDelivery && spawnRefused && !earlierRunnerUnresolved && !keepForRetry;
       const startFailure = resumeResult.errorDetail
         ?? { kind: 'launch_error' as const, code: refusalCode ?? resumeResult.code, message: resumeResult.message };
-      if ((spawnRefused || authorityRefused) && !earlierRunnerUnresolved) await namedModel?.undo();
+      if ((spawnRefused || authorityRefused || machineUnavailable) && !earlierRunnerUnresolved) await namedModel?.undo();
       let settlementWriteFailed = false;
-      if (settleResumeFailure || authorityRefused) {
+      if (settleResumeFailure || authorityRefused || machineUnavailable) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
           ...(settleResumeFailure ? {
