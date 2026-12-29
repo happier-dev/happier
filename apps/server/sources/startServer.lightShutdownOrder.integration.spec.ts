@@ -192,6 +192,28 @@ describe("startServer light shutdown ordering", () => {
         });
     });
 
+    it("reads persisted presence once the Redis presence reader has its cursor", async () => {
+        startServerHarness.prepareImport({
+            SERVER_ROLE: "worker",
+            HAPPIER_WORKER_ROLES: "connection",
+            REDIS_URL: "redis://localhost:6379",
+            HAPPIER_SOCKET_ADAPTER: "redis-streams",
+        });
+        const { shouldConsumePresenceFromRedis } = await import("@/app/presence/presenceMode");
+        const { startPresenceRedisWorker } = await import("@/app/presence/presenceRedisQueue");
+        const cursor = Promise.withResolvers<void>();
+        vi.mocked(shouldConsumePresenceFromRedis).mockReturnValueOnce(true);
+        vi.mocked(startPresenceRedisWorker).mockReturnValueOnce({ ready: cursor.promise, stop: async () => {} });
+        const readActiveSessions = vi.fn(async () => null);
+        Object.assign(startServerDbMocks.module.db, { session: { findFirst: readActiveSessions } });
+
+        await withStartedServer(async () => {
+            expect(readActiveSessions).not.toHaveBeenCalled();
+            cursor.resolve();
+            await vi.waitFor(() => expect(readActiveSessions).toHaveBeenCalled(), { timeout: 15_000 });
+        });
+    });
+
     it("disconnects Prisma before stopping pglite", async () => {
         callOrder.length = 0;
         startServerHarness.prepareImport({
