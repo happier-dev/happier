@@ -20679,6 +20679,7 @@ const german: TeamsTranslationRoot = {
                     section: "Personen",
                     empty: "Keine bereitgestellten Personen",
                     provisioned: "Noch kein Konto",
+                    accountLinked: "Konto verknüpft",
                     boundAccountCount: ({ count }: { count: number | string }) => `Verknüpfte Konten: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Bereitgestellte Personen ohne Konto: ${count}`,
                     member: "Teammitglied",

@@ -20953,6 +20953,7 @@ const french: TeamsTranslationRoot = {
                     section: "Personnes",
                     empty: "Aucune personne provisionnée",
                     provisioned: "Pas encore de compte",
+                    accountLinked: "Compte lié",
                     boundAccountCount: ({ count }: { count: number | string }) => `Comptes liés : ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Personnes provisionnées sans compte : ${count}`,
                     member: "Membre de l’équipe",

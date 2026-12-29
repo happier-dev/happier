@@ -20919,6 +20919,7 @@ const russian: TeamsTranslationRoot = {
                     section: "Люди",
                     empty: "Нет подготовленных пользователей",
                     provisioned: "Аккаунта ещё нет",
+                    accountLinked: "Аккаунт привязан",
                     boundAccountCount: ({ count }: { count: number | string }) => `Связанные аккаунты: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Подготовленные пользователи без аккаунта: ${count}`,
                     member: "Участник команды",

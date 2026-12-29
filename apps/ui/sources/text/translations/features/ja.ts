@@ -20816,6 +20816,7 @@ const japanese: TeamsTranslationRoot = {
                     section: "ユーザー",
                     empty: "プロビジョニングされたユーザーはいません",
                     provisioned: "アカウント未作成",
+                    accountLinked: "アカウント連携済み",
                     boundAccountCount: ({ count }: { count: number | string }) => `紐付け済みアカウント: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `アカウント未作成のプロビジョニング済みユーザー: ${count}`,
                     member: "チームメンバー",

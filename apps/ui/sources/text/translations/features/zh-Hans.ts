@@ -20756,6 +20756,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
                     section: "人员",
                     empty: "没有已配置的人员",
                     provisioned: "尚无帐户",
+                    accountLinked: "账号已关联",
                     boundAccountCount: ({ count }: { count: number | string }) => `已绑定帐户：${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `尚无帐户的已配置人员：${count}`,
                     member: "团队成员",

@@ -713,6 +713,7 @@ export const english = {
                     section: "People",
                     empty: "No provisioned people",
                     provisioned: "No account yet",
+                    accountLinked: "Account linked",
                     boundAccountCount: ({ count }: { count: number | string }) => `Bound Accounts: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Provisioned people without an Account: ${count}`,
                     member: "Team member",

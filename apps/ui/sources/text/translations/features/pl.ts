@@ -20908,6 +20908,7 @@ const polish: TeamsTranslationRoot = {
                     section: "Osoby",
                     empty: "Brak aprowizowanych osób",
                     provisioned: "Brak konta",
+                    accountLinked: "Konto połączone",
                     boundAccountCount: ({ count }: { count: number | string }) => `Powiązane konta: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Osoby aprowizowane bez konta: ${count}`,
                     member: "Członek zespołu",

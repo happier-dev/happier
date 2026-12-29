@@ -558,7 +558,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
             key: `people:${index}`,
             element: <ItemGroup title={segment.first ? t('teams.authentication.directory.people.section') : undefined} virtualizedSegment={{ first: segment.first, last: segment.last }}>
                 {segment.items.map((person) => {
-                    const membershipId = person.accountBinding.state === 'bound' ? person.accountBinding.teamMembershipId : null;
+                    const binding = person.accountBinding;
+                    const membershipId = binding.state === 'bound' ? binding.teamMembershipId : null;
+                    const bindingLabel = binding.state === 'unbound'
+                        ? t('teams.authentication.directory.people.provisioned')
+                        : membershipId === null
+                            ? t('teams.authentication.directory.people.accountLinked')
+                            : t('teams.authentication.directory.people.member');
                     const stateLabel = person.state === 'active' ? null : t(`teams.authentication.directory.people.state.${person.state}`);
                     const identityLabel = person.email ?? person.externalLogin;
                     return <Item
@@ -566,7 +572,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                         testID={`directory-person:${person.id}`}
                         title={person.displayName ?? identityLabel ?? t('teams.authentication.directory.people.unknown')}
                         subtitle={[identityLabel, stateLabel].filter((value): value is string => value !== null).join(' · ') || undefined}
-                        detail={person.accountBinding.state === 'unbound' ? t('teams.authentication.directory.people.provisioned') : t('teams.authentication.directory.people.member')}
+                        detail={bindingLabel}
                         onPress={membershipId === null ? undefined : () => router.push(teamMemberDetailPath(props.address, membershipId))}
                         showChevron={membershipId !== null}
                     />;

@@ -20880,6 +20880,7 @@ const italian: TeamsTranslationRoot = {
                     section: "Persone",
                     empty: "Nessuna persona fornita",
                     provisioned: "Nessun account ancora",
+                    accountLinked: "Account collegato",
                     boundAccountCount: ({ count }: { count: number | string }) => `Account collegati: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Persone predisposte senza account: ${count}`,
                     member: "Membro del team",

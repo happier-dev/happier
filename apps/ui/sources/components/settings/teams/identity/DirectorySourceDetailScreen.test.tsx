@@ -317,6 +317,24 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await screen.pressByTestIdAsync('team-directory-source-sync');
         await waitForHomeGovernance(() => expect(requestsAt(`${sourcePath}/sync`)).toHaveLength(1));
     });
+    it('distinguishes a linked Account from a Team member', async () => {
+        const person = {
+            v: 1, sourceId: 'source-1', displayName: 'Directory person', email: null,
+            externalLogin: null, state: 'active', sourceLabel: 'Example directory',
+        };
+        harness.answer(serverId, `${sourcePath}/people`, { body: TeamDirectoryPeoplePageV1Schema.parse({
+            items: [
+                { ...person, id: 'linked', externalUserId: 'external-linked', accountBinding: { state: 'bound', accountId: 'account-2', teamMembershipId: null } },
+                { ...person, id: 'member', externalUserId: 'external-member', accountBinding: { state: 'bound', accountId: 'account-3', teamMembershipId: 'membership-1' } },
+                { ...person, id: 'unbound', externalUserId: 'external-unbound', accountBinding: { state: 'unbound' } },
+            ],
+            nextCursor: null,
+        }) });
+        const screen = await renderDetail('directory-person:linked');
+        expect(textOf(screen, 'directory-person:member')).toContain('teams.authentication.directory.people.member');
+        expect(textOf(screen, 'directory-person:unbound')).toContain('teams.authentication.directory.people.provisioned');
+        expect(textOf(screen, 'directory-person:linked')).toContain('teams.authentication.directory.people.accountLinked');
+    });
     it('does not substitute Group administration for authentication authority', async () => {
         answerTeam({ manageAuthentication: false, manageGroups: true });
         const screen = await renderDetail('team-directory-source-forbidden');

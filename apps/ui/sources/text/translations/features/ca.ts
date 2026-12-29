@@ -20893,6 +20893,7 @@ const catalan: TeamsTranslationRoot = {
                     section: "Persones",
                     empty: "No hi ha persones provisionades",
                     provisioned: "Encara sense compte",
+                    accountLinked: "Compte vinculat",
                     boundAccountCount: ({ count }: { count: number | string }) => `Comptes vinculats: ${count}`,
                     unboundPeopleCount: ({ count }: { count: number | string }) => `Persones provisionades sense compte: ${count}`,
                     member: "Membre de l’equip",
