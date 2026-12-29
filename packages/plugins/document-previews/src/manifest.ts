@@ -16,6 +16,7 @@ const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
         const detailsTab = {
             id: `${format}-${kind}-file`,
             title: { key: titleKey, fallback: english[titleKey] },
+            icon: 'file',
             container: 'detailsTab',
             renderer: format,
             instancePolicy: 'singleton',
