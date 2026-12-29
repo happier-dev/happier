@@ -3447,8 +3447,13 @@ describe('Database workbench surfaces', () => {
     const unexpected = async (): Promise<never> => { throw new Error('Stop must not publish credentials'); };
     // This Account boundary fixture supplies only the services Stop reaches.
     const services = { storage: { account }, secrets: { databaseReadOnlyShare: {
-      ref: teamReadSecretRef, prepare: unexpected, discard: unexpected, share: unexpected,
-      async withdraw() { secretGranted = false; },
+      prepare: unexpected, discard: unexpected, share: unexpected,
+      async withdraw({ ref, ifManagedLogin }: { ref: string; ifManagedLogin?: true }) {
+        expect(ref).toBe(teamReadSecretRef);
+        if (ifManagedLogin) return false;
+        secretGranted = false;
+        return true;
+      },
       async provision() { if (retirementRefused) throw new PluginError({ code: 'offline' }); },
     } } } as unknown as PluginAccountActionContext['services'];
     const hostWorkbench = {

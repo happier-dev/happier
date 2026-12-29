@@ -58,8 +58,9 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
             } finally { context.dispose(); }
         } finally { cancellation.dispose(); }
     };
-    const read = (ref: string, options?: { resourceRevision?: number; signal?: AbortSignal }) => withAccount(options?.signal, async context => {
-        const result = await readSavedSecretReferenceInContext(context, ref, options?.signal);
+    const readInContext = async (context: Awaited<ReturnType<typeof captureLazyActionAccountContext>>,
+        ref: string, signal: AbortSignal, resourceRevision?: number) => {
+        const result = await readSavedSecretReferenceInContext(context, ref, signal);
         if (!result.ok) {
             const failure = result.failure;
             if (!failure) return unavailable();
@@ -70,12 +71,14 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
                     ...(failure.requestId ? { requestId: failure.requestId } : {}),
                 } });
         }
-        if (options?.resourceRevision !== undefined && result.revision !== options.resourceRevision) {
+        if (resourceRevision !== undefined && result.revision !== resourceRevision) {
             throw new PluginError({ code: 'plugin_secret_revision_conflict' });
         }
         register(result.value);
         return result.value;
-    });
+    };
+    const read: SecretsService['readSavedSecret'] = (ref, options) => withAccount(options?.signal,
+        (context, signal) => readInContext(context, ref, signal, options?.resourceRevision));
     const secretId = (id: string) => PluginDirectSecretDeclarationV1Schema.parse({ id }).id;
     const binding = async (id: string, context: Awaited<ReturnType<typeof captureLazyActionAccountContext>>) => {
         if (!input.pluginId) return unavailable();
@@ -119,28 +122,25 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
     const secrets: SecretsService = {
         ...(reviewedLogin ? {
             databaseLoginShare: {
-                ref: reviewedLogin.ref,
                 prepare: (candidate, options) => withAccount(options?.signal,
-                    (context, signal) => reviewedLogin.prepare(context, candidate, register, signal)),
+                    (context, signal) => reviewedLogin.prepare(context, candidate, ref => readInContext(context, ref, signal), signal)),
                 share: (candidate, options) => withAccount(options?.signal,
                     (context, signal) => reviewedLogin.share(context, candidate, signal)),
             },
         } : {}),
         ...(reviewed ? {
             databaseReadOnlyShare: {
-                ref: reviewed.ref,
                 prepare: (candidate, options) => withAccount(options?.signal,
                     (context, signal) => reviewed.prepare(context, candidate, register, signal)),
                 provision: (request, options) => withAccount(options?.signal,
                     (context, signal) => reviewed.provision(context, request, signal)),
-                discard: ({ ref }, options) => ref === reviewed.ref ? withAccount(options?.signal, reviewed.discard) : unavailable(),
+                discard: ({ ref }, options) => withAccount(options?.signal, (context, signal) => reviewed.discard(context, ref, signal)),
                 share: ({ ref, teamGrants }, options) => withAccount(options?.signal,
                     (context, signal) => reviewed.setTeams(context, ref, teamGrants, signal)),
                 finishWithdrawal: ({ ref }, options) => withAccount(options?.signal,
                     (context, signal) => reviewed.finishWithdrawal(context, ref, signal)),
-                withdraw: ({ ref }, options) => withAccount(options?.signal, async (context, signal) => {
-                    await reviewed.setTeams(context, ref, [], signal);
-                }),
+                withdraw: (request, options) => withAccount(options?.signal,
+                    (context, signal) => reviewed.withdraw(context, request, signal)),
             },
         } : {}),
         readSavedSecret: read, status,

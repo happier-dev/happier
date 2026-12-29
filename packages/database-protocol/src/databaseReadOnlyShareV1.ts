@@ -23,9 +23,13 @@ export const DatabaseConnectionPreparedReadOnlyResultV1Schema = defineProtocolOb
 
 /** The same connection always addresses the same private Saved Secret and native role. */
 export function databasePreparedReadOnlySecretResourceIdV1(ownerAccountId: string, connectionId: string): string {
-    const { pluginId, localId } = DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1;
-    const digest = computeSha256HexDigest(createCanonicalJsonSigningInput([pluginId, localId, ownerAccountId, connectionId]));
+    const digest = databasePreparedReadOnlySecretDigestV1(ownerAccountId, connectionId);
     return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+}
+
+export function databasePreparedReadOnlySecretDigestV1(ownerAccountId: string, connectionId: string): string {
+    const { pluginId, localId } = DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1;
+    return computeSha256HexDigest(createCanonicalJsonSigningInput([pluginId, localId, ownerAccountId, connectionId]));
 }
 
 export function databasePreparedReadOnlyRoleV1(resourceId: string): string {

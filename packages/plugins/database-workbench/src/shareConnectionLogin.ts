@@ -104,13 +104,7 @@ export async function saveExistingConnectionLogin(raw: JsonValue,
     const app = context.services.secrets.databaseLoginShare;
     if (app) {
         return shareLoginWithTeams(owned, input.audience, context, { field: 'savedSecretRef',
-            async save() {
-                if (savedSecretRef !== app.ref) {
-                    const connectionString = await context.services.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
-                    await app.prepare({ label: owned.row.value.label, connectionString }, { signal: context.signal });
-                }
-                return { ref: app.ref };
-            },
+            save: () => app.prepare({ label: owned.row.value.label, sourceRef: savedSecretRef }, { signal: context.signal }),
             publish: (ref, teamGrants) => app.share({ ref, teamGrants }, { signal: context.signal }),
         });
     }

@@ -1,10 +1,10 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { parseSavedSecretRefV1, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import {
     DatabaseConnectionPreparedReadOnlyResultV1Schema, DatabaseConnectionShareReadOnlyInAppInputV1Schema,
-    DatabaseConnectionUnshareInAppInputV1Schema, DatabaseTeamLoginRetirementV1Schema, databaseConnectionSharedLoginResourceIdV1,
+    DatabaseConnectionUnshareInAppInputV1Schema, DatabaseTeamLoginRetirementV1Schema,
 } from '@happier-dev/database-protocol';
 import { readOnlyTeamShareReview } from './connectionReadOnlyShare.js';
 import { originPlacement, ownedConnection } from './connectionRecords.js';
@@ -107,10 +107,10 @@ export const unshareDatabaseConnectionInAppAction = {
         const { collection, row, capability } = await reviewedConnection(input, context);
         const { signal } = context;
         const { teamReadSecretRef, ...kept } = row.value;
-        const managedFullLogin = formatSharedSavedSecretRefV1(
-            databaseConnectionSharedLoginResourceIdV1(input.target.ownerAccountId, input.target.connectionId));
-        const managedSecret = teamReadSecretRef ?? (kept.savedSecretRef === managedFullLogin ? managedFullLogin : undefined);
-        if (managedSecret) await capability.withdraw({ ref: managedSecret }, { signal });
+        const managedSecret = teamReadSecretRef
+            ? await capability.withdraw({ ref: teamReadSecretRef }, { signal })
+            : parseSavedSecretRefV1(kept.savedSecretRef).kind === 'shared_resource'
+                && await capability.withdraw({ ref: kept.savedSecretRef, ifManagedLogin: true }, { signal });
         await collection.sharing.revokeTeamGrants([row.rowId], { signal });
         if (!teamReadSecretRef) return { ok: true as const,
             ...(!managedSecret && parseSavedSecretRefV1(kept.savedSecretRef).kind === 'shared_resource'

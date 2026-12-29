@@ -4,7 +4,7 @@ import {
     builtinDatabaseConnectionEngine, parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
 } from '@happier-dev/databases';
 import {
-    databasePreparedReadOnlyRoleV1, databasePreparedReadOnlySecretResourceIdV1, DatabaseConnectionPreparedReadOnlyResultV1Schema, DatabaseConnectionProvisionReadOnlyInputV1Schema, DatabaseTeamLoginRetirementV1Schema, type DatabaseTargetsForgetResultV1, type DatabaseTeamLoginRetirementV1,
+    databasePreparedReadOnlyRoleV1, DatabaseConnectionPreparedReadOnlyResultV1Schema, DatabaseConnectionProvisionReadOnlyInputV1Schema, DatabaseTeamLoginRetirementV1Schema, type DatabaseTargetsForgetResultV1, type DatabaseTeamLoginRetirementV1,
 } from '@happier-dev/database-protocol';
 import { parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
@@ -231,7 +231,9 @@ export const provisionDatabaseConnectionReadOnlyAction = {
         let writeStarted = false;
         try {
             const { row: { value } } = await ownedPreparedReadOnlyConnection(input, context);
-            const role = databasePreparedReadOnlyRoleV1(databasePreparedReadOnlySecretResourceIdV1(input.target.ownerAccountId, input.target.connectionId));
+            const ref = parseSavedSecretRefV1(input.savedSecretRef);
+            if (ref.kind !== 'shared_resource') throw new PluginError({ code: 'database_target_unavailable' });
+            const role = databasePreparedReadOnlyRoleV1(ref.resourceId);
             if (input.retire) {
                 writeStarted = true;
                 const retired = await retireTeamReadLogin(value, input.savedSecretRef, context, role);

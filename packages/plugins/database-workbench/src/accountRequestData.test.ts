@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1, databasePreparedReadOnlyRoleV1, databasePreparedReadOnlySecretResourceIdV1 } from '@happier-dev/database-protocol';
 import type { DatabaseEnginesServiceV1, JsonValue } from '@happier-dev/plugin-sdk';
+import type { DatabaseReadRoleConnection } from '@happier-dev/databases';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
@@ -388,11 +389,13 @@ describe('an encrypted person on somebody else’s computer', () => {
                 },
             }, {
                 databaseLoginShare: {
-                    ref,
-                    async prepare(input: { connectionString: string }) {
-                        prepared++;
-                        expect(input.connectionString).toBe(original);
-                        savedLogins.set(ref, input.connectionString);
+                    async prepare(input: { label: string; sourceRef: string }) {
+                        if (input.sourceRef !== ref) {
+                            prepared++;
+                            expect(savedLogins.get(input.sourceRef)).toBe(original);
+                            savedLogins.set(ref, original);
+                        }
+                        return { ref };
                     },
                     async share(input: { ref: string; teamGrants: readonly string[] }) {
                         expect(input.ref).toBe(ref);
@@ -456,6 +459,57 @@ describe('an encrypted person on somebody else’s computer', () => {
         expect(prepared).toBe(1);
     });
 
+    it('reuses and retires the native role for the referenced private login when the first reply is lost', async () => {
+        const roles = new Map<string, string>();
+        let replyLost = false;
+        const administration: DatabaseReadRoleConnection = {
+            async prepareReadRole(role) { return { role, engine: 'postgresql', database: 'shop', statements: [] }; },
+            async setupReadRole() { throw new Error('Expected the prepared login'); },
+            async setupExactReadRole(plan, { username, password }) {
+                expect(plan.role).toBe(username);
+                roles.set(username, password);
+                if (!replyLost) {
+                    replyLost = true;
+                    return { ok: false, code: 'database_outcome_unknown', status: 'outcome_unknown' };
+                }
+                return { ok: true };
+            },
+            async verifyReadRole() { return { ok: true }; },
+            async retireReadRole(role, _signal, options) {
+                expect(options).toEqual({ remove: true });
+                expect(roles.delete(role)).toBe(true);
+                return { ok: true };
+            },
+        };
+        const { connections, logins, onComputer } = accounts({
+            databaseEngines: {
+                ...computerOwnerEngines,
+                list: () => [{ id: 'database-test', engineId: 'postgresql', scheme: 'postgresql', capabilities: [] }],
+                async open() {
+                    return { engine: 'postgresql', async close() {},
+                        async execute() { throw new Error('Expected role administration'); }, ...administration } as const;
+                },
+            },
+        });
+        const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
+        const resourceId = '7ddc6380-44bf-49d5-ad86-534db571620a';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const username = databasePreparedReadOnlyRoleV1(resourceId);
+        const action = DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1;
+        const input = { target, savedSecretRef: ref };
+        logins.set('own-login', 'postgresql://nora:owner-fixture@localhost/shop');
+        logins.set(ref, `postgresql://${username}:reader-fixture@localhost/shop`);
+        await connections.put({ ...target, engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none',
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        await expect(onComputer(action, input)).rejects.toMatchObject({ code: 'database_outcome_unknown' });
+        await expect(onComputer(action, input)).resolves.toEqual({ ok: true });
+        expect([...roles.keys()]).toEqual([username]);
+        const row = (await connections.get(target.connectionId))!;
+        await connections.put({ ...row.value, teamReadSecretRef: ref }, { expectedRevision: row.revision });
+        await expect(onComputer(action, { ...input, retire: true })).resolves.toEqual({ ok: true });
+        expect(roles.size).toBe(0);
+    });
+
     it('names only the reviewed requester’s selected connection and two logins for native setup', async () => {
         const { connections, logins, name, onComputer } = accounts();
         const target = { ownerAccountId: 'nora', connectionId: 'guest-row' };
@@ -494,7 +548,6 @@ describe('an encrypted person on somebody else’s computer', () => {
                 async readSavedSecret(ref) { expect(ref).toBe('own-login'); return login; },
                 async saveShared() { throw new Error('Unexpected existing-login share'); },
                 databaseReadOnlyShare: {
-                    ref: privateRef,
                     async prepare(input) {
                         expect(input.connectionString).toBe(login);
                         return { ref: privateRef, username, created: accepted.length === 0 };
@@ -574,7 +627,7 @@ describe('an encrypted person on somebody else’s computer', () => {
         const unexpected = async (): Promise<never> => { throw new Error('Already-linked login does not need a credential or native setup'); };
         const { connections, onApp } = accounts({ shareLogin: {
             secrets: { readSavedSecret: unexpected, saveShared: unexpected, databaseReadOnlyShare: {
-                ref, prepare: unexpected, discard: unexpected, provision: unexpected, withdraw: unexpected, finishWithdrawal: unexpected,
+                prepare: unexpected, discard: unexpected, provision: unexpected, withdraw: unexpected, finishWithdrawal: unexpected,
                 async share({ ref: sharedRef, teamGrants }: { ref: string; teamGrants: readonly string[] }) {
                     expect(sharedRef).toBe(ref);
                     secretAudiences.push([...teamGrants]);
@@ -623,12 +676,13 @@ describe('an encrypted person on somebody else’s computer', () => {
         let offline = true;
         const { connections, onApp } = accounts({ shareLogin: {
             secrets: { readSavedSecret: unexpected, saveShared: unexpected, databaseReadOnlyShare: {
-                ref, prepare: unexpected, discard: unexpected, share: unexpected, finishWithdrawal: unexpected,
+                prepare: unexpected, discard: unexpected, share: unexpected, finishWithdrawal: unexpected,
                 async withdraw(request: { ref: string }) {
                     expect(request.ref).toBe(ref);
                     sequence.push('saved-secret');
                     if (refusal) throw new PluginError({ code: 'resource_changed' });
                     secretGranted = false;
+                    return true;
                 },
                 async provision(request) {
                     expect(request).toEqual({ ref, retire: true });
@@ -686,7 +740,6 @@ describe('an encrypted person on somebody else’s computer', () => {
         const { connections, onApp } = accounts({ shareLogin: {
             secrets: { async readSavedSecret() { return login; }, async saveShared() { throw new Error('Unexpected shared save'); },
                 databaseReadOnlyShare: {
-                    ref,
                     async prepare() {
                         expect((await connections.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
                         password = 'new-team-password';
@@ -703,7 +756,7 @@ describe('an encrypted person on somebody else’s computer', () => {
                         return {};
                     },
                     async discard() {},
-                    async withdraw() { savedTeams = []; },
+                    async withdraw() { savedTeams = []; return true; },
                     async share(input: { ref: string; teamGrants: readonly string[] }) {
                         savedTeams = [...input.teamGrants];
                         return { ref, resourceRevision: 2 };

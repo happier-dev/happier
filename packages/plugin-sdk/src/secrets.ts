@@ -41,13 +41,12 @@ export type SharedSecretSaveResult = Readonly<{ ref: string; resourceRevision: n
 
 /** A person's reviewed database login creation, bound to one Account, computer and Team audience. */
 interface DatabaseReadOnlyShareService {
-    readonly ref: string;
     prepare(input: Readonly<{ connectionString: string; loginUsernameSuffix?: string }>,
         options?: { signal?: AbortSignal }): Promise<Readonly<{ ref: string; username: string; created: boolean }>>;
     provision(input: Readonly<{ ref: string; retire?: true }>, options?: { signal?: AbortSignal }): Promise<Readonly<{
         omittedSchemas?: readonly string[];
     }>>;
-    withdraw(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<void>;
+    withdraw(input: Readonly<{ ref: string; ifManagedLogin?: true }>, options?: { signal?: AbortSignal }): Promise<boolean>;
     finishWithdrawal(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<boolean>;
     discard(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<void>;
     share(input: Readonly<{ ref: string; teamGrants: readonly string[] }>, options?: { signal?: AbortSignal }): Promise<SharedSecretSaveResult>;
@@ -55,8 +54,7 @@ interface DatabaseReadOnlyShareService {
 
 /** Private credential custody for a connection and exact Team audience reviewed in the App. */
 interface DatabaseLoginShareService {
-    readonly ref: string;
-    prepare(input: Readonly<{ label: string; connectionString: string }>, options?: { signal?: AbortSignal }): Promise<void>;
+    prepare(input: Readonly<{ label: string; sourceRef: string }>, options?: { signal?: AbortSignal }): Promise<Readonly<{ ref: string }>>;
     share(input: Readonly<{ ref: string; teamGrants: readonly string[] }>, options?: { signal?: AbortSignal }): Promise<void>;
 }
 

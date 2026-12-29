@@ -7,6 +7,7 @@ import {
     DatabaseConnectionUnshareInAppInputV1Schema,
     databasePreparedReadOnlyRoleV1,
     DatabaseConnectionShareReadOnlyInAppInputV1Schema,
+    databasePreparedReadOnlySecretDigestV1,
     databasePreparedReadOnlySecretResourceIdV1,
 } from '@happier-dev/database-protocol';
 import { parseDatabaseConnectionUrl, withDatabaseConnectionLogin } from '@happier-dev/databases/connection';
@@ -22,7 +23,8 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { createSavedSecretResource, deleteSavedSecretResource,
     setSavedSecretResourceGrants } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { executeContributedActionAtRuntimeHost } from './accountActionPlacement';
-import { executeReviewedDatabaseSecretMutation, failReviewedDatabaseSecretMutation, openReviewedDatabaseSecretValue,
+import { databaseSharedLoginAddress, executeReviewedDatabaseSecretMutation, failReviewedDatabaseSecretMutation,
+    findReviewedDatabaseSecret, matchesReviewedDatabaseSecret, openReviewedDatabaseSecretValue,
     readReviewedDatabasePublicationAudience, readReviewedDatabaseSecret, type ReviewedDatabaseSecret } from './reviewedDatabaseLoginShare';
 
 type ReadOnlyShare = NonNullable<SecretsService['databaseReadOnlyShare']>;
@@ -53,8 +55,11 @@ export function readReviewedDatabaseReadOnlyShare(identity: Readonly<{ pluginId:
 const refuse = (code = 'plugin_secret_custody_unavailable'): never => { throw new PluginError({ code }); };
 
 export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOnlyShare) {
-    const resourceId = databasePreparedReadOnlySecretResourceIdV1(review.target.ownerAccountId, review.target.connectionId);
-    const ref = formatSharedSavedSecretRefV1(resourceId);
+    const { ownerAccountId, connectionId } = review.target;
+    const address = {
+        legacyId: databasePreparedReadOnlySecretResourceIdV1(ownerAccountId, connectionId),
+        digest: databasePreparedReadOnlySecretDigestV1(ownerAccountId, connectionId),
+    };
     // An interrupted Share keeps its private revision-1 candidate. Stop advances the
     // revision even when it takes back an empty Team audience.
     const isWithdrawn = ({ revision, teams }: ReviewedDatabaseSecret) => revision > 1 && teams.length === 0;
@@ -97,9 +102,9 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
     }
 
     return {
-        ref,
         async provision(account: LazyActionAccountContext, { ref: savedSecretRef, retire }: Parameters<ReadOnlyShare['provision']>[0], signal: AbortSignal) {
-            if (Boolean(retire) !== Boolean(review.stop) || (!retire && savedSecretRef !== ref)) return refuse('plugin_secret_save_not_admitted');
+            if (Boolean(retire) !== Boolean(review.stop)
+                || (!retire && !await matchesReviewedDatabaseSecret(account, address, savedSecretRef, signal))) return refuse('plugin_secret_save_not_admitted');
             return relayProvision(account, savedSecretRef, retire, signal);
         },
         async finishWithdrawal(account: LazyActionAccountContext, savedRef: string, signal: AbortSignal) {
@@ -113,6 +118,7 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
         async prepare(account: LazyActionAccountContext, input: CandidateInput, register: (value: string) => void, signal: AbortSignal) {
             register(input.connectionString);
             if (review.stop) return refuse('plugin_secret_save_not_admitted');
+            const { ref, resourceId, saved } = await findReviewedDatabaseSecret(account, address, signal);
             const withCandidate = async (revision: number) => {
                 const value = await openReviewedDatabaseSecretValue(account, ref, revision, signal);
                 const login = parseDatabaseConnectionUrl(value);
@@ -120,7 +126,6 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
                 if (login.password) register(login.password);
                 return login.username ? { ref, username: login.username, created: false } : refuse();
             };
-            const saved = await readReviewedDatabaseSecret(account, ref, signal);
             if (saved) {
                 if (!isWithdrawn(saved)) return withCandidate(saved.revision);
                 await deletePrivateCandidate(account, saved, signal);
@@ -138,25 +143,37 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
             if (created.preparation) return refuse('saved_secret_recipient_preparation_pending');
             return { ref, username, created: true };
         },
-        async discard(account: LazyActionAccountContext, signal: AbortSignal) {
-            if (review.stop) return refuse('plugin_secret_save_not_admitted');
+        async discard(account: LazyActionAccountContext, ref: string, signal: AbortSignal) {
+            if (review.stop || !await matchesReviewedDatabaseSecret(account, address, ref, signal)) return refuse('plugin_secret_save_not_admitted');
             const saved = await readReviewedDatabaseSecret(account, ref, signal);
             if (saved) await deletePrivateCandidate(account, saved, signal);
         },
-        async setTeams(account: LazyActionAccountContext, savedRef: string, teams: readonly string[], signal: AbortSignal) {
-            if (Boolean(teams.length) === Boolean(review.stop)) return refuse('plugin_secret_save_not_admitted');
-            const teamGrants = review.stop ? [] : readReviewedDatabasePublicationAudience(teams, review.teams);
-            const saved = await readReviewedDatabaseSecret(account, savedRef, signal, review.stop);
-            if (!saved) return refuse('resource_not_found');
-            if (!review.stop && isWithdrawn(saved)) return refuse('resource_changed');
-            const result = await setSavedSecretResourceGrants({
-                scope: account.accountLifetime.scope, resourceId: saved.resourceId, expectedRevision: saved.revision,
-                encryptionMode: saved.encryptionMode, accountGrants: [], teamGrants, groupGrants: [],
-                signal, executeAdmittedMutation: executeReviewedDatabaseSecretMutation(account, signal, 'secrets.shared.grants.set'),
-            });
-            if (!result.ok) return failReviewedDatabaseSecretMutation(result);
-            if (result.preparation) return refuse('saved_secret_recipient_preparation_pending');
-            return { ref: savedRef, resourceRevision: result.revision };
+        async withdraw(account: LazyActionAccountContext, { ref, ifManagedLogin }: Parameters<ReadOnlyShare['withdraw']>[0], signal: AbortSignal) {
+            if (!review.stop) return refuse('plugin_secret_save_not_admitted');
+            if (ifManagedLogin) {
+                const login = databaseSharedLoginAddress(ownerAccountId, connectionId);
+                if (ref !== formatSharedSavedSecretRefV1(login.legacyId)
+                    && !await matchesReviewedDatabaseSecret(account, login, ref, signal)) return false;
+            }
+            await setTeams(account, ref, [], signal);
+            return true;
         },
+        setTeams,
     };
+
+    async function setTeams(account: LazyActionAccountContext, savedRef: string, teams: readonly string[], signal: AbortSignal) {
+        if (Boolean(teams.length) === Boolean(review.stop)) return refuse('plugin_secret_save_not_admitted');
+        const teamGrants = review.stop ? [] : readReviewedDatabasePublicationAudience(teams, review.teams);
+        const saved = await readReviewedDatabaseSecret(account, savedRef, signal, review.stop);
+        if (!saved) return refuse('resource_not_found');
+        if (!review.stop && isWithdrawn(saved)) return refuse('resource_changed');
+        const result = await setSavedSecretResourceGrants({
+            scope: account.accountLifetime.scope, resourceId: saved.resourceId, expectedRevision: saved.revision,
+            encryptionMode: saved.encryptionMode, accountGrants: [], teamGrants, groupGrants: [],
+            signal, executeAdmittedMutation: executeReviewedDatabaseSecretMutation(account, signal, 'secrets.shared.grants.set'),
+        });
+        if (!result.ok) return failReviewedDatabaseSecretMutation(result);
+        if (result.preparation) return refuse('saved_secret_recipient_preparation_pending');
+        return { ref: savedRef, resourceRevision: result.revision };
+    }
 }
