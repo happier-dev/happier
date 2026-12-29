@@ -569,15 +569,19 @@ function projectAcceptedOrigin(
     ...(origin.discussion ? { discussion: origin.discussion } : {}) } : publicOrigin;
 }
 
-function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
+function qualifyAcceptedRunSubject(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string): TriageEntryRefV1 | undefined {
   const subject = 'subject' in accepted ? accepted.subject : undefined;
+  if (subject?.collisionScope !== 'personal') return subject;
   const origin = 'origin' in accepted ? accepted.origin : undefined;
   const requester = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
   // Personal Task references belong to the Account under which they were admitted.
-  const personalTask = subject?.collisionScope === 'personal'
-    ? internalTaskAddressFromRefV1(subject, requester?.accountId ?? runOwnerAccountId) : null;
-  const projectedSubject = personalTask
+  const personalTask = internalTaskAddressFromRefV1(subject, requester?.accountId ?? runOwnerAccountId);
+  return personalTask
     ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(personalTask.taskId, personalTask.ownerAccountId) } : subject;
+}
+
+function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
+  const projectedSubject = qualifyAcceptedRunSubject(accepted, runOwnerAccountId);
   return WorkflowRunAcceptedContextV1Schema.parse({
     startedBy: accepted.startedBy,
     source: accepted.source,
@@ -1851,7 +1855,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
       }
       if (!sameSource || !sameSeed
-        || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replaySource.accepted.subject : input.subject?.entryRef)
+        || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
         || (combined !== undefined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent))
         || existing.snapshot.managedCreationId !== (input.managedCreation?.managedId ?? null)
         || !matchesPlacement
@@ -2534,7 +2538,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!assertNonEscalatingPermissionMode({ requestedMode: accepted.authorization.admittedPermissionCeiling,
         callerMode: admittedCallerMode }).ok) throw workflowError('run_access_denied');
       if (reviewedSources && !requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
-      if (replaySource) replayAccepted = accepted;
+      if (replaySource) {
+        // Another person starting it again keeps the original Task, which their own `personal` address would not name.
+        const subject = qualifyAcceptedRunSubject(replaySource.accepted, replaySource.accountId);
+        if (!sameStrictJsonValue(qualifyAcceptedRunSubject(accepted, accountId), subject)) accepted = { ...accepted, subject };
+        replayAccepted = accepted;
+      }
       const sourceArtifactId = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
         ? accepted.source.definitionId ?? null
         : accepted.source.kind === 'inline' ? accepted.source.sourceArtifactId ?? replaySource?.snapshot.run.sourceArtifactId ?? null : null;

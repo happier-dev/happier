@@ -30,7 +30,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -79,6 +79,12 @@ import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actionIds.js';
 
 import { createActionAutomationPortV1 } from './actionAutomationAdmission.js';
 import { resolveApprovalRequesterConfirmationV1 } from '../../approvals/approvalRequestV1.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../tasks/entryRefV1.js';
+import {
+  projectTriageEntryAutomationSubjectV1,
+  WorkflowRunTriageSubjectIndexV1Schema,
+  type WorkflowRunTriageSubjectIndexV1,
+} from '../../automations/automationSubjectV1.js';
 
 const runId = '11111111-1111-4111-8111-111111111111';
 it('admits a private Project files default only with the exact host-issued Workflow continuation', async () => {
@@ -434,8 +440,9 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
   };
 }
 
-it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'available'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
-  const entryRef = { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
+it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'available', 'personal-task'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
+  const entryRef = result === 'personal-task' ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') }
+    : { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
   const sourceInstanceId = 'c0bf104e-a7f3-490e-ab44-e92f352e9531';
   const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition }, subject: { entryRef, sourceInstanceId } });
   let admitted: Readonly<Record<string, unknown>> | undefined;
@@ -489,7 +496,7 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
     expect(admitted).toBeUndefined();
     return;
   }
-  if (result !== 'available') {
+  if (result !== 'available' && result !== 'personal-task') {
     await expect(execute()).rejects.toMatchObject({ code: 'source_unavailable', ...(result === 'unavailable' || result === 'unresolved'
       ? { failureCause: { nativeErrorCode: 'source-disconnected', nativeErrorReason: 'authentication' } } : {}) });
     expect(admitted).toBeUndefined();
@@ -505,7 +512,9 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
   const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({
     actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context,
   }));
-  expect(detail.acceptedContext).toMatchObject({ subject: entryRef });
+  expect(detail.acceptedContext).toMatchObject({
+    subject: result === 'personal-task' ? { ...entryRef, collisionScope: 'account:account-1' } : entryRef,
+  });
 });
 
 function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspace?: ReturnType<typeof WorkflowProgressEnvelopeV1Schema.parse>['workspace']) {
@@ -3023,20 +3032,45 @@ definition:
     const currentCause = { ...priorCause, requestRef: 'current-input', requester: { serverId: 'home', accountId: 'account-1' } };
     const priorSettings = ActionsSettingsV1Schema.parse({ v: 1 });
     const currentSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'discussion.invite': { approvalRequiredSurfaces: ['ui'] } } });
+    const personalTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') };
+    const acceptedRuns = new Map<string, ReturnType<typeof runSnapshot>>();
+    const subjectIndexes = new Map<string, WorkflowRunTriageSubjectIndexV1>();
     prior.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, origin: { kind: 'direct', originSessionId: 'origin-1',
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, ...(caller === 'replay-person' ? { subject: personalTask } : {}),
+        origin: { kind: 'direct', originSessionId: 'origin-1',
         authenticatedStarterV1: { requestRef: 'prior-person', requester: priorCause.requester },
         actionPolicy: { surface: 'cli', authority: 'present_user', actionsSettings: priorSettings },
         actionRequestAttributionV1: priorCause } },
     }));
+    if (replay) acceptedRuns.set(runId, prior);
+    if (caller === 'replay-person') subjectIndexes.set(runId, projectTriageEntryAutomationSubjectV1('home', personalTask));
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
-        if (replay && operation.operation === 'get' && operation.runId === runId) return prior;
-        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation === 'get') {
+          const stored = acceptedRuns.get(String(operation.runId));
+          if (stored) return stored;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation === 'list') {
+          const index = WorkflowRunTriageSubjectIndexV1Schema.parse(operation.subjectIndex);
+          const runs = [...acceptedRuns.values()].filter(({ run }) => subjectIndexes.get(run.id)?.subjectKey === index.subjectKey);
+          return { runs: runs.map(snapshot => snapshot.run),
+            acceptedEnvelopesByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.acceptedEnvelope])),
+            keyCensusByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.keyCensus])) };
+        }
         if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        const id = String(operation.runId);
+        if (acceptedRuns.has(id)) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
         acceptedEnvelope = String(operation.acceptedEnvelope);
-        return { kind: 'created', run: { ...runSnapshot().run, id: admittedRunId } };
+        const snapshot = runSnapshot();
+        const stored = { ...snapshot, acceptedEnvelope, run: { ...snapshot.run, id },
+          keyCensus: { ...snapshot.keyCensus, runId: id } };
+        acceptedRuns.set(id, stored);
+        if (operation.subjectIndex !== undefined) {
+          subjectIndexes.set(id, WorkflowRunTriageSubjectIndexV1Schema.parse(operation.subjectIndex));
+        }
+        return { kind: 'created', run: stored.run };
       } }),
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
         machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
@@ -3054,12 +3088,17 @@ definition:
       projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
       isCurrent: async () => caller !== 'revoked', readArtifact: async () => null,
     } }) };
-    const result = await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
-      runId: admittedRunId, source: { kind: 'inline', definition, ...(replay ? { replay: { runId } } : {}) },
-    }), context: { surface: 'ui', authority: caller === 'autonomous' || caller === 'replay-autonomous' ? 'account_automation' : 'present_user',
+    const context: ActionExecutorContext = { surface: 'ui',
+      authority: caller === 'autonomous' || caller === 'replay-autonomous' ? 'account_automation' : 'present_user',
       actionCaller: { kind: 'host' }, callerPermissionMode: 'default', externalActionExecutionAuthorization: proof,
       externalActionTarget: proof.binding.target, ...(replay ? { defaultSessionId: 'origin-1', actionsSettings: currentSettings } : {}),
-      ...(caller === 'replay-attributed' ? { actionRequestAttributionV1: currentCause } : {}) } });
+      ...(caller === 'replay-attributed' ? { actionRequestAttributionV1: currentCause } : {}) };
+    const start = (id: string, replayRunId?: string) => owner.execute({
+      actionId: 'workflow.run.start', context, input: WorkflowRunStartRequestV1Schema.parse({
+        runId: id, source: { kind: 'inline', definition, ...(replayRunId ? { replay: { runId: replayRunId } } : {}) },
+      }),
+    });
+    const result = await start(admittedRunId, replay ? runId : undefined);
     expect(result).toMatchObject({ admission: 'created' });
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
@@ -3080,6 +3119,39 @@ definition:
         envelope: parseWorkflowStoredContentEnvelopeV1(prior.acceptedEnvelope),
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } }))
         .toMatchObject({ kind: 'available', content: { origin: { actionRequestAttributionV1: priorCause } } });
+    }
+    if (caller === 'replay-person') {
+      const expectedTask = { ...personalTask, collisionScope: 'account:prior-requester' };
+      const readSubject = async (id: string) => WorkflowRunGetResultV1Schema.parse(await owner.execute({
+        actionId: 'workflow.run.get', input: { runId: id, includeUsage: false }, context,
+      })).acceptedContext;
+      await expect(readSubject(runId)).resolves.toMatchObject({ subject: expectedTask });
+      await expect(readSubject(admittedRunId)).resolves.toMatchObject({ subject: expectedTask });
+      expect(opened.content.subject).toEqual(expectedTask);
+      await expect(start(admittedRunId, runId)).resolves.toMatchObject({ admission: 'existing' });
+      const repeatedRunId = '33333333-3333-4333-8333-333333333333';
+      await expect(start(repeatedRunId, admittedRunId)).resolves.toMatchObject({ admission: 'created' });
+      await expect(readSubject(repeatedRunId)).resolves.toMatchObject({ subject: expectedTask });
+      const listSubject = async (collisionScope: string) => WorkflowActionOutputSchemasV1['workflow.run.list'].parse(await owner.execute({
+        actionId: 'workflow.run.list', input: WorkflowActionInputSchemasV1['workflow.run.list'].parse({ subject: { ...expectedTask, collisionScope } }), context,
+      })).runs.map(run => run.id).sort();
+      await expect(listSubject(expectedTask.collisionScope)).resolves.toEqual([admittedRunId, repeatedRunId]);
+      await expect(listSubject('personal')).resolves.toEqual([runId]);
+      await expect(listSubject('account:account-1')).resolves.toEqual([]);
+
+      // Repeating your own Run for your own Task stays in that Task's list.
+      const ownRunId = '44444444-4444-4444-8444-444444444444';
+      const storedReplay = acceptedRuns.get(admittedRunId)!;
+      acceptedRuns.set(ownRunId, { ...storedReplay, run: { ...storedReplay.run, id: ownRunId },
+        keyCensus: { ...storedReplay.keyCensus, runId: ownRunId },
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: ownRunId },
+          acceptedSnapshot: { ...opened.content, subject: personalTask },
+        })) });
+      subjectIndexes.set(ownRunId, projectTriageEntryAutomationSubjectV1('home', personalTask));
+      const ownRepeatId = '55555555-5555-4555-8555-555555555555';
+      await expect(start(ownRepeatId, ownRunId)).resolves.toMatchObject({ admission: 'created' });
+      await expect(listSubject('personal')).resolves.toEqual([runId, ownRunId, ownRepeatId]);
     }
     expect(WorkflowRunStartRequestV1Schema.safeParse({ runId, source: { kind: 'inline', definition },
       authenticatedStarterV1: { requestRef: 'forged', requester: { serverId: 'home', accountId: 'victim' } } }).success).toBe(false);
