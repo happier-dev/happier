@@ -21,7 +21,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildRolesRailPickerOption } from '@/components/roles/rail/buildRolesRailPickerOption';
@@ -1090,10 +1090,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
 
     // The shared Who rows and their demanded model details consume the same launch choices.
     const selectedChoice = options.selectedBackendChoice;
-    const draftModelSelection = React.useMemo(() => {
-        const parsed = ProviderBoundModelRefSchema.safeParse((intent === 'review' ? reviewLauncherEngineConfiguration(actionInput) : actionInput).modelSelection);
-        return parsed.success ? parsed.data : null;
-    }, [actionInput, intent]);
+    const { draftModelSelection } = options;
     // One exact-model chooser serves both asks: D9's after a refusal (the refused Agent's default or an
     // exact model), and the Run's own model from the route chip. The route's list loads once asked for.
     const pendingChildChoice = childChoice.choice;

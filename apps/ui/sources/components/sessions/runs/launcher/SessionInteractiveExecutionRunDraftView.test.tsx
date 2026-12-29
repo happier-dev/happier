@@ -3587,6 +3587,37 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await send();
             expect(emittedStarts[0]).toMatchObject({ modelSelection: native, connectedServices: null });
         });
+        it.each(['plan', 'delegate'] as const)('shows the saved connected-account model in the %s route and picker', async (intent) => {
+            const modelSelection = {
+                source: 'connected_account' as const,
+                purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model' },
+                endpointTemplateId: 'api',
+                agentTargetKey: claude(),
+                modelId: 'glm-4.7-organization',
+            };
+            const { ExactModelChoicePicker } = await import('@/components/sessions/modelPicker/useExactModelChoice');
+            await mount({ intent });
+            await showAgentChoices();
+            const agent = agentRows().find(option => option.testID === 'contextual-start-agent:claude')!;
+            await screen.pressByTestIdAsync(`contextual-start-change:${agent.id}`);
+            await waitFor(() => expect(screen.findAllByType(ExactModelChoicePicker)).toHaveLength(1));
+            await act(async () => screen.findAllByType(ExactModelChoicePicker)[0]!.props.onSelect(modelSelection));
+            const storedSelection = () => {
+                const state = getSessionDraftSnapshot({ serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' });
+                const selection = getSessionDraftDocumentField(state?.document ?? null,
+                    executionRunLauncherDraftFieldPath(composer().launcherDraftKey!, 'selection'))?.value;
+                return record(record(selection).actionInput).modelSelection;
+            };
+            await waitFor(() => expect(storedSelection()).toEqual(modelSelection));
+            await screen.unmount();
+            await mount({ intent });
+            const content = await renderChipContent('execution-run-start-route');
+            await content.pressByTestIdAsync('execution-run-route-choice.choose');
+            expect(content.getTextContent()).toContain(modelSelection.modelId);
+            await content.pressByTestIdAsync('execution-run-route-choice.model');
+            expect(modal.show.mock.calls.at(-1)?.[0]?.props?.selected).toEqual(modelSelection);
+        });
+
         it('on a phone says what the Run follows beside when it starts, so a scrolled-away chip never hides it', async () => {
             windowState.width = 390;
             try {

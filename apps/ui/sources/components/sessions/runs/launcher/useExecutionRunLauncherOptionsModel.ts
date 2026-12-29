@@ -220,8 +220,11 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     }, [catalogReady, machineAnswered, params.setActionInput, requestedProfileId, selectedProfileChoice, selectedProfileMatchesSelectedBackend]);
 
     // A model belongs to the Agent it was chosen for; choosing another Agent drops it.
-    const draftModelSelection = PersonalSessionModelRefSchema.safeParse(params.actionInput.modelSelection);
-    const draftModelAgentTargetKey = draftModelSelection.success && draftModelSelection.data ? draftModelSelection.data.agentTargetKey : null;
+    const draftModelSelection = React.useMemo(() => {
+        const parsed = PersonalSessionModelRefSchema.safeParse(params.actionInput.modelSelection);
+        return parsed.success ? parsed.data : null;
+    }, [params.actionInput.modelSelection]);
+    const draftModelAgentTargetKey = draftModelSelection?.agentTargetKey ?? null;
     const runner = params.intent === 'review' ? AgentExecutionTargetV1Schema.safeParse(params.actionInput.runnerAgentTarget) : null;
     const modelAgentTargetKey = runner?.success ? buildBackendTargetKeyV2(runner.data) : selectedBackendChoice?.targetKey;
     React.useEffect(() => {
@@ -302,9 +305,9 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     const hasOwnAccount = params.actionInput.connectedServices !== undefined
         || params.actionInput.connectedServicesByBackendTargetKey !== undefined
         || params.actionInput.connectedServicesDefaultServiceIds !== undefined;
-    const inheritsAutomaticAccount = targetMatchesParent && draftModelSelection.success && !!draftModelSelection.data
-        && !isSessionModelRefSourceBound(draftModelSelection.data)
-        && isNativeAutomaticModelSelectionInputV1(draftModelSelection.data);
+    const inheritsAutomaticAccount = targetMatchesParent && draftModelSelection !== null
+        && !isSessionModelRefSourceBound(draftModelSelection)
+        && isNativeAutomaticModelSelectionInputV1(draftModelSelection);
     // Review targets are explicitly chosen; an empty default is a missing reviewer, not a
     // permission/scope failure. Send and the control that repairs it consume this one answer.
     // A crew row without a chosen Agent is complete: its own Setup names one.
@@ -323,6 +326,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         modelAgentTargetKey,
         targetRequirement,
         targetMatchesParent,
+        draftModelSelection,
         inheritedDraftSelection: inheritsModel && !params.inheritedTeamCredentialModel ? params.inheritedModelSelection ?? null : null,
         inheritedDraftTeamCredentialModel: inheritsModel ? params.inheritedTeamCredentialModel ?? null : null,
         inheritedDraftRoutePresentation: inheritsModel && !hasOwnAccount ? params.inheritedRoutePresentation ?? null : null,

@@ -164,10 +164,7 @@ type ProviderModelChoice = Omit<ExactModelChoice, 'open'> & Readonly<{
 }>;
 
 export function useExactModelChoice(params: ExactModelChoiceParams & { includeProviderConnectedAccounts: true }): ExactModelChoice;
-export function useExactModelChoice(params: Omit<ExactModelChoiceParams, 'selected' | 'includeProviderConnectedAccounts'> & {
-  selected: ProviderBoundModelRef | null;
-  includeProviderConnectedAccounts?: false;
-}): ProviderModelChoice;
+export function useExactModelChoice(params: ExactModelChoiceParams & { includeProviderConnectedAccounts?: false }): ProviderModelChoice;
 export function useExactModelChoice(params: ExactModelChoiceParams): ExactModelChoice {
   return useExactModelChoiceDialog(params);
 }
