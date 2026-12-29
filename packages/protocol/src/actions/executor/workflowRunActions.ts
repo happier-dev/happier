@@ -2107,6 +2107,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const prior = isCurrent && (position === 'before' || position === 'enclosing');
         if (!prior && !lineage.has(index.id) && !(isCurrent && invocationPath.blockId === '$root')) continue;
         const openedContainer = prior ? openSeedContainer(container, position) : undefined;
+        const quietOccurrence = blockKind === 'finish' || index.lifecycle === 'skipped';
+        const openedReason = position === 'before' && prior && reason && (quietOccurrence || index.lifecycle !== 'completed')
+          ? { code: reason.code, ...(quietOccurrence && reason.message !== undefined ? { message: reason.message } : {}) }
+          : undefined;
         if (isCurrent) factIdByPath.set(pathKey(invocationPath), index.id);
         facts.push({
           index: lineage.has(index.id) ? index
@@ -2115,7 +2119,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(frame === undefined ? {} : { frame }),
             ...(openedContainer === undefined ? {} : { container: openedContainer }),
             ...(position !== 'before' || !prior || index.lifecycle !== 'completed' || result === undefined ? {} : { result }),
-            ...(position !== 'before' || !prior || index.lifecycle === 'completed' || !reason ? {} : { reason: { code: reason.code } }) },
+            ...(openedReason === undefined ? {} : { reason: openedReason }) },
         });
       }
       if (inheritedSource) {

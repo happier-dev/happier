@@ -2665,8 +2665,10 @@ links Replayed to that source Run. For a private Test step, the same result
 instead carries `testStep` with its tested occurrence and, when seeded, the
 original source Run and attempt. The editor uses that address to repeat the test
 after reopening. Source facts and previous mock values stay in the accepted
-snapshot. Matching 0.3 Action readers reload together. Ordinary Runs omit both
-projections.
+snapshot. Reused quiet stops carry any resolved explanation in their existing
+seed reason. Seeds without a message still open. Earlier strict development
+readers need the matching 0.3 Action host and daemon to open seeds with a
+message. Ordinary Runs omit both projections.
 
 ## Workflow trigger Event references (unreleased 0.3)
 

@@ -262,6 +262,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         key: keyOf(path, Number(index.attempt)), recordId: index.id, runId: index.runId, blockId: path.blockId,
         path, attempt: Number(index.attempt), memberOrdinal: index.memberOrdinal, lifecycle: index.lifecycle,
         acceptedAtMs: Date.parse(index.createdAt), blockKind, result, frame, container, reason: reason?.code,
+        ...(reason?.message === undefined ? {} : { reasonMessage: reason.message }),
         ...(container && index.lifecycle === 'completed'
           ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
       } satisfies WorkflowCoordinatorInvocation;
