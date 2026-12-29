@@ -368,6 +368,7 @@ export function resolveWorkflowProblemPresentation(
         || (problem.code === null && (refusedAtAuthorization || problem.repair === 'retry')))) {
         const presented = presentActionExecutionFailure(actionFailure, problem.message, {
             closedCodesOnly: true,
+            targetUnavailableMessage: problem.message,
             ...(machineUnavailable && target?.machineName ? { machine: { displayName: target.machineName } } : {}),
         });
         const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
