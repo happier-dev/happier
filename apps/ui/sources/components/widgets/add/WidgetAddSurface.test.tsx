@@ -331,6 +331,21 @@ describe('WidgetAddSurface', () => {
         expect(rec.submits[0]!.draft.size).toBe('small');
     });
 
+    it.each([false, true])('announces an embedded setup completion once (pending approval: %s)', async (approvalPending) => {
+        accessibilityBoundary.os = 'ios';
+        const result = () => ({ ok: true as const, ...(approvalPending ? { approvalPending: true as const } : {}) });
+        const screen = await renderPanel({ sections: [{ id: 'plugins', title: 'Analytics',
+            entries: [widgetEntry(SIGNUPS, recorder(), { result })] }] });
+        await act(async () => { screen.pressByTestId(`add.entry.${SIGNUPS.key}`); });
+        await flushHookEffects({ cycles: 2 });
+        accessibilityBoundary.announce.mockClear();
+        await screen.pressByTestIdAsync('add.detail.submit');
+        await flushHookEffects({ cycles: 3 });
+        expect(accessibilityBoundary.announce.mock.calls).toEqual([[
+            approvalPending ? 'widgetAdd.areaApprovalPending' : 'widgetAdd.justAdded(widget=Signups this week)',
+        ]]);
+    });
+
     it('says pending approval and refusal in place, in the reserved line and on the row, without leaving the pane', async () => {
         const rec = recorder();
         let next: WidgetSetupSubmitResult = { ok: false, message: 'widgetAdd.addFailed' };

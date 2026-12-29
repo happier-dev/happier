@@ -690,6 +690,7 @@ function WidgetAddDetail(props: Readonly<{
                 footerAccessory={keys}
                 commandRef={props.commandRef}
                 {...(props.openOutcome ? { openOutcome: props.openOutcome } : {})}
+                announceCompletion={false}
                 onDone={(result) => props.onDone(entry, result)}
                 onAddAnother={props.onAddAnother}
                 onRefused={(message) => props.onDone(entry, { ok: false, message })}
