@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
 import { cleanUpSiteTriggers, cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
-    putSiteWithTriggerCleanup, retireSiteTriggers, saveSiteInput, siteCollection, SITE_PAGE_LIMIT, triggerKinds, unreferencedTriggers, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+    putSiteWithTriggerCleanup, retireSiteTriggers, saveSiteInput, SITE_PAGE_LIMIT, triggerKinds, unreferencedTriggers, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { enrollMissingSiteTriggers, prepareDeployWatcher, triggerProject } from './siteTriggerEnrollment.js';
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
@@ -104,8 +104,14 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
             } catch (error) {
                 await cleanUpSiteTriggers(unreferencedTriggers(refs, old.workflowTriggers), context);
                 try {
-                    await siteCollection(context).put({ ...old, workflowTriggers: surviving },
-                        { expectedRevision: row.revision, signal: context.signal });
+                    await enrollMissingSiteTriggers(old, surviving, context, placementKind, () => prepareDeployWatcher(old, context));
+                } catch (enrollError) {
+                    context.services.logger.warn('SEO site trigger restore failed', {
+                        siteId: site.id, code: isPluginError(enrollError) ? enrollError.code : 'unknown',
+                    });
+                }
+                try {
+                    await putSiteWithTriggerCleanup({ ...old, workflowTriggers: surviving }, row, {}, context);
                 } catch (restoreError) {
                     context.services.logger.warn('SEO site settings restore failed', {
                         siteId: site.id, code: isPluginError(restoreError) ? restoreError.code : 'unknown',

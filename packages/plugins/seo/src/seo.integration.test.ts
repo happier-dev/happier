@@ -3790,6 +3790,26 @@ describe('SEO daemon Actions', () => {
         expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [(saved as { site: object }).site] });
     });
 
+    it('keeps both old schedules working when retiring one succeeds and the other is refused', async () => {
+        const { baseUrl } = await siteFixture();
+        const workspaceTarget = { machineId: 'history', directory: '/old-workspace' };
+        const { site, action, removalErrors, triggers } = await hostFixture(baseUrl, {
+            siteOptions: { environmentId: 'production', crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget },
+        });
+        const working = [...triggers.values()];
+        const daily = [...triggers].find(([, request]) => WorkflowTriggerAddRequestV1Schema.parse(request).trigger.kind === 'schedule')!;
+        removalErrors.set(daily[0], new PluginError({ code: 'approval_required' }));
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget: { ...workspaceTarget, directory: '/new-workspace' },
+        })).rejects.toMatchObject({ code: 'approval_required' });
+        await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({
+            items: [{ id: site.id, workspaceTarget, crawlAfterDeploy: true, syncGscDaily: true }],
+        });
+        expect([...triggers.values()]).toEqual(expect.arrayContaining(working));
+    });
+
     it('keeps the saved site and its working triggers when a replacement cannot be created', async () => {
         const { baseUrl } = await siteFixture();
         const workspaceTarget = { machineId: 'history', directory: '/old-workspace' };
