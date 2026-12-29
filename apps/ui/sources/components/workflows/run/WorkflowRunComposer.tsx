@@ -86,6 +86,7 @@ import {
   projectWorkflowRunInputFields,
   readWorkflowBlockShape,
   type WorkflowRunInputFieldState,
+  toWorkflowRunDefinition,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import {
@@ -594,7 +595,7 @@ export function WorkflowRunComposer(
   const { replayRunId, agentOverride } = props;
   const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
   const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
-    request: { source: { kind: 'inline' as const, definition: reviewedDefinition,
+    request: { source: { kind: 'inline' as const, definition: toWorkflowRunDefinition(reviewedDefinition),
       ...(retainedReplay ? { replay: retainedReplay } : replayRunId ? { replay: { runId: replayRunId, agentOverride } } : {}) }, roleOverrides: [...startRoleOverrides],
       inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
     machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,

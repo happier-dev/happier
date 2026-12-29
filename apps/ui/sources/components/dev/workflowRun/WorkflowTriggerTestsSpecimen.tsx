@@ -13,6 +13,8 @@ type Scene = (typeof SCENES)[number];
 export const isWorkflowTriggerTestsScene = (scene: string | undefined): scene is Scene => SCENES.some(known => known === scene);
 
 const REF = '11111111-1111-4111-8111-111111111111';
+/** A test the App itself holds: a made-up one can't be read, and the card would say so. */
+const TEST_REF = 'builtin:keep-going';
 const NAMES = ['Sign up', 'Sign in', 'Search', 'Product page', 'Checkout', 'Order history', 'Profile', 'Address book', 'Gift cards'];
 const MACHINE = createMachineFixture({ id: 'mac', metadata: createMachineMetadataFixture({ host: 'macbook-pro', displayName: 'MacBook Pro', homeDir: '/Users/sam' }) });
 const WHERE = { machineId: MACHINE.id, directory: '/Users/sam/shop' };
@@ -29,7 +31,7 @@ const PULL_REQUEST = { clientId: 'pr', trigger: { kind: 'pluginEvent', enabled: 
 export function WorkflowTriggerTestsSpecimen(props: Readonly<{ scene: Scene }>) {
     const [draft, setDraft] = React.useState(() => ({
         ...createWorkflowEditorDraft({ draftId: `trigger-tests-${props.scene}`, name: props.scene === 'test' ? 'Checkout' : 'Shop tests',
-            ...(props.scene === 'test' ? {} : { blocks: NAMES.map((name, index) => ({ kind: 'workflow' as const, id: `t${index}`, name, workflowRef: REF, input: {} })) }) }),
+            ...(props.scene === 'test' ? {} : { blocks: NAMES.map((name, index) => ({ kind: 'workflow' as const, id: `t${index}`, name, workflowRef: TEST_REF, input: {} })) }) }),
         ...(props.scene === 'test' ? { purpose: 'test' as const, pathPatterns: ['apps/shop/checkout/**', 'packages/payments/**'] } : { purpose: 'suite' as const }),
     }));
     const draftStore = useControlledWorkflowEditorDraftStore(draft);
