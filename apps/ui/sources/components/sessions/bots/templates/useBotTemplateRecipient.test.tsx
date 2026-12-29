@@ -18,6 +18,23 @@ let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined
 afterEach(async () => { await home?.dispose(); home = undefined; });
 
 describe('mounted template release reader', () => {
+    it('recognizes the encrypted-account requirement from the copied Bot’s Template source', async () => {
+        home = await createPlainArtifactHomeFixture('https://template-preview-encrypted.test', {
+            currentAccount: true,
+            handleRequest: async path => path === '/v1/artifacts/encrypted-template'
+                ? Response.json({ error: 'recipient_key_unavailable', reason: 'plain_account' }, { status: 409 })
+                : null,
+        });
+        const source = { kind: 'artifact' as const, serverId: home.home.id, artifactId: 'encrypted-template' };
+        const hook = await renderHook(() => useBotTemplateRecipient(source, home!.home.id));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().failed).toBe(true));
+            expect(hook.getCurrent().refusal).toBe('plain_account');
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('opens one addressed release without creating anything and retains it when an explicit refresh fails', async () => {
         home = await createPlainArtifactHomeFixture('https://template-preview.test', { currentAccount: true });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',

@@ -54,8 +54,9 @@ const failure = (code: string): never => { throw Object.assign(new Error(code), 
 function readOperationFailure(error: unknown): ActionExecuteFailure | null {
   const observed = readActionFailureEnvelope(error);
   if (observed) return observed;
-  const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-  return typeof code === 'string' ? { ok: false, errorCode: code, error: code } : null;
+  if (!error || typeof error !== 'object') return null;
+  const code: unknown = Reflect.get(error, 'code');
+  return typeof code === 'string' ? readActionFailureEnvelope({ ...error, ok: false, errorCode: code, error: code }) : null;
 }
 /** The authoring boundary consumes the Artifact owner's admitted access. */
 export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null, purpose: 'edit' | 'release' = 'edit'): BotTemplateDraftV1 {
