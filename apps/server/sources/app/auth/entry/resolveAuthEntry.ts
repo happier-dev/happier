@@ -624,7 +624,7 @@ async function resolveTeamAuthEntry(
             });
         }
         if (admission === 'suspended') return unavailableTeamProjection('membership_suspended');
-        if (admission === 'non_member' && principal && teamContext.admissionMode !== 'invite_only'
+        if (admission === 'non_member' && principal
             && await hasPendingTeamSeatRequestInTx(tx, { teamId, accountId: principal.accountId })) {
             return unavailableTeamProjection('seat_pending');
         }
