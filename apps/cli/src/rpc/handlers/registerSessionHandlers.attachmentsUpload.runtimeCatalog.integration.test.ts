@@ -178,7 +178,7 @@ describe('registerSessionHandlers attachments uploads', () => {
       const read = fileHandlePrototype.read;
       const reading = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      const heldRead = vi.spyOn(fileHandlePrototype, 'read').mockImplementationOnce(async function (buffer, offset, length, position) {
+      const heldRead = vi.spyOn(fileHandlePrototype, 'read').mockImplementationOnce(async function (this: FileHandle, buffer, offset, length, position) {
         reading.resolve();
         await release.promise;
         return await read.call(this, buffer, offset, length, position);

@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { expect, it } from 'vitest';
 
-import { managedMachineActionEndpointPathV1, ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1, ManagedGetOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliManagedMachineReferences } from './machineReferences';
@@ -9,7 +9,7 @@ import { createCliManagedMachineReferences } from './machineReferences';
 it('cancels the pending automation request and starts no later census page', async () => {
     const home = 'http://127.0.0.1:49123';
     const credentials = { token: 'fixture', encryption: null };
-    const machine = ManagedGetOutputV1Schema.parse({
+    const machineRead = ManagedGetOutputV1Schema.parse({
         id: 'managed', homeId: 'srv_home', custodianAccountId: 'owner',
         controller: { machineId: 'controller', installationId: 'installation' },
         launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -18,6 +18,7 @@ it('cancels the pending automation request and starts no later census page', asy
         enrolledMachineId: 'guest', desired: 'start', desiredWhen: 'now', intentRevision: 1,
         retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, wakeOnAcceptedMessage: false,
     });
+    const machine = unwrapManagedMachineReadV1(machineRead);
     const readReferences = createCliManagedMachineReferences({ credentials }, {
         machineReferenceServerUrl: home,
         projectHomeId: machine.homeId,
@@ -35,7 +36,7 @@ it('cancels the pending automation request and starts no later census page', asy
     axios.defaults.adapter = async config => {
         const url = new URL(config.url ?? '', home);
         const response = { status: 200, statusText: 'OK', headers: {}, config };
-        if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return { ...response, data: machine };
+        if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return { ...response, data: machineRead };
         if (url.pathname !== '/v3/automations') return { ...response, status: 404, data: {} };
         const cursor = url.searchParams.get('cursor');
         requestedPages.push(cursor);
