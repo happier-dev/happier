@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierFieldStepper } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { DeploymentServiceCopiesResultV1Schema, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentSavedServiceCopiesV1, resolveDeploymentCopiesPerComputerV1, type DeploymentCopiesPerComputerV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -186,11 +187,13 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
             canIncrement={refusal === undefined && value < max}
             onStep={step => onChange(Math.max(min, Math.min(max, value + step)))}
             renderSymbol={symbol => <Text>{symbol}</Text>}
-        ><Text>{value}</Text></HappierFieldStepper>;
-    return <View style={{ alignItems: 'flex-start', gap: 4 }} testID={`deployment-service-copies-${service}`}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            <Text variant="meta">{title}</Text>
-            {(!refusal || automatic) && <SegmentedTabBar<'fixed' | 'automatic'>
+        ><Text style={styles.value}>{value}</Text></HappierFieldStepper>;
+    const hasModes = !refusal || automatic;
+    return <View style={styles.block} testID={`deployment-service-copies-${service}`}>
+        {/* Labels stand over their controls and the controls share one line. A narrow row moves the numbers and Apply
+            under the choice together, the same way in both modes. */}
+        <View style={styles.controls}>
+            {hasModes && <View style={styles.field}><Text variant="meta" style={styles.quiet}>{title}</Text><SegmentedTabBar<'fixed' | 'automatic'>
                 tabs={[
                     { id: 'fixed', label: t('projects.deployments.overviewStatus.copies.fixed') },
                     { id: 'automatic', label: t('projects.deployments.overviewStatus.copies.automatic'), disabled: refusal !== undefined },
@@ -204,18 +207,23 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
                 }}
                 role="radiogroup" segmentSizing="content" testIDPrefix={`deployment-copies-mode-${service}`}
                 accessibilityLabel={title}
-            />}
-            {automatic ? inputs.map(({ key, label, min, max }) => <View key={key} style={{ gap: 4 }}>
-                <Text variant="meta">{label}</Text>
-                {stepper(key, label, copies[key], min, max, value => setCopies({ ...copies, [key]: value }))}
-            </View>) : stepper('stepper', title, copies, 1, Number.MAX_SAFE_INTEGER, setCopies)}
-            <RoundButton testID={`deployment-copies-apply-${service}`} size="small" display="secondary" loading={pending} disabled={pending || (refusal !== undefined && (copies !== 1 || wanted === 1))}
-                title={t('projects.deployments.overviewStatus.copies.apply')} onPress={() => void applyCopies()} />
+            /></View>}
+            <View style={styles.numbers}>
+                {automatic ? inputs.map(({ key, label, min, max }) => <View key={key} style={styles.field}>
+                    <Text variant="meta" style={styles.quiet}>{label}</Text>
+                    {stepper(key, label, copies[key], min, max, value => setCopies({ ...copies, [key]: value }))}
+                </View>) : <View style={styles.field}>
+                    {!hasModes && <Text variant="meta" style={styles.quiet}>{title}</Text>}
+                    {stepper('stepper', title, copies, 1, Number.MAX_SAFE_INTEGER, setCopies)}
+                </View>}
+                <View style={styles.apply}><RoundButton testID={`deployment-copies-apply-${service}`} size="small" display="secondary" loading={pending} disabled={pending || (refusal !== undefined && (copies !== 1 || wanted === 1))}
+                title={t('projects.deployments.overviewStatus.copies.apply')} onPress={() => void applyCopies()} /></View>
+            </View>
         </View>
-        {automatic && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.cpuBasis')}</Text>}
-        {!automatic && rows.length > 1 && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.total',
+        {automatic && <Text variant="meta" style={styles.quiet}>{t('projects.deployments.overviewStatus.copies.cpuBasis')}</Text>}
+        {!automatic && rows.length > 1 && <Text variant="meta" style={styles.quiet}>{t('projects.deployments.overviewStatus.copies.total',
             { copies: copies * rows.length, computers: rows.length })}</Text>}
-        {refusal && <Text variant="meta">{t(`projects.deployments.overviewStatus.copies.${refusal}`)}</Text>}
+        {refusal && <Text variant="meta" style={styles.quiet}>{t(`projects.deployments.overviewStatus.copies.${refusal}`)}</Text>}
         {rows.map(machine => {
             const running = machine.row?.runningCopies ?? machine.result?.running;
             const status = machine.offline || machine.result?.state === 'unreachable'
@@ -243,3 +251,16 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
         {failure && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.failed')} ({failure})</Text>}
     </View>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // Shrinks to the row or page that holds it, so its lines wrap instead of running past the edge.
+    block: { alignItems: 'flex-start', gap: theme.space.s8, flexShrink: 1, minWidth: 0, maxWidth: '100%', marginTop: theme.space.s12 },
+    controls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: theme.space.s12, maxWidth: '100%' },
+    numbers: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: theme.space.s6, flexShrink: 1, minWidth: 0, maxWidth: '100%' },
+    field: { alignItems: 'flex-start', gap: theme.space.s6, maxWidth: '100%' },
+    // The small button centres on the controls' line.
+    apply: { minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, justifyContent: 'center' },
+    // Room for two digits, so stepping past nine moves nothing.
+    value: { minWidth: theme.space.s24, textAlign: 'center', fontVariant: ['tabular-nums'] },
+    quiet: { color: theme.colors.text.secondary },
+}));

@@ -514,6 +514,11 @@ type CollectionRowActionItems = readonly Omit<NonNullable<ItemProps['secondaryAc
 export type CollectionRowActions = Readonly<{
   accessory?: ReactNode;
   accessoryWraps?: boolean;
+  /**
+   * A list row's accessory is a block of controls: it stands under the whole row at every width, from the row's text
+   * to its end, so the row keeps its own line for its name, its values and its `⋯`.
+   */
+  accessoryBelow?: boolean;
   busy?: boolean;
 }> & (
   | Readonly<{
@@ -2375,9 +2380,12 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
   const pageSection = useHappierPageSection();
   // A list row's open peek is part of the row: the hairline moves beneath the peek (`CollectionPeek`).
-  const divided = stage.dividedKeys?.has(itemKey) === true && !props.beforePeek;
+  // So is a block of controls under the row, which draws that hairline itself.
+  const block = actions.accessoryBelow === true && geometry === 'list' ? actions.accessory ?? null : null;
+  const ruled = stage.dividedKeys?.has(itemKey) === true && !props.beforePeek;
+  const divided = ruled && block === null;
   const reducedMotionPeek = useHappierUiAccessibility().reducedMotion;
-  const rowAccessory = actions.accessory;
+  const rowAccessory = block === null ? actions.accessory : undefined;
   // On a narrow resting row a wrapping accessory goes under the title, on the text column (`ListCells`), so it never
   // squeezes the name nor wraps with the `⋯` onto a line of its own under the mark. Its cell stays (empty), so the
   // `⋯` keeps the title line's end and the row its press target.
@@ -2592,9 +2600,24 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
       {needsYou === null ? null : <CollectionRowNeedsYouHighlightInViewport unopened={needsYou.unopened}
         {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:needs-you` })} />}
       {destinationRow}
+      {block === null ? null : <CollectionRowBlock inset={listRowRuleInset(stage, pageSection)} ruled={ruled}>{block}</CollectionRowBlock>}
     </AnimatedView>
   );
 }
+
+/** A row's block of controls (`accessoryBelow`), on the row's text edge and closed by the hairline the row gave up. */
+function CollectionRowBlock(props: Readonly<{ inset: Readonly<{ marginStart: number; marginEnd: number }>; ruled: boolean; children: ReactNode }>): ReactElement {
+  const theme = useHappierUiTheme();
+  const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
+  return (
+    <View style={[rowBlockStyle, { paddingStart: props.inset.marginStart, paddingEnd: props.inset.marginEnd }]}>
+      {props.children}
+      {props.ruled ? <View pointerEvents="none" style={[peekHairlineStyle, { backgroundColor: palette.rowDivider },
+        { left: props.inset.marginStart, right: props.inset.marginEnd }]} /> : null}
+    </View>
+  );
+}
+const rowBlockStyle: HappierPortableStyle = { alignItems: 'flex-start', paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx };
 
 /** Keeps a selected header's subscription in its own owner, in either existing placement. */
 function CollectionOwnedDetailHeader(props: Readonly<{

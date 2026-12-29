@@ -273,7 +273,7 @@ function healthTest(test: readonly string[]): string | null {
   return kind === 'CMD' || kind === 'CMD-SHELL' ? rest.join(' ') : test.join(' ');
 }
 
-/** Distinct entries in order: replicas of one service report the same configuration once. */
+/** Distinct entries in order: replicas of one service each report the same configuration, ports and mounts included. */
 function distinct(entries: readonly (MachineServiceConfigurationEntry | null)[]): readonly MachineServiceConfigurationEntry[] {
   const seen = new Set<string>();
   return entries.filter((entry): entry is MachineServiceConfigurationEntry => {
@@ -299,17 +299,17 @@ export function machineServiceConfigurationRows(
   const s = 'machineServices.configuration' as const;
   const none: readonly MachineServiceConfigurationEntry[] = [{ value: t(`${s}.none`), note: null }];
   const reported = details.length > 0;
-  const ports = configuration.ports.map((port): MachineServiceConfigurationEntry => ({
+  const ports = distinct(configuration.ports.map((port): MachineServiceConfigurationEntry => ({
     value: `${port.target ?? '?'}${port.protocol ? `/${port.protocol}` : ''}`,
     note: port.published === null ? t(`${s}.notPublished`)
       : t(`${s}.publishedOn`, { address: `${port.bindAddress ?? '0.0.0.0'}:${port.published}` }),
     literal: true,
-  }));
-  const mounts = configuration.mounts.map((mount): MachineServiceConfigurationEntry => {
+  })));
+  const mounts = distinct(configuration.mounts.map((mount): MachineServiceConfigurationEntry => {
     // A mount with no named source is named by its kind, so its kind isn't said twice.
     const note = [mount.source !== null ? mount.type : null, mount.readOnly ? t(`${s}.readOnly`) : null].filter(Boolean).join(' · ');
     return { value: `${mount.source ?? mount.type ?? '?'} → ${mount.target ?? '?'}`, note: note || null, literal: true };
-  });
+  }));
   const images = distinct(details.map((detail) => detail.image === null ? null
     : { value: detail.image, note: detail.imageDigest ? t(`${s}.imageId`, { id: shortImageId(detail.imageDigest) }) : null, literal: true as const }));
   const commands = distinct(details.map((detail) => detail.command && detail.command.length > 0

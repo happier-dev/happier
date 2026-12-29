@@ -366,9 +366,6 @@ function MachineServicePresent(props: Readonly<{
       </MachineTabSubHead>
       <ItemGroup surface="none" header="none" testID="machine-service-state">
         {props.stale}
-        {environmentId && header?.manage && service.deployment ? <MachineDeploymentServiceCopies key={environmentId}
-          serverId={props.serverId} projectSourceId={header.projectSourceId} environmentId={environmentId}
-          machineId={props.machineId} offline={props.offline} service={service} active={props.active} /> : null}
         {investigateSubject && investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner
           outcome={investigation.outcome} serverId={props.serverId} testID="machine-service-investigate"
           onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending}
@@ -416,6 +413,10 @@ function MachineServicePresent(props: Readonly<{
         </BareSectionContent>
         {control.outcome ? <MachineServiceControlOutcomeNotice outcome={control.outcome}
           service={serviceName} machine={machineName} testID="machine-service-control-outcome" style={styles.outcome} /> : null}
+        {/* What the service is doing reads first; its number of copies is set under those facts, apart from the head's actions. */}
+        {environmentId && header?.manage && service.deployment ? <MachineDeploymentServiceCopies key={environmentId}
+          serverId={props.serverId} projectSourceId={header.projectSourceId} environmentId={environmentId}
+          machineId={props.machineId} offline={props.offline} service={service} active={props.active} /> : null}
       </ItemGroup>
       {/* Usage (lab `services/usage`): each replica's usage measured now, then the service's own CPU and memory history
           over the Machine's range. The history reads while this page is presented, with or without a sample. */}

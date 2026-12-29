@@ -1648,6 +1648,24 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId(chart)).not.toBeNull());
     });
 
+    it('lists a port once when two copies report the same one', async () => {
+        const row = service('Compose web');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const port = { target: 80, published: null, bindAddress: null, protocol: 'tcp' };
+        answerAction('machines.services.detail', () => ({ kind: 'service', service: row, runtimeFacts: {
+            configuration: { name: 'web', ports: [port, port], mounts: [], healthcheck: 'absent',
+                restartPolicy: null, resources: { cpus: null, memory: null }, replicas: 2 },
+            observedAt: 1, freshness: 'current' } }));
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-configuration.ports')).not.toBeNull());
+            const ports = textOf(screen.findHostByTestId('machine-service-configuration.ports')!);
+            expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+            expect(ports.split('80/tcp')).toHaveLength(2);
+        } finally { errors.mockRestore(); await screen.unmount(); }
+    });
+
     it('says when a Machine does not report per-service history', async () => {
         const row = service('Machine totals only');
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));

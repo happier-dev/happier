@@ -2728,6 +2728,30 @@ describe('Collection table', () => {
     view.unmount();
   });
 
+  it('keeps a block of controls under the title at every width, with the ⋯ on the title line', () => {
+    const view = mount({
+      presentation: 'list',
+      detail: 'none',
+      useRowActions: (entry) => ({
+        accessoryBelow: true,
+        accessory: <Button testID={`block:${entry.id}`} title="Apply" onPress={() => undefined} />,
+        secondaryActions: [{ id: 'pin', label: 'Pin' }],
+        onSecondaryAction: () => undefined,
+      }),
+    });
+    try {
+      for (const width of [390, 1440]) {
+        view.measure(width);
+        const block = view.query('block:a')!;
+        // What holds both the name and the ⋯ is the row's own line; the block is under it, not between or beside them.
+        let line = view.query('row:a')!;
+        while (line.querySelector('[aria-label="More actions"]') === null) line = line.parentElement!;
+        expect(line.textContent).toContain('Retry idempotent payment intents');
+        expect(line.contains(block)).toBe(false);
+      }
+    } finally { view.unmount(); }
+  });
+
   it('keeps a wrapping accessory and what follows it on the row beside an open detail', () => {
     const view = mount({
       openKey: 'a',

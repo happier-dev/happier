@@ -3325,7 +3325,7 @@ const NO_RESTART_FEEDBACK: ReadonlyMap<string, ServiceRestartFeedback> = new Map
 
 const serviceRowOf = (item: EnvironmentServiceItem) => item.row;
 
-function EnvironmentServiceRows(
+export function EnvironmentServiceRows(
   props: Readonly<{
     services: readonly DeploymentService[];
     /** The services are a failed first deploy's: one without a live row on its Machine did not start. */
@@ -3457,7 +3457,7 @@ function EnvironmentServiceRows(
       ...(machine ? [{ id: 'machine', label: t('projects.deployments.overviewStatus.openOnMachine', { machine: props.machineName }) }] : []),
     ];
     const copies = props.copies
-      ? { accessory: <DeploymentServiceCopies service={service.name} />, accessoryWraps: true } : NO_SERVICE_ROW_ACTIONS;
+      ? { accessory: <DeploymentServiceCopies service={service.name} />, accessoryBelow: true } : NO_SERVICE_ROW_ACTIONS;
     if (secondaryActions.length === 0) return copies;
     return { ...copies, secondaryActions, onSecondaryAction: (id: string) => {
       if (id === 'logs') props.onOpenLogs?.(service.name);
