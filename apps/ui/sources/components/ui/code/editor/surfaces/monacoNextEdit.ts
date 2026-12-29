@@ -237,7 +237,8 @@ export function createMonacoNextEdit(
       event.shiftKey ||
       event.altKey ||
       event.ctrlKey ||
-      event.metaKey
+      event.metaKey ||
+      !editor.hasTextFocus()
     )
       return;
     if (tab()) {
