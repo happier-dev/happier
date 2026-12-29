@@ -31,6 +31,7 @@ import {
   MARK_TEXT_SIZE,
   getMarkGeometry,
   hitTestMarks,
+  isDrawnMark,
   rectFromPoints,
   appendFreehandSegment,
   rectanglePath,
@@ -42,6 +43,18 @@ import { markTextFontFamily, measureMarkText } from './markTextFont';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const BLUR_IN_KEYFRAMES = '@keyframes annotator-blur-in { from { opacity: 0 } to { opacity: 1 } }';
+/** A finished drawing runs along its own line; an arrow's head, which is filled, follows its shaft. */
+function drawMarkIn(mark: Element | null): void {
+  const timing = { duration: motionTokens.durationMs.base, easing: HAPPIER_MOTION_V1.standardEasingCss };
+  for (const path of mark?.querySelectorAll('path') ?? []) {
+    if (!path.getAttribute('stroke')) {
+      path.animate?.({ opacity: [0, 0, 1] }, timing);
+      continue;
+    }
+    const length = path.getTotalLength?.();
+    if (length) path.animate?.({ strokeDasharray: [`${length} ${length}`, `${length} ${length}`], strokeDashoffset: [length, 0] }, timing);
+  }
+}
 /** Past this share of the picture, the element tooltip stands above the box instead (MIS §8b.3). */
 const ELEMENT_TOOLTIP_FLIP = 0.92;
 
@@ -591,6 +604,9 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
           { transform: [`scale(${motionTokens.press.scale})`, 'scale(1)'] },
           { duration: motionTokens.durationMs.release },
         );
+      const shown = new Set(before.map((mark) => mark.id));
+      for (const mark of marks)
+        if (!shown.has(mark.id) && isDrawnMark(mark)) drawMarkIn(svg.querySelector(`[data-mark-id="${mark.id}"]`));
       if (marks.length > 0) return;
     }
     const timing = { duration: motionTokens.durationMs.fast, easing: HAPPIER_MOTION_V1.standardEasingCss };

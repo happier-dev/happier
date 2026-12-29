@@ -6,6 +6,7 @@ import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { ImageMarksDocumentV1Schema, type ImageMarkV1 } from '@happier-dev/protocol';
 import { createImageAnnotator } from './annotatorStore';
 import { annotationAnnouncementText } from './annotationAnnouncement';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
 type KeyboardBoundary = Awaited<ReturnType<typeof import('@/dev/testkit/mocks/keyboardController')['createKeyboardControllerModuleMock']>>;
 const native = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const native = vi.hoisted(() => ({
   keyboard: null as KeyboardBoundary | null,
   measurements: [] as Array<() => void>,
   announced: [] as string[],
+  finishTimings: [] as Array<() => void>,
 }));
 vi.mock('react-native', async () => {
   const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -51,7 +53,12 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('react-native-reanimated', async () => {
   const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-  return createReanimatedModuleMock({ reactiveDerivedValues: true });
+  const module = createReanimatedModuleMock({ reactiveDerivedValues: true });
+  // The platform finishes a timing later; a test lets it land.
+  return { ...module, withTiming: (value: unknown, _config?: unknown, callback?: (finished?: boolean) => void) => {
+    if (callback) native.finishTimings.push(() => callback(true));
+    return value;
+  } };
 });
 vi.mock('react-native-gesture-handler', async () => {
   const { createGestureHandlerMock } = await import('@/dev/testkit/mocks/gestureHandler');
@@ -97,6 +104,8 @@ afterEach(async () => {
   await standardCleanup();
   native.measurements.length = 0;
   native.announced.length = 0;
+  native.finishTimings.length = 0;
+  setReducedMotionPreferenceOverride(null);
   if (native.keyboard) native.keyboard.emitKeyboardEvent('keyboardDidHide', { ...native.keyboard.KeyboardController.state(), height: 0 });
 });
 
@@ -320,6 +329,34 @@ describe('native annotation paint and work shape', () => {
     assertLayers();
     await act(async () => { pan(screen).__handlers.onEnd!(event(80, 80), false); pan(screen).__handlers.onFinalize!(event(80, 80), false); });
     assertLayers();
+  });
+
+  it('draws a new drawing in along its own line before it rests in the picture, and never the opened document', async () => {
+    setReducedMotionPreferenceOverride(false);
+    const annotator = editor([rect]);
+    annotator.setTool('select');
+    const screen = await mount(annotator);
+    const drawingIn = () => screen.findAllByType('SkiaPath').filter(node => node.props.end !== undefined);
+    expect(drawingIn()).toHaveLength(0);
+    await act(async () => { annotator.apply([{ kind: 'mark.add', mark: arrow }], null); });
+    expect(drawingIn()).toHaveLength(1);
+    await act(async () => { native.finishTimings.splice(0).forEach(finish => finish()); });
+    expect(drawingIn()).toHaveLength(0);
+    // The shaft, the head and the rectangle that was there.
+    expect(displayedDraws(screen).filter(draw => draw.kind === 'path')).toHaveLength(3);
+    await act(async () => { annotator.undo(); });
+    await act(async () => { annotator.redo(); });
+    expect(drawingIn()).toHaveLength(0);
+  });
+
+  it('shows a new drawing at once under reduced motion', async () => {
+    setReducedMotionPreferenceOverride(true);
+    const annotator = editor([rect]);
+    annotator.setTool('select');
+    const screen = await mount(annotator);
+    await act(async () => { annotator.apply([{ kind: 'mark.add', mark: arrow }], null); });
+    expect(screen.findAllByType('SkiaPath').filter(node => node.props.end !== undefined)).toHaveLength(0);
+    expect(displayedDraws(screen).filter(draw => draw.kind === 'path')).toHaveLength(3);
   });
 
   it('at 200 real marks, adds one vector without rerasterizing unchanged blurs or redrawing unchanged vectors', async () => {

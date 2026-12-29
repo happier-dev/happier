@@ -12,6 +12,7 @@ import { announceAccessibilityMessage } from '@/components/ui/accessibility/anno
 import { gestureTokens } from '@/components/ui/motion/gestureTokens';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { TextInput } from '@/components/ui/text/Text';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 
 import { AnnotatorMarkMenu } from './AnnotatorMarkMenu';
@@ -72,6 +73,8 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
   const imageDataSource = React.useMemo(() => annotationImageDataSource(annotator.source.uri), [annotator.source.uri]);
   const image = useRawData(imageDataSource, data => decodeAnnotationImage(data, annotator.source));
   const marks = useImageAnnotatorState(annotator, (state) => state.document.marks);
+  const reducedMotion = useReducedMotionPreference();
+  const added = useImageAnnotatorState(annotator, (state) => state.cause === 'edit');
   const crop = useImageAnnotatorState(annotator, (state) => (state.tool === 'crop' ? null : state.document.crop ?? null));
   const selection = useImageAnnotatorState(annotator, (state) => state.selection);
   const tool = useImageAnnotatorState(annotator, (state) => state.tool);
@@ -501,7 +504,7 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
       <View style={CANVAS_FILL} collapsable={false} onLayout={onLayout} testID="annotator-canvas">
         <NativeAnnotationAnnouncer annotator={annotator} />
         <Canvas style={CANVAS_FILL} pointerEvents="none">
-          {image && box.width > 0 ? <NativeAnnotationScene image={image} source={annotator.source} marks={marks}
+          {image && box.width > 0 ? <NativeAnnotationScene image={image} source={annotator.source} marks={marks} drawIn={added && !reducedMotion}
             fit={fit} fontReady={fontReady} numbers={numbers} movingId={movingId} movingTransform={movingTransform}
             textEditId={textEdit?.id} crop={crop} guidance={props.guidance} backgroundColor={theme.colors.surface.base} /> : null}
           {selectionPicture ? <Picture picture={selectionPicture} /> : null}

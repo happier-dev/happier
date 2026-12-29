@@ -14,6 +14,10 @@ export type MarkPath = Readonly<{ d: string; fill?: string; stroke?: string; str
 export type MarkText = Readonly<{ text: string; x: number; y: number; fontSize: number; color: string; align: 'left' | 'center' }>;
 export type MarkGeometry = Readonly<{ paths: readonly MarkPath[]; texts: readonly MarkText[]; bounds: ImageRectV1; labelBounds?: ImageRectV1 }>;
 export type MeasureMarkText = (text: string, fontSize: number) => number;
+/** A mark the hand draws as a line: its line draws itself in when it is added. A stamp, a label or a blur does not. */
+export function isDrawnMark(mark: ImageMarkV1): boolean {
+  return mark.kind === 'arrow' || mark.kind === 'rectangle' || mark.kind === 'ellipse' || mark.kind === 'freehand' || mark.kind === 'highlighter';
+}
 export const MARK_TEXT_SIZE: Readonly<Record<ImageMarkSizeV1, number>> = { s: 14, m: 18, l: 24 };
 /** A text label's corner, as a share of its type size (lab `ia · I2`). */
 export const MARK_LABEL_RADIUS = 0.25;
