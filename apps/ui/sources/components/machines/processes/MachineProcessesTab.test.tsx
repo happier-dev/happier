@@ -7,7 +7,7 @@ import type { DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 
-import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -438,6 +438,30 @@ async function readPageMachineRequest(serverId: string) {
 }
 
 describe('MachineProcessesTab', () => {
+  it('keeps new rows seated across successive samples during a pointer hold', async () => {
+    const { buildMachineProcessesView } = await import('./processesPresentation');
+    const { useStableProcessOrder } = await import('./useStableProcessOrder');
+    const rows = buildMachineProcessesView({
+      answer: createProcessesAnswer(),
+      scope: 'happier',
+      sort: { key: 'memory', direction: 'descending' },
+    }).items.filter(item => item.kind === 'leftBehind');
+    const [newest, firstArrival, initial] = rows as [typeof rows[number], typeof rows[number], typeof rows[number]];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const hook = await renderHook(items => useStableProcessOrder(items, 'memory'), { initialProps: [initial] });
+      await act(async () => { hook.getCurrent().onPointerMove(); });
+      expect((await hook.rerender([firstArrival, initial])).items).toEqual([initial, firstArrival]);
+      expect((await hook.rerender([newest, firstArrival, initial])).items).toEqual([initial, firstArrival, newest]);
+
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      expect(hook.getCurrent().items).toEqual([newest, firstArrival, initial]);
+      await hook.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks Kill on the Machine page once another request to an online Machine fails', async () => {
     const { screen, serverId } = await mount({ page: true, machine: { active: true, presenceProtocolVersion: 1 } });
     await vi.waitFor(() => expect(machinePageOnline(screen)).toBe('true'));
