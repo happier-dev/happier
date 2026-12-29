@@ -389,7 +389,12 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectAutomaticRefusalMeta?(): Readonly<Record<string, string>>;
     /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
     projectPlanReview?(request: Readonly<{
-      toolCall: Readonly<{ title?: string | null; content?: readonly unknown[] | null }>;
+      toolCall: Readonly<{
+        toolCallId?: string | null;
+        kind?: string | null;
+        title?: string | null;
+        content?: readonly unknown[] | null;
+      }>;
       options: readonly Readonly<{ optionId: string; kind: string }>[];
     }>): Readonly<{ plan?: string }> | null;
   }>;

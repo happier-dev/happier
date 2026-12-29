@@ -118,6 +118,52 @@ it('hands a working Agent to the next host: it stays, and everything it says is 
     }
   }), 120_000);
 
+it('settles an unanswered Grok plan review when its Session host is lost', () =>
+  withGrokEngine(async engine => {
+    const { vendor } = engine;
+    const environment = { ...readHostedSessionScope()!.environment };
+    const plan = '# Plan\n\n1. Write made.txt.';
+    const open = (env: typeof environment, text: string | null, metadata?: Parameters<typeof openSession>[2]) =>
+      runAddedHostedSession({ environment: env, workingDirectory: engine.cwd, end() {} }, () => {
+        bindHostedSessionId('engine-session');
+        return openSession({ ...engine, acpSessionModeId: 'plan' }, text, metadata);
+      });
+    reports.length = 0;
+    saved.clear();
+    const first = await open(environment, 'Make a plan');
+    let second: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      await vi.waitFor(() => {
+        expect(vendor.prompts).toHaveLength(1);
+        expect(reports.at(-1)?.heldAgentsV1).toHaveLength(1);
+      }, { timeout: 15_000 });
+      const held = reports.at(-1)!.heldAgentsV1[0]!;
+      const { turnId } = (JSON.parse(first.shown()) as { action?: string; turnId?: string }[]).find(row => row.action === 'begin')!;
+      let reply: unknown;
+      const reviewing = vendor.requestAcpExtension!('cursor/create_plan', { name: 'Plan', plan }).then(result => { reply = result; });
+      const review = expect.objectContaining({ tool: 'ExitPlanMode', arguments: { plan } });
+      await expect(Promise.race([
+        reviewing.then(() => ({ reply })),
+        vi.waitFor(() => expect(Object.values(first.pendingAsks)).toEqual([review])).then(() => 'waiting'),
+      ])).resolves.toBe('waiting');
+
+      // A scheduled handover waits for the review. Disconnect without draining to exercise host loss.
+      await handOverSessionHolderClients();
+      second = await open({ ...environment, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId }) },
+        null, first.readMetadata()!);
+      // The held request reaches the replacement, which lacks the previous host's admission witness.
+      await vi.waitFor(() => expect(reply).toEqual({
+        outcome: { outcome: 'rejected', reason: 'causal_permission_authority_invalid' },
+      }));
+      expect(second.pendingAsks).toEqual({});
+      expect(second.readMetadata()?.sessionModeOverrideV1?.modeId).toBe('plan');
+      expect(vendor.prompts).toHaveLength(1);
+    } finally {
+      await second?.dispose();
+      await first.dispose();
+    }
+  }, undefined, ['default', 'plan', 'ask']), 120_000);
+
 it('replays a tool call and result to the next primary until Home durably stores them', () =>
   withGeminiEngine(async engine => {
     const { vendor } = engine;

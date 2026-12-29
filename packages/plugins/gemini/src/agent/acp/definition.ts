@@ -72,6 +72,16 @@ export const GEMINI_ACP_RUNTIME_DEFINITION = Object.freeze({
     yolo: ['yolo'],
     plan: ['plan'],
   },
+  permissions: {
+    projectPlanReview({ toolCall, options }) {
+      // Gemini names the tool in front of the call ID, or of its own time stamp when the model sent no ID.
+      if (!/^exit_plan_mode(?:__|-)/.test(toolCall.toolCallId ?? '') || toolCall.kind !== 'other'
+        || options.length !== 2
+        || !options.some(option => option.optionId === 'proceed_once' && option.kind === 'allow_once')
+        || !options.some(option => option.optionId === 'cancel' && option.kind === 'reject_once')) return null;
+      return typeof toolCall.title === 'string' ? { plan: toolCall.title } : {};
+    },
+  },
   timeouts: {
     initMs: 120_000,
     idleMs: 500,

@@ -269,6 +269,97 @@ it.each([
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan']));
 
+const nativePlan = '# Plan\n\n1. Write made.txt\n';
+
+it('shows the Grok native plan and preserves the saved permission after review', () =>
+  withGrokEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan',
+      undefined, undefined, undefined, 'read-only');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      const permissionUpdatedAt = session.readMetadata()?.permissionModeUpdatedAt;
+      for (const decision of ['denied', 'approved'] as const) {
+        const reply = vendor.requestAcpExtension!('cursor/create_plan', {
+          overview: 'Write made.txt', plan: nativePlan, todos: [],
+        }).then(
+          response => ({ response }),
+          (error: unknown) => ({ error }),
+        );
+        const seen = await Promise.race([
+          reply,
+          vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => ({
+            ask: Object.values(session.pendingAsks)[0],
+          })),
+        ]);
+        expect(seen).toMatchObject({ ask: { tool: 'ExitPlanMode', nativeChoices: { source: 'grok' }, arguments: { plan: `Write made.txt\n\n${nativePlan}` } } });
+        await session.answer(decision);
+        await expect(reply).resolves.toEqual({ response: { outcome: { outcome: decision === 'approved' ? 'accepted' : 'rejected' } } });
+        expect(session.readMetadata()).toMatchObject({
+          permissionMode: 'read-only', permissionModeUpdatedAt: permissionUpdatedAt,
+          sessionModeOverrideV1: { modeId: decision === 'approved' ? null : 'plan' },
+        });
+        await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+          path: 'made.txt', oldText: 'draft', newText: 'revision',
+        }), 'refused');
+      }
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await session.send('Continue the plan');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
+        path: 'next.txt', oldText: 'draft', newText: 'revision',
+      }), 'refused');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan', 'autoEdit', 'yolo']));
+
+const geminiPlanTitle = 'Exit Plan Mode: ready to implement (.gemini/plans/example.md)';
+
+it.each(['exit_plan_mode__1', 'exit_plan_mode-1767000000000-0'])('shows the Gemini native plan title of %s and keeps saved Read only after approval', toolCallId =>
+  withGeminiEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan',
+      undefined, undefined, undefined, 'read-only');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      const permissionUpdatedAt = session.readMetadata()?.permissionModeUpdatedAt;
+      await vendor.replay!([{
+        id: 'gemini-plan-review', method: 'session/request_permission',
+        params: {
+          sessionId: '$conversation',
+          options: [
+            { optionId: 'proceed_once', name: 'Proceed Once', kind: 'allow_once' },
+            { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
+          ],
+          toolCall: { toolCallId, title: geminiPlanTitle, kind: 'other', status: 'pending' },
+        },
+      }]);
+      await vi.waitFor(() => expect(Object.values(session.pendingAsks)).toContainEqual(expect.objectContaining({
+        tool: 'ExitPlanMode', arguments: { plan: geminiPlanTitle },
+      })));
+      await session.answer('approved');
+      await vendor.replay!([]);
+      expect(session.readMetadata()).toMatchObject({
+        permissionMode: 'read-only', permissionModeUpdatedAt: permissionUpdatedAt,
+        sessionModeOverrideV1: { modeId: null },
+      });
+      await expectWorkspaceEdit(session, vendor.askForFileEdit({
+        path: 'made.txt', oldText: 'draft', newText: 'revision',
+      }), 'refused');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await session.send('Continue the plan');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await expectWorkspaceEdit(session, vendor.askForFileEdit({
+        path: 'next.txt', oldText: 'draft', newText: 'revision',
+      }), 'refused');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan', 'autoEdit', 'yolo']));
+
 it.each([
   { entry: 'opening', permission: 'read-only', restoredMode: 'default' },
   { entry: 'idle permission change', permission: 'read-only', restoredMode: 'default' },

@@ -1,11 +1,13 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpNotificationExtension,
+  AgentAcpRequestExtension,
   AgentAcpRuntimeDefinition,
   AgentAcpRuntimeExtensions,
   AgentSessionRuntimeContext,
   AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createAcpToolNameInferencePreset } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpToolNameInferencePreset, requestAcpPlanReview } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { selectGrokAuthentication } from './auth.js';
 import { readGrokConnectedAccountMode } from '../connectedAccount.js';
@@ -106,11 +108,32 @@ export function buildGrokAcpRuntimeDefinition(
 export const GROK_ACP_RUNTIME_DEFINITION: AgentAcpRuntimeDefinition =
   buildGrokAcpRuntimeDefinition({});
 
+const GROK_CREATE_PLAN_METHOD = 'cursor/create_plan';
+
 export function createGrokAcpRuntimeExtensions(
   context: Pick<AgentSessionRuntimeContext, 'services'>
     | Pick<AgentSessionRuntimeContext, 'services' | 'session' | 'workState'>,
   reopened: { modelGone: boolean } = { modelGone: false },
 ): AgentAcpRuntimeExtensions {
+  const createPlan: AgentAcpRequestExtension = async (params, { requestId, signal }) => {
+    const request = isRecord(params) ? params : {};
+    const name = typeof request.name === 'string' ? request.name : '';
+    const overview = typeof request.overview === 'string' ? request.overview : '';
+    const plan = typeof request.plan === 'string' ? request.plan : '';
+    const toolCallId = typeof request.toolCallId === 'string' ? request.toolCallId : undefined;
+    const review = await requestAcpPlanReview(context.services.interactions, {
+      title: name || 'Approve plan',
+      plan: [overview, plan].filter(Boolean).join('\n\n') || 'Approve plan',
+      toolCallId,
+      requestId,
+      source: 'grok',
+    }, signal);
+    if (review.status === 'approved') return { outcome: { outcome: 'accepted' } };
+    if (review.status === 'declined') {
+      return { outcome: { outcome: 'rejected', ...(review.feedback ? { reason: review.feedback } : {}) } };
+    }
+    return { outcome: { outcome: 'cancelled' } };
+  };
   const sessionNotification = 'workState' in context ? createGrokSessionNotificationObserver({
     context,
     onModelGone: () => { reopened.modelGone = true; },
@@ -145,10 +168,11 @@ export function createGrokAcpRuntimeExtensions(
   };
 
   return Object.freeze({
-    requests: Object.freeze(Object.fromEntries(
-      GROK_ASK_USER_QUESTION_METHODS.map((method) => [method, askQuestion]),
-    )),
-    interactiveRequestMethods: GROK_ASK_USER_QUESTION_METHODS,
+    requests: Object.freeze({
+      ...Object.fromEntries(GROK_ASK_USER_QUESTION_METHODS.map((method) => [method, askQuestion])),
+      [GROK_CREATE_PLAN_METHOD]: createPlan,
+    }),
+    interactiveRequestMethods: Object.freeze([...GROK_ASK_USER_QUESTION_METHODS, GROK_CREATE_PLAN_METHOD]),
     notifications: Object.freeze({
       ...Object.fromEntries(GROK_PROMPT_COMPLETE_METHODS.map((method) => [
         method,
