@@ -1262,6 +1262,35 @@ describe('/reviews live host', () => {
         }
     });
 
+    it('offers no import while Subagents are off, as the import would be refused', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-import-off.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const scope = { serverId, accountId: 'alice' };
+        const settings = (subagents: boolean) => settingsParse({ experiments: true, featureToggles: { 'execution.runs': subagents } });
+        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1, settings: settings(true) });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: input => ({ body: { items: [], cursor: ReviewListRequestV1Schema.parse(input).cursor ? null : 'more' } }) });
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:add')).not.toBeNull());
+            await screen.pressByTestIdAsync('reviews:add');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:import')).not.toBeNull());
+            await act(async () => storage.setState({ settingsVersion: 2, settings: settings(false) }));
+            expect(screen.findByTestId('reviews:start')).not.toBeNull();
+            expect(screen.findByTestId('reviews:import')).toBeNull();
+        } finally {
+            await screen.unmount();
+            restorePopoverGlobals();
+            storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope,
+                settingsVersion: previous.settingsVersion, settings: previous.settings });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
     // Off the web the field mounts only when the magnifier opens it, and the funnel inside it draws the filter menu.
     it.each([['closed', false], ['open', true]] as const)('opens the filter from the title menu on iOS with search %s', async (_search, searchOpen) => {
         const serverId = await homes.addHome({ serverUrl: 'https://reviews-title-filter.example', name: 'Reviews', accountId: 'alice' });

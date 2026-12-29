@@ -54,6 +54,9 @@ import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
 import { useReviewWaits } from './list/useReviewWaits';
 import { reviewSubjectIcon } from './list/reviewSubjectLabel';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
+import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { openSavedReviewImport } from './list/openSavedReviewImport';
 
 const keyOf = (item: ReviewListItemV1) => item.reviewId;
@@ -112,8 +115,10 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     const importReview = React.useCallback(() => {
         if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(reviewViewRoute(id) as never) });
     }, [router, scope]);
-    const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview, opener: addMenuOpener } : undefined,
-        [importReview, scope, startReview]);
+    const importOffered = useStorage(state => isActionEnabledInState(state, REVIEW_IMPORT_ACTION_ID_V1, { surface: 'ui' }));
+    const add = React.useMemo((): ReviewsAdd | undefined => scope
+        ? { start: startReview, ...(importOffered ? { importSaved: importReview } : {}), opener: addMenuOpener } : undefined,
+    [importOffered, importReview, scope, startReview]);
     // A narrow row (the column, a phone) has one line under its name: the fact leads it, and the subject and state
     // say what it is only when nothing needs the person (lab list-home column and 390).
     const phone = useViewportClass() === 'compact';
@@ -308,8 +313,8 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
     </CoreCollectionScope></ItemList>;
 }
 
-/** The collection's ways to add a Review: start one, or import a saved native result. */
-type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void; opener: React.MutableRefObject<(() => void) | null> }>;
+/** The collection's ways to add a Review: start one, or import a saved native result (absent while its Action is off). */
+type ReviewsAdd = Readonly<{ start: () => void; importSaved?: () => void; opener: React.MutableRefObject<(() => void) | null> }>;
 
 /**
  * The Reviews column: the one column header every sidebar column shares (owner 2026-12-10) over its rows. The saved
@@ -371,15 +376,16 @@ function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView;
 
 /** With two ways to add, the "+" opens their menu rather than guessing (Start a review, Import saved review). */
 function ReviewsAddMenu({ add }: Readonly<{ add: ReviewsAdd }>): React.ReactElement {
+    const importOffered = add.importSaved !== undefined;
     const items = React.useMemo((): readonly DropdownMenuItem[] => [
         { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview'),
             subtitle: t('reviewWalkthrough.collection.startReviewPurpose') },
-        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
-            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') },
-    ], []);
+        ...(importOffered ? [{ id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
+            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') }] : []),
+    ], [importOffered]);
     return <CollectionAddMenu testID="reviews:add-menu" triggerTestID="reviews:add" label={t('reviewWalkthrough.collection.add')}
         items={items} showCategoryTitles={false} openerRef={add.opener}
-        onSelect={id => (id === 'import' ? add.importSaved : add.start)()} />;
+        onSelect={id => (id === 'import' && add.importSaved ? add.importSaved : add.start)()} />;
 }
 
 /** The search narrows only the Reviews already loaded, and says so. */
