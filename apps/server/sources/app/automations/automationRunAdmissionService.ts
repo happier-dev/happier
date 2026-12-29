@@ -837,7 +837,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
             executionInputEnvelope: frozen.executionInputEnvelope,
             // A check this Home runs keeps the Home's own state there; no computer opens it.
             triggerDefinitionEnvelope: sourceTrigger && automationTriggerHasPrivateDefinition(sourceTrigger)
-                && ((cause.kind === "trigger" && cause.triggerKind === "pluginEvent" && frozen.workflowDefinitionEnvelope !== null)
+                && ((cause.kind === "trigger" && frozen.workflowDefinitionEnvelope !== null
+                    && (cause.triggerKind === "pluginEvent" || cause.triggerKind === "sessionLifecycle"))
                     || (cause.kind === "conversation" && params.scopedConversationMatches))
                 ? sourceTrigger.definitionEnvelope
                 : null,

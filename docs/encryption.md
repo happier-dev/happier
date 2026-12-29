@@ -122,6 +122,7 @@ details; this list is the overview.
   answers follow the Session's encryption mode.
 - **The Home decides when a saved Workflow starts.**
   The Home also says which trigger started it, just as it supplies the time.
+  For a Session lifecycle trigger that covers a whole Project or computer, the Home supplies the originating Session.
 - **Which of your accounts in a Pool is in use is the Home's answer.**
 - **The danger level of a hosted plugin's Action comes from the Home's
   list entry.**

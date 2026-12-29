@@ -69,6 +69,8 @@ import { sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const previousRunId = '1d4dd16c-d69b-4115-a3b0-e3c92f47f3bd';
@@ -167,6 +169,46 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  it.each(['origin-session', 'other-session'] as const)('uses the saved lifecycle subject for %s', async sourceSessionId => {
+    const machineKeys = tweetnacl.box.keyPair();
+    const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: machineKeys.publicKey,
+      machineKey: machineKeys.secretKey, contentRoot: new Uint8Array(32).fill(9) } };
+    const material = createCliAccountScopedCryptoMaterialSnapshot(credentials);
+    if (!material?.contentPublicKeyFingerprint) throw new Error('Expected Account content material');
+    const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const original = claim(definition);
+    const triggerId = AutomationTriggerIdSchema.parse('review-lifecycle-trigger');
+    const evidence = { v: 1 as const, kind: 'sessionLifecycle' as const, event: 'parentTurnCompleted' as const,
+      sourceSessionId, sourceTurnId: 'turn-1', occurredAt: 1 };
+    const definitionEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writePolicy, kind: 'automation_template_payload', material: material.material,
+      payload: { inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } },
+      randomBytes: getRandomBytes,
+    }) });
+    const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'e2ee', writePolicy, material: material.material, randomBytes: getRandomBytes,
+      binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'sessionLifecycle' },
+      definition: { kind: 'sessionLifecycle', subject: { kind: 'session', serverId: 'server-1', sessionId: 'origin-session' },
+        events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+    }));
+    const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
+    const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness, material }),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      isAcceptedAuthorizationCurrent: async () => true, execution: { ...execution(), credentials },
+      storage: createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } }),
+      prepareAcceptedWorkspaceTarget: workspace,
+    });
+    const matching = sourceSessionId === 'origin-session';
+    await expect(coordinate({ ...original, definitionEnvelope, triggerDefinitionEnvelope, accountCurrentness,
+      automationCause: { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 0,
+        occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+        evidence: { event: evidence.event, sourceSessionId, sourceTurnId: evidence.sourceTurnId, policy: { kind: 'everyMatch' } } },
+    })).resolves.toMatchObject({ state: 'failed', reason: matching ? 'workspace_unavailable' : 'content_unavailable' });
+    expect(workspace).toHaveBeenCalledTimes(matching ? 1 : 0);
+  });
+
   it.each([
     { sourceKind: 'saved', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
     { sourceKind: 'saved', bodyVersion: 3, reserved: true, expectedState: 'skipped', fingerprint: false },

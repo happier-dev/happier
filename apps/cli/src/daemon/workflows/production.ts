@@ -50,6 +50,7 @@ import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/pro
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
+import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -2529,8 +2530,22 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // A frozen predecessor owns its exact source and has no mutable scope/ref.
       const scopeSessionId = frozen.success ? null : claim.scopeSessionId;
       // An admitted lifecycle occurrence owns its source independently of the habit's lifetime scope.
-      const sourceSessionId = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'sessionLifecycle'
-        ? claim.automationCause.evidence.sourceSessionId : undefined;
+      const lifecycleCause = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'sessionLifecycle'
+        ? claim.automationCause : undefined;
+      const sourceSessionId = lifecycleCause?.evidence.sourceSessionId;
+      if (lifecycleCause && !frozen.success && accountEncryption?.witness.mode === 'e2ee') {
+        const openedTrigger = readAutomationTriggerDefinitionStoredPayloadV1({
+          binding: { v: 1, automationId: claim.automationId, triggerId: lifecycleCause.triggerId,
+            triggerRevision: lifecycleCause.triggerRevision, triggerKind: lifecycleCause.triggerKind },
+          payload: openedContent.triggerDefinition,
+        });
+        if (openedTrigger.kind !== 'available') return refuse('trigger_definition', 'content_unavailable');
+        const definition = AutomationSessionLifecycleTriggerSchema.safeParse(openedTrigger.definition);
+        if (!definition.success || (definition.data.subject?.kind === 'session'
+          && definition.data.subject.sessionId !== sourceSessionId)) {
+          return refuse('trigger_definition', 'content_unavailable');
+        }
+      }
       const originSessionId = sourceSessionId ?? scopeSessionId ?? undefined;
       const storedDefinition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(definitionContent);
       const target = readTriggerTargetV1({ workflowDefinitionId: frozen.success ? null : claim.workflowDefinitionId,
@@ -2956,10 +2971,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       });
       const reviewTurn = source.kind === 'catalog' && source.ref === REVIEW_AND_CONVERGE_BUILTIN_ID
         && inputs.reviewSession === undefined
-        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'sessionLifecycle'
-        && (approvalCause.evidence.event === 'parentTurnCompleted' || approvalCause.evidence.event === 'turnCommitted')
-        && approvalCause.evidence.sourceTurnId
-        ? { sessionId: approvalCause.evidence.sourceSessionId, turnId: approvalCause.evidence.sourceTurnId }
+        && lifecycleCause && sourceSessionId !== undefined
+        && (lifecycleCause.evidence.event === 'parentTurnCompleted' || lifecycleCause.evidence.event === 'turnCommitted')
+        && lifecycleCause.evidence.sourceTurnId
+        ? { sessionId: sourceSessionId, turnId: lifecycleCause.evidence.sourceTurnId }
         : undefined;
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({

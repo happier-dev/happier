@@ -39,12 +39,12 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import { admitSessionLifecycleAutomationRunsTx, buildLifecycleCause } from "./automationSessionLifecycleAdmission";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
-import { claimAutomationRun } from "./automationClaimService";
+import { claimAutomationRun, toAutomationV3WorkerClaimResponse } from "./automationClaimService";
 import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService";
 import { failAutomationRun } from "./automationRunService";
 import { validateSessionLifecycleTriggerRegistrationTx } from "./automationSessionLifecycleRegistration";
 import { decodeAutomationRunCause, encodeAutomationRunCause } from "./automationRunCauseCodec";
-import { clearAutomationRunHistory, createAutomation, deleteAutomationTrigger, getAutomation, updateAutomationTrigger } from "./automationCrudService";
+import { clearAutomationRunHistory, createAutomation, deleteAutomationTrigger, getAutomation, readAutomationAccountEncryptionMigrationInventoryInTx, updateAutomationTrigger } from "./automationCrudService";
 import { isAutomationOriginRunPublisherTx, readAutomationOriginTriggerIdsTx } from "./automationTriggerCauseChain";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { loadAutomationSessionLifecycleStatusProjections } from "./automationSessionLifecycleStatusProjection";
@@ -1210,6 +1210,57 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             expect(await inTx(tx => isAutomationOriginRunPublisherTx(tx, { accountId: current.accountId,
                 machineId: assignment.machineId, runId: run.id }))).toBe(true);
         });
+    });
+
+    it.each(["e2ee", "plain"] as const)("carries the admitted lifecycle trigger definition on the %s claim and its receipt replay", async mode => {
+        const current = await source();
+        if (mode === "e2ee") {
+            await db.account.update({ where: { id: current.accountId },
+                data: { encryptionMode: mode, ...createSignedAccountContentBinding() } });
+        }
+        const attached = await trigger({ ...current, workflow: true, policy: { kind: "everyMatch" } });
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(9) };
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null });
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const payload = { workspace: { directory: "/tmp/exact-turn" }, executionTarget: { kind: "session" } };
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: mode === "e2ee"
+                ? { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                    writePolicy, kind: "automation_template_payload", material, randomBytes, payload,
+                }) }
+                : { t: "plain", v: payload },
+        });
+        if (recipe.kind !== "available") throw new Error("Workflow recipe unavailable");
+        await db.automation.update({ where: { id: attached.automationId }, data: { templateCiphertext: recipe.serialized } });
+        const { revision } = await db.automationTrigger.findUniqueOrThrow({ where: { id: attached.id }, select: { revision: true } });
+        const binding = { v: 1, automationId: attached.automationId, triggerId: AutomationTriggerIdSchema.parse(attached.id),
+            triggerRevision: revision, triggerKind: "sessionLifecycle" } as const;
+        const definition = { kind: "sessionLifecycle", subject: { kind: "session", serverId, sessionId: current.sessionId },
+            events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } } satisfies AutomationSessionLifecycleTrigger;
+        const triggerDefinitionEnvelope = JSON.stringify(mode === "e2ee"
+            ? sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writePolicy, material, randomBytes, binding, definition })
+            : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, binding, definition }));
+        await db.automationTrigger.update({ where: { id: attached.id }, data: { definitionEnvelope: triggerDefinitionEnvelope } });
+        const assignment = await db.automationAssignment.findFirstOrThrow({ where: { automationId: attached.automationId } });
+        const machineInstallationId = randomUUID();
+        await db.machine.update({ where: { id: assignment.machineId }, data: { installationId: machineInstallationId } });
+        const result = await applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
+            v: 1, sessionId: current.sessionId, turnId: current.turnId, mutationId: `complete-${current.suffix}`,
+            action: "complete", observedAt: Date.now(),
+        } });
+        expect(result).toMatchObject({ ok: true, didApply: true });
+        const queued = await db.automationRun.findFirstOrThrow({ where: { automationId: attached.automationId, state: "queued" } });
+        const request = { accountId: current.accountId, machineId: assignment.machineId, leaseDurationMs: 60_000,
+            scope: "workflow" as const,
+            claimRequest: { machineInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } };
+        expect.soft(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
+            id: queued.id, triggerDefinitionEnvelope,
+        } });
+        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
+            id: queued.id, attempt: 1, triggerDefinitionEnvelope,
+        } });
+        const inventory = await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId: current.accountId }));
+        expect(inventory.runs.find(run => run.runId === queued.id)).toMatchObject({ triggerDefinitionEnvelope });
     });
 
     it("settles a claimed workflow refusal as skipped without starting custody or producing effects", async () => {

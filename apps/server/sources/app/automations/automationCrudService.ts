@@ -2582,11 +2582,13 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     const scopedPullRequest = automationId !== null && cause.kind === "conversation" && cause.triggerId !== undefined;
     let definitionBinding: AutomationTriggerDefinitionBindingV1 | undefined;
     if (triggerDefinitionEnvelope !== undefined && isWorkflowRun && automationId !== null
-        && cause.kind === "trigger" && cause.triggerKind === "pluginEvent") {
+        && cause.kind === "trigger" && (cause.triggerKind === "pluginEvent" || cause.triggerKind === "sessionLifecycle")) {
         definitionBinding = {
             v: 1, automationId, triggerId: cause.triggerId, triggerKind: cause.triggerKind,
-            triggerRevision: cause.triggerRevision, eventRef: cause.evidence.eventRef,
-            sourceSelectorId: cause.evidence.sourceSelectorId,
+            triggerRevision: cause.triggerRevision,
+            ...(cause.triggerKind === "pluginEvent" ? {
+                eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId,
+            } : {}),
         };
     }
     if (causeCarriesOccurrenceEvidence(cause)) {
