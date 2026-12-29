@@ -307,7 +307,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     useDeploymentStarterList(
       { query: search, scope: scope ?? undefined },
       { presented: (step === 'start' || resolvingStarter) && scope !== null },
-      machines.length > 0,
     );
   // Describe your app (journey-deploy S1/S2/S!): the suggestion owner's last report, and the setup the person chose.
   const auto = useNewAppAutoSuggestions({ serverId: scope?.serverId ?? null, active: step === 'auto',
@@ -1159,8 +1158,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         })()}
         {/* Something new or already built: Describe your app (it suggests a starter), an image, a Compose file or a
             folder. Starters themselves are one press away (All starters) or found by the step's search. */}
-        {/* All starters leaves the step for the Store's starter kind; with nothing there (no Machine online, or none
-            listed) it would open an empty page, so the cause line below stands alone (DESIGN-ACCEPT-OWNED-1202 §1). */}
+        {/* When the catalog is empty or requires a Machine, the cause line takes the place of All starters
+            (DESIGN-ACCEPT-OWNED-1202 §1). */}
         <ItemGroup testID="newApp.other" surface="none" title={t('newApp.startNew')}
           action={starterState === 'needsMachine' || starterState === 'empty' ? undefined
             : <TextLinkButton testID="newApp.allStarters" size="meta" label={t('newApp.allStarters')} onPress={browseStarters} />}>
@@ -1185,9 +1184,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             {searchingStarters && starterState === 'loading' ? (
               <SurfaceStateCard testID="newApp.loading" kind="loading" layout="inline" title={t('common.loading')} />
             ) : null}
-            {/* One cause, one line: starters are read on a Machine, so a person without one online is offered the
-                Add a computer flow that keeps this draft, instead of one Retry card per source. These cause lines stand at
-                rest too: they say why All starters and the search have nothing to offer. */}
+            {/* When the catalog requires a Machine, offer the Add a computer flow that keeps this draft. */}
             {starterState === 'needsMachine' ? (
               <SurfaceStateCard
                 testID="newApp.needsMachine"

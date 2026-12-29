@@ -35,7 +35,7 @@ const { waitForHomeGovernance } =
 const { NewAppScreen } = await import('./NewAppScreen');
 
 it('runs an app that already exists: Already built continues to Where it runs in the dialog, Browse opens the catalog (journey-deploy D3)', async () => {
-  // An admitted Home Account with no starter source: the repository-free ways stay available.
+  // The repository-free ways stay available before any starter is selected.
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(
     'https://new-app-ways.test',
     {
@@ -98,7 +98,7 @@ it('as its own page, a way out goes straight to its destination and Back leaves 
     'https://new-app-ways-route.test',
     {
       key: 'registry-sources',
-      value: { v: 2, disabledSourceIds: [], sources: [] },
+      value: { v: 2, disabledSourceIds: ['happier.deployment.templates/starters'], sources: [] },
     },
     'updated',
     { handleRequest: async () => null },
@@ -111,8 +111,8 @@ it('as its own page, a way out goes straight to its destination and Back leaves 
     await waitForHomeGovernance(() =>
       expect(screen.findByTestId('newApp.fromCatalog')).toBeTruthy(),
     );
-    // No starter source answers here, so All starters (a way out to an empty Store page) is not offered.
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.needsMachine')).toBeTruthy());
+    // With an empty catalog, the empty state takes the place of All starters.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.startersEmpty')).toBeTruthy());
     expect(screen.findByTestId('newApp.allStarters')).toBeNull();
     await screen.pressByTestIdAsync('newApp.back');
     expect(
