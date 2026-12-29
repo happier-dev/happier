@@ -804,6 +804,9 @@ test('a case that needs a built package did not run, and an older failure of it 
   const open = await tests();
   assert.deepEqual(open.failures, {});
   assert.match(open.page, /ran in part, some of its cases did not run: src\/one\.test\.ts/u);
+  file('two', "it('uses a helper program', () => { throw new Error('tests require native preparation of the target artifacts (missing)'); }); it('is one', () => expect(value).toBe(1));");
+  commit('test: use a helper program', 'FOUR');
+  assert.deepEqual((await tests()).failures, {});
 });
 
 test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {

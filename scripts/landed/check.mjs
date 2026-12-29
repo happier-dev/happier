@@ -693,11 +693,11 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : `no test failed, but the run did: ${reason}`;
       // A copy of the sources has no built packages. A case that starts a program from one didn't run; GitHub, which builds them, answers.
-      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: )dist\//u.test(output);
+      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: )dist\/|require native preparation of the target artifacts/u.test(output);
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
         const failed = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
-        if (unbuilt && failed.some(({ failureMessages }) => /internal\/modules\/esm\/resolve|\bdist\//u.test(failureMessages?.join('\n')))) {
+        if (unbuilt && failed.some(({ failureMessages }) => /internal\/modules\/esm\/resolve|\bdist\/|require native preparation/u.test(failureMessages?.join('\n')))) {
           for (const one of failed) one.status = 'unbuilt';
           suite.status = 'passed';
         }
