@@ -2317,8 +2317,10 @@ review. Apply and Undo do not open that profile review again. An Update that
 widens fields or changes the query prepares the required snapshot into the same
 write; hiding fields and layout-only changes need no follow-on refresh. Publish
 covers daily facts-only refresh by the native daemon. Refresh defaults to Allowed;
-explicit per-surface Off or Ask still prevents unattended execution. Resume is
-direct in the UI and defaults to Ask for agents because it exposes the page again.
+explicit per-surface Off or Ask for Refresh still prevents unattended execution.
+A due Refresh reads the current publication under its own Action policy, even
+when the standalone Read Action is Off. Resume is direct in the UI and defaults
+to Ask for agents because it exposes the page again.
 `settings.get`/`settings.set` with
 `target.kind: 'public_profile_draft'` address the answering client's mounted Look
 draft, not the published record or ordinary Account preferences. Named layouts

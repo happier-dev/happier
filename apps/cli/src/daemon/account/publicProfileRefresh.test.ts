@@ -40,11 +40,13 @@ describe('native Account public-profile refresh participant', () => {
 
   it('refreshes due published facts at startup and daily through the real Usage builder and snapshot HTTP owner', async () => {
     const f = await fixture();
+    f.setSettings({ v: 1, actions: { 'account.public_profile.get': { enabled: false } } });
     const before = f.readOwner();
     f.start();
     await vi.advanceTimersByTimeAsync(0);
     await vi.waitFor(() => expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.written).toBe(1), { interval: 0 });
     expect(f.refreshes).toHaveLength(1);
+    expect(f.requests.filter(request => request.path === '/v1/account/public-profile')).toHaveLength(1);
     expect(f.refreshes[0]).toMatchObject({ query: { population: 'public_eligible_personal' },
       snapshot: { computedAtMs: Date.now(), facts: { tokens: 10 } } });
     expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.written).toBe(1);
@@ -63,10 +65,13 @@ describe('native Account public-profile refresh participant', () => {
     await vi.waitFor(() => expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.written).toBe(2), { interval: 0 });
     expect(f.refreshes).toHaveLength(2);
     expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.written).toBe(2);
-    f.setSettings({ v: 1, actions: { 'account.public_profile.refresh': { enabled: false } } });
+    f.setSettings({ v: 1, actions: {
+      'account.public_profile.get': { enabled: false }, 'account.public_profile.refresh': { enabled: false },
+    } });
     await vi.advanceTimersByTimeAsync(DAY_MS);
     await vi.waitFor(() => expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.suppressed).toBe(1), { interval: 0 });
     expect(f.refreshes).toHaveLength(2);
+    expect(f.requests.filter(request => request.path === '/v1/account/public-profile')).toHaveLength(2);
   });
 
   it('uses the stored snapshot computation time for the exact first daily deadline', async () => {

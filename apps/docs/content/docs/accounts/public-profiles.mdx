@@ -150,6 +150,9 @@ Public pages name the Account service with its configured
 `HAPPIER_ACCOUNT_SERVICE_DISPLAY_NAME`. Without one, they show only the public
 ingress host, omitting its scheme, port and path; links still use the complete
 public URL.
+
+Turning the Read Action Off still allows a permitted daily Refresh.
+
 Development-only native daemon wiring checks for facts-only refresh after 24
 hours. Actual unattended due/startup/reconnect execution still needs loaded
 integration validation; invoking Refresh manually does not prove that schedule.

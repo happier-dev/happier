@@ -80,8 +80,15 @@ export type PreparedPublicProfileAction = Readonly<{
   /** Private selection feedback is local to the Action, never a published field. */
   omittedPrivateProjectCount?: number;
 }>;
+/** Local result consumed only by the native refresh scheduler. */
+export const PublicProfileRefreshSkippedSchema = z.strictObject({
+  kind: z.literal('refresh_skipped'),
+  nextAutomaticRunAfterMs: z.nullable(z.number()),
+});
+
 export type PublicProfileActionPreparation = Readonly<{ kind: 'prepared'; effect: PreparedPublicProfileAction }>
-  | Readonly<{ kind: 'settled'; result: ActionExecuteResult }>;
+  | Readonly<{ kind: 'settled'; result: ActionExecuteResult }>
+  | Readonly<z.infer<typeof PublicProfileRefreshSkippedSchema>>;
 
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 /** A captured Account refusal has one typed meaning across both host bindings. */
@@ -214,6 +221,16 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
   if (!parsedRead.success) return unavailable('invalid_stored_content');
   const owner = parsedRead.data;
   const record = owner.kind === 'ready' ? owner.record : null;
+  const intervalMs = actionId === 'account.public_profile.refresh' ? context.publicProfileRefreshIntervalMs : undefined;
+  if (intervalMs !== undefined) {
+    if (record?.state !== 'published' || record.restriction) {
+      return { kind: 'refresh_skipped', nextAutomaticRunAfterMs: null };
+    }
+    if (record.snapshot) {
+      const untilDueMs = record.snapshot.computedAtMs + intervalMs - Date.now();
+      if (untilDueMs > 0) return { kind: 'refresh_skipped', nextAutomaticRunAfterMs: untilDueMs };
+    }
+  }
   if (record?.restriction) return unavailable('restricted');
   if (actionId === 'account.public_profile.update') {
     const intent = PublicProfileUpdateIntentV1Schema.parse(value);

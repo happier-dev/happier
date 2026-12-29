@@ -807,6 +807,8 @@ export type ActionExecutorContext = Readonly<{
   captureUsageSourceDiscovery?: (inventory: import('../../usage/usageSources.js').UsageSourcesActionListV1) => void;
   /** Exact prepared public disclosure, retained only by the live host invocation. Never wire input. */
   publicProfilePreparedAction?: import('./publicProfileActions.js').PreparedPublicProfileAction;
+  /** Cadence for the native daemon's refresh invocation. Never Action input. */
+  publicProfileRefreshIntervalMs?: number;
   /** Host-local handoff of the canonical preview computation; never Action/RPC input. */
   capturePublicProfilePreview?: (preview: import('./publicProfileActions.js').PublicProfilePreviewAdmission) => void;
   /** The same mounted Editor's pending or completed preview, retained for its Publish. */

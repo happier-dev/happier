@@ -334,7 +334,7 @@ import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_
 import { executeUsageAction, type UsageActionReadChild } from './executor/usageActions.js';
 import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_HISTORY_ACTION_IDS, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1, USAGE_EXPORT_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { isPublicProfilePreparationActionIdV1 } from '../account/publicProfileActionIds.js';
-import { preparePublicProfileAction, executePublicProfileAction } from './executor/publicProfileActions.js';
+import { preparePublicProfileAction, executePublicProfileAction, PublicProfileRefreshSkippedSchema } from './executor/publicProfileActions.js';
 import { executeUsageCoachAction } from './executor/usageCoachActions.js';
 import { isWorkspaceActionId } from './workspaceActionFamily.js';
 import { isFilesystemActionId } from './filesystemActionFamily.js';
@@ -4527,6 +4527,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         catch (error) {
           if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           return { ok: false, ...normalizeActionExecutorThrownError(error) };
+        }
+        if (prepared.kind === 'refresh_skipped') {
+          const result = settleActionOutput(actionId, { ok: true, result: prepared },
+            ctx.actionRequestId ?? undefined, PublicProfileRefreshSkippedSchema);
+          return options?.prepareOnly ? { kind: 'settled', result } : result;
         }
         if (prepared.kind === 'settled') {
           if (!prepared.result.ok) return prepared.result;

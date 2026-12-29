@@ -1,20 +1,16 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PublicProfileMutationResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { PublicProfileRefreshSkippedSchema } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '../lifecycle/singleFlightIntervalLoop';
 import type { DaemonServerWorkScheduler } from '../serverWork';
 
 type RefreshContext = Readonly<{ surface: 'cli'; signal: AbortSignal }>;
 
-/** Captured Account Actions project state; this participant never owns profile admission. */
+/** The shared Action executor owns CLI authorization, due state and facts-only preparation. */
 export type PublicProfileRefreshActions = Readonly<{
-  readMaintenanceState(context: RefreshContext): Promise<
-    | Readonly<{ kind: 'published'; computedAtMs: number | null }>
-    | Readonly<{ kind: 'inactive' }>
-  >;
-  /** The shared Action executor owns CLI authorization and facts-only preparation. */
-  refresh(context: RefreshContext): Promise<ActionExecuteResult>;
+  refresh(context: RefreshContext, intervalMs?: number): Promise<ActionExecuteResult>;
 }>;
 
 export function startPublicProfileRefresh(params: Readonly<{
@@ -42,27 +38,17 @@ export function startPublicProfileRefresh(params: Readonly<{
             nextAutomaticRunAfterMs = null;
             return { status: 'suppressed', reason: 'account_retired' };
           }
-          const context = { surface: 'cli', signal } as const;
-          const state = await params.actions.readMaintenanceState(context);
-          if (signal.aborted) {
-            nextAutomaticRunAfterMs = null;
-            return { status: 'suppressed', reason: 'account_retired' };
-          }
-          if (state.kind !== 'published') {
-            nextAutomaticRunAfterMs = null;
-            return { status: 'suppressed', reason: 'not_published' };
-          }
-          const untilDueMs = state.computedAtMs === null ? 0 : state.computedAtMs + dayMs - Date.now();
-          if (untilDueMs > 0) {
-            nextAutomaticRunAfterMs = untilDueMs;
-            return { status: 'suppressed', reason: 'not_due' };
-          }
-          const result = await params.actions.refresh(context);
+          const result = await params.actions.refresh({ surface: 'cli', signal }, dayMs);
           if (signal.aborted) {
             nextAutomaticRunAfterMs = null;
             return { status: 'suppressed', reason: 'account_retired' };
           }
           if (!result.ok) return { status: 'suppressed', reason: result.errorCode };
+          const skipped = PublicProfileRefreshSkippedSchema.safeParse(result.result);
+          if (skipped.success) {
+            nextAutomaticRunAfterMs = skipped.data.nextAutomaticRunAfterMs;
+            return { status: 'suppressed', reason: nextAutomaticRunAfterMs === null ? 'not_published' : 'not_due' };
+          }
           if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
             return { status: 'suppressed', reason: 'approval_required' };
           }
