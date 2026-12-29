@@ -26,6 +26,61 @@ function question(id: string) {
 }
 
 describe('QuestionSendGroup', () => {
+  it('publishes a sibling before the batch settles and retries only a rejected answer', async () => {
+    const first = question('q1');
+    let reject!: (error: Error) => void;
+    const second = {
+      ...question('q2'),
+      send: vi.fn()
+        .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }))
+        .mockResolvedValueOnce('sent'),
+    };
+    const screen = await renderScreen(
+      <QuestionSendGroup>
+        <ReadyQuestionEntry question={first} ready />
+        <ReadyQuestionEntry question={second} ready />
+      </QuestionSendGroup>,
+    );
+    const send = () => screen.findByTestId('question-group-send')?.props.onPress();
+    await act(async () => { send(); });
+    const earlyResult = screen.findByTestId('question-group-result:q1');
+    expect(earlyResult).toBeTruthy();
+    await act(async () => { reject(new Error('Home unavailable')); });
+    expect(screen.getTextContent()).toContain('Home unavailable');
+    await act(async () => { send(); });
+    expect(screen.findByTestId('question-group-result:q1')).toBeTruthy();
+    expect(screen.findByTestId('question-group-result:q2')).toBeTruthy();
+    expect(first.send).toHaveBeenCalledOnce();
+    expect(second.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('can send a ready question after the editor leaves and forgets a withdrawn occurrence', async () => {
+    const detached = question('q1');
+    let withdraw: (() => void) | undefined;
+    const first = { ...detached, sendDetached: detached.send, watchWithdrawal(listener: () => void) {
+      withdraw = listener;
+      return () => { withdraw = undefined; };
+    } };
+    const removed = question('q2');
+    let remove: (() => void) | undefined;
+    const second = { ...removed, sendDetached: removed.send, watchWithdrawal(listener: () => void) {
+      remove = listener;
+      return () => { remove = undefined; };
+    } };
+    const host = (show: boolean) => <QuestionSendGroup>
+      {show ? <><ReadyQuestionEntry question={first} ready /><ReadyQuestionEntry question={second} ready /></> : null}
+    </QuestionSendGroup>;
+    const screen = await renderScreen(host(true));
+    await screen.update(host(false));
+    await act(async () => { remove?.(); });
+    await screen.pressByTestIdAsync('question-group-send');
+    expect(screen.findByTestId('question-group-result:q1')).toBeTruthy();
+    expect(detached.send).toHaveBeenCalledOnce();
+    expect(removed.send).not.toHaveBeenCalled();
+    await screen.unmount();
+    expect(withdraw).toBeUndefined();
+  });
+
   it('counts every grouped question and sends only the answered ones', async () => {
     const first = question('q1');
     const second = question('q2');

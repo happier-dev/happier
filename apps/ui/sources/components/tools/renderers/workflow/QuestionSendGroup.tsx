@@ -19,6 +19,8 @@ type ReadyQuestion = Readonly<{
     dismissAction?: React.ReactNode;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
+    sendDetached?: () => Promise<GroupedQuestionResult>;
+    watchWithdrawal?: (withdraw: () => void) => () => void;
     replyFromComposer?: (text: string) => Promise<GroupedQuestionResult>;
     /** Moves on from its Session as one answer would; the set calls it once, after its whole Send settled. */
     moveOn?: () => void;
@@ -42,7 +44,8 @@ type QuestionGroupState = Readonly<{
 
 /** Every question in the group, answered or not, so its one Send can say how many are ready (lab W1 "3 of 3 answered"), and what that Send did. */
 function createReadyQuestionGroup() {
-    const questions = new Map<object, Readonly<{ question: GroupedQuestion; ready: boolean }>>();
+    const questions = new Map<string, Readonly<{ question: GroupedQuestion; ready: boolean }>>();
+    const detached = new Map<string, () => void>();
     const listeners = new Set<() => void>();
     const waiting = new Set<object>();
     let state: QuestionGroupState = { ready: [], total: 0, waiting: 0, sendingCount: 0, results: [] };
@@ -61,7 +64,10 @@ function createReadyQuestionGroup() {
     function publishQuestions() {
         const entries = [...questions.values()];
         publish({
-            ready: entries.filter(entry => entry.ready).map(entry => entry.question),
+            ready: entries.filter(({ question, ready }) => ready && !settledIds.has(question.id)
+                && !state.results.some(({ id, result }) => id === question.id
+                    && (result === 'replaced' || result === 'unconfirmed' && detached.has(id))))
+                .map(entry => entry.question),
             total: entries.length,
             dismissAction: entries[0]?.question.dismissAction,
         });
@@ -69,18 +75,37 @@ function createReadyQuestionGroup() {
     function readComposerQuestion() {
         if (questions.size !== 1 || waiting.size > 0) return undefined;
         const question = questions.values().next().value?.question;
-        return question?.replyFromComposer === undefined ? undefined : question;
+        return question?.replyFromComposer === undefined || settledIds.has(question.id)
+            || state.results.some(({ id, result }) => id === question.id && result === 'replaced') ? undefined : question;
     }
     async function sendAnswers(sendingNow: readonly GroupedQuestion[]) {
         if (state.sendingCount > 0 || sendingNow.length === 0) return [];
         publish({ sendingCount: sendingNow.length });
         try {
-            const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() })));
-            publish({ results: results.flatMap(({ result, ...outcome }) => result === 'waiting' ? [] : [{ ...outcome, result }]) });
+            const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => {
+                let result: GroupedQuestionResult;
+                try {
+                    result = await send();
+                } catch (error) {
+                    result = { failure: error instanceof Error ? error.message : t('errors.failedToSendMessage') };
+                }
+                const outcome = { id, label, asker, result };
+                const previous = state.results.findIndex(entry => entry.id === id);
+                if (result !== 'waiting') {
+                    const row = { ...outcome, result };
+                    const results = previous < 0 ? [...state.results, row]
+                        : state.results.map((entry, index) => index === previous ? row : entry);
+                    publish({ results });
+                } else if (previous >= 0) {
+                    publish({ results: state.results.filter(entry => entry.id !== id) });
+                }
+                return outcome;
+            }));
             // Its answers held their move while the rest were in flight. A question left to answer or an answer
             // to fix keeps the person here.
             const answered = sendingNow.filter((_, index) => results[index]?.result === 'sent' || results[index]?.result === 'waiting');
             settle(answered.map(({ id }) => id), answered[0]?.moveOn);
+            publishQuestions();
             return results;
         } finally {
             publish({ sendingCount: 0 });
@@ -100,15 +125,38 @@ function createReadyQuestionGroup() {
             return answer?.result ?? 'replaced';
         },
         settle,
+        dispose() {
+            for (const unsubscribe of detached.values()) unsubscribe();
+            detached.clear();
+            questions.clear();
+        },
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        register(key: object, question: GroupedQuestion, ready: boolean) {
-            questions.set(key, { question, ready });
+        register(question: GroupedQuestion, ready: boolean) {
+            const { id, watchWithdrawal, sendDetached } = question;
+            detached.get(id)?.();
+            detached.delete(id);
+            const entry = { question, ready };
+            questions.set(id, entry);
             publishQuestions();
             return () => {
-                questions.delete(key);
+                if (questions.get(id) !== entry) return;
+                if (watchWithdrawal && sendDetached && !settledIds.has(id)) {
+                    // Retain only the occurrence and its draft sender after the editor leaves.
+                    questions.set(id, { question: { id, label: question.label, asker: question.asker, send: sendDetached, moveOn: question.moveOn }, ready });
+                    const unsubscribe = watchWithdrawal(() => {
+                        questions.delete(id);
+                        detached.get(id)?.();
+                        detached.delete(id);
+                        publishQuestions();
+                    });
+                    if (questions.has(id)) detached.set(id, unsubscribe);
+                    else unsubscribe();
+                } else {
+                    questions.delete(id);
+                }
                 publishQuestions();
             };
         },
@@ -142,7 +190,11 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const hasComposerReply = question.replyFromComposer !== undefined;
     React.useLayoutEffect(() => {
         if (!group) return;
-        return group.register(ref, { id, label, asker, dismissAction,
+        return group.register({ id, label, asker, dismissAction,
+            watchWithdrawal: question.watchWithdrawal,
+            sendDetached: () => ref.current.id === id
+                ? ref.current.sendDetached?.() ?? Promise.resolve('replaced')
+                : Promise.resolve('replaced'),
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
             ...(hasComposerReply ? {
                 replyFromComposer: (text: string) => ref.current.id === id
@@ -150,7 +202,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
                     : Promise.resolve('replaced'),
             } : {}),
             moveOn: () => ref.current.moveOn?.() }, ready);
-    }, [asker, group, id, label, ready, dismissAction, hasComposerReply]);
+    }, [asker, group, id, label, ready, dismissAction, hasComposerReply, question.watchWithdrawal]);
     return null;
 }
 
@@ -169,6 +221,7 @@ export type QuestionSendGroupChrome = 'card' | 'inline';
 
 export function QuestionSendGroup({ children }: React.PropsWithChildren) {
     const [group] = React.useState(createReadyQuestionGroup);
+    React.useEffect(() => () => group.dispose(), [group]);
     const value = React.useMemo(() => ({ group, single: false }), [group]);
     return (
         <QuestionGroup.Provider value={value}>
@@ -183,6 +236,7 @@ export function QuestionSendGroup({ children }: React.PropsWithChildren) {
 export function useInlineQuestionSendGroup(shown: boolean): ReadyQuestionGroup | null {
     // State, not a memo: React may drop a memo, and the group holds the set's choices and outcomes.
     const [group, setGroup] = React.useState(() => shown ? createReadyQuestionGroup() : null);
+    React.useEffect(() => () => group?.dispose(), [group]);
     if (shown === (group !== null)) return group;
     const next = shown ? createReadyQuestionGroup() : null;
     setGroup(next);

@@ -28,6 +28,7 @@ import type { PluginProjectionEditableSettingField } from '@/agents/backendCatal
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
 import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
+import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -766,8 +767,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         });
     }, [canInteract, isEditor, updateForm]);
 
-    const handleSubmit = React.useCallback(async (composerText?: string): Promise<GroupedQuestionResult> => {
-        if ((!sessionId && executionRun === undefined) || !canInteract || !isEditor()) return 'replaced';
+    const watchWithdrawal = React.useMemo(() => {
+        const home = source.serverId;
+        if (!grouped || !home || !sessionId || !request || accountScopeResolution.kind !== 'bound') return undefined;
+        const { accountId } = accountScopeResolution.scope;
+        return (withdraw: () => void) => watchQuestionWithdrawal({ serverId: home, sessionId }, accountId, request, withdraw);
+    }, [grouped, source.serverId, sessionId, accountScopeResolution, request]);
+    const handleSubmit = React.useCallback(async (composerText?: string, detached = false): Promise<GroupedQuestionResult> => {
+        if ((!sessionId && executionRun === undefined) || !canInteract || !isEditor(detached)) return 'replaced';
         if (composerText !== undefined && !composerQuestion) return 'replaced';
         const answerForm = composerText !== undefined && composerQuestion
             ? editFreeformAnswer(form, composerQuestion, 0, composerText) : form;
@@ -1268,6 +1275,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     question={{ id: groupedQuestionId,
                         dismissAction: dismissInBar ? dismissAction : null,
                         label: questions[0]?.question ?? '', send: handleSubmit,
+                        ...(watchWithdrawal ? { watchWithdrawal, sendDetached: () => handleSubmit(undefined, true) } : {}),
                         ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
                         moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 {questions.map((question, qIndex) => {

@@ -91,7 +91,7 @@ subscribeHomeCredentialMutations(event => {
     }
 });
 
-type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
+export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
 
 export const PresentedQuestionRequest = React.createContext<Readonly<{
     request: QuestionFormRequest;
@@ -147,9 +147,11 @@ export function useQuestionForm(
         update: form.update,
         canEdit: presented && (!family || editor?.identity === copy),
         otherPresentation: editor?.identity === copy ? undefined : editor?.presentation,
-        isEditor: () => {
+        isEditor: (allowDetached = false) => {
             const current = form.getState();
-            return presented && !current.busy && !current.outcome && (!family || form.getEditor()?.identity === copy);
+            const activeEditor = form.getEditor();
+            return presented && !current.busy && !current.outcome
+                && (!family || activeEditor?.identity === copy || (allowDetached && currentShared !== undefined && activeEditor === undefined));
         },
     };
 }
