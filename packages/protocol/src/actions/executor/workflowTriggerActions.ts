@@ -943,6 +943,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return source;
   };
   const bindSavedTarget = (context: WorkflowTriggerContextV1, target: TriggerTargetV1, owner: ArtifactOwnerV1 | undefined) => {
+    if (target.testSelection === undefined) delete context.testSelection;
+    else context.testSelection = target.testSelection;
     if (target.kind === 'inline') {
       delete context.workflowTarget;
       return;
@@ -1080,6 +1082,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowRunsOnTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1, savedAudience?: string | null,
     savesInputs = true, readRunActionStep?: ReadRunActionStep) => {
     const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition, savedAudience);
+    if (target.testSelection && target.testSelection.kind !== 'all' && source.definition.purpose !== 'suite') refuse('invalid_input');
     if (savesInputs) assertWorkflowInputSessionsV1(source.definition, context.inputs);
     if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
     if (!runNow) await bindSavedPreset(context, caller);

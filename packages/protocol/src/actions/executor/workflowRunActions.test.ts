@@ -1269,6 +1269,45 @@ describe('shared Account workflow run owner', () => {
     expect(acquireWorkflowPlacement).toHaveBeenCalledWith({ start: input, project, context });
   });
 
+  it('reviews a selected suite test before acquiring its preset computer', async () => {
+    const testId = '11111111-1111-4111-8111-111111111111';
+    const testDefinition = validateWorkflowDefinition({ version: 1, purpose: 'test', defaults: definition.defaults,
+      blocks: [{ kind: 'action', id: 'command', actionId: 'machines.command.run',
+        input: { command: { kind: 'literal', value: 'echo selected' } } }],
+    }).normalizedDefinition!;
+    const suite = validateWorkflowDefinition({ version: 1, purpose: 'suite', defaults: definition.defaults,
+      blocks: [{ kind: 'workflow', id: 'check', workflowRef: testId, input: {} }],
+    }).normalizedDefinition!;
+    const prepareWorkspace = vi.fn();
+    const acquireWorkflowPlacement = vi.fn();
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'admit') throw new Error('approval_must_not_admit_a_run');
+      throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+    } }), prepareWorkspace, acquireWorkflowPlacement,
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: suite, metadata: { title: 'Suite' } }) },
+      resolveMaterializationContext: async () => ({ effects: {
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === testId
+          ? { definition: testDefinition, sourceKey: testId } : null,
+      } }),
+    });
+    const project = { machineId: 'controller', directory: '/repo',
+      sessionPlacement: { kind: 'preset' as const, homeId: 'home', presetId: 'preset' } };
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project } };
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } },
+      testSelection: { kind: 'exact', tests: [{ blockId: 'check' }] },
+    });
+    const approval = await owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    expect(approval).toMatchObject({
+      newComputerRole: 'acquire-workflow-placement',
+      children: [{ action: 'machines.command.run', role: 'command', input: { command: 'echo selected' } }],
+    });
+    expect(prepareWorkspace).not.toHaveBeenCalled();
+    expect(acquireWorkflowPlacement).not.toHaveBeenCalled();
+  });
+
   it('admits an empty suite from a preset without a new computer or held child', async () => {
     const suite = validateWorkflowDefinition({ version: 1, purpose: 'suite', defaults: definition.defaults,
       blocks: [{ kind: 'workflow', id: 'check', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} }] }).normalizedDefinition!;

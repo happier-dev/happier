@@ -71,6 +71,9 @@ import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/wo
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { resolveWorkflowRunTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
+import { matchesWorkflowChangedPaths } from './deploymentPushFilter';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -2313,6 +2316,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   resolveCurrentWorkspaceRefs?: (signal?: AbortSignal) => Promise<readonly import('@happier-dev/protocol').WorkspaceRefV1[]>;
   readGithubPullRequestForAdmission?: typeof import('@/scm/hostingProviders/readGithubPullRequestForAdmission').readGithubPullRequestForAdmission;
+  readGithubPullRequestChangedFilesForAdmission?: typeof import('@/scm/hostingProviders/readGithubPullRequestForAdmission').readGithubPullRequestChangedFilesForAdmission;
   /** The preview owner derives this occurrence's Workflow from current private template intent. */
   resolveDeploymentPreviewWorkflow?: (input: Readonly<{
     templateRef: Readonly<{ serverId: string; environmentId: string }>;
@@ -2563,6 +2567,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         scopeSessionId }, definitionContent);
       if (target.kind !== 'available') return refuse('definition_payload', target.code);
       if (!storedDefinition.success) return refuse('definition_payload', 'source_unavailable');
+      const savedTestSelection = target.target.testSelection;
+      let testSelectionRequest: WorkflowTestSelectionRequestV1 | undefined = savedTestSelection?.kind === 'exact'
+        ? savedTestSelection : savedTestSelection?.kind === 'changed_files' ? { kind: 'changed_files', complete: false } : undefined;
       const actionEvidence = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'action'
         ? claim.automationCause.evidence : undefined;
       const storedWorkspace = storedDefinition.data.workspace;
@@ -2658,6 +2665,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 if (readAxiosResponseErrorCode(error) === 'run_not_found') return null;
                 throw error;
               });
+          // A fork or a source the forge cannot identify needs the person's review.
+          const needsReview = !mergeCommitSha && !checksEvent && (!pr.success
+            || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
+          const shouldConfirmHead = !recorded?.invocation && !needsReview && params.readGithubPullRequestForAdmission !== undefined;
+          const shouldReadChangedFiles = savedTestSelection?.kind === 'changed_files';
+          let githubRepository: ReturnType<typeof normalizeScmHostingRepositoryIdentity> = null;
+          if (!restricted && (shouldConfirmHead || shouldReadChangedFiles) && openedPluginTrigger?.kind === 'available'
+            && cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
+            try {
+              const sourceConfig = asRecord(asRecord(openedPluginTrigger.definition).sourceConfig);
+              const repository = parseGithubRepositorySourceConfig(sourceConfig.repository).nameWithOwner;
+              githubRepository = normalizeScmHostingRepositoryIdentity({ kind: 'github', deployment: 'https://github.com', repository });
+            } catch {
+              if (shouldConfirmHead) return refuse('trigger_definition', 'content_unavailable');
+            }
+            if (shouldConfirmHead && !githubRepository) return await refuseMissingPullRequestHead();
+          }
           if (recorded?.invocation) {
             const invocation = asRecord(recorded.invocation);
             const row = WorkflowRunInvocationIndexV1Schema.parse(invocation.index);
@@ -2689,22 +2713,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             approvedRunCrypto = encryption.runCrypto;
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
-            // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
-            let park = !mergeCommitSha && !checksEvent && (!pr.success
-              || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
-            if (!park && !restricted && params.readGithubPullRequestForAdmission && openedPluginTrigger?.kind === 'available'
-              && cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
-              let repository: string;
-              try {
-                const sourceConfig = asRecord(asRecord(openedPluginTrigger.definition).sourceConfig);
-                repository = parseGithubRepositorySourceConfig(sourceConfig.repository).nameWithOwner;
-              } catch {
-                return refuse('trigger_definition', 'content_unavailable');
-              }
-              const githubRepository = normalizeScmHostingRepositoryIdentity({
-                kind: 'github', deployment: 'https://github.com', repository,
-              });
-              if (!githubRepository) return await refuseMissingPullRequestHead();
+            let park = needsReview;
+            if (shouldConfirmHead && githubRepository && params.readGithubPullRequestForAdmission) {
               const current = await params.readGithubPullRequestForAdmission({
                 repository: githubRepository, number: admissionFacts.data.number, ...(claim.signal ? { signal: claim.signal } : {}),
               }).catch(() => {
@@ -2762,6 +2772,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }
             approvedRunCrypto = prepared.runCrypto;
             expectedHeadSha = headSha.toLowerCase();
+          }
+          if (githubRepository && shouldReadChangedFiles
+            && params.readGithubPullRequestChangedFilesForAdmission) {
+            const comparisonHead = mergeCommitSha ? (pr.success ? pr.data.headSha : undefined) : expectedHeadSha;
+            if (comparisonHead) {
+              const inventory = await params.readGithubPullRequestChangedFilesForAdmission({
+                repository: githubRepository, number: admissionFacts.data.number, headSha: comparisonHead,
+                ...(claim.signal ? { signal: claim.signal } : {}),
+              }).catch(() => {
+                claim.signal?.throwIfAborted();
+                return undefined;
+              });
+              claim.signal?.throwIfAborted();
+              if (inventory?.complete) testSelectionRequest = {
+                kind: 'changed_files', complete: true, paths: [...inventory.paths],
+              };
+            }
           }
         }
       }
@@ -3039,21 +3066,31 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? { sessionId: sourceSessionId, turnId: lifecycleCause.evidence.sourceTurnId }
         : undefined;
       try {
+        const definition = reviewTurn ? bindReviewWorkflowTurnScopeV1(source.definition, reviewTurn) : source.definition;
+        const effects: typeof host.effects = restricted ? { ...host.effects,
+          readWorkflowDefinition: async ref => {
+            const sourceKey = formatWorkflowDefinitionRefV1(ref);
+            const child = restricted.workflowCopy?.children[sourceKey];
+            return child ? { ...child, sourceKey } : null;
+          },
+          // A Run that only ends with its setup's failure starts nothing on this computer.
+          ...(claim.creationSetupFailure === undefined ? {} : { resolveTargetAvailability: async () => true }),
+        } : host.effects;
+        const testSelection = testSelectionRequest ? await resolveWorkflowRunTestSelectionV1({
+          definition, request: testSelectionRequest,
+          readDefinition: ref => effects?.readWorkflowDefinition?.(ref, claim.signal) ?? Promise.resolve(null),
+          matchesChangedPaths: matchesWorkflowChangedPaths,
+        }) : undefined;
         created = await materializeWorkflowAcceptedSnapshotV1({
-          definition: reviewTurn ? bindReviewWorkflowTurnScopeV1(source.definition, reviewTurn) : source.definition,
+          definition,
           ...host,
-          ...(restricted ? { sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const, effects: { ...host.effects,
-            readWorkflowDefinition: async ref => {
-              const sourceKey = formatWorkflowDefinitionRefV1(ref);
-              const child = restricted.workflowCopy?.children[sourceKey];
-              return child ? { ...child, sourceKey } : null;
-            },
-            // A Run that only ends with its setup's failure starts nothing on this computer.
-            ...(claim.creationSetupFailure === undefined ? {} : { resolveTargetAvailability: async () => true }) } } : {}),
+          effects,
+          ...(restricted ? { sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(eventOccurrence ? { eventOccurrence } : {}) },
           context: {
+            ...(testSelection ? { testSelection } : {}),
             actionCaller: { kind: 'automationRun', runId: claim.runId, automationId: claim.automationId, cause: claim.automationCause },
             inputs, machineId: params.machineId,
             ...(subject ? { subject } : {}),

@@ -17,6 +17,7 @@ import {
   type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -124,6 +125,10 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
   }>,
   mayStrangersWriteEvent?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['mayStrangersWriteEvent'],
   readGithubPullRequestForAdmission?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestForAdmission'],
+  suite?: Readonly<{
+    readFiles: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestChangedFilesForAdmission']>;
+    children: Readonly<Record<string, WorkflowDefinitionV1>>;
+  }>,
 ) {
   const snapshots: unknown[] = [];
   const acceptedEnvelopes: string[] = [];
@@ -137,9 +142,15 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     ...workspaceTransport,
     ...(mayStrangersWriteEvent ? { mayStrangersWriteEvent } : {}),
     ...(readGithubPullRequestForAdmission ? { readGithubPullRequestForAdmission } : {}),
+    ...(suite ? { readGithubPullRequestChangedFilesForAdmission: suite.readFiles } : {}),
     ...(resolveDeploymentPreviewWorkflow ? { resolveDeploymentPreviewWorkflow } : {}),
     resolveMaterializationHost: async ({ runId: id, workDepth, directory }) => ({
       effects: { resolveTargetAvailability: async () => true,
+        ...(suite ? { readWorkflowDefinition: async (ref) => {
+          const sourceKey = formatWorkflowDefinitionRefV1(ref);
+          const child = suite.children[sourceKey];
+          return child ? { definition: child, sourceKey } : null;
+        } } : {}),
         readActionContract: async actionId => {
           const parsed = ActionIdSchema.safeParse(actionId);
           return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
@@ -850,15 +861,15 @@ describe('scoped workflow claim admission', () => {
     expect(harness.effects).toEqual(['invocations.get', 'invocations.record_admission']);
   });
 
-  it.each(['current', 'advanced', 'merged', 'unmerged', 'unsigned', 'unavailable', 'fork'] as const)(
+  it.each(['current', 'advanced', 'merged', 'unmerged', 'unsigned', 'unavailable', 'fork', 'changed suite', 'incomplete suite', 'exact suite', 'all suite'] as const)(
     'uses the %s pull request before admitting the workflow', async state => {
     const capturedPull = capturedRepositoryPullRequestEvent.payload.pull_request;
     const merged = state === 'unmerged' || state === 'merged';
     const mergeCommitSha = 'c'.repeat(40);
-    const savedRepository = { id: 77, full_name: 'acme/widgets' };
-    const repository = state === 'current' ? { id: 78, full_name: 'acme/other' } : savedRepository;
+    const savedRepository = { id: 77, name: 'widgets', owner: { login: 'acme' }, full_name: 'acme/widgets' };
+    const repository = state === 'current' ? { ...savedRepository, id: 78, name: 'other', full_name: 'acme/other' } : savedRepository;
     const rawPull = { ...capturedPull, state: 'open', html_url: `https://github.com/${repository.full_name}/pull/33`, title: 'Update widgets',
-      created_at: capturedRepositoryPullRequestEvent.created_at,
+      created_at: capturedRepositoryPullRequestEvent.created_at, updated_at: capturedRepositoryPullRequestEvent.created_at,
       base: { ...capturedPull.base, repo: repository }, head: { ...capturedPull.head, repo: repository },
       user: { id: 99, login: 'fixture-actor', type: 'User' } };
     const events = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
@@ -871,11 +882,13 @@ describe('scoped workflow claim admission', () => {
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
       occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+    const suiteSelection = state.endsWith(' suite');
     const fetcher = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/files')) return Response.json([{ filename: 'src/widget.ts', status: 'modified' }]);
       if (state === 'unavailable') return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
       const fetchedRepository = String(url).includes('/acme/other/') ? repository : savedRepository;
       return Response.json({
-        ...rawPull, html_url: `https://github.com/${fetchedRepository.full_name}/pull/33`,
+        ...rawPull, changed_files: state === 'incomplete suite' ? 2 : 1, html_url: `https://github.com/${fetchedRepository.full_name}/pull/33`,
         base: { ...rawPull.base, repo: fetchedRepository },
         head: { ...rawPull.head, sha: state === 'advanced' ? 'f'.repeat(40) : rawPull.head.sha,
           repo: state === 'fork' ? { id: 78, full_name: 'contributor/widgets' } : fetchedRepository },
@@ -884,14 +897,25 @@ describe('scoped workflow claim admission', () => {
     });
     const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
     const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
-    const harness = admissionHarness(workspace, undefined, undefined, undefined, async ({ repository, number, signal }) =>
-      state === 'unsigned' ? undefined : await adapter.getPullRequest({
-        provider: ScmHostingProviderRefSchema.parse({
+    const toProvider = (repository: { deployment: string; repository: string }) => ScmHostingProviderRefSchema.parse({
           id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub',
           baseUrl: repository.deployment, nameWithOwner: repository.repository,
-        }),
+    });
+    const firstRef = '11111111-1111-4111-8111-111111111111';
+    const secondRef = '22222222-2222-4222-8222-222222222222';
+    const harness = admissionHarness(suiteSelection ? undefined : workspace, undefined, undefined, undefined,
+      async ({ repository, number, signal }) => state === 'unsigned' ? undefined : await adapter.getPullRequest({
+        provider: toProvider(repository),
         reference: { number }, ...(signal ? { signal } : {}),
-      }));
+      }), suiteSelection ? {
+        readFiles: ({ repository, number, headSha, signal }) => adapter.readPullRequestChangedPaths({
+          provider: toProvider(repository), number, headSha, signal,
+        }),
+        children: {
+          [firstRef]: { ...definition, purpose: 'test', pathPatterns: ['src/**'] },
+          [secondRef]: { ...definition, purpose: 'test', pathPatterns: ['docs/**'] },
+        },
+      } : undefined);
     const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
     const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
       mode: 'plain',
@@ -906,6 +930,28 @@ describe('scoped workflow claim admission', () => {
       automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
         occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
         evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } }) };
+    if (suiteSelection) {
+      const suiteDefinition: WorkflowDefinitionV1 = { ...definition, purpose: 'suite', blocks: [
+        { kind: 'workflow', id: 'check-source', workflowRef: firstRef, input: {} },
+        { kind: 'workflow', id: 'check-docs', workflowRef: secondRef, input: {} },
+      ] };
+      await expect(harness.coordinate({ ...pending, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: suiteDefinition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        testSelection: state === 'exact suite' ? { kind: 'exact', tests: [{ blockId: 'check-docs' }] }
+          : state === 'all suite' ? { kind: 'all' } : { kind: 'changed_files' },
+      } }) })).rejects.toBe(captured);
+      if (state === 'all suite') {
+        expect(harness.snapshots[0].testSelection).toBeUndefined();
+        expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith('/files'))).toBe(false);
+        return;
+      }
+      expect(harness.snapshots[0]).toMatchObject({ testSelection: {
+        tests: state === 'exact suite' ? [{ blockId: 'check-docs' }]
+          : state === 'incomplete suite' ? [{ blockId: 'check-source' }, { blockId: 'check-docs' }] : [{ blockId: 'check-source' }],
+        ...(state === 'incomplete suite' ? { changedFilesIncomplete: true } : {}),
+      } });
+      return;
+    }
     const resume = () => harness.coordinate({ ...pending, expectedRevision: harness.admission.run().revision });
     if (state === 'unavailable' || state === 'fork') {
       await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'waiting_for_review' });

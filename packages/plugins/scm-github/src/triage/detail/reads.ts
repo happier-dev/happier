@@ -10,7 +10,7 @@ import {
   classifyGithubTransportFailure,
   isGithubSuccessStatus,
 } from '../errors.js';
-import type { GithubRepositoryRouteV1 } from '../locator.js';
+import { buildGithubRepositoryKey, type GithubRepositoryRouteV1 } from '../locator.js';
 import { decodeGithubPullRequestBody } from '../mapping/entry.js';
 import { readGithubPullRequestReviewRevision } from '../get.js';
 import { readValidatedGithubFollowUpPage } from '../scan/link.js';
@@ -93,7 +93,7 @@ function succeeded<T>(value: T): GithubDetailReadResultV1<T> {
 }
 
 export type GithubDetailReadDependenciesV1 = Readonly<{
-  client: GithubApiClientV1;
+  client: Pick<GithubApiClientV1, 'request'>;
   now: () => number;
 }>;
 
@@ -256,6 +256,7 @@ export async function readGithubChangedFilesPage(
 }
 
 export type GithubPullRequestComparisonEndpointsV1 = Readonly<{
+  repositoryId: string;
   url?: string;
   title: string;
   baseOid: string;
@@ -265,7 +266,7 @@ export type GithubPullRequestComparisonEndpointsV1 = Readonly<{
 
 /** The PR body owns endpoint and repository identity; no display projection does. */
 export async function readGithubPullRequestComparisonEndpoints(
-  input: Readonly<{ route: GithubRepositoryRouteV1; entryNumber: string; repositoryId: string }>,
+  input: Readonly<{ route: GithubRepositoryRouteV1; entryNumber: string; repositoryId?: string }>,
   dependencies: GithubDetailReadDependenciesV1,
 ): Promise<GithubDetailReadResultV1<GithubPullRequestComparisonEndpointsV1>> {
   let response: GithubApiResponseV1;
@@ -274,7 +275,10 @@ export async function readGithubPullRequestComparisonEndpoints(
   const decoded = decodeBody(response, dependencies.now());
   if (!decoded.ok) return failed(decoded.failure);
   const view = decodeGithubPullRequestBody(decoded.body);
-  if (view === null || view.number !== input.entryNumber || view.repositoryId !== input.repositoryId) return failed(RESPONSE_SHAPE_INVALID);
+  if (view === null || view.number !== input.entryNumber || view.repositoryId === null
+    || (input.repositoryId === undefined
+      ? buildGithubRepositoryKey(view) !== buildGithubRepositoryKey(input.route)
+      : view.repositoryId !== input.repositoryId)) return failed(RESPONSE_SHAPE_INVALID);
   const body = decoded.body as Readonly<Record<string, unknown>>;
   const revision = readGithubPullRequestReviewRevision(body, view.nativeRevision);
   const baseOid = revision?.baseSha;
@@ -283,7 +287,8 @@ export async function readGithubPullRequestComparisonEndpoints(
   if (typeof baseOid !== 'string' || !/^[a-f0-9]{40}$/u.test(baseOid)
     || typeof headOid !== 'string' || !/^[a-f0-9]{40}$/u.test(headOid)
     || typeof totalFileCount !== 'number' || !Number.isSafeInteger(totalFileCount) || totalFileCount < 0) return failed(RESPONSE_SHAPE_INVALID);
-  return succeeded(Object.freeze({ baseOid, headOid, totalFileCount, title: view.title, ...(view.htmlUrl ? { url: view.htmlUrl } : {}) }));
+  return succeeded(Object.freeze({ repositoryId: view.repositoryId, baseOid, headOid, totalFileCount,
+    title: view.title, ...(view.htmlUrl ? { url: view.htmlUrl } : {}) }));
 }
 
 /** The immutable comparison route owns the merge base and its first-page file evidence. */

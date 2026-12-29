@@ -65,20 +65,21 @@ export function readTriggerTargetV1(
   const ref = automation.workflowDefinitionId;
   const inlineDefinition = payload.data.inlineDefinition;
   const binding = payload.data.workflowTarget;
+  const selection = payload.data.testSelection === undefined ? {} : { testSelection: payload.data.testSelection };
   if (ref !== null && ref !== undefined) {
     if (inlineDefinition !== undefined || !WorkflowAutomationDefinitionRefV1StringSchema.safeParse(ref).success) {
       return { kind: 'unavailable', code: 'source_unavailable' };
     }
     if (!binding) return options?.forEditing
-      ? { kind: 'available', target: { kind: 'workflow', ref } }
+      ? { kind: 'available', target: { kind: 'workflow', ref, ...selection } }
       : { kind: 'unavailable', code: WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 };
     if (binding.workflowDefinitionId !== ref || (binding.owner !== null) !== (parseWorkflowDefinitionRefV1(ref)?.kind === 'artifact')) {
       return { kind: 'unavailable', code: 'source_unavailable' };
     }
-    return { kind: 'available', target: { kind: 'workflow', ref },
+    return { kind: 'available', target: { kind: 'workflow', ref, ...selection },
       ...(binding.owner ? { expectedOwner: binding.owner } : {}) };
   }
   return inlineDefinition === undefined || binding !== undefined || payload.data.visibleTeamId != null
     ? { kind: 'unavailable', code: 'source_unavailable' }
-    : { kind: 'available', target: { kind: 'inline', definition: inlineDefinition } };
+    : { kind: 'available', target: { kind: 'inline', definition: inlineDefinition, ...selection } };
 }

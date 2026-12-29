@@ -1909,6 +1909,10 @@ function fixture(savedDefinition = definition) {
     },
   };
   return { rows, deps, definitions, actions: createWorkflowTriggerActions(deps), definitionReads: () => definitionReads,
+    addSource: (id: string, value: typeof savedDefinition) => {
+      artifacts.set(id, { ...artifact, artifactId: id, header: { ...artifact.header, definitionId: id },
+        body: JSON.stringify({ kind: 'workflow-definition.v1', definition: value }) });
+    },
     failSourceReads: () => { sourceReadFailure = Object.assign(new Error('Artifact read timed out'), { code: 'ECONNABORTED' }); },
     loseSource: () => { artifacts.delete(workflow); },
     saveSourceAs: (savedBy: ArtifactSavedByV1 | undefined, savedAt: number) => {
@@ -3098,6 +3102,21 @@ describe('trigger source display provenance', () => {
 });
 
 describe('person-saved exact-input trigger consent', () => {
+  it('reopens the suite test choice from the saved trigger target', async () => {
+    const child = crypto.randomUUID();
+    const suite = WorkflowDefinitionV1Schema.parse({ ...definition, purpose: 'suite',
+      blocks: [{ kind: 'workflow', id: 'check', workflowRef: child, input: {} }] });
+    const f = fixture(suite);
+    f.addSource(child, { ...definition, purpose: 'test' });
+    const target = { kind: 'workflow', ref: workflow, testSelection: { kind: 'exact', tests: [{ blockId: 'check' }] } } as const;
+    const input = WorkflowTriggerAddRequestV1Schema.parse({ target, project, trigger });
+    const saved = await f.actions.add(input);
+    const row = f.rows.get(saved.set.automationId)!;
+    const recipe = row.executionRecipe;
+    if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain Trigger');
+    expect(readTriggerTargetV1(row, recipe.workflow.v)).toMatchObject({ kind: 'available', target });
+  });
+
   it('binds a retained named target on an explicit Trigger save', async () => {
     const f = fixture();
     const saved = await f.actions.add({ workflow, project, trigger });

@@ -10,6 +10,7 @@ import {
   WorkflowDefinitionSavedByV1Schema,
 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionV1Schema, WorkflowStepSchema } from '../workflows/workflowV1.js';
+import { WorkflowTriggerTestSelectionV1Schema } from '../workflows/workflowTestSelectionV1.js';
 import { ArmedWorkflowVersionsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
@@ -124,6 +125,7 @@ defineStoredReadProjection(WorkflowTriggerActorConsentV1Schema, () => WorkflowTr
 
 export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   ...AutomationWorkflowTriggerContextV1Schema.shape,
+  testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */

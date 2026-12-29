@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { HostingProviderPullRequestsCapability, HostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { ScmHostingProviderRefSchema, type ScmPullRequestSummary } from '@happier-dev/protocol/scm/pullRequests';
 import {
@@ -20,6 +21,21 @@ type PullRequestRead = Readonly<{
 
 /** Undefined means there is no usable GitHub sign-in on this computer for the repository. */
 export async function readGithubPullRequestForAdmission(input: PullRequestRead): Promise<ScmPullRequestSummary | null | undefined> {
+  return withGithubAdmissionRuntime(input, registry => readGithubPullRequestFromRuntime(input, registry));
+}
+
+export async function readGithubPullRequestChangedFilesForAdmission(input: PullRequestRead & Readonly<{ headSha: string }>) {
+  const { createGithubRestAdapter } = await import('@happier-dev/plugins-scm-github/daemon');
+  return withGithubAdmissionRuntime(input, registry => readWithGithubAdmissionProvider(input, registry, (provider, runtimeServices) =>
+    createGithubRestAdapter().readPullRequestChangedPaths({
+      provider, number: input.number, headSha: input.headSha, runtimeServices, signal: input.signal,
+    })));
+}
+
+async function withGithubAdmissionRuntime<T>(
+  input: PullRequestRead,
+  read: (registry: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>['registry']) => Promise<T>,
+): Promise<T> {
   const { signal } = input;
   const { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } = await import('@happier-dev/plugins-scm-github/daemon');
   signal?.throwIfAborted();
@@ -29,16 +45,29 @@ export async function readGithubPullRequestForAdmission(input: PullRequestRead):
       pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, family: 'scmHostingProviders', localId: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID,
     }]);
     signal?.throwIfAborted();
-    return await readGithubPullRequestFromRuntime(input, lease.registry);
+    return await read(lease.registry);
   } finally {
     await lease.release().catch(() => logger.debug('Could not release the pull request runtime lease'));
   }
 }
 
 export async function readGithubPullRequestFromRuntime(
-  { repository, number, signal }: PullRequestRead,
+  input: PullRequestRead,
   runtime: Parameters<typeof createHostScmHostingProviderRuntimeServices>[0],
 ): Promise<ScmPullRequestSummary | null | undefined> {
+  return readWithGithubAdmissionProvider(input, runtime, (provider, runtimeServices, reader) =>
+    reader.getPullRequest({ provider, reference: { number: input.number }, signal: input.signal, runtimeServices }));
+}
+
+async function readWithGithubAdmissionProvider<T>(
+  { repository, signal }: PullRequestRead,
+  runtime: Parameters<typeof createHostScmHostingProviderRuntimeServices>[0],
+  read: (
+    provider: ReturnType<typeof ScmHostingProviderRefSchema.parse>,
+    runtimeServices: HostingProviderRuntimeServices,
+    reader: HostingProviderPullRequestsCapability,
+  ) => Promise<T>,
+): Promise<T | undefined> {
   const { GITHUB_SCM_HOSTING_PROVIDER_ID } = await import('@happier-dev/plugins-scm-github/daemon');
   const services = createHostScmHostingProviderRuntimeServices(runtime);
   const registry = await services.resolveScmHostingProviderRegistry(signal ? { signal } : undefined);
@@ -52,17 +81,14 @@ export async function readGithubPullRequestFromRuntime(
   // A missing local sign-in and a refusal of an actual remote read are different outcomes.
   const unavailableSignIn = new Error('github_sign_in_unavailable');
   try {
-    return await reader.getPullRequest({
-      provider: ScmHostingProviderRefSchema.parse(detected.provider), reference: { number }, ...(signal ? { signal } : {}),
-      runtimeServices: {
-        ...services,
-        async resolveScmHostingTokenMaterialization(request, options) {
-          const result = await resolveToken(request, options);
-          if (result.kind === 'missing') throw unavailableSignIn;
-          return result;
-        },
+    return await read(ScmHostingProviderRefSchema.parse(detected.provider), {
+      ...services,
+      async resolveScmHostingTokenMaterialization(request, options) {
+        const result = await resolveToken(request, options);
+        if (result.kind === 'missing') throw unavailableSignIn;
+        return result;
       },
-    });
+    }, reader);
   } catch (error) {
     signal?.throwIfAborted();
     if (error === unavailableSignIn
