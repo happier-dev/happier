@@ -141,6 +141,26 @@ it('keeps the reach legend through refresh, names the offline Machine, and route
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it('retains the reach and saved skills with Retry when the library refresh fails', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-home-refresh-failure.test');
+    try {
+        const items = [skill('update', { upstream: { state: 'update_available' } })];
+        const retry = vi.fn();
+        const screen = await renderScreen(<SkillsHomepage library={library(items)} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull());
+
+        await screen.update(<SkillsHomepage library={library(items, { status: 'unavailable', errorCode: 'skill_content_unavailable', retry })} />);
+        expect(screen.findByTestId('skills.home.legend')).not.toBeNull();
+        expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull();
+        expect(screen.findByTestId('skills.home.error')).not.toBeNull();
+        await act(async () => screen.pressByTestId('skills.home.error-action'));
+        expect(retry).toHaveBeenCalledOnce();
+
+        await screen.update(<SkillsHomepage library={library(items)} />);
+        expect(screen.findByTestId('skills.home.error')).toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it('emphasises only the sentence counts, never digits inside a Machine name', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-home-emphasis.test');
     try {

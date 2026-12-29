@@ -23,6 +23,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
@@ -244,6 +245,14 @@ export const SkillsHomeOverviewView = React.memo(function SkillsHomeOverviewView
       ) : null}
       {/* The map, its legend and the sentence sit on the sections' content edge, under the header's text. */}
       <View style={styles.inset}>
+        {props.showHeader !== false && library.status === 'unavailable' && !unavailable ? (
+          <SurfaceFreshnessLine
+            testID="skills.home.error"
+            tone="warning"
+            reason={t('capabilities.skills.loadFailed')}
+            action={{ label: t('common.retry'), onPress: library.retry }}
+          />
+        ) : null}
         {unavailable ? (
           <SurfaceStateCard
             testID="skills.home.error"
