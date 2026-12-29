@@ -6,7 +6,6 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { parseConversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
@@ -283,7 +282,8 @@ function readSavedTriggerSet(automationId: string, scope: ServerAccountScope | n
 }
 
 async function retargetWorkflowTriggerWebhook(
-    trigger: AutomationTriggerDefinitionInput | undefined,
+    trigger: z.output<typeof WorkflowTriggerAddRequestV1Schema>['trigger']
+        | z.output<typeof WorkflowTriggerUpdateRequestV1Schema>['patch']['trigger'],
     options: CallOptions,
     previousTrigger?: WorkflowTriggerSetV1['triggers'][number],
 ): Promise<CallOptions> {
