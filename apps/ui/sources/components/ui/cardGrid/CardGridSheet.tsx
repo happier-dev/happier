@@ -10,6 +10,7 @@ import {
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { Text } from '@/components/ui/text/Text';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { SkeletonMark, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 
 import { CARD_GRID_SHEET, resolveCardGridSheetColumns } from './cardGridMetrics';
@@ -49,16 +50,15 @@ export const CardGridSheet = React.memo(
   ) {
     const { theme } = useUnistyles();
     const section = useHappierPageSection();
-    const [columns, setColumns] = React.useState<number | null>(null);
+    const textScale = useResolvedUiTextScale();
+    const [sheetWidth, setSheetWidth] = React.useState(3 * CARD_GRID_SHEET.minCellWidthPx);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
       const width = readHappierVisibleLayoutWidth(
         event.nativeEvent.layout.width,
       );
-      if (width !== null)
-        setColumns(resolveCardGridSheetColumns(width));
+      if (width !== null) setSheetWidth(width);
     }, []);
-    // Until measured the grid holds the phone's three, so a phone's first paint is its final layout.
-    const perRow = columns ?? 3;
+    const perRow = resolveCardGridSheetColumns(sheetWidth, textScale);
     const cellStyle = (index: number) => [
       styles.cell,
       { width: `${100 / perRow}%` as const },

@@ -2,13 +2,13 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { flattenTestStyle } from '@/dev/testkit';
+import { act, flattenTestStyle, invokeTestInstanceHandler } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock({ rt: { fontScale: 1.7 } }));
 
 const { CardGridSheet } = await import('./CardGridSheet');
 
@@ -17,6 +17,21 @@ afterEach(() => {
 });
 
 describe('CardGridSheet', () => {
+    it('widens Agents cells when status text is enlarged on a phone-width sheet', async () => {
+        const screen = await renderScreen(
+            <CardGridSheet testID="sheet" cells={[
+                { key: 'a', testID: 'cell.a', title: 'Codex', state: { label: 'Needs sign-in' }, mark: null, onPress: () => {} },
+            ]} />,
+        );
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('sheet')!, 'onLayout', { nativeEvent: { layout: { width: 358 } } });
+        });
+
+        const cell = screen.findByTestId('cell.a')!;
+        expect(cell.props.accessibilityLabel).toContain('Needs sign-in');
+        expect(flattenTestStyle(cell.props.style).width).toBe('100%');
+    });
+
     it('holds cells whose item is still arriving at a cell\'s size, unnamed and not pressable', async () => {
         const screen = await renderScreen(
             <CardGridSheet testID="sheet" cells={[{ key: 'a', testID: 'cell.a', title: 'Codex', mark: null, onPress: () => {} }]} waiting={2} />,

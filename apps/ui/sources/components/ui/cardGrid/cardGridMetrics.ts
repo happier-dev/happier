@@ -38,12 +38,12 @@ export const CARD_GRID_SHEET = Object.freeze({
     markPx: 28,
 });
 
-/** How many cells a row of a sheet grid holds at this sheet width. */
-export function resolveCardGridSheetColumns(sheetWidthPx: number): number {
+/** How many cells fit at this sheet width and resolved text scale. */
+export function resolveCardGridSheetColumns(sheetWidthPx: number, textScale: number): number {
     return resolveHappierColumnCountForWidth({
         availableWidthPx: sheetWidthPx,
         requestedColumns: CARD_GRID_SHEET.maxColumns,
-        minColumnWidthPx: CARD_GRID_SHEET.minCellWidthPx,
+        minColumnWidthPx: CARD_GRID_SHEET.minCellWidthPx * textScale,
         columnGapPx: 0,
     });
 }
