@@ -508,8 +508,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         if (material.status === 'ready' && !(material.content.v === 2 && material.content.source.kind === 'external')) return [];
                     }
                     return [{ ref: source.ref, revision: source.resourceRevision }];
-                }) : (managedPlatformBindings ? preparedBindings : candidate.content.bindings).flatMap(binding =>
-                    binding.source.kind === 'secret' ? [{ ref: binding.source.ref, revision: binding.source.resourceRevision }] : []);
+                }) : requests.map(({ source }) => ({ ref: source.ref, revision: source.resourceRevision }));
                 if (cached && references.length === 0) return cached;
                 const admitted = await readSavedSecretMaterializerForOperation({ expectedScopeKey: snapshot.scopeKey,
                     operationContext: operation, signal: context.signal, references });

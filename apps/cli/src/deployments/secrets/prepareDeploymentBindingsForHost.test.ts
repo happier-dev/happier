@@ -269,6 +269,7 @@ it.each([
     put(detail.environment.contentArtifactId, detail.content);
     put('candidate', content);
     let materialReads = 0;
+    const requestedResourceIds: string[][] = [];
     let environmentReads = 0;
     const boundaryIssues: unknown[] = [];
     let bindingAdmissionReads = 0;
@@ -310,15 +311,21 @@ it.each([
                     ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 storedContent: storedSecret };
-            const unselected = linkedDeploy && secretContent.v === 2 ? [{ ...selected, resourceId: 'other-credential',
-                entry: { ...selected.entry, ref: otherRef },
-                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'other-credential', mode: 'plain',
-                    content: { ...secretContent, source: { ...secretContent.source, reference: 'op://unselected/field' } } }) }] : [];
+            const unselected = linkedDeploy && secretContent.v === 2 ? (() => {
+                const resourceId = 'other-credential';
+                const content = { ...secretContent, source: { ...secretContent.source, reference: 'op://unselected/field' } };
+                const storedContent = resource.mode === 'plain'
+                    ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content })
+                    : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content,
+                        resourceDataKey: resource.dataKey, randomBytes: getRandomBytes });
+                return [{ ...selected, resourceId, entry: { ...selected.entry, ref: otherRef }, storedContent }];
+            })() : [];
             const params = options?.params;
             const resourceIds = params && typeof params === 'object' && 'resourceIds' in params ? params.resourceIds : undefined;
             if (resourceIds !== undefined && (!Array.isArray(resourceIds) || !resourceIds.every((id: unknown) => typeof id === 'string'))) {
                 throw new Error('Expected saved secret resource IDs');
             }
+            if (resourceIds) requestedResourceIds.push(resourceIds);
             return { status: 200, data: { resources: [selected, ...unselected]
                 .filter(row => !resourceIds || resourceIds.includes(row.resourceId)) } };
         }
@@ -737,6 +744,27 @@ it.each([
                 await save();
                 expect(await deploy('unattended-after-saving-earlier-grant-again')).toBe('two');
             }
+            const artifact = await createCredentialedAccountArtifactStore(credentials)
+                .read(environment.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false });
+            const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
+            if (!opened.ok) throw new Error(opened.error);
+            put('candidate', opened.content);
+            const referencedSavedSecretRevisions = captureDeploymentBindingSavedSecretRevisionsV1(opened.content.bindings);
+            const preparedSave = { ...input, expectedRevision: environment.revision, referencedSavedSecretRevisions };
+            // Only the binding without a grant needs material from the native vault.
+            grants = grants.filter(grant => grant.kind !== 'secret' || grant.resourceId !== 'credential');
+            vaultUnavailable = true;
+            const beforePreparedFailure = { grants, writes: writes.length, artifacts: artifactWrites.length };
+            expect(await prepare({ input: preparedSave, context: {} })).toMatchObject({
+                ok: false, errorCode: 'secret_missing', failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' },
+            });
+            expect({ grants, writes: writes.length, artifacts: artifactWrites.length }).toEqual(beforePreparedFailure);
+            vaultUnavailable = false;
+            vaultValue = 'three';
+            const saved = await prepare({ input: preparedSave, context: {} });
+            expect(saved).toMatchObject({ referencedSavedSecretRevisions, grants: expect.arrayContaining([otherGrant]) });
+            expect(await deploy('after-prepared-save')).toBe('three');
+            expect(requestedResourceIds.slice(-2)).toEqual([['credential'], ['credential']]);
             return;
         }
         if (readAccessChild && managedDataLink) {
