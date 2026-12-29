@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerSessionAgentStartSelectionRpc } from '@/session/actions/agentStartSelectionRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
@@ -7707,6 +7708,20 @@ describe('runHostSessionRuntime', () => {
         expect(await readAppliedChildSelection()).toMatchObject({ status: 'applied', modelSelection: qualifiedSelection, connectedServices });
         expect(await readAppliedChildSelection({ accountOnly: true, waitForReady: true }))
           .toMatchObject({ status: 'applied', connectedServices });
+        const permissionHandler = controls.readPermissionHandler?.();
+        if (!permissionHandler) throw new Error('Parent permission owner missing');
+        const sessionId: string = harness.session.sessionId;
+        const rpc = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, encryptionMode: 'plain' });
+        const release = registerSessionAgentStartSelectionRpc(rpc, sessionId, {
+          session: harness.session, machineId: 'machine-1', permissionHandler, readAppliedChildSelection,
+        });
+        try {
+          await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, { turnId: 'request-turn' }))
+            .resolves.toMatchObject({ sessionId, turnId: 'request-turn',
+              selection: { status: 'applied', modelSelection: qualifiedSelection, connectedServices } });
+        } finally {
+          release();
+        }
       }
       if (admission === 'runtime-successor') {
         if (!params.transitionModelSelectionBeforePrompt) throw new Error('Model transition owner missing');

@@ -5,11 +5,12 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { roleNamesOwnEngineV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { confirmSessionAgentStartSelectionV1, SessionAgentStartSelectionV1Schema, readRolesOnSessionSetupV1, type SessionAgentStartSelectionV1 } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
+import { confirmSessionAgentStartSelectionV1, readRolesOnSessionSetupV1, type SessionAgentStartSelectionV1 } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import { projectSessionResumeActionFailure, type CliSessionActionTransport } from '../../transport/cliActionTransport';
 import { readSessionAgentStartSelection } from '../resolveCliActionCallerSession';
+import { projectSessionAgentStartSelection } from '../agentStartSelectionRpc';
 import type { CliActionDepsParams } from './types';
 
 /** What the reviewed Session runs on, for this Account's own Review start on its own Session. */
@@ -40,7 +41,7 @@ export function createCliReviewSessionSetupReader(
     const settle = (selection: SessionAgentStartSelectionV1 | undefined) => ({ agentTargetKey, roleIds,
       selection: confirmSessionAgentStartSelectionV1(selection, agentTargetKey) });
     if (transport.sessionId === params.sessionId && params.getCurrentAppliedChildSelection) {
-      return settle(SessionAgentStartSelectionV1Schema.safeParse(await params.getCurrentAppliedChildSelection()).data);
+      return settle(projectSessionAgentStartSelection(await params.getCurrentAppliedChildSelection()));
     }
     // Only the Session's host knows what it runs on, so a stopped Session starts first, as for a Run in the Session.
     const resumed = await resumeInactiveSessionTransport({ transport, localId: `review.start:${randomUUID()}`,
