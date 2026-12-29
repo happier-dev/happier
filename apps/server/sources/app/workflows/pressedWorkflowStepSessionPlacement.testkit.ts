@@ -66,7 +66,9 @@ export async function birthPressedWorkflowStepSession(input: Readonly<{
     const carrier = readRestrictedSessionBirthCarrier(child);
     if (requesterEncryption && !carrier) throw new Error('Expected the admitted Session birth');
     const openedKey = requesterEncryption && carrier && await openResourceDataKeyEnvelope({
-        credentials: { encryption: { type: 'legacy', secret: requesterEncryption.recoverySecret } },
+        credentials: {
+            encryption: { type: 'legacy', secret: requesterEncryption.recoverySecret },
+        } satisfies Parameters<typeof openResourceDataKeyEnvelope>[0]['credentials'],
         dataEncryptionKey: carrier.birth.dataEncryptionKey, purpose: 'session',
     });
     if (requesterEncryption && !openedKey) throw new Error('The requester could not open the Session key');
