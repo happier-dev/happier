@@ -7,7 +7,7 @@ import { usePlanSurfaceVisibility } from '@/components/settings/plans/usePlanSur
 export function WorkspaceRouteBody() {
     const visibility = usePlanSurfaceVisibility();
     if (!visibility.paidPlans) {
-        if (!visibility.resolved) return null;
+        if (!visibility.resolved || !visibility.paidPlansResolved) return null;
         return <Redirect href={visibility.visible ? SETTINGS_ROUTES.plan : SETTINGS_ROUTES.general} />;
     }
     return <PlanFundingScreen />;

@@ -48,6 +48,7 @@ function resolveGateVisibility(node: SettingsPageNode, ctx: CatalogVisibilityCon
     // Each destination consumes its exact Home-set admission owner.
     if (node.id === 'teams' && !ctx.teamsAdmitted) return false;
     if (node.id === 'homeAdministration' && !ctx.homeAdministrationAdmitted) return false;
+    if (node.id === 'planFunding') return ctx.planSurface === 'paid';
     return resolveSettingsPageGateUnavailableReason(node.gate, ctx) === undefined;
 }
 

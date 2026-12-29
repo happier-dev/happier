@@ -40,6 +40,7 @@ import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserCl
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
+import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
@@ -209,6 +210,68 @@ describe('PlanSupporterScreen', () => {
         expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
         expect(screen.findAllHostsByTestId('plan-funding-entry').length > 0).toBe(paid);
         await screen.unmount();
+        const catalog = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(catalog.getCurrent().search(t('planSurface.funding.title'))
+                .some(result => result.route === SETTINGS_ROUTES.planFunding)).toBe(paid);
+        } finally {
+            await catalog.unmount();
+        }
+    });
+
+    it.each([true, false])('waits on the focused Home before opening or forwarding a Funding deep link (paid=%s)', async (paid) => {
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings/plan/funded');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const selectedHome = await homes.addHome({ name: 'Selected Home', serverUrl: 'https://selected-funding.example.test' });
+        const pendingHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-funding.example.test' });
+        publishPlansFeatures(selectedHome, true);
+        const previousView = loadEffectiveHomeViewState();
+        const previousActive = getActiveServerSnapshot().serverId;
+        const answer = createDeferred<void>();
+        const features = createRootLayoutFeaturesResponse({
+            features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: true } },
+        });
+        const deferredFeatures = { respondAfter: answer.promise, body: features };
+        homes.answer(pendingHome, '/v1/features', deferredFeatures);
+        homes.answer(pendingHome, '/v1/features/authenticated', deferredFeatures);
+        homes.answer(pendingHome, '/v1/account/plan', { body: freeOnCloud([]) });
+        const replace = vi.fn();
+        const selection = await updateEffectiveHomeViewState(state => ({
+            ...state, activeTargetKind: 'server', activeTargetId: selectedHome,
+        }), { scope: 'device' });
+        await setActiveServer({ serverId: pendingHome });
+        const screen = await renderScreen(
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'funding', ref: { kind: 'settings', params: { pageId: 'planFunding' } }, pathname: SETTINGS_ROUTES.planFunding,
+                focused: true, visible: true, isFocused: () => true,
+                navigation: { replace, push: () => {}, back: () => {} },
+            }}>
+                <WorkspaceRouteBody />
+            </DestinationInstanceContext.Provider>,
+        );
+        try {
+            const featureReads = () => homes.requests.filter(request => request.serverId === pendingHome
+                && (request.path === '/v1/features' || request.path === '/v1/features/authenticated'));
+            await vi.waitFor(() => expect(featureReads()).toHaveLength(1));
+            expect(replace).not.toHaveBeenCalled();
+            expect(screen.findByTestId('plan-funding-screen')).toBeNull();
+
+            await act(async () => answer.resolve());
+            if (paid) {
+                await vi.waitFor(() => expect(screen.findByTestId('plan-funding-screen')).not.toBeNull());
+                expect(replace).not.toHaveBeenCalled();
+            } else {
+                await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(SETTINGS_ROUTES.plan));
+            }
+            expect(featureReads()).toHaveLength(1);
+        } finally {
+            answer.resolve();
+            await screen.unmount();
+            await setActiveServer({ serverId: previousActive });
+            await updateEffectiveHomeViewState(() => previousView ?? { ...selection, activeTargetKind: null, activeTargetId: null }, { scope: 'device' });
+            await homes.reset();
+        }
     });
 
     it.each([false, true])('opens Account Storage directly from the neutral Plans header on a base-only Home (phone=%s)', async (phone) => {
