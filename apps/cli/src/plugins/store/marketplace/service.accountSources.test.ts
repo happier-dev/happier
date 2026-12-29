@@ -270,6 +270,26 @@ describe('Account marketplace sources and exact install seam', () => {
     expect(await resolveExactMarketplaceListingForInstall({ happyHomeDir: home, ...input }, service))
       .toMatchObject({ ok: false, code: 'install_unavailable' });
   });
+  it('distinguishes a limited npm search from no matching packages on a plugin ID lookup', async () => {
+    const target = { sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, pluginId: 'acme.community' };
+    accountSources([]);
+    for (const [status, message] of [
+      [200, /no exact marketplace package/i],
+      [429, /too many requests/i],
+    ] as const) {
+      const home = await createTempDir('happier-marketplace-npm-search-');
+      homes.push(home);
+      vi.mocked(undici.fetch).mockImplementation(async (request) => {
+        expect(String(request)).toContain('/-/v1/search');
+        return status === 200
+          ? new undici.Response(JSON.stringify({ total: 0, objects: [] }), { status })
+          : new undici.Response(null, { status });
+      });
+      expect(await resolveExactMarketplaceListingForInstall({ happyHomeDir: home, ...target }))
+        .toMatchObject({ ok: false, code: 'install_unavailable', message: expect.stringMatching(message) });
+    }
+  });
+
   it('keeps pinned npm versions out of latest cache reuse and refuses a removed packument version', async () => {
     const home = await createTempDir('happier-marketplace-account-npm-pin-u3-'); homes.push(home);
     accountSources([]);
