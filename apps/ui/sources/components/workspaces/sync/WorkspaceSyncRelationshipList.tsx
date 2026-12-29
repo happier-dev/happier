@@ -39,6 +39,7 @@ import {
     setWorkspaceSyncStatusError,
 } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
 import type { WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
@@ -47,6 +48,9 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { openWorkspaceSyncRelationshipDetails } from './openWorkspaceSyncRelationshipDetails';
 import { presentWorkspaceSyncStatusLine, WorkspaceSyncStatusLine } from './WorkspaceSyncStatusLine';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+
+const sameReachability = (left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]) =>
+    left.length === right.length && left.every((machine, index) => machine.reachability === right[index]?.reachability);
 
 export type WorkspaceSyncRelationshipListProps = Readonly<{
     /** The section heading; "Workspace sync" unless the host names this list by what it answers (Project availability). */
@@ -232,11 +236,16 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
             void refreshWorkspaceSyncStatus(scope).catch(() => undefined);
         }
     }, [runAction, scope, status?.errorCode, status?.state]);
+    const endpoints = [props.summary.alpha, props.summary.beta];
+    const presence = useMachinePresenceSummaries(scope.serverId,
+        endpoints.map(({ workspaceRef }) => workspaceRef?.machineId ?? ''), undefined, sameReachability);
+    const offlineEndpoint = endpoints.find((_, index) => presence[index]?.reachability === 'unreachable');
     const statusLine = presentWorkspaceSyncStatusLine({
         stateKey,
         status,
         readError: getWorkspaceSyncStatusSnapshot(scope).error,
         pending: pendingAction !== null,
+        offlineMachineName: offlineEndpoint?.machineName ?? offlineEndpoint?.name,
         lastCheckedLabel,
     });
     // Plan 02 §5.2: the machines lead; the folders and the mode are the secondary line, the state its own line.

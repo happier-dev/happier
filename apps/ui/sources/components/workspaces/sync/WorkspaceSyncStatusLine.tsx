@@ -43,6 +43,8 @@ export function presentWorkspaceSyncStatusLine(
     /** The status read's failure when the managing machine did not answer (`phase: 'error'`). */
     readError: unknown;
     pending: boolean;
+    /** The linked computer its Home can't reach; it explains an otherwise unexplained failure. */
+    offlineMachineName?: string | null;
     lastCheckedLabel: string | null;
   }>,
 ): WorkspaceSyncStatusLineModel {
@@ -93,6 +95,14 @@ export function presentWorkspaceSyncStatusLine(
     const errorKey = input.status?.errorCode
       ? resolveWorkspaceSyncErrorTranslationKey(input.status.errorCode)
       : null;
+    // Sync continues by itself when the computer returns, so there is nothing to retry.
+    if (!errorKey && input.offlineMachineName)
+      return {
+        text: t('sessionAgentActivity.roster.machineOffline', { machine: input.offlineMachineName }),
+        tone: 'warn',
+        busy: false,
+        action: null,
+      };
     return {
       text: t(errorKey ?? 'workspaceSync.error.needsAttention'),
       tone: offline ? 'warn' : 'bad',
