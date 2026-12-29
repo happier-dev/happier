@@ -2468,7 +2468,7 @@ describe('canonical Run page occurrence target', () => {
             evidence: { ...requestEvidence, attentionKind: 'decision', policy: { kind: 'everyMatch' } } });
         // The occurrence projection is deliberately older than the managed Run: only the managed
         // summary owns the outcome. The immutable cause says nothing about a later human answer.
-        const row = { ...run({ state: 'running', cause, triggerId: cause.triggerId, errorCode: null }), workflowRunState: 'running' as const };
+        const row = { ...run({ state: 'running', cause, triggerId: 'triggerId' in cause ? cause.triggerId : triggerId, errorCode: null }), workflowRunState: 'running' as const };
         const workflowRun = await seedWorkflowSummary({ ...row, workflowRunState: state, errorCode: 'workflow_step_timeout' }, 2);
         const { machineId } = workflowRun;
         if (machineId === null) throw new Error('Expected the interrupted Run fixture to have an execution Machine');

@@ -439,5 +439,5 @@ it('offers the first Session of a leadless Crew as a parent without offering the
     const { editorId } = view.findAllByType(CrewRosterRow)[0]!.props.dragContext;
     const labels = getCurrent().getDestinations(JSON.stringify(['crew-row', editorId, 'branch'])).map(({ label }) => label);
     expect(labels).toContain(t('crews.underRow', { name: 'First' }));
-    expect(labels.every(label => !label.includes('Branch') && !label.includes('Child'))).toBe(true);
+    expect(labels.some(label => label?.includes('Branch') || label?.includes('Child'))).toBe(false);
 });
