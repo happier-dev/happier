@@ -9,6 +9,7 @@ import { settingRendersOnHost } from '@/components/settings/catalog/settingDecla
 import { APPLE_STANDARD_EULA_URL, HAPPIER_PRIVACY_POLICY_URL, HAPPIER_TERMS_URL } from '@/constants/legalUrls';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
 import { t } from '@/text';
@@ -96,18 +97,18 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
             <SettingRow
                 setting={ABOUT.privacyPolicy}
                 icon={<Icon name="shield-check" />}
-                onPress={() => openExternalUrl(HAPPIER_PRIVACY_POLICY_URL)}
+                onPress={() => openExternalUrlWithFeedback(HAPPIER_PRIVACY_POLICY_URL)}
             />
             <SettingRow
                 setting={ABOUT.termsOfService}
                 icon={<Icon name="file-text" />}
-                onPress={() => openExternalUrl(HAPPIER_TERMS_URL)}
+                onPress={() => openExternalUrlWithFeedback(HAPPIER_TERMS_URL)}
             />
             {settingRendersOnHost(ABOUT.eula) ? (
                 <SettingRow
                     setting={ABOUT.eula}
                     icon={<Icon name="file-text" />}
-                    onPress={() => openExternalUrl(APPLE_STANDARD_EULA_URL)}
+                    onPress={() => openExternalUrlWithFeedback(APPLE_STANDARD_EULA_URL)}
                 />
             ) : null}
             {onHappierCloud ? (
