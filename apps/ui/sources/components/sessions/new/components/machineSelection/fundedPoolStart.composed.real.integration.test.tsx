@@ -12,7 +12,8 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -20,6 +21,8 @@ import { buildManagedMachineAcquireInput } from '@/components/settings/machines/
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { refreshMachinePools, resolveMachinePool } from '@/sync/ops/machinePools';
 import { storage } from '@/sync/domains/state/storage';
+import { readMachinePresetsSnapshot } from '@/sync/engine/machines/machinePresetsResource';
+import { t } from '@/text';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { reloadSessionDraftFromLocalPersistence } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
@@ -126,8 +129,13 @@ it.each([
     { mode: 'plain', payer: 'personal', otherHome: false },
     { mode: 'plain', payer: 'team', otherHome: false },
     { mode: 'plain', payer: 'team', otherHome: true },
-    { mode: 'e2ee', payer: 'personal', otherHome: false },
-] as const)('starts a $payer Preset through each Pool on a $mode Account and reloads the draft (other Home: $otherHome)', async ({ mode, payer, otherHome }) => {
+    { mode: 'e2ee', payer: 'personal', otherHome: false, offerState: 'late' },
+    { mode: 'e2ee', payer: 'personal', otherHome: false, offerState: 'refused' },
+] as const)('chooses a $payer funded Pool on a $mode Account ($offerState offer, other Home: $otherHome)', async scenario => {
+    const { mode, payer, otherHome } = scenario;
+    const offerState = 'offerState' in scenario ? scenario.offerState : undefined;
+    const offerRelease = createDeferred<void>();
+    const offerRequested = createDeferred<void>();
     const recoverySecret = mode === 'e2ee' ? tweetnacl.randomBytes(32) : null;
     const binding = recoverySecret ? createSignedAccountContentBinding(
         tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey,
@@ -172,6 +180,13 @@ it.each([
             }
             if (!request.accountId || (request.method !== 'GET' && request.method !== 'POST')) return undefined;
             const response = await inject(request.method, request.url.pathname + request.url.search, request.accountId, request.body as object | undefined);
+            if (request.path === CLOUD_COMPUTER_OFFER_PATH_V1) {
+                offerRequested.resolve();
+                if (offerState === 'late') await offerRelease.promise;
+                if (offerState === 'refused' && response.statusCode === 200) {
+                    return Response.json({ ...response.json(), encryptedStartReady: false });
+                }
+            }
             return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
         },
     });
@@ -214,8 +229,10 @@ it.each([
             const draftId = randomUUID();
             const chosen = vi.fn<ManagedMachineUse>();
             const dismiss = vi.fn();
+            let status: ReturnType<typeof useMachinePoolSelection>['status'];
             function Picker() {
                 const pool = useMachinePoolSelection({ requestKey: draftId, onResolved: noop });
+                status = pool.status;
                 return <NewSessionMachineSelectionContent groups={groups} poolGroups={poolGroups} selectedMachine={null}
                     selectedServerId={selectedServerId} onSelectMachine={noop} onSelectScopedMachine={noop} recentMachines={none} favoriteMachines={none}
                     onSelectPool={pool.selectPool} poolSelectionStatus={pool.status} onDismissPoolSelection={() => { dismiss(); pool.cancelPendingSelection(); }}
@@ -233,7 +250,35 @@ it.each([
                 } else if (mode === 'plain') {
                     await vi.waitFor(() => expect(presetRows().length).toBeGreaterThan(0));
                 }
+                const delayOffer = offerState === 'late' && poolId === buildPool;
+                if (delayOffer) {
+                    await offerRequested.promise;
+                    await vi.waitFor(() => {
+                        expect(readMachinePresetsSnapshot(serverId, homeId, accountId).value)
+                            .toContainEqual(expect.objectContaining({ id: presetId, name: 'Cloud box' }));
+                    });
+                }
                 await screen.pressByTestIdAsync(`funded-pool-option:${serverId}:${poolId}`);
+                if (delayOffer) {
+                    await vi.waitFor(() => {
+                        if (chosen.mock.calls.length > 0) return;
+                        expect(status?.kind).toBe('start_preset');
+                    });
+                    await flushHookEffects();
+                    expect(chosen).not.toHaveBeenCalled();
+                    expect(screen.getTextContent()).toContain(t('machinePools.resolvingTarget'));
+                    expect(dismiss).not.toHaveBeenCalled();
+                    offerRelease.resolve();
+                }
+                if (offerState === 'refused') {
+                    await vi.waitFor(() => {
+                        if (chosen.mock.calls.length > 0) return;
+                        expect(screen.getTextContent()).toContain(t('machinePools.resolveFailed'));
+                    });
+                    expect(chosen).not.toHaveBeenCalled();
+                    expect(dismiss).not.toHaveBeenCalled();
+                    return null;
+                }
                 await vi.waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
                 expect(chosen).toHaveBeenCalledOnce();
                 const managedMachineSelection = chosen.mock.calls[0]![0];
@@ -251,7 +296,7 @@ it.each([
             if (!input) throw new Error('Expected the reloaded draft to produce acquire input');
             return input;
         };
-        const start = async (input: Awaited<ReturnType<typeof choose>>, pressed = true) => {
+        const start = async (input: NonNullable<Awaited<ReturnType<typeof choose>>>, pressed = true) => {
             const requestId = randomUUID();
             const originalActionEnvelope = { v: 1 as const, requestId, input: JSON.parse(JSON.stringify(input)) };
             return post('/v1/machines/managed/controller/admit', {
@@ -276,6 +321,11 @@ it.each([
         };
 
         const buildInput = await choose(buildPool);
+        if (offerState === 'refused') {
+            expect(buildInput).toBeNull();
+            return;
+        }
+        if (!buildInput) throw new Error('Expected the Build Pool to provide acquire input');
         if (mode === 'e2ee') {
             expect((await start(buildInput, false)).json()).toMatchObject({ code: 'acquisition_disabled' });
         }
@@ -292,12 +342,14 @@ it.each([
             : { kind: 'resolved', machineId: ready.id });
 
         const testInput = await choose(testPool);
+        if (!testInput) throw new Error('Expected the Test Pool to provide acquire input');
         const testId = await assertStart(await start(testInput), testPool);
         expect(testId).not.toBe(buildId);
         expect((await resolve(testPool)).json()).toMatchObject({ kind: 'unavailable', reason: 'maximum_reached' });
         expect((await start(testInput)).json()).toMatchObject({ code: 'preset_limit_reached' });
         expect(await db.hostedSandboxLease.count({ where: { accountId } })).toBe(2);
     } finally {
+        offerRelease.resolve();
         try { await home.dispose(); } finally { await app.close(); }
     }
 }, 60_000);

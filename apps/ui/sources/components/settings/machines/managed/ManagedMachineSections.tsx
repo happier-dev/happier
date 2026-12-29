@@ -97,8 +97,8 @@ import { ManagedMachineFullAccessSection } from './ManagedMachineFullAccessSecti
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { useManagedMachineOperationRead } from './useManagedMachineOperationRead';
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
-import { describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
-import { useCloudComputerOffer } from './useCloudComputerOffer';
+import { describeCloudComputerHours } from './cloudComputerPresentation';
+import { useManagedMachineStartOffer } from './useManagedMachineStartOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { useManagedEnrolledMachine, type ManagedEnrolledMachine } from './useManagedEnrolledMachine';
@@ -600,10 +600,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const homeMadeForAccount = machine.enrolledMachineId !== undefined && isHomeMadeMachineOfAccount(machine, {
         homeId: machine.homeId, enrolledMachineId: machine.enrolledMachineId, accountId: machine.custodianAccountId,
     });
-    const existingHomeComputer = includedHours?.kind === 'home' && machine.allocation === 'bound';
-    const cloudComputerOffer = useCloudComputerOffer(props.binding ?? null, { enabled: includedHours?.kind === 'home' && machine.archivedAt === undefined,
-        existingManagedId: existingHomeComputer ? machine.id : undefined,
-        readAgainOn: `${machine.observation?.power}:${machine.startRefusal}` });
+    const cloudComputerOffer = useManagedMachineStartOffer(props.binding ?? null, machine, includedHours);
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, props.binding?.accountId, includedHours?.kind === 'home' && machine.archivedAt === undefined ? includedHours : null);
     const movable = !includedHours && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
     const resourceConfirmedAbsent = isManagedMachineDefinitelyAbsent(machine);
@@ -907,9 +904,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const enrollmentMissing = controllerMachines !== null && reachabilityScope?.accountId === machine.custodianAccountId && (!enrolledMachine || !isMachineVisibleForSelection(enrolledMachine));
     const wakeProjectionPending = machine.enrolledMachineId !== undefined && enrolledMachine?.managedInputRuntime == null;
     // The offer can explain why nothing starts it before the enrolled Machine's wake projection arrives.
-    const resolvedAsleepWake = cloudComputerOffer.loading ? undefined : resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
-        controllerName: controllerName ?? null, hours: readCloudComputerAsleepHours(includedHours, cloudComputerOffer.offer),
-        startRefusal: cloudComputerOffer.offer?.existingStartRefusal });
+    const resolvedAsleepWake = cloudComputerOffer.loading ? undefined
+        : cloudComputerOffer.blockedWake ?? resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage,
+            availability: wakeAvailability, controllerName: controllerName ?? null });
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
         deletionController, offersMove: canMove,
         ...(enrollmentMissing ? { enrolledMachine: null } : reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
@@ -929,8 +926,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         guestPayloadStale, operation, providerAvailable: creationContext.providerAvailable, execute: props.executeAction });
     // Asleep with its disk kept, Start is the next step: it moves to the state row that opens the page, the same action
     // and the same offer, so it is one press from where the person looks on every width.
-    const canStart = canStartAsleepManagedMachine(creationContext.asleepWake)
-        && !(existingHomeComputer && cloudComputerOffer.readPending);
+    const canStart = cloudComputerOffer.canStart;
     // Some providers call it Resume; for the person it is the same Start.
     const starts = (action: Readonly<{ testID?: string }>) => action.testID === 'managed-machine.start' || action.testID === 'managed-machine.resume';
     const startAction = canStart ? allReceiptActions.find(action => starts(action) && !action.disabled) : undefined;

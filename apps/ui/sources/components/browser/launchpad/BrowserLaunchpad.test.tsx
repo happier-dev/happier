@@ -7,6 +7,7 @@ import type { FeatureDecision} from '@happier-dev/protocol/features/decision';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { renderScreen, createMachineFixture } from '@/dev/testkit';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets/suggestions';
 import { resolveBrowserViewIdForTarget } from '@/sync/domains/browser/store';
@@ -264,7 +265,7 @@ describe('BrowserLaunchpad', () => {
         if (retainRows) expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).toBeTruthy();
     });
 
-    it('offers Start and describes what wakes the enrolled Machine while it sleeps', async () => {
+    it.each(['local', 'funded', 'paused', 'usedUp'] as const)('offers Start only when the sleeping Machine can start (%s)', async funding => {
         const homeId = 'srv_launchpad_home';
         const guest = createMachineFixture({ id: 'guest', active: false, activeAt: 1,
             managedMachineRef: { homeId, managedId: 'managed-guest' },
@@ -281,7 +282,29 @@ describe('BrowserLaunchpad', () => {
                 retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true },
         };
-        homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managed] } });
+        const offerRequests: string[] = [];
+        if (funding === 'local') {
+            homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managed] } });
+        } else {
+            const presetLaunch = { ...launch, provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } };
+            const { launch: _launch, controller: _controller, resource, reviewedFacts: _facts, ...snapshot } = managed;
+            homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [{
+                machine: { ...snapshot, preset: { id: 'guest-preset', revision: 1, contentEncryptionMode: 'plain' } },
+                presetContent: { content: { t: 'plain', v: { v: 1, name: 'Guest', launch: presetLaunch,
+                    nativeResult: { kind: 'bound', resource: { ...resource, contributionRef: presetLaunch.provider } },
+                    funding: { kind: 'home', size: 'small', teamId: 'team-a' } } }, recipientEnvelope: null },
+            }] } });
+            homes.answer(serverId, '/v1/account/encryption', { body: { mode: 'plain', updatedAt: 1 } });
+            homes.answer(serverId, CLOUD_COMPUTER_OFFER_PATH_V1, { select: (_input, request) => {
+                const query = new URL(request.url).searchParams;
+                offerRequests.push(query.get('existingManagedId') ?? '');
+                return { body: { sizes: ['small'], sources: [{
+                    team: { id: 'team-a', name: 'Team A' }, includedMillicredits: 30_000,
+                    availableMillicredits: funding === 'usedUp' ? 0 : 20_000,
+                }], ...(funding === 'paused' && query.get('existingStartRefusal') === '1' ? { existingStartRefusal: 'acquisition_disabled' } : {}),
+                ...(funding === 'usedUp' ? { existingTeamFunding: 'usedUp' } : {}) } };
+            } });
+        }
         await act(async () => storage.getState().applyMachines([guest], true, { sourceServerId: serverId }));
         const screen = await renderScreen(<BrowserLaunchpad
             rows={rows.filter(row => row.section === 'recent')}
@@ -293,10 +316,19 @@ describe('BrowserLaunchpad', () => {
                     label: 'Asleep', nextAction: null, showStatus: true } }}
         />);
         await waitForHomeGovernance(() => {
-            expect(screen.getTextContent()).toContain('managedPower.asleepWakesOnSend');
-            expect(screen.getTextContent()).toContain('managedMachines.actions.start');
+            if (funding !== 'local') expect(offerRequests).toEqual(['managed-guest']);
+            const text = screen.getTextContent();
+            if (funding === 'paused' || funding === 'usedUp') {
+                expect(text).toContain('runs.openMachine');
+                expect(text).toContain(funding === 'paused' ? 'session.startFailure.cause.acquisition_disabled' : 'cloudComputers.noneUntil');
+                expect(text).not.toContain('managedMachines.actions.start');
+            } else {
+                expect(text).toContain('managedPower.asleepWakesOnSend');
+                expect(text).toContain('managedMachines.actions.start');
+            }
         });
         expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).not.toBeNull();
+        expect(offerRequests).toEqual(funding === 'local' ? [] : ['managed-guest']);
     });
 
     it.each([

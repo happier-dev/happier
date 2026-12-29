@@ -171,7 +171,8 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         && loadedOffers.expectedAccountId === poolStart.accountId && loadedOffers.poolPresetId === poolStart.presetId
         ? loadedOffers : undefined;
     const poolStartOffers = React.useMemo(() => matchingPoolOffers?.poolOffer
-        ? [...matchingPoolOffers.offers, matchingPoolOffers.poolOffer] : matchingPoolOffers?.offers, [matchingPoolOffers]);
+        ? [matchingPoolOffers.poolOffer]
+        : matchingPoolOffers?.offers.filter(offer => offer.kind !== 'cloud'), [matchingPoolOffers]);
     const [presetsFailure, setPresetsFailure] = React.useState<Readonly<{ onRetry: () => void }> | null>(null);
     // The session list's filter, Filter → Kind (machine-pick-1204 p-menu / p-filter): a funnel ending the search field
     // and, while a kind is on, the token line under it.

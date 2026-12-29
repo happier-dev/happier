@@ -40,6 +40,8 @@ export function buildCloudComputerOffers(params: Readonly<{
     compact?: boolean;
     presets: readonly ManagedMachinePresetListEntryV1[];
     projectTeamId: string | null;
+    /** Resolve the exact funding of the preset chosen by a Pool. */
+    poolPresetId?: string;
     /** The person's computers that run now: each has set hours of its source aside until it stops. */
     running?: readonly RunningCloudComputer[];
     onStopRunning?: (managedIds: readonly string[]) => void;
@@ -71,6 +73,11 @@ export function buildCloudComputerOffers(params: Readonly<{
             && archivedAt === undefined && preset.contentEncryptionMode === mode && funding?.kind === 'home' && !preset.launch
             ? [{ preset, funding }] : [];
     });
+    const poolPreset = params.poolPresetId === undefined ? undefined
+        : fundedPresets.find(({ preset }) => preset.id === params.poolPresetId);
+    if (params.poolPresetId !== undefined && !poolPreset) return [];
+    const offersSize = (source: CloudComputerSource, size: HomeComputeSizeV1) =>
+        offer.sizes.includes(size) || source.directTeamProviderSizes?.includes(size);
     const ofProject = (source: CloudComputerSource) => source.team !== undefined && source.team.id === params.projectTeamId;
     return [...sources.filter(ofProject), ...sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
         const size = sizeOf(source);
@@ -106,9 +113,14 @@ export function buildCloudComputerOffers(params: Readonly<{
                     ? { disabled: true, unavailableText: [whose, hoursUnavailable()].filter(Boolean).join(' · ') }
                     : { onSelect: options => params.onChoose(choice, preset, options?.poolId) }) };
         };
+        if (poolPreset) {
+            const { preset, funding: choice } = poolPreset;
+            return choice.teamId === funding.teamId && offersSize(source, choice.size)
+                ? [row(choice, preset, preset.name, true)] : [];
+        }
         const standard = row(funding, defaultPreset, title);
         const authored = offer.encrypted ? forSource.flatMap(({ preset, funding: choice }) => preset.setup
-            && (offer.sizes.includes(choice.size) || source.directTeamProviderSizes?.includes(choice.size))
+            && offersSize(source, choice.size)
             ? [row(choice, preset, preset.name, true)] : []) : [];
         return [standard, ...authored, ...(standard.disabled || authored.some(option => option.disabled) ? stop() : [])];
     });

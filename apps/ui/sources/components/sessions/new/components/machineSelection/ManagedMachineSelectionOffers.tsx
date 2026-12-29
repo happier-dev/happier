@@ -3,7 +3,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
-import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getStorage, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
@@ -246,7 +246,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
 }>) {
     const { binding, homeId, presets, serverId } = input;
     const phone = useDeviceType() === 'phone';
-    const { offer, loading: offerLoading, failed, retry } = useCloudComputerOffer(binding);
+    const { offer, loading: offerLoading, failed, retry, readPending, readFailed } = useCloudComputerOffer(binding);
     const choosesPreset = input.onChoosePreset !== undefined;
     const running = useRunningCloudComputers(offer?.sources.length ? serverId : null, binding.accountId);
     const router = useRouter();
@@ -322,16 +322,15 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         onChoose: choosePreset,
     }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choosePreset, running, openRunning, choosesPreset]);
     const poolPresetId = input.poolPresetId;
-    const poolOffer = React.useMemo((): ManagedMachineSelectionOffer | undefined => {
-        if (!homeId || !poolPresetId) return undefined;
-        const preset = presets?.find(entry => entry.homeId === homeId && entry.id === poolPresetId);
-        if (!preset || !isOpenedManagedMachinePresetV1(preset) || preset.archivedAt !== undefined
-            || hasOpenedManagedMachinePresetCreationV1(preset) || preset.funding?.kind !== 'home') return undefined;
-        const funding = preset.funding;
-        return { id: preset.id, homeId, presetId: preset.id, title: preset.name,
-            onSelect: options => choosePreset(funding, preset, options?.poolId) };
-    }, [homeId, poolPresetId, presets, choosePreset]);
-    return { offers, loading, poolOffer };
+    const poolOffer = React.useMemo(() => {
+        if (!homeId || !poolPresetId || readPending || readFailed) return undefined;
+        return buildCloudComputerOffers({
+            homeId, poolPresetId, offer, presets: presets ?? [], accountId: binding.accountId,
+            homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+            projectTeamId: null, nowMs: Date.now(), onChoose: choosePreset,
+        }).find(row => row.presetId === poolPresetId);
+    }, [homeId, poolPresetId, offer, presets, binding.accountId, serverId, readPending, readFailed, choosePreset]);
+    return { offers, loading: loading || (poolPresetId !== undefined && readPending), poolOffer };
 }
 
 const NO_CLOUD_OFFERS: readonly ManagedMachineSelectionOffer[] = Object.freeze([]);

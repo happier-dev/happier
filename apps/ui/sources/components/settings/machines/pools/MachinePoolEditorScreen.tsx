@@ -209,7 +209,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const { requestLeave, allowSavedNavigation } = useUnsavedDraftNavigationGuard({
         navigation,
         focused: isFocused,
-        isDirty: dirty && !saving,
+        isDirty: dirty,
         onLeave: leave,
         captureDecisionCurrentness,
         tag: 'MachinePoolEditorScreen.beforeRemove',

@@ -1146,7 +1146,7 @@ describe('MachinePoolEditorScreen', () => {
         expect(screen.findByTestId('settings.machinePools.editor.offline')).not.toBeNull();
     });
 
-    it.each(['unsaved', 'saving'] as const)('opens the selected equal-revision pool while the old draft is %s', async previous => {
+    it.each(['unsaved', 'saving', 'save refused'] as const)('protects the old draft before opening an equal-revision pool (%s)', async previous => {
         const first = poolView(3);
         const second = {
             ...first,
@@ -1156,7 +1156,7 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => publishBoundaryState());
         const { MachinePoolEditorRoute } = await import('./MachinePoolEditorScreen');
         const pending = createDeferred<MachinePoolViewV1>();
-        if (previous === 'saving') boundaries.update.mockReturnValueOnce(pending.promise);
+        if (previous !== 'unsaved') boundaries.update.mockReturnValueOnce(pending.promise);
         boundaries.update.mockResolvedValue({ ...second, pool: { ...second.pool, revision: 4 } });
         const group = { serverId: boundaries.serverId, serverName: 'Machine Pools Test', status: 'idle' as const, machines: boundaries.machines };
         const renderRoute = () => {
@@ -1171,7 +1171,7 @@ describe('MachinePoolEditorScreen', () => {
         const screen = await renderScreen(renderRoute());
         await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development'));
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'First pool draft'));
-        if (previous === 'saving') {
+        if (previous !== 'unsaved') {
             await screen.pressByTestIdAsync('settings.machinePools.editor.save');
             await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledWith(
                 boundaries.serverId, expect.objectContaining({
@@ -1183,20 +1183,24 @@ describe('MachinePoolEditorScreen', () => {
         const secondRow = machinePoolSettingsRowTestId(boundaries.serverId, second.pool.id);
         const firstRoute = boundaries.routeStack.at(-1);
         await screen.pressByTestIdAsync(secondRow);
-        if (previous === 'unsaved') {
-            expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
-            const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
-            const keepEditing = buttons?.find(button => button.text === t('common.keepEditing'));
-            expect(keepEditing).toBeDefined();
-            await act(async () => keepEditing?.onPress?.());
-            expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
-            expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('First pool draft');
+        expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
+        const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
+        const keepEditing = buttons?.find(button => button.text === t('common.keepEditing'));
+        expect(keepEditing).toBeDefined();
+        await act(async () => keepEditing?.onPress?.());
+        expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
 
-            await screen.pressByTestIdAsync(secondRow);
-            const discard = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.discard'));
-            expect(discard).toBeDefined();
-            await act(async () => discard?.onPress?.());
+        if (previous === 'save refused') {
+            const { MachinePoolActionError } = await import('@/sync/api/machines/machinePoolActions');
+            await act(async () => pending.reject(new MachinePoolActionError(409, { code: 'pool_changed' }, first)));
+            expect(screen.findByTestId('settings.machinePools.editor.conflict')).not.toBeNull();
         }
+        expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('First pool draft');
+
+        await screen.pressByTestIdAsync(secondRow);
+        const discard = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.discard'));
+        expect(discard).toBeDefined();
+        await act(async () => discard?.onPress?.());
         const secondRoute = boundaries.routeStack.at(-1);
         expect(secondRoute).toContain(`/pools/${second.pool.id}?`);
         await screen.update(renderRoute());
@@ -1209,7 +1213,7 @@ describe('MachinePoolEditorScreen', () => {
 
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Production renamed'));
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
-        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(previous === 'saving' ? 2 : 1));
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(previous === 'unsaved' ? 1 : 2));
         expect(boundaries.update).toHaveBeenLastCalledWith(boundaries.serverId, expect.objectContaining({
             poolId: second.pool.id, expectedRevision: 3, members: [],
             name: { content: { t: 'plain', v: 'Production renamed' }, recipients: [] },
