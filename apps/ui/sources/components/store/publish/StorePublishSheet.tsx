@@ -53,6 +53,7 @@ import { appendStoreGalleryUploads, EMPTY_STORE_LISTING_GALLERY, storeGalleryIma
 import {
   buildStoreCatalogFile,
   buildStorePublishInput,
+  deriveStoreListingSlug,
   STORE_PUBLISH_LICENCES,
   storePublishFailureMessage,
   storePublishLicenceName,
@@ -70,6 +71,7 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
     publication: StorePublication;
     /** Present when this source item was already published to a listing; submits the next immutable version. */
     publishedAs?: StorePublishedAsV1;
+    matchOwnListingBySlug?: boolean;
     /** Available publish destinations (Home index and/or connected Account Service Community Index). */
     destinations?: readonly StorePublishDestination[];
     onPublished?: (receipt: Readonly<{ slug: string; version: string; indexUrl: string }>) => Promise<void | boolean> | void | boolean;
@@ -168,22 +170,41 @@ export function StorePublishSheet(
   });
   const [previewState, setPreviewState] = React.useState<PublisherPreview | null>(null);
   const [previewAttempt, retryPreview] = React.useReducer(attempt => attempt + 1, 0);
-  const listingSlug = publishedAs?.listingId;
+  const matchOwnListingBySlug = props.matchOwnListingBySlug && !publishedAs && !toFile;
+  const [inventory, setInventory] = React.useState<Readonly<{
+    destination: StorePublishDestination;
+    result: Awaited<ReturnType<typeof readMyCommunityListings>>;
+  }> | null>(null);
+  const ownListings = matchOwnListingBySlug && inventory?.destination === selectedDestination ? inventory.result : undefined;
   React.useEffect(() => {
-    if (!selectedDestination) return;
+    if (!matchOwnListingBySlug || !selectedDestination) return;
+    const request = new AbortController();
+    void readMyCommunityListings(selectedDestination, { signal: request.signal }).then(result => {
+      if (!request.signal.aborted) setInventory({ destination: selectedDestination, result });
+    });
+    return () => request.abort();
+  }, [matchOwnListingBySlug, previewAttempt, selectedDestination]);
+  const draftSlug = deriveStoreListingSlug(draft.title.trim());
+  const matchedListing = ownListings?.ok ? ownListings.value.listings.find(
+    listing => listing.slug === draftSlug && listing.kind === publication.registryKind,
+  ) : undefined;
+  const listingSlug = publishedAs?.listingId ?? matchedListing?.slug;
+  const checkOwnListings = matchOwnListingBySlug && ownListings?.ok !== true;
+  React.useEffect(() => {
+    if (!selectedDestination || checkOwnListings) return;
     const request = new AbortController();
     void readCommunityIndexPublisherPreview(selectedDestination, listingSlug, request.signal).then(async result => {
       if (request.signal.aborted) return;
       const preview = { destination: selectedDestination, slug: listingSlug, result };
       setPreviewState(preview);
       if (result.ok && 'publicByline' in result.value && result.value.publicByline === null) {
-        const mine = await readMyCommunityListings(selectedDestination, { signal: request.signal });
+        const mine = ownListings ?? await readMyCommunityListings(selectedDestination, { signal: request.signal });
         const suggestedByline = mine.ok ? mine.value.listings[0]?.publisherByline : undefined;
         if (!request.signal.aborted && suggestedByline) setPreviewState({ ...preview, suggestedByline });
       }
     });
     return () => request.abort();
-  }, [listingSlug, previewAttempt, selectedDestination]);
+  }, [checkOwnListings, listingSlug, ownListings, previewAttempt, selectedDestination]);
   const activePreview = previewState && previewState.destination === selectedDestination && previewState.slug === listingSlug
     ? previewState : undefined;
   const publisherFacts = activePreview?.result.ok ? activePreview.result.value : undefined;
@@ -193,6 +214,7 @@ export function StorePublishSheet(
   const refreshPreview = () => {
     setPhase({ kind: 'draft', failure: null });
     setPreviewState(null);
+    setInventory(null);
     retryPreview();
   };
   const update = React.useCallback(
@@ -210,10 +232,10 @@ export function StorePublishSheet(
   const byline = existingListing?.publisherByline ?? publicByline ?? editableByline.trim();
   const { setChrome, onClose, onPublished, scope } = props;
 
-  const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
+  const frozenGallery = !listingSlug && !checkOwnListings && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
   const [galleryCapture, setGalleryCapture] = React.useState<'preparing' | 'done' | { reason: StoreFrozenDesignGalleryFailure }>('preparing');
   const galleryPreparing = frozenGallery !== null && galleryCapture === 'preparing';
-  const input = (toFile || !galleryPreparing && publisherFacts) && !listingSlug
+  const input = (toFile || !checkOwnListings && !galleryPreparing && publisherFacts) && !listingSlug
     ? buildStorePublishInput({ ...draft, byline }, publication)
     : null;
   const completeGallery = React.useCallback<StoreFrozenDesignGalleryCaptureProps['onComplete']>(images => {
@@ -249,10 +271,11 @@ export function StorePublishSheet(
       else setPhase({ kind: 'draft', failure: saved.status === 'failed' ? { ok: false, code: 'action', failure: saved } : null });
       return;
     }
-    if (!selectedDestination || !(publishedAs ? existingListing : input)) return;
+    if (!selectedDestination) return;
+    if (listingSlug ? !existingListing || existingListing.status === 'withdrawn' : !input) return;
     setPhase({ kind: 'publishing' });
-    const result = publishedAs
-      ? await publishCommunityListingVersionToDestination(selectedDestination, publishedAs.listingId, {
+    const result = listingSlug
+      ? await publishCommunityListingVersionToDestination(selectedDestination, listingSlug, {
           version: publication.payload.version,
           payload: publication.payload,
           ...(expectedWorkflowVersion ? { expectedWorkflowVersion } : {}),
@@ -263,7 +286,7 @@ export function StorePublishSheet(
       await saveSourceLink({ ...result.value, destination: selectedDestination });
     }
     else setPhase({ kind: 'draft', failure: result });
-  }, [existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination, toFile, scope, onClose]);
+  }, [existingListing, expectedWorkflowVersion, input, publication.payload, listingSlug, saveSourceLink, selectedDestination, toFile, scope, onClose]);
 
   const published = phase.kind === 'published';
   const restricted = published && phase.status === 'restricted';
@@ -274,13 +297,16 @@ export function StorePublishSheet(
     && (existingListing !== undefined ? existingListing.status !== 'withdrawn' : input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
-  const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
+  const license = existingListing?.license ?? (listingSlug ? '' : storePublishLicenceName(draft));
   const listingStatus = existingListing?.status;
-  const publicDraft = !publishedAs || listingStatus === 'live';
+  const publicDraft = !listingSlug || listingStatus === 'live';
+  const nextVersionPrefix = matchedListing && expectedWorkflowVersion
+    ? `${t('capabilities.store.community.mine.versionLabel', { version: String(BigInt(expectedWorkflowVersion) + 1n) })} · `
+    : '';
   const versionNotice = listingStatus === 'restricted'
-    ? t('capabilities.store.community.publish.restrictedVersionNotice')
+    ? `${nextVersionPrefix}${t('capabilities.store.community.publish.restrictedVersionNotice')}`
     : listingStatus === 'withdrawn' ? t('capabilities.store.community.publish.errors.listing_unavailable')
-    : listingStatus === 'live' ? t('capabilities.store.community.publish.newVersionNotice', { name: title }) : null;
+    : listingStatus === 'live' ? `${nextVersionPrefix}${t('capabilities.store.community.publish.newVersionNotice', { name: title })}` : null;
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',
@@ -322,14 +348,14 @@ export function StorePublishSheet(
       ) : (
         <ModalCardFooterActions
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
-          status={toFile ? null : publishedAs ? versionNotice : byline
+          status={toFile ? null : listingSlug ? versionNotice : byline
             ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline })
             : t(publisherFacts ? 'capabilities.store.community.publish.bylineMissing' : 'capabilities.store.community.publish.publicNotice')}
           statusTestID="store.publish.notice"
         >
           <RoundButton
             title={t(toFile ? 'capabilities.store.community.publish.saveFile'
-              : publishedAs ? 'capabilities.store.community.publish.newVersion' : 'capabilities.store.community.publish.primary')}
+              : listingSlug ? 'capabilities.store.community.publish.newVersion' : 'capabilities.store.community.publish.primary')}
             testID="store.publish.primary"
             disabled={!canPublish}
             loading={phase.kind === 'publishing'}
@@ -350,7 +376,7 @@ export function StorePublishSheet(
     props.name,
     publish,
     published,
-    publishedAs,
+    listingSlug,
     publisherFacts,
     publishedDestinationId,
     listingTarget,
@@ -384,7 +410,7 @@ export function StorePublishSheet(
   const coverKey = storeGalleryMetadata(draft.gallery).cover;
   const cover = draft.gallery?.items.find(item => item.key === coverKey);
   const preview = <PublicationCardPreview card={{
-    title, summary, byline, kind: publication.registryKind, newListing: !publishedAs && !toFile,
+    title, summary, byline, kind: publication.registryKind, newListing: !listingSlug && !toFile,
     coverUri: cover ? storeGalleryImageUri(cover) : undefined,
   }} />;
 
@@ -463,14 +489,14 @@ export function StorePublishSheet(
   }));
   const disabled = phase.kind === 'publishing';
   const previewResult = activePreview?.result;
-  const previewFailure = previewResult && !previewResult.ok ? previewResult : null;
+  const previewFailure = ownListings && !ownListings.ok ? ownListings : previewResult && !previewResult.ok ? previewResult : null;
   const failure = phase.kind === 'draft' ? phase.failure ?? previewFailure : null;
   const needsPreviewRetry = previewFailure || failure?.code === 'byline_changed'
     || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
-        {publishedAs && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
+        {listingSlug && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
         {!publishedAs ? <View style={styles.form}>
           {destinations.length > 0 ? (
             <HappierField
@@ -516,6 +542,7 @@ export function StorePublishSheet(
               testID="store.publish.title"
             />
           </HappierField>
+          {listingSlug ? null : <>
           {/* The same free-text Category My listings edits later; it files the listing in the Store. */}
           <HappierField
             label={t('capabilities.store.community.publish.categoryLabel')}
@@ -621,6 +648,7 @@ export function StorePublishSheet(
               testID="store.publish.byline"
             />
           </HappierField>
+          </>}
         </View> : null}
         <View style={styles.aside(phone)}>
           <View style={styles.asideHead}>

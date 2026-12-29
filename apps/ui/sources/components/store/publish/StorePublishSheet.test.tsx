@@ -147,6 +147,54 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('publishes a changed repository Design as the next version of its owned listing', async () => {
+    const indexUrl = 'https://home.example.test';
+    const slug = 'line-icons';
+    const versions: ServedHomeRequest[] = [];
+    const payload = { kind: 'designSystem' as const, state: 'published' as const, version: '1', contentBase64: 'AAAA' };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: indexUrl, accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/community-index/mine') return Response.json({ listings: [{
+          id: 'existing', slug, kind: payload.kind, title: 'Line Icons', summary: 'Updated palette',
+          markdownDescription: '', galleryKeys: [], tags: [], status: 'live', restrictionReason: null,
+          cover: null, category: null, license: 'CC0', publisherByline: 'Public Creator',
+          versions: [{ version: '6', createdAt: 1, changelog: null }], reportCount: 0,
+        }] });
+        if (request.path === '/v1/community-index/publisher-preview') return Response.json(request.url.searchParams.get('slug') === slug
+          ? { listing: { title: 'Line Icons', summary: 'Updated palette', license: 'CC0',
+            publisherByline: 'Public Creator', expectedWorkflowVersion: '6', status: 'live' } }
+          : { publicByline: 'Public Creator' });
+        if (request.path === '/v1/community-index/listings/line-icons/versions') {
+          versions.push(request);
+          return Response.json({ slug, version: '7', status: 'live' }, { status: 201 });
+        }
+        if (request.path === '/v1/community-index/listings') return Response.json({ error: 'slug_taken' }, { status: 409 });
+      },
+    });
+    const repositorySource = { matchOwnListingBySlug: true };
+    showStorePublishSheet({
+      ...repositorySource,
+      scope: { serverId: served.homes.home!.id, accountId },
+      name: 'Line icons',
+      publication: { registryKind: payload.kind, payload, removed: [] },
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
+        const version = t('capabilities.store.community.mine.versionLabel', { version: '7' });
+        const notice = t('capabilities.store.community.publish.newVersionNotice', { name: 'Line Icons' });
+        expect(screen.findByTestId('store.publish.notice')?.props.children).toBe(`${version} · ${notice}`);
+      });
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(versions.map(request => request.body)).toEqual([{ version: '1', payload, expectedWorkflowVersion: '6' }]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('refreshes a conflicting Workflow version before publishing to the new head', async () => {
     const listingId = 'release-notes';
     const indexUrl = 'https://home.example.test';

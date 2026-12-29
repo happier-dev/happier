@@ -100,6 +100,7 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
                     name: name ?? frozen.name,
                     publication: frozen.publication,
                     destinations: publishDestinations,
+                    ...(typeof design === 'object' ? { matchOwnListingBySlug: true } : {}),
                     ...(frozen.publishedAs ? { publishedAs: frozen.publishedAs } : {}),
                     onPublished: frozen.publishedAs || !artifactId
                         ? undefined

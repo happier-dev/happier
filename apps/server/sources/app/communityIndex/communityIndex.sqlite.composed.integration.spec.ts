@@ -608,6 +608,47 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('appends changed Design Template content from version 1 and refuses a different stale write', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const { freezePublishedDesignArtifactV1 } = await import('@happier-dev/plugins-design/published-content');
+        const creator = await db.account.create({ data: { publicKey: 'design-template-version-creator' } });
+        const token = await auth.createToken(creator.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const kind = 'designTemplate';
+        const slug = 'design-template-version-allocation';
+        const basePath = '/v1/community-index/listings';
+        const revision = (text: string) => {
+            const work = {
+                v: 1, kind: 'design_work.v1', roots: ['frame'],
+                nodes: { frame: { kind: 'frame', title: 'Release frame', children: [] } },
+                frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: {},
+                    layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text } } } } },
+                viewports: [], themeModes: [], assets: [],
+            };
+            const bytes = freezePublishedDesignArtifactV1(kind, { header: { kind: work.kind }, body: JSON.stringify(work) });
+            return { version: '1', payload: { kind, version: '1', contentBase64: Buffer.from(bytes).toString('base64') } };
+        };
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers: bearer(token), payload });
+            const initial = revision('Original headline');
+            const created = await post(basePath, { slug, kind, title: 'Release frame', summary: '', markdownDescription: '',
+                galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author', ...initial });
+            expect(created.statusCode, created.body).toBe(201);
+            expect(created.json()).toMatchObject({ slug, version: '1' });
+            const append = (content: ReturnType<typeof revision>) => post(`${basePath}/${slug}/versions`,
+                { ...content, expectedWorkflowVersion: '1' });
+            const unchanged = await append(initial);
+            expect(unchanged.statusCode, unchanged.body).toBe(201);
+            expect(unchanged.json()).toEqual({ slug, version: '1', status: 'live' });
+            const changed = await append(revision('Revised headline'));
+            expect(changed.statusCode, changed.body).toBe(201);
+            expect(changed.json()).toEqual({ slug, version: '2', status: 'live' });
+            const stale = await append(revision('Another headline'));
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: 'version_exists' });
+        }, { authentication: 'real' });
+    });
+
     it('never answers changed release notes as published while the older ones stay', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const creator = await db.account.create({ data: { publicKey: 'release-notes-creator' } });
