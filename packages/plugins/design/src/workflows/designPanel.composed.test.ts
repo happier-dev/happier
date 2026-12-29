@@ -119,6 +119,7 @@ it.each([
     { judge: 'large_candidates', allFailed: false },
     { judge: 'large_mixed_candidates', allFailed: false },
     { judge: 'large_captured_candidates', allFailed: false },
+    { judge: 'partial_notes', allFailed: false },
     { judge: 'one_unreadable', allFailed: false },
     { judge: 'omitted_with_unreadable', allFailed: false },
     { judge: 'invalid_with_unreadable', allFailed: false },
@@ -175,7 +176,7 @@ it.each([
     const viewerWidthOnly = judge === 'viewer_width_only';
     const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: true };
     const largeCapturedCandidates = judge === 'large_captured_candidates';
-    const rendered = judge === 'rendered' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
+    const rendered = judge === 'rendered' || judge === 'partial_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
     const session = { serverId: 'home', sessionId: originSessionId };
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: signedImprovement ? 1 : 3 },
         frames: [{ frameId: 'hero', frameRevision: 3 }] };
@@ -1063,7 +1064,7 @@ it.each([
     } as unknown as PluginAccountActionContext;
     const start = { runId, sessionId: originSessionId, brief, ...(improving ? {} : { note: 'Calmer' }), target, engines };
     async function openFinishedPanel(result?: unknown, following = false, failFirstNoteRead = false,
-        failFirstPreviewRevision?: number) {
+        failFirstPreviewRevision?: number, partialFirstNoteRead?: 'some' | 'all') {
         const source = result === undefined ? undefined : (await readInvocations()).invocationDetails.find(({ index, progress }) =>
             index.lifecycle === 'completed' && progress.invocationPath.blockId === 'summary');
         if (result !== undefined && !source) throw new Error('Expected the retained Panel output invocation');
@@ -1140,6 +1141,11 @@ it.each([
                         surface: 'cli', authority: 'present_user', serverId: session.serverId, expectedAccountId: accountId,
                     }, signal });
                     const page = discussions.list(artifactId);
+                    if (producerRunId && partialFirstNoteRead && !cursor && !interruptedNotes.has(artifactId)) {
+                        interruptedNotes.add(artifactId);
+                        return { ...page, incomplete: true, discussions: page.discussions.map((thread, index) =>
+                            index === 0 || partialFirstNoteRead === 'all' ? { ...thread, firstMessage: null, keyReadiness: false } : thread) };
+                    }
                     if (judge !== 'improve_saves_twice') return page;
                     // This Home has a newer note from another Run on the same Work. Only scoped reads skip it before paging.
                     const sample = page.discussions[0];
@@ -2006,6 +2012,24 @@ No renderer was available, so it read the markup, not the rendering.` : text;
             expect(propose).not.toBeNull();
             await act(async () => propose?.click());
             expect(root.querySelector('[aria-label="Proposal"]')?.textContent).toContain('Sharper contrast');
+        }
+        if (judge === 'partial_notes') {
+            const locked = await openFinishedPanel(summary, false, false, undefined, 'all');
+            const retryLocked = () => [...locked.element.querySelectorAll('button')].find(button => button.textContent === 'Load again');
+            await vi.waitFor(() => expect(retryLocked()).toBeDefined());
+            expect(locked.review()).toBeNull();
+            await act(async () => retryLocked()!.click());
+            await vi.waitFor(() => expect(locked.notes()).toHaveLength(2));
+            await locked.close();
+
+            const partial = await openFinishedPanel(summary, false, false, undefined, 'some');
+            await vi.waitFor(() => expect(partial.notes().map(note => note.textContent)).toEqual([expect.stringContaining('Clearer contrast')]));
+            const retryPartial = () => [...partial.element.querySelectorAll('button')].find(button => button.textContent === 'Load again');
+            await vi.waitFor(() => expect(retryPartial()).toBeDefined());
+            await act(async () => retryPartial()!.click());
+            await vi.waitFor(() => expect(partial.notes()).toHaveLength(2));
+            expect(retryPartial()).toBeUndefined();
+            await partial.close();
         }
         if (retained) expect(card.review()?.textContent).toContain('structure only');
         else {

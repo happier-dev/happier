@@ -149,27 +149,30 @@ function groupJudgeNotes(threads: JudgeThread[]) {
 async function readActiveThreads(executeAction: MountInput['executeAction'], ref: JudgeThread['canvas']['ref'],
     producerRunId: string | undefined, signal: AbortSignal) {
     const threads: JudgeThread[] = [];
+    let incomplete = false;
     let cursor: string | null = null;
     do {
         const page = await readDesignCanvasDiscussions(executeAction, ref, { state: 'active', cursor, producerRunId }, signal);
         if (!page) throw new PluginError({ code: 'discussion_content_unavailable' });
         threads.push(...page.threads);
+        incomplete ||= page.incomplete || page.locked;
         cursor = page.next;
     } while (cursor !== null);
-    return threads;
+    return { threads, incomplete };
 }
 
 /** Read the active Judge notes on one Work, in publication order and grouped by their canvas revision. */
 async function readJudgeNotes(executeAction: MountInput['executeAction'], runId: string,
     ref: JudgeThread['canvas']['ref'], signal: AbortSignal) {
-    return groupJudgeNotes(await readActiveThreads(executeAction, ref, runId, signal));
+    const { threads, incomplete } = await readActiveThreads(executeAction, ref, runId, signal);
+    return { notes: groupJudgeNotes(threads), incomplete };
 }
 
 /** What people and their agents wrote on one Work; a design review's notes stand in the review. */
 async function readCardComments(executeAction: MountInput['executeAction'], ref: JudgeThread['canvas']['ref'],
     selfAccountId: string | null | undefined, signal: AbortSignal): Promise<DesignPanelVariant['comments']> {
-    const written = (await readActiveThreads(executeAction, ref, undefined, signal))
-        .filter(({ first }) => first.producerV1?.kind !== 'workflow')
+    const { threads } = await readActiveThreads(executeAction, ref, undefined, signal);
+    const written = threads.filter(({ first }) => first.producerV1?.kind !== 'workflow')
         .sort((left, right) => right.first.createdAt - left.first.createdAt)
         .flatMap(({ first }) => projectDesignDiscussionMessage(first, selfAccountId).comment ?? []);
     return written[0] && { count: written.length, author: written[0].author.name, text: written[0].text };
@@ -1311,21 +1314,29 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         async function readReview(
             ref: JudgeThread['canvas']['ref'],
-            onRead: (notes: Map<string, JudgeNote[]>) => void,
+            onRead: (notes: Map<string, JudgeNote[]>, warning?: string) => void,
             onFailure: (message: string) => void,
         ) {
             const signal = lifetime.signal;
+            const describe = (error: unknown) => failureText(error,
+                say('plugins.design.ui.theDesignReviewCouldNot', 'The design review could not be read.'), input.presentFailure, signal);
             try {
-                const notes = await readJudgeNotes(input.executeAction, runId, ref, signal);
-                if (!signal.aborted) onRead(notes);
+                const { notes, incomplete } = await readJudgeNotes(input.executeAction, runId, ref, signal);
+                if (signal.aborted) return;
+                const warning = incomplete ? await describe(new PluginError({ code: 'discussion_content_unavailable' })) : undefined;
+                if (!signal.aborted) onRead(notes, warning);
             } catch (error) {
                 if (signal.aborted) return;
-                const text = await failureText(error, say('plugins.design.ui.theDesignReviewCouldNot', 'The design review could not be read.'), input.presentFailure, signal);
+                const text = await describe(error);
                 if (!signal.aborted) onFailure(text);
             }
         }
         function readImprovementReview(ref: JudgeThread['canvas']['ref'], onRead: (notes: Map<string, JudgeNote[]>) => void) {
-            const load = () => { void readReview(ref, onRead, text => retainCard(text, retry)); };
+            const fail = (text: string) => retainCard(text, retry);
+            const load = () => { void readReview(ref, (notes, warning) => {
+                onRead(notes);
+                if (warning !== undefined) fail(warning);
+            }, fail); };
             const retry = () => {
                 if (lifetime.signal.aborted || observationFailure?.reload !== retry) return;
                 observationFailure = undefined;
@@ -1358,13 +1369,14 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const reading: VariantReviewTarget = { variant, basis, state: 'reading' };
             reviewTargets.set(index, reading);
             if (expectedState === 'failed') render();
-            void readReview(variant, grouped => {
+            void readReview(variant, (grouped, warning) => {
                 if (reviewTargets.get(index) !== reading) return;
-                reviewTargets.delete(index);
+                if (warning !== undefined) reviewTargets.set(index, { variant, basis, state: 'failed', message: warning });
+                else reviewTargets.delete(index);
                 const row = rows.get(index);
                 if (row?.variant.status !== 'ready') return;
                 const notes = grouped.get(designPanelVariantRevisionKey(variant)) ?? [];
-                rows.set(index, { ...row, variant: { ...row.variant, review: { basis, notes } } });
+                rows.set(index, { ...row, variant: { ...row.variant, review: warning && !notes.length ? undefined : { basis, notes } } });
                 render();
             }, message => {
                 if (reviewTargets.get(index) !== reading) return;
