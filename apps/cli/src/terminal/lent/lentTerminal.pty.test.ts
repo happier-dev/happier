@@ -17,10 +17,14 @@ import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 const cliRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const source = ['--conditions=happier-source', '--import', '../../packages/cli-common/registerSourceRuntime.mjs', '--input-type=module', '-e'];
 const TYPED = `
-  import { announceAgentStart, runOnWarmProcess } from './src/terminal/lent/lender.ts';
+  import { announceAgentStart, runOnWarmProcess, startServiceAhead } from './src/terminal/lent/lender.ts';
   for (const args of [['claude', '--print', 'question'], ['claude', '--prompt=x'], ['session', 'list'], ['codex', '--json'], ['claude', 'typed-argument']]) announceAgentStart(args);
-  const code = await runOnWarmProcess(['claude', 'typed-argument']);
-  if (code === null) console.log('OWN PROCESS');
+  const args = process.argv.slice(2);
+  const code = await runOnWarmProcess(args);
+  if (code === null) {
+    startServiceAhead(args, async () => { console.log('SERVICE STARTS'); });
+    console.log('OWN PROCESS');
+  }
   process.exit(code ?? 0);
 `;
 /** The warm process, reached over its IPC channel in the place of the service's own host endpoint. */
@@ -60,7 +64,7 @@ const WARM = `
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function startTerminal(shellOnly: Record<string, string> = {}) {
+async function startTerminal(shellOnly: Record<string, string> = {}, { args = ['claude', 'typed-argument'], running = true, signedIn = true } = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'happier-lent-')));
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   const base = { PATH: process.env.PATH!, HOME: home, HAPPIER_HOME_DIR: home, TERM: 'xterm-256color', LANG: 'C.UTF-8' };
@@ -91,10 +95,11 @@ async function startTerminal(shellOnly: Record<string, string> = {}) {
   await mkdir(join(home, 'servers', 'one'), { recursive: true });
   await writeFile(join(home, 'settings.json'), JSON.stringify({ schemaVersion: 6, activeServerId: 'one',
     servers: { one: { id: 'one', serverUrl: 'https://home.example', webappUrl: 'https://home.example' } } }));
-  await writeFile(join(home, 'servers', 'one', 'daemon.state.json'), JSON.stringify({ pid: process.pid, startedAt: 1,
+  if (signedIn) await writeFile(join(home, 'servers', 'one', 'access.key'), '');
+  if (running) await writeFile(join(home, 'servers', 'one', 'daemon.state.json'), JSON.stringify({ pid: process.pid, startedAt: 1,
     httpPort: (service.address() as AddressInfo).port, startedWithCliVersion: packageJson.version, controlToken: 'token' }));
   let screen = '';
-  const typed = spawn(process.execPath, [...source, TYPED], { cwd: cliRoot, name: 'xterm-256color', cols: 90, rows: 30,
+  const typed = spawn(process.execPath, [...source, TYPED, 'entry', ...args], { cwd: cliRoot, name: 'xterm-256color', cols: 90, rows: 30,
     env: { ...base, ONLY_IN_SHELL: 'shell', ...shellOnly } });
   cleanups.push(() => { try { typed.kill('SIGKILL'); } catch { /* It has ended. */ } });
   typed.onData(chunk => { screen += chunk; });
@@ -132,6 +137,38 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
     // The service hears once that the Agent runs, not before the command got that far.
     expect(readyReports).toHaveLength(1);
     expect(readyReports[0]).toContain('KEY x');
+  });
+
+  it.each(['--prompt', '--prompt=one fixture message'])('goes the same way for %s', { timeout: 120_000 }, async flag => {
+    const args = flag === '--prompt' ? [flag, 'one fixture message'] : [flag];
+    const { shows } = await startTerminal({}, { args });
+    await shows(`ARGS ${args.join(' ')}\r\n`);
+  });
+
+  it.each([['session', 'list'], ['machines', 'list']])('goes the same way for %s %s', { timeout: 120_000 }, async (...args) => {
+    const { shows } = await startTerminal({}, { args });
+    await shows(`ARGS ${args.join(' ')}\r\n`);
+  });
+
+  it.each([[['session', 'list', '--json']], [['session', 'stop', 'one']]])('keeps %j in its own process', { timeout: 120_000 }, async args => {
+    const { exit, screen } = await startTerminal({}, { args });
+    expect(await exit).toBe(0);
+    expect(screen()).toContain('OWN PROCESS');
+  });
+
+  it.each([
+    { starts: false, when: 'a list is read', args: ['session', 'list'] },
+    { starts: true, when: 'an Agent starts' },
+    { starts: true, when: 'a Session is resumed', args: ['resume'] },
+    { starts: false, when: 'nobody is signed in', signedIn: false },
+    { starts: false, when: 'the command names its Home', args: ['claude', '--server', 'other'] },
+    { starts: false, when: 'the shell keeps the service from starting by itself', shellOnly: { HAPPIER_SESSION_AUTOSTART_DAEMON: '0' } },
+    { starts: false, when: 'the shell brings its own token', shellOnly: { HAPPIER_TOKEN: 'fixture' } },
+  ])('without a service, starts it beside its own process ($starts) when $when', { timeout: 120_000 }, async ({ starts, when, shellOnly, ...input }) => {
+    const { exit, screen } = await startTerminal(shellOnly, { ...input, running: false });
+    expect(await exit).toBe(0);
+    expect(screen()).toContain('OWN PROCESS');
+    expect(screen().includes('SERVICE STARTS')).toBe(starts);
   });
 
   it.each(['long', 'missing'])('runs in its own process when the temporary folder is %s', { timeout: 120_000 }, async kind => {

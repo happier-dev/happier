@@ -1,12 +1,6 @@
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { readBundledAgentNativeCliOptionValueCounter } from '@/plugins/projection/registry/bundledAgentNativeCliOptionValues';
-import { argvBeforeOptionTerminator } from './processArgs';
-
-export const ROOT_PROMPT_FLAG = '--prompt';
-
-export function isRootPromptFlag(arg: string): boolean {
-    return arg === ROOT_PROMPT_FLAG || arg.startsWith(`${ROOT_PROMPT_FLAG}=`);
-}
+import { argvBeforeOptionTerminator, ROOT_PROMPT_FLAG } from './processArgs';
 
 /** Project root controls without consuming native option operands or changing their argv indices. */
 export function readCliInvocationOptionArgs(

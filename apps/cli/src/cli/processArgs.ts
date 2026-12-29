@@ -53,6 +53,12 @@ export function normalizeMcpServerAddArgv(args: readonly string[]): readonly str
     return normalized;
 }
 
+export const ROOT_PROMPT_FLAG = '--prompt';
+
+export function isRootPromptFlag(arg: string): boolean {
+    return arg === ROOT_PROMPT_FLAG || arg.startsWith(`${ROOT_PROMPT_FLAG}=`);
+}
+
 /** Everything following `--` is caller-owned positional input. */
 export function argvBeforeOptionTerminator(argv: readonly string[]): readonly string[] {
     const terminatorIndex = argv.indexOf('--');

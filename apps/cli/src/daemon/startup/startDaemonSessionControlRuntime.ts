@@ -14586,6 +14586,14 @@ export async function startDaemonSessionControlRuntime(
     readActivity: tracked => readSessionRunnerLiveWork(tracked, shutdownCancellationDomains.daemonWorkSignal),
   });
   notifySessionLiveWorkChanged = () => sessionLiveWorkProducer.notifyChanged();
+  const awaitAgentSessionOpen = async (
+    input: Omit<Parameters<typeof awaitTrackedRunnerAgentSessionOpen>[0], 'getTrackedSessions' | 'subscribeChanges' | 'readStartupFailure'>,
+  ) => await awaitTrackedRunnerAgentSessionOpen({
+    getTrackedSessions: () => Array.from(params.trackedSessionsByKey.values()),
+    subscribeChanges: listener => sessionLiveWorkProducer.subscribe(listener, input.sessionId),
+    ...input,
+    readStartupFailure: trackedSession => readStartupFailure({ sessionId: input.sessionId, trackedSession }),
+  });
 
   const pendingGrantEnds = new WeakSet<TrackedSession>();
   const checkScopedSessionGrant = async (
@@ -17371,7 +17379,17 @@ export async function startDaemonSessionControlRuntime(
           expectedAgentRuntimeDaemonServiceActiveAdmission: admission,
         });
       },
-      foregroundAgentRuntimeAdmission,
+      foregroundAgentRuntimeAdmission: {
+        ...foregroundAgentRuntimeAdmission,
+        admit: (request, signal) => {
+          const admitted = foregroundAgentRuntimeAdmission.admit(request, signal);
+          // Until its Agent runs, a start typed in a terminal is a launch like one from the App.
+          sessionHostPlacement.followTypedStart(spawnRequestCoalescer.runWithRequesterSettlement(async () => {
+            if ((await admitted).ok) await awaitAgentSessionOpen({ sessionId: request.existingSessionId ?? request.sessionId });
+          }).catch(() => undefined));
+          return admitted;
+        },
+      },
       resolveSimulatorPreview: () => devicesRole()?.simulatorPreviewRoutes ?? null,
       connectedAccountRequestAuth: {
         authenticate: connectedAccountRequestAuthRegistry.authenticate,
@@ -19199,14 +19217,7 @@ export async function startDaemonSessionControlRuntime(
     restoreReattachedSessionTargetRelays: () => sparedHeldAgents.restoreRelays(params.trackedSessionsByKey.values()),
     reconcileReattachedConnectedServiceCredentialProjection,
     reconcileConnectedServicesProjection,
-    awaitAgentSessionOpen: async (input) =>
-      await awaitTrackedRunnerAgentSessionOpen({
-        getTrackedSessions: () =>
-          Array.from(params.trackedSessionsByKey.values()),
-        subscribeChanges: listener => sessionLiveWorkProducer.subscribe(listener, input.sessionId),
-        ...input,
-        readStartupFailure: trackedSession => readStartupFailure({ sessionId: input.sessionId, trackedSession }),
-      }),
+    awaitAgentSessionOpen,
     setSessionHostIdleWarmth: async (enabled: boolean, canAllocate: () => boolean) => {
       if (!shutdownCancellationDomains.daemonWorkSignal.aborted) {
         await sessionHostPlacement.setIdleWarmth(enabled, canAllocate);

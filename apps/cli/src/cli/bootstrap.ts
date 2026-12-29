@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 import packageJson from '../../package.json' with { type: 'json' };
 import { readCliProcessReleaseRing, readCliToolName } from './runtime/publicReleaseChannel';
 import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironmentCore';
+import { hasAmbientCliApiTokenEnv } from '@/auth/cliApiTokenEnvironmentCore';
 import { readCliProcessArgs } from '@/cli/processArgs';
 import { maybeReexecToRuntime } from '@/cli/runtime/update/runtimeReexec';
+import { startServiceAhead } from '@/terminal/lent/lender';
 import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { applyDaemonAutostartEnvForInvocation } from '@/daemon/daemonAutostartPolicy';
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
@@ -25,13 +26,6 @@ function hasTerminalRuntimeFlagArg(args: readonly string[]): boolean {
     if (arg.startsWith('--happy-')) return true;
   }
   return false;
-}
-
-function hasAmbientCliApiTokenEnv(env: NodeJS.ProcessEnv): boolean {
-  return Object.keys(env).some((key) => {
-    const name = key.toUpperCase();
-    return name === CLI_API_TOKEN_ENV || name === CLI_API_TOKEN_HANDOFF_ENV;
-  });
 }
 
 function isDirectLocalDaemonStatusArgs(args: readonly string[]): boolean {
@@ -136,6 +130,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     });
     const runtimeContextParsed = parseRuntimeContextPrefixArgs(normalizedArgv);
     const localCandidateArgs = runtimeContextParsed.args;
+    startServiceAhead(localCandidateArgs);
     const noAmbientApiToken = !hasAmbientCliApiTokenEnv(process.env);
     if (noAmbientApiToken && isDirectLocalDaemonStatusArgs(localCandidateArgs)) {
       if (localCandidateArgs.includes('--all')) {

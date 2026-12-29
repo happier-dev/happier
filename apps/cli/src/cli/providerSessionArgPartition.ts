@@ -27,7 +27,7 @@ import {
   type NativeForkSource,
 } from '@/session/shared/spawnSessionContract';
 
-import { isRootPromptFlag, ROOT_PROMPT_FLAG } from './invocationOptionArgs';
+import { isRootPromptFlag, ROOT_PROMPT_FLAG } from './processArgs';
 
 export type RootPrompt = Readonly<{ index: number; argumentCount: number; text: string }>;
 

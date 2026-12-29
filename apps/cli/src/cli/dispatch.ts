@@ -27,8 +27,8 @@ import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/sp
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
-import { isRootPromptFlag, readCliInvocationOptionArgs } from './invocationOptionArgs';
-import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
+import { readCliInvocationOptionArgs } from './invocationOptionArgs';
+import { isFamilyHelpRequest, isRootPromptFlag, isTopLevelHelpRequest } from './processArgs';
 import { resolveReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 

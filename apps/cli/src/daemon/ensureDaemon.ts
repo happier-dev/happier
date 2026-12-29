@@ -26,6 +26,7 @@ import {
 } from '@/daemon/waitForDaemonRunningWithinBudget';
 
 let pendingStart: Promise<void> | null = null;
+let shownConflict = '';
 
 /** One command asks early in the background and again before it needs the daemon: both wait for the same start. */
 export function ensureDaemonRunningForSessionCommand(): Promise<void> {
@@ -43,6 +44,9 @@ async function startDaemonForSessionCommand(): Promise<void> {
       intent: 'session-autostart',
       owner: ownership.owner,
     });
+    const text = [message.title, ...message.lines].join('\n');
+    if (text === shownConflict) return;
+    shownConflict = text;
     console.log(warn(message.title));
     for (const line of message.lines) {
       console.log(`  ${line}`);

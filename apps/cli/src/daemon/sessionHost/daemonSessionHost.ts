@@ -116,6 +116,11 @@ export type DaemonSessionHost = Readonly<{
   lendIdleHost(socketPath: string): Promise<boolean>;
   /** The Agent of a lent process runs: start the next warm process. */
   warmAfterLoan(): void;
+  /**
+   * A command typed in a terminal starts its Agent, in a lent process or its own: the waiting process for the next
+   * one starts when this start has ended, not beside it.
+   */
+  followTypedStart(ended: Promise<void>): void;
   /** Daemon shutdown retires an idle host. Live Sessions keep their host for reattachment. */
   stopIdleHost(): Promise<void>;
   /**
@@ -492,7 +497,7 @@ export function createDaemonSessionHost(params: Readonly<{
         if (!warmEnabled || !canAllocateWarmHost() || !await retireIdleHost(existing)) return;
       }
     }
-    if (!warmEnabled || !canAllocateWarmHost()) return;
+    if (!warmEnabled || typedStarts > 0 || !canAllocateWarmHost()) return;
     const host = await ensureHost();
     if ('type' in host) {
       logger.warnLocalFile('[DAEMON RUN] Idle Session host launch failed', { errorCode: host.errorCode });
@@ -506,7 +511,7 @@ export function createDaemonSessionHost(params: Readonly<{
     }
     // The hold starts the credential-free preload and is released as soon as
     // the host acknowledges it.
-    const hold = holdLocalSessionHost({ hostPid: host.pid, kind: lentToTerminal ? 'terminal' : 'warmth' });
+    const hold = holdLocalSessionHost({ hostPid: host.pid, kind: typedInTerminal ? 'terminal' : 'warmth' });
     releaseWarmHold = hold.release;
     const held = await hold.held;
     releaseWarmHold = null;
@@ -519,7 +524,8 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   // A person starts Agents in terminals here: the next waiting process loads all of a Session's start ahead.
-  let lentToTerminal = false;
+  let typedInTerminal = false;
+  let typedStarts = 0;
   const requestWarmth = (): Promise<void> => {
     warmthWork = warmthWork.then(reconcileIdleWarmth).catch((error: unknown) => {
       logger.warnLocalFile('[DAEMON RUN] Idle Session host reconciliation failed', {
@@ -719,7 +725,7 @@ export function createDaemonSessionHost(params: Readonly<{
       if (wasStandby) standby = null;
       const lent = await lendIdleLocalSessionHost({ hostPid: host.pid, socketPath });
       if (lent) {
-        lentToTerminal = true;
+        typedInTerminal = true;
         // Without an Agent in it (a question answered with no), its end is when the next one may start.
         void host.exited?.then(() => { if (warmEnabled) void requestWarmth(); });
         return true;
@@ -733,6 +739,14 @@ export function createDaemonSessionHost(params: Readonly<{
       return false;
     },
     warmAfterLoan: () => { if (warmEnabled) void requestWarmth(); },
+    followTypedStart: (ended) => {
+      typedInTerminal = true;
+      typedStarts += 1;
+      void ended.finally(() => {
+        typedStarts -= 1;
+        if (warmEnabled) void requestWarmth();
+      });
+    },
     stopIdleHost: async () => {
       warmEnabled = false;
       releaseWarmHold?.();
@@ -903,6 +917,7 @@ export function createSessionHostPlacement(params: Readonly<{
   readIdleHost: DaemonSessionHost['readIdleHost'];
   lendIdleHost: DaemonSessionHost['lendIdleHost'];
   warmAfterLoan: DaemonSessionHost['warmAfterLoan'];
+  followTypedStart: DaemonSessionHost['followTypedStart'];
   stopIdleHost: DaemonSessionHost['stopIdleHost'];
 }> {
   let host: DaemonSessionHost | null = null;
@@ -920,6 +935,7 @@ export function createSessionHostPlacement(params: Readonly<{
     readIdleHost: async signal => await host?.readIdleHost(signal),
     lendIdleHost: async socketPath => await host?.lendIdleHost(socketPath) ?? false,
     warmAfterLoan: () => host?.warmAfterLoan(),
+    followTypedStart: ended => place().followTypedStart(ended),
     stopIdleHost: async () => { await host?.stopIdleHost(); },
   };
 }

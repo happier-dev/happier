@@ -1231,6 +1231,25 @@ describe.skipIf(process.platform === 'win32')('a warm host for a command typed i
     }
   });
 
+  it('starts the next warm process for a terminal only after the typed start beside it has ended', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const started = Promise.withResolvers<void>();
+    try {
+      const { typedCommandPreloads } = census;
+      harness.sessionHost.followTypedStart(started.promise);
+      await harness.sessionHost.setIdleWarmth(true);
+      expect(harness.hosts).toHaveLength(0);
+      started.resolve();
+      await vi.waitFor(() => expect(census.typedCommandPreloads).toBe(typedCommandPreloads + 1), { timeout: 30_000 });
+      expect(harness.hosts).toHaveLength(1);
+    } finally {
+      started.resolve();
+      harness.releaseAll();
+      // A daemon that still wants a warm host would start one into the next test.
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
   it('keeps hosting when the typed shell sets something this process read differently', { timeout: 120_000 }, async () => {
     const harness = await createHarness();
     const offer = await offerCommand(shell({ HAPPIER_ONLY_IN_THIS_SHELL: '1' }));
