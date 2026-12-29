@@ -558,13 +558,13 @@ describe('CodeLinesView', () => {
             interactionMode="comment" rangeSelectionActive={active} onPressLineRange={onPressLineRange} />;
         const screen = await renderScreen(view(true));
         let rows = await findCodeRows(screen.tree);
-        rows[0]!.props.onPressLine(lines[0]);
+        invokeTestInstanceHandler(rows[0], 'onPressLine', lines[0]);
         await screen.update(view(false));
         await screen.update(view(true));
         rows = await findCodeRows(screen.tree);
-        rows[1]!.props.onPressLine(lines[1]);
+        invokeTestInstanceHandler(rows[1], 'onPressLine', lines[1]);
         expect(onPressLineRange).not.toHaveBeenCalled();
-        rows[2]!.props.onPressLine(lines[2]);
+        invokeTestInstanceHandler(rows[2], 'onPressLine', lines[2]);
         expect(onPressLineRange).toHaveBeenCalledExactlyOnceWith(lines.slice(1));
     });
 

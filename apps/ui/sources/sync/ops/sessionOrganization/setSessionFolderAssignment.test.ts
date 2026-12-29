@@ -71,7 +71,7 @@ it.each([
     const duringRefresh = readFolder(sessionId);
     second.resolve({ results: [accepted
         ? { sessionId, ok: true, result: { sessionId, folderId: 'section-b' } }
-        : { sessionId, ok: false, error: 'conflict' }] });
+        : { sessionId, ok: false, error: 'session-not-found' }] });
     await later;
 
     expect(readFolder(sessionId)).toBe(accepted ? 'section-b' : refreshedFolder);

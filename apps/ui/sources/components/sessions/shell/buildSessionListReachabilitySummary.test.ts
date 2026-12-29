@@ -89,7 +89,8 @@ describe('buildSessionListReachabilitySummary', () => {
         const duplicate = createMachineFixture({ id: 'three', metadata: { ...createMachineFixture().metadata!, displayName: 'Build box', host: 'runner-b' } });
         const serverId = 'display-home';
         const rows = [original, unrelated].map(machine => buildSessionListRenderableFromSession(createSessionFixture({
-            id: 'session-' + machine.id, serverId, metadata: { machineId: machine.id, host: machine.metadata!.host },
+            id: 'session-' + machine.id, serverId,
+            metadata: { ...createSessionFixture().metadata!, machineId: machine.id, host: machine.metadata!.host },
         })));
         const input = {
             cache: createSessionListReachabilitySummaryCache(),

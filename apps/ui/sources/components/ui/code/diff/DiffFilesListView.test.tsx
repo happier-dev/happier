@@ -547,7 +547,7 @@ describe('DiffFilesListView', () => {
     it.each([
         { key: 'new', filePath: 'new.ts', added: 1, removed: 0, oldText: '', newText: 'after', unifiedDiff: '@@ -0,0 +1 @@\n+after', kind: 'new', expected: 'unified' },
         { key: 'deleted', filePath: 'deleted.ts', added: 0, removed: 1, oldText: 'before', newText: '', unifiedDiff: '@@ -1 +0,0 @@\n-before', kind: 'deleted', expected: 'unified' },
-        { key: 'modified', filePath: 'modified.ts', added: 1, removed: 1, oldText: 'before', newText: 'after', unifiedDiff: '@@ -1 +1 @@\n-before\n+after', kind: null, expected: 'default' },
+        { key: 'modified', filePath: 'modified.ts', added: 1, removed: 1, oldText: 'before', newText: 'after', unifiedDiff: '@@ -1 +1 @@\n-before\n+after', expected: 'default' },
     ] as const)('uses the same presentation with a custom renderer for $key files', async ({ expected, ...file }) => {
         const { DiffFilesListView } = await import('./DiffFilesListView');
         const screen = await renderScreen(<DiffFilesListView

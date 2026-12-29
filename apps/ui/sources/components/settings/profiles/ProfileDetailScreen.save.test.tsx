@@ -684,8 +684,8 @@ describe('Profile editor acknowledged save', () => {
         const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         await setActiveServer({ serverId: homes.homes.origin!.profileId });
         await switchConnectionToActiveServer();
-        await vi.waitFor(() => expect(loadAccountSettings(scope).settings.codingPromptBehaviorV1).toMatchObject({
-            sessionTitleUpdates: 'session_agent', responseOptions: 'disabled',
+        await vi.waitFor(() => expect(loadAccountSettings(scope).settings).toMatchObject({
+            codingPromptBehaviorV1: { sessionTitleUpdates: 'session_agent', responseOptions: 'disabled' },
         }));
         await setActiveServer({ serverId: homes.homes.focused!.profileId });
         await switchConnectionToActiveServer();

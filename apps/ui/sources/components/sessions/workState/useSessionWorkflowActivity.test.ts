@@ -20,7 +20,7 @@ import {
 
 import { installLocalStorageMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 // Device storage and network are the only substituted owners; workflow, crypto
@@ -430,7 +430,7 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         const { TranscriptFindSurface } = await import('../transcript/find/TranscriptFindSurface');
         const { createTranscriptFindModel } = await import('../transcript/find/useTranscriptFind');
         const { buildChatListItems } = await import('../chatListItems');
-        const makeWorkflowMessage = (id: string, createdAt: number): Message => ({
+        const makeWorkflowMessage = (id: string, createdAt: number): Extract<Message, { kind: 'tool-call' }> => ({
             kind: 'tool-call', id: `workflow-card-${id}`, localId: null, createdAt, children: [],
             tool: makeToolCall({ id: `toolu_${id}`, name: 'Workflow', input: { name: `Workflow ${id}` } }),
         });
@@ -438,11 +438,13 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         const unrelated = Array.from({ length: 6 }, (_, index) => makeWorkflowMessage(`unrelated_${index}`, index + 2));
         const refreshed = makeWorkflowMessage('refreshed', 8);
         const messages = [visible, ...unrelated, refreshed];
+        const sessionMetadata = createSessionFixture().metadata!;
         const trackHeadlineReads = (value: ReturnType<typeof metadata>) => {
             let reads = 0;
             const headline = value.sessionWorkflowActivityHeadlineV1;
             return {
                 value: {
+                    ...sessionMetadata,
                     ...value,
                     get sessionWorkflowActivityHeadlineV1() {
                         reads += 1;
@@ -502,11 +504,13 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         const message: Message = {
             kind: 'user-text', id: 'plain-text-message', localId: null, createdAt: 1, text: 'Plain text result',
         };
+        const sessionMetadata = createSessionFixture().metadata!;
         const trackHeadlineReads = (value: ReturnType<typeof metadata>) => {
             let reads = 0;
             const headline = value.sessionWorkflowActivityHeadlineV1;
             return {
                 value: {
+                    ...sessionMetadata,
                     ...value,
                     get sessionWorkflowActivityHeadlineV1() {
                         reads += 1;

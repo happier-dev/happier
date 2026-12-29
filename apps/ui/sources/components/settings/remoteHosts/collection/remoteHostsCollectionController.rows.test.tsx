@@ -724,7 +724,9 @@ it.each(['keep editing', 'retire Account'] as const)('keeps the existing draft r
     await act(async () => { screen.changeTextByTestId('remote-host-form-name', 'Unsaved host'); });
     await vi.waitFor(() => expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false));
     if (!actions.openHost) throw new Error('Remote Hosts collection did not mount');
-    settled = actions.openHost(decision === 'keep editing' ? destination.id : null, navigationBoundary.spies.push);
+    settled = actions.openHost(decision === 'keep editing' ? destination.id : null, (route) => {
+      navigationBoundary.spies.push(route);
+    });
     expect(await Promise.race([decisionShown.promise.then(() => true), settled.then(() => false)])).toBe(true);
     expect(navigationBoundary.spies.push).not.toHaveBeenCalled();
     if (decision === 'keep editing') {

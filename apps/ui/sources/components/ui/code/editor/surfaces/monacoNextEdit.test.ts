@@ -168,7 +168,7 @@ function engine(initial: string) {
       ]);
       editor.setPosition(positionAt(start + insert.length));
     },
-    key(key: string, target = input) {
+    key(key: string, target: HTMLInputElement | HTMLTextAreaElement = input) {
       const event = new KeyboardEvent('keydown', {
         key,
         bubbles: true,

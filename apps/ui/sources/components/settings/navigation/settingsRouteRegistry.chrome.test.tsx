@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Text } from '@/components/ui/text/Text';
+import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { normalizePluginUiSettingsPageBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -361,9 +362,9 @@ describe('a plugin Settings page reached without history', () => {
             );
         });
         try {
-            const back = tree.root.findAllByType(Text)[0];
-            expect(back).toBeDefined();
-            await act(async () => { back!.props.onPress(); });
+            const onPress = tree.root.findAllByType(Text)[0]?.props.onPress;
+            if (!onPress) throw new Error('Back did not expose a press handler');
+            await act(async () => { onPress(createNativePressEvent({ locationX: 0, locationY: 0 })); });
             expect(backSpy).toHaveBeenCalledOnce();
             expect(dismissToSpy).not.toHaveBeenCalled();
         } finally { await act(async () => { tree.unmount(); }); }

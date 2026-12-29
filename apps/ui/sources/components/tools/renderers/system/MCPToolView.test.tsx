@@ -5,7 +5,7 @@ import { buildToolCallMessageRouteId } from '@happier-dev/session-core/messages'
 import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolCall } from "@happier-dev/session-core/messages";
-import { createSessionFixture, flattenTestStyle, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createSessionFixture, flattenTestStyle, invokeTestInstanceHandler, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
@@ -254,12 +254,12 @@ describe('MCPToolView', () => {
                 options: [], replayTry: null, call: { actionId: THEME_ACTION_IDS.apply,
                     input: { ref: null, mode: 'dark' }, output: { applied: { mode: 'dark' }, undoHandle: 'local' },
                 } }} />);
-            const picker = (): React.ComponentProps<typeof ThemeDevicePickerView> | undefined => screen!.findAllByType(ThemeDevicePickerView)[0]?.props;
+            const picker = () => screen!.findAllByType(ThemeDevicePickerView)[0];
             const summary = () => screen!.findAllByType(ThemeActionResultView)[0].props.distribution;
             expect(dispatch).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync('theme-action-result:devices');
-            await vi.waitFor(() => expect(picker()?.state).toBe('ready'));
-            await act(async () => picker()!.onUse());
+            await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
+            await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
             await vi.waitFor(() => expect(summary()).toEqual({
                 applied: ['Laptop'], failed: [{ label: 'Phone', reason: 'disconnected' }],
             }));
@@ -268,13 +268,14 @@ describe('MCPToolView', () => {
 
             phoneConnected = true;
             await screen.pressByTestIdAsync('theme-action-result:devices');
-            await vi.waitFor(() => expect(picker()?.state).toBe('ready'));
-            const laptopOnReopen = picker()!.rows.find(row => row.id === 'laptop');
+            await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
+            const rows: React.ComponentProps<typeof ThemeDevicePickerView>['rows'] = picker()!.props.rows;
+            const laptopOnReopen = rows.find(row => row.id === 'laptop');
             // Retry only the phone even if the picker lets the laptop be selected again.
             if (laptopOnReopen?.checked && laptopOnReopen.outcome !== 'applied') {
-                await act(async () => picker()!.onToggle('laptop'));
+                await act(async () => invokeTestInstanceHandler(picker(), 'onToggle', 'laptop'));
             }
-            await act(async () => picker()!.onUse());
+            await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
             await vi.waitFor(() => expect(summary()).toEqual({ applied: ['Laptop', 'Phone'], failed: [] }));
             expect(targets).toEqual(['laptop', 'phone', 'phone']);
             expect(laptopOnReopen?.outcome).toBe('applied');
