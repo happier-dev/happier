@@ -263,7 +263,7 @@ describe('host process-terminal metadata publication', () => {
     { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'providerEnded' },
     { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'connectionLost' },
     { event: { kind: 'exit', code: 0 }, stopped: true, terminalExitCode: 0 },
-    { event: { kind: 'exit', code: 1 }, stopped: false, terminalExitCode: 1 },
+    { event: { kind: 'exit', code: 7 }, stopped: false, terminalExitCode: 7 },
   ])(
     'publishes stopped=$stopped for $event.kind/$runtimeEndCause/$terminalExitCode only after native disposal', async ({ event, stopped, runtimeEndCause, terminalExitCode }) => {
       const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
@@ -334,8 +334,9 @@ describe('host process-terminal metadata publication', () => {
           } else termination!.requestTermination(event);
           await termination!.whenTerminated;
         }
-        await run;
+        const commandExitCode = await run;
         runSettled = true;
+        expect(commandExitCode).toBe(terminalExitCode);
         expect(disposed).toBe(true);
         expect(ended.metadata?.lifecycleState).toBe(stopped ? 'stopped' : 'running');
         if (stopped) expect(ended.metadata?.lifecycleStateSince).toBeGreaterThanOrEqual(startedAt);

@@ -311,7 +311,7 @@ export class RuntimeEventSubscriptionRequiredError extends Error {
   }
 }
 
-export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams): Promise<void> {
+export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams): Promise<number | void> {
   const environment = sessionProcessEnvironment();
   const cleanupBackendRunResourcesFn = params.deps.cleanupBackendRunResourcesFn ?? cleanupBackendRunResources;
   const createRuntimeOverrideSynchronizersFn = params.deps.createRuntimeOverrideSynchronizersFn ?? createRuntimeOverrideSynchronizers;
@@ -2033,8 +2033,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     return false;
   };
   let terminalRemoteModeLoopFailure: { error: unknown } | undefined;
-  let terminalProcessExited = false;
-  let terminalProcessExitedCleanly = false;
+  let terminalExitCode: number | undefined;
   const terminalRemoteModeLoopPromise = !shouldExit && terminalRemoteModeLoop && resolvedStartingMode.kind === 'switching'
     ? runTerminalRemoteSessionModeLoopFn({
         ...terminalRemoteModeLoop,
@@ -2054,8 +2053,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           if (shouldExit) return { type: 'exit', code: 0 };
           const result = await terminalRemoteModeLoop.runTerminal(loopParams);
           if (result.type === 'exit') {
-            terminalProcessExited = true;
-            terminalProcessExitedCleanly = result.code === 0;
+            terminalExitCode = result.code;
             terminalTurnStateMachine.observe({
               type: 'process_exited',
               agentId: params.policyAgentId,
@@ -2382,21 +2380,22 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               () => onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
               () => params.session.close(),
             ]);
-          } else if (terminalProcessExited) {
+          } else if (terminalExitCode !== undefined) {
             // Publish unresolved native input custody while the transport is still open.
             await runCleanupSteps([
               () => disposeRuntimeOnce('session_closed'),
               () => onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
-              () => endSessionAfterProcessExit(terminalProcessExitedCleanly),
+              () => endSessionAfterProcessExit(terminalExitCode === 0),
             ]);
           }
         }, () => cleanupOnce()]);
       },
       async () => { await terminalRemoteModeLoopPromise; },
     ]).catch((cleanupError: unknown) => {
-      if (!promptLoopFailed && !terminalRemoteModeLoopFailure) throw cleanupError;
+      if (!terminalExitCode && !promptLoopFailed && !terminalRemoteModeLoopFailure) throw cleanupError;
       logger.warn(`${params.config.uiLogPrefix} Session teardown failed`, readUnexpectedActionErrorDiagnosticV1(cleanupError));
     });
     if (!promptLoopFailed && terminalRemoteModeLoopFailure) throw terminalRemoteModeLoopFailure.error;
   }
+  return terminalExitCode;
 }

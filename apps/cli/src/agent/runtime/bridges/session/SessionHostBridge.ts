@@ -375,7 +375,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     backendId: string,
     params: unknown,
     hostOptions?: SessionHostRunOptions,
-  ): Promise<void> {
+  ): Promise<number | void> {
     const { logger } = await import('@/ui/logger');
     const startedAt = performance.now();
     logger.infoFile('[session] Runtime bridge startup phase', { phase: 'entered', elapsedMs: 0 });
@@ -392,7 +392,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     logger.infoFile('[session] Runtime bridge startup phase', {
       phase: 'plan_commit', elapsedMs: Math.round(performance.now() - startedAt),
     });
-    await runHostSessionRuntimePlan(runtime);
+    return await runHostSessionRuntimePlan(runtime);
   }
 
   async evaluateAttachEligibility(

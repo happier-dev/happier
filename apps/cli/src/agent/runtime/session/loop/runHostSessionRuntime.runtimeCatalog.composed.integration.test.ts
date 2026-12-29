@@ -483,7 +483,7 @@ async function loadAgentSessionRealtimeService(): Promise<CreateAgentSessionReal
 
 async function withEmptyVoicePromptCatalogFixture(
   credentials: HostSessionRuntimeRunOptions['credentials'],
-  run: () => Promise<void>,
+  run: () => ReturnType<typeof runHostSessionRuntime>,
 ): Promise<void> {
   // The Account transport fixture publishes real catalog authority: no authored
   // Voice instructions, rather than an unavailable Account preparation source.
@@ -2209,7 +2209,7 @@ describe('runHostSessionRuntime', () => {
         opened = true;
         return createRuntime(params);
       });
-      let capabilityRun: Promise<void> | undefined;
+      let capabilityRun: ReturnType<typeof runHostSessionRuntime> | undefined;
       try {
         if (parallelNativeReturn) {
           const { createLocalAgentNativeResumeRecordStore } = await import('@/session/agentTransition/agentNativeReturn');
@@ -2667,7 +2667,7 @@ describe('runHostSessionRuntime', () => {
       sessionId: 'account-client', mode: 'plain', ctx: null }) });
     const actionContext = { surface: 'ui' as const, authority: 'present_user' as const };
     const store = createSkillStore({ happyHomeDir: join(sqlite.baseDir, 'skills-home') });
-    let run: Promise<void> | null = null;
+    let run: ReturnType<typeof runHostSessionRuntime> | null = null;
     let admissionHydration: Promise<unknown> | undefined;
     let networkClient: ApiSessionClient | null = null;
     let restoreAccountRefresh = () => {};
@@ -4381,7 +4381,7 @@ describe('runHostSessionRuntime', () => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     const input = createDeferred<import('@/api/types').UserMessage>();
     const loopReady = createDeferred<void>();
-    let runtimeRun: Promise<void> | null = null;
+    let runtimeRun: ReturnType<typeof runHostSessionRuntime> | null = null;
     let inputLocalId: string | null = null;
     let inputSeq: number | null = null;
     let messageSequence = 0;
@@ -20409,7 +20409,7 @@ describe('runHostSessionRuntime', () => {
       await runPermissionModePromptLoop({ ...params, getAbortSignal: () => controller.signal,
         shouldExit: () => controller.signal.aborted });
     };
-    let running: Promise<void> | undefined;
+    let running: ReturnType<typeof runHostSessionRuntime> | undefined;
     try {
       // Finish the initial connection invalidation before testing recovery from
       // the later failed observation; it must not accidentally repair the case.

@@ -1183,7 +1183,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         });
       }
       if (foregroundAdmissionClaim) {
-        await sessionHostBridge.runSessionCommand(
+        return await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
           {
@@ -1199,7 +1199,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           },
         );
       } else {
-        await sessionHostBridge.runSessionCommand(
+        return await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
           hostOptions,
@@ -1226,5 +1226,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       await cleanupForegroundAdmission();
       daemonLaunchSecretRedaction?.close();
     }
+  }).then((terminalExitCode) => {
+    if (terminalExitCode !== undefined) endSessionCommand(terminalExitCode);
   }));
 }

@@ -1066,7 +1066,7 @@ export function runHostSessionRuntime(
   opts: HostSessionRuntimeRunOptions,
   config: HostSessionRuntimeConfig,
   deps: HostSessionRuntimeDeps = {},
-): Promise<void> {
+): Promise<number | void> {
   return runInHostedSessionScope({}, () => runHostedSessionRuntime(opts, config, deps));
 }
 
@@ -1074,7 +1074,7 @@ async function runHostedSessionRuntime(
   opts: HostSessionRuntimeRunOptions,
   config: HostSessionRuntimeConfig,
   deps: HostSessionRuntimeDeps,
-): Promise<void> {
+): Promise<number | void> {
   // Children of this Session inherit this environment, never another Session's.
   const sessionEnvironment = sessionProcessEnvironment();
   let toolNormalizationSource = config.checkpointToolSource ?? null;
@@ -5016,7 +5016,7 @@ async function runHostedSessionRuntime(
   lifecycleOwnsConstructionResources = true;
   recordStartupPhase('runtime_controls');
   try {
-    await runSessionLoopLifecycleFn({
+    return await runSessionLoopLifecycleFn({
       readConnectedServiceReplacement: runnerRestartAdmission.readConnectedServiceReplacement,
       readReferenceAction,
       ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),

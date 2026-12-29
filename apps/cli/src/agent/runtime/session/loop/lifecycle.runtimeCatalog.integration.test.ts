@@ -476,7 +476,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     const stdinDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
-    let run: Promise<void> | undefined;
+    let run: ReturnType<typeof runSessionLoopLifecycle> | undefined;
     try {
       run = runSessionLoopLifecycle(params);
       expect(renderFn).not.toHaveBeenCalled();
@@ -5600,7 +5600,7 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
       token: 'test-token', serverUrl: 'https://api.test.invalid', sessionId: 'session-1',
       getSocket: () => socket, requestReconnect: () => undefined, flushOnReady: false,
     });
-    let runPromise: Promise<void> | null = null;
+    let runPromise: ReturnType<typeof runSessionLoopLifecycle> | null = null;
     try {
       await outbox.setSessionSyncPendingInputServerContract({
         mode: 'session_sync_v2_pending_input_v1', runtimeActivity: 'v2', pendingInput: 'v1',
