@@ -8,7 +8,7 @@ import { PluginUiWidgetAreaDeclarationsV1Schema, type PluginUiWidgetAreaDeclarat
 import { PluginUiAppPageRouteAliasesV1Schema, type PluginUiAppPageRouteAliasV1 } from './routeAliases.js';
 export { PluginUiWidgetAreaDeclarationV1Schema, PluginUiWidgetAreaDeclarationsV1Schema } from './widgetAreas.js';
 export type { PluginUiWidgetAreaDeclarationV1 } from './widgetAreas.js';
-import { PluginDeclarativeMetricNodeV1Schema, PluginDeclarativeTableNodeV1Schema, PluginDeclarativeRowsNodeV1Schema, PluginDeclarativeChartNodeV1Schema, type PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
+import { PluginDeclarativeMetricNodeV1Schema, PluginDeclarativeTableNodeV1Schema, PluginDeclarativeRowsNodeV1Schema, PluginDeclarativeChartNodeV1Schema, PluginDeclarativeCountedGroupsNodeV1Schema, type PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
 export * from './declarativeDataV1.js';
 import { InputPathSchema, LocalizedInputHintsSchema, type InputHintsDescriptor, type LocalizedInputHints } from '../../../inputs/inputFields.js';
 import { PluginInvocableActionIdSchema } from '../../../actions/pluginActionSurface.js';
@@ -309,7 +309,7 @@ export type PluginDeclarativeNodeV2 =
   | PluginDeclarativeCollectionListNodeV2;
 
 export const PluginDeclarativeNodeV2Schema: z.ZodMiniType<PluginDeclarativeNodeV2> = z.lazy(() => z.union([PluginDeclarativeChartNodeV1Schema, z.discriminatedUnion('kind', [
-  PluginDeclarativeMetricNodeV1Schema, PluginDeclarativeTableNodeV1Schema, PluginDeclarativeRowsNodeV1Schema,
+  PluginDeclarativeMetricNodeV1Schema, PluginDeclarativeTableNodeV1Schema, PluginDeclarativeRowsNodeV1Schema, PluginDeclarativeCountedGroupsNodeV1Schema,
   z.strictObject({ kind: z.literal('dragSource'), sourceId: asProtocolZod(PluginContributionReferenceV2Schema), reference: PluginJsonValueV2Schema, organizing: z.optional(z.boolean()), children: z.array(PluginDeclarativeNodeV2Schema) }),
   z.strictObject({ kind: z.literal('dropTarget'), targetId: asProtocolZod(PluginContributionReferenceV2Schema), input: zMini.optional(PluginJsonValueV2Schema), children: z.array(PluginDeclarativeNodeV2Schema) }),
   z.strictObject({ kind: z.literal('widgetArea'), area: asProtocolZod(PluginContributionLocalIdSchema), context: z.optional(z.record(z.string(), PluginJsonValueV2Schema)) }),

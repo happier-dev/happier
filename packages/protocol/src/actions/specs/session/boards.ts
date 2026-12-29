@@ -118,6 +118,17 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       mcp: {
         argsExample: '{"sessionId":"{{sessionId}}","itemId":"orders","expectedItemRevision":null,"destination":"transcript","item":{"v":1,"title":"Orders by day","frame":"frameless","height":{"mode":"auto","fallback":"regular"},"source":{"kind":"declarative","document":{"version":1,"root":{"kind":"chart","label":"Orders by day","style":"bar","data":{"kind":"value","value":[{"day":"Mon","orders":12},{"day":"Tue","orders":15}]},"rows":[],"x":{"path":["day"],"type":"string"},"y":{"path":["orders"],"type":"number"}}}}}}',
       },
+      sdk: {
+        codeExample: `const document = ${JSON.stringify({ version: 1, root: {
+          kind: 'countedGroups', label: 'Questions by topic', rows: [],
+          data: { kind: 'value', value: [
+            { topic: 'Billing', questions: 32, sample: 'Where are my invoices?', status: 'known' },
+            { topic: 'Shipping', questions: 8, sample: 'Do we ship on Fridays?', status: 'needsYou' },
+          ] },
+          name: { path: ['topic'], type: 'string' }, count: { path: ['questions'], type: 'number' },
+          example: { path: ['sample'], type: 'string' }, state: { path: ['status'], type: 'string' },
+        } }, null, 2)};`,
+      },
     },
     surfaces: {
       ui: true,

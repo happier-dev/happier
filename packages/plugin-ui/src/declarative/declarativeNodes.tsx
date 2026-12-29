@@ -8,6 +8,7 @@ import { StackedSeriesChart, type StackedSeriesPlot } from '../presentation/data
 import { createHappierSeriesCategoryPoint, type HappierSeriesPoint } from '../presentation/data/dataModel.js';
 import { HappierDataMetric } from '../presentation/data/Metric.js';
 import { HappierDataRows, HappierDataTable } from '../presentation/data/DataRows.js';
+import { HappierCountedGroups, type HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
 import { HappierHeading, HappierMetadata } from '../presentation/content/Foundation.js';
 import { HAPPIER_STATE_LINE_METRICS, HappierInfoState, HappierInfoTile, HappierStateLine } from '../presentation/state/InfoState.js';
 import { HappierList, HappierListItem, HappierListSection } from '../presentation/collection/List.js';
@@ -17,7 +18,7 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
-import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginDeclarativeCountedGroupStateV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
 type PluginDeclarativeStateV2 = Extract<PluginDeclarativeNodeV2, { kind: 'state' }>['state'];
 
@@ -189,6 +190,7 @@ export type DeclarativeRenderingHost = Readonly<{
     renderSpinner: (color: string) => React.ReactNode;
     toneAccessibilityLabel: (tone: unknown) => string | null;
     incompleteText: string;
+    countedGroupsWords: HappierCountedGroupsWords;
     readDataNode: (value: unknown) => PluginDeclarativeNodeV2 | null;
     readDataField: (value: unknown, field: Extract<PluginDeclarativeNodeV2, { kind: 'metric' }>['value']) => string | number | boolean;
     readDataRows: (value: unknown, field: readonly string[]) => readonly unknown[];
@@ -496,6 +498,10 @@ function renderParsedDeclarativeData(
                 : <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
                     fitHeight={context.widgetPresentation?.geometry?.height} points={[]} pending />;
         }
+        if (node.kind === 'countedGroups') {
+            return <HappierDataRows key={key} testID={testID} theme={theme} label={context.localize(node.label)} rows={[]}
+                columns={[{ label: '' }, ...(node.example ? [{ label: '' }] : [])]} pendingRows={DECLARATIVE_DATA_PENDING_ROWS} />;
+        }
         // A collection's length is the source's; a first read reserves the shared few rows, in the rows' own shape.
         const reserved = { ...collection!, rows: [], pendingRows: DECLARATIVE_DATA_PENDING_ROWS };
         return node.kind === 'table' ? <HappierDataTable key={key} {...reserved} columnsOverflow="scroll" /> : <HappierDataRows key={key} {...reserved} />;
@@ -546,6 +552,14 @@ function renderParsedDeclarativeData(
                         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) === true } : {}) };
                 })} />;
         }
+        if (node.kind === 'countedGroups') {
+            return <HappierCountedGroups key={key} testID={testID} theme={theme} label={context.localize(node.label)}
+                words={context.host.countedGroupsWords} width={context.widgetPresentation?.geometry?.width}
+                groups={rows.map((row) => ({ name: String(readPluginDeclarativeDataFieldV1(row, node.name)),
+                    count: Number(readPluginDeclarativeDataFieldV1(row, node.count)),
+                    ...(node.example ? { example: String(readPluginDeclarativeDataFieldV1(row, node.example)) } : {}),
+                    state: readPluginDeclarativeDataFieldV1(row, node.state) as PluginDeclarativeCountedGroupStateV1 }))} />;
+        }
         const cells = rows.map((row) => node.columns.map((column) => readPluginDeclarativeDataFieldV1(row, column.field)));
         const shared = { ...collection!, rows: cells,
             ...(node.mark ? { marks: rows.map(row => {
@@ -575,6 +589,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
     table: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
     rows: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
     chart: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
+    countedGroups: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
     dragSource: declarativeNode(noDisplayText, (node, context) => {
         const children = renderDeclarativeChildren(node, context);
         return context.renderDragNode?.(node, children) ?? children;

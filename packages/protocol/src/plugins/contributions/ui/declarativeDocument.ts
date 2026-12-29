@@ -1087,6 +1087,7 @@ export function normalizeDeclarativeDocumentV1Core(
       case 'table':
       case 'rows':
       case 'chart':
+      case 'countedGroups':
         if (source.data.kind === 'resource' && (pluginId === null || source.data.resource.pluginId !== pluginId)) {
           return fail('plugin_declarative_document_invalid', 'A live data Resource must belong to its mounted plugin');
         }

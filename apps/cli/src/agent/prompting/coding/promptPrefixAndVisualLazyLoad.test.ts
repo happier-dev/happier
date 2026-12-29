@@ -5,6 +5,7 @@ import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
+import { resolveSessionNativeToolDescriptors } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
 import {
   HAPPIER_VISUAL_ACTION_GUIDANCE,
   HAPPIER_VISUAL_AUTHORING_GUIDANCE,
@@ -58,6 +59,29 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     expect(prefixA).toContain('## Showing visuals');
   });
 
+  it('keeps the first-turn prompt and tool list for an ordinary Session byte-identical', async () => {
+    const plan = await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, agentId: 'claude', memoryRecallGuidanceEnabled: false,
+    });
+    const tools = resolveSessionNativeToolDescriptors({
+      accountSettings: {}, sessionId: 'ordinary-session', sessionMachineId: 'machine-1',
+      memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: false, isServerFeatureEnabled: () => true,
+    });
+    const bytes = (value: string) => ({ length: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') });
+    expect({ firstTurn: bytes(plan.text), toolList: bytes(JSON.stringify(tools)) }).toMatchInlineSnapshot(`
+      {
+        "firstTurn": {
+          "length": 4465,
+          "sha256": "e8db4c72ed825744c8e3a8666e9226098421b3c5b1a01bb5a3b0b204784718e3",
+        },
+        "toolList": {
+          "length": 4091,
+          "sha256": "5ded160b43be60912f8f580a0a3c8c20f546db5852cd55ad75ef941d01e7c67f",
+        },
+      }
+    `);
+  });
+
   it('lazy-loads visual_actions so simple Turn-1 prompts carry only a compact pointer while action_spec_get delivers the full visual guidance on demand', async () => {
     const defaultPlan = await resolveEffectiveCodingPromptPlan({
       toolDelivery: 'native_mcp',
@@ -107,6 +131,8 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     const parsedOutput = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(fetched.result);
     const definition = ActionDefinitionV1Schema.parse(parsedOutput.actionSpec);
     expect(definition.description).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
+    expect(definition.description).toContain('`countedGroups`');
+    expect(definition.examples?.sdk?.codeExample).toContain('"kind": "countedGroups"');
     expect(definition.description).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
     expect(definition.description).toContain('happier-toggle');
     expect(definition.description).toContain('agent_html_network_off');

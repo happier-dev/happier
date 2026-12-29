@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { PluginDeclarativeMetricNodeV1Schema, PluginDeclarativeTableNodeV1Schema, PluginDeclarativeRowsNodeV1Schema, PluginDeclarativeChartNodeV1Schema, type PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
+import { PluginDeclarativeMetricNodeV1Schema, PluginDeclarativeTableNodeV1Schema, PluginDeclarativeRowsNodeV1Schema, PluginDeclarativeChartNodeV1Schema, PluginDeclarativeCountedGroupsNodeV1Schema, type PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
 import { ActionIdSchema, type ActionId } from '../../../actions/actionIds.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 
@@ -344,6 +344,7 @@ export const PluginDeclarativeProjectedNodeV1Schema: z.ZodMiniType<PluginDeclara
     lazyZodSchema(() => z.extend(PluginDeclarativeMetricNodeV1Schema, ProjectedNodeBaseV1Shape)),
     lazyZodSchema(() => z.extend(PluginDeclarativeTableNodeV1Schema, ProjectedNodeBaseV1Shape)),
     lazyZodSchema(() => z.extend(PluginDeclarativeRowsNodeV1Schema, ProjectedNodeBaseV1Shape)),
+    lazyZodSchema(() => z.strictObject({ ...PluginDeclarativeCountedGroupsNodeV1Schema.shape, ...ProjectedNodeBaseV1Shape })),
     z.strictObject({ kind: z.literal('dragSource'), ...ProjectedNodeBaseV1Shape, source: PluginDeclarativeProjectedQualifiedReferenceV1Schema, reference: PluginJsonValueV2Schema, organizing: z.optional(z.boolean()), children: z.array(PluginDeclarativeProjectedNodeV1Schema) }),
     z.strictObject({ kind: z.literal('dropTarget'), ...ProjectedNodeBaseV1Shape, target: PluginDeclarativeProjectedQualifiedReferenceV1Schema, input: z.optional(PluginJsonValueV2Schema), children: z.array(PluginDeclarativeProjectedNodeV1Schema) }),
     z.strictObject({ kind: z.literal('widgetArea'), ...ProjectedNodeBaseV1Shape, area: z.string().check(z.trim(), z.minLength(1)), context: z.optional(z.record(z.string(), PluginJsonValueV2Schema)) }),
@@ -535,6 +536,7 @@ export function projectPluginDeclarativeModelComparisonV1(
       case 'table':
       case 'rows':
       case 'chart':
+      case 'countedGroups':
       case 'widgetArea':
       case 'text':
       case 'markdown':

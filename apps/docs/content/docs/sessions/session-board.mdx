@@ -148,6 +148,14 @@ remain missing, and the exact-value alternative retains every displayed value.
 Existing single-series x/y charts use the same renderer. This describes
 development source, not released cross-platform availability.
 
+An agent that has sorted many things, such as your last 40 questions, can show
+them as **groups**. It supplies each group's name, count, an example and one of
+three states: *I know this*, *I need you here* or *I'll ask you*. Happier adds up
+the counts and draws one small mark for each item. With large numbers a mark
+stands for several, and the visual says how many. When your answer settles a
+group, the agent updates the same visual; pressing something never changes it by
+itself.
+
 Actions can ask Happier to change the Board, but confirmation and authorization
 remain separate. Requiring or skipping a confirmation never supplies missing
 Session access, enables the Board, or grants a renderer, plugin, Resource, or

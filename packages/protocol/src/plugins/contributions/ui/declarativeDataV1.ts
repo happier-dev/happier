@@ -45,12 +45,40 @@ export const PluginDeclarativeChartNodeV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(chart, { style: z.enum(['bar', 'line', 'area']), series: PluginDeclarativeDataFieldV1Schema,
     value: PluginDeclarativeDataFieldV1Schema })),
 ]));
-export type PluginDeclarativeDataNodeV1 = z.infer<typeof PluginDeclarativeMetricNodeV1Schema>
-  | z.infer<typeof PluginDeclarativeTableNodeV1Schema> | z.infer<typeof PluginDeclarativeRowsNodeV1Schema>
-  | z.infer<typeof PluginDeclarativeChartNodeV1Schema>;
+export const PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1 = ['known', 'needsYou', 'asks'] as const;
+export type PluginDeclarativeCountedGroupStateV1 = typeof PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1[number];
+
+export const PluginDeclarativeCountedGroupsNodeV1Schema = lazyZodSchema(() => {
+  const path = PluginDeclarativeDataFieldV1Schema.shape.path;
+  const textField = z.strictObject({ path, type: z.literal('string') });
+  return z.strictObject({
+    kind: z.literal('countedGroups'), label: PluginLocalizedStringV2Schema,
+    data: PluginDeclarativeDataSourceV1Schema, rows: path,
+    name: textField, count: z.strictObject({ path, type: z.literal('number') }),
+    example: z.optional(textField), state: textField,
+  });
+});
+export type PluginDeclarativeCountedGroupsNodeV1 = z.infer<typeof PluginDeclarativeCountedGroupsNodeV1Schema>;
+
+const dataNodeSchemas = {
+  metric: PluginDeclarativeMetricNodeV1Schema,
+  table: PluginDeclarativeTableNodeV1Schema,
+  rows: PluginDeclarativeRowsNodeV1Schema,
+  chart: PluginDeclarativeChartNodeV1Schema,
+  countedGroups: PluginDeclarativeCountedGroupsNodeV1Schema,
+};
+export type PluginDeclarativeDataNodeV1 = z.infer<typeof dataNodeSchemas[keyof typeof dataNodeSchemas]>;
+export const PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS = Object.freeze(
+  Object.keys(dataNodeSchemas) as PluginDeclarativeDataNodeV1['kind'][],
+);
+
+const countedGroupFields = ['name', 'count', 'example', 'state'] as const;
+
+/** Messages describe the declared contract and group position without including submitted values. */
+export class PluginDeclarativeCountedGroupsError extends Error {}
 
 export function isPluginDeclarativeDataNodeV1(node: { kind: string }): node is PluginDeclarativeDataNodeV1 {
-  return node.kind === 'metric' || node.kind === 'table' || node.kind === 'rows' || node.kind === 'chart';
+  return Object.hasOwn(dataNodeSchemas, node.kind);
 }
 
 export function readPluginDeclarativeDataFieldsV1(node: PluginDeclarativeDataNodeV1): readonly PluginDeclarativeDataFieldV1[] {
@@ -58,6 +86,7 @@ export function readPluginDeclarativeDataFieldsV1(node: PluginDeclarativeDataNod
   if (node.kind === 'chart') {
     return [node.x, ...('y' in node ? [node.y, ...(node.partial ? [node.partial.field] : [])] : [node.series, node.value])];
   }
+  if (node.kind === 'countedGroups') return countedGroupFields.flatMap(key => node[key] ?? []);
   return [...node.columns.map((entry) => entry.field), ...(node.mark ? [node.mark.field] : [])];
 }
 
@@ -78,6 +107,11 @@ export function excludePluginDeclarativeDataFieldsV1(
       return partial && isExcluded(partial.field) ? chart : node;
     }
     return isExcluded(node.series) || isExcluded(node.value) ? null : node;
+  }
+  if (node.kind === 'countedGroups') {
+    if (isExcluded(node.name) || isExcluded(node.count) || isExcluded(node.state)) return null;
+    const { example, ...groups } = node;
+    return example && isExcluded(example) ? groups : node;
   }
   const { mark, ...table } = node;
   const columns = node.columns.filter((column) => !isExcluded(column.field));
@@ -128,16 +162,29 @@ export function validatePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataN
     const inputValidator = compilePluginJsonSchema(node.data.inputSchema);
     if (node.data.input !== undefined && !isValidPluginJsonSchemaValue(inputValidator, node.data.input)) throw new Error('declarative_data_input_invalid');
     const root = node.kind === 'metric' ? node.data.outputSchema : schemaAt(node.data.outputSchema, node.rows)?.items;
-    if (!root || Array.isArray(root) || (node.kind !== 'metric' && schemaAt(node.data.outputSchema, node.rows)?.type !== 'array')) throw new Error('declarative_data_rows_invalid');
+    if (!root || Array.isArray(root) || (node.kind !== 'metric' && schemaAt(node.data.outputSchema, node.rows)?.type !== 'array')) {
+      if (node.kind === 'countedGroups') throw new PluginDeclarativeCountedGroupsError('The countedGroups rows path must point to an array with a declared item schema.');
+      throw new Error('declarative_data_rows_invalid');
+    }
     for (const field of fields) {
       const declared = schemaAt(root, field.path);
-      if (!declared || (declared.type !== field.type && !(field.type === 'number' && declared.type === 'integer'))) throw new Error('declarative_data_field_invalid');
+      if (!declared || (declared.type !== field.type && !(field.type === 'number' && declared.type === 'integer'))) {
+        if (node.kind === 'countedGroups') {
+          const key = countedGroupFields.find(key => node[key] === field);
+          throw new PluginDeclarativeCountedGroupsError(`The Resource output schema must declare the countedGroups ${key} field as ${field.type}.`);
+        }
+        throw new Error('declarative_data_field_invalid');
+      }
     }
     const validateOutput = compilePluginJsonSchema(node.data.outputSchema);
     if (output === undefined) return;
     if (!isValidPluginJsonSchemaValue(validateOutput, output)) throw new Error('declarative_data_output_invalid');
   }
   const value = node.data.kind === 'value' ? node.data.value : output;
+  if (node.kind === 'countedGroups') {
+    validateCountedGroupRows(node, value);
+    return;
+  }
   const rows = node.kind === 'metric' ? [value] : readPluginDeclarativeDataRowsV1(value, node.rows);
   for (const row of rows) for (const field of fields) readPluginDeclarativeDataFieldV1(row, field);
   if (node.kind === 'chart' && 'series' in node) {
@@ -147,6 +194,33 @@ export function validatePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataN
       // Mapping never aggregates or silently overwrites a displayed observation.
       if (coordinates.has(key)) throw new Error('declarative_data_chart_duplicate');
       coordinates.add(key);
+    }
+  }
+}
+
+function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, value: unknown): void {
+  let rows: readonly unknown[];
+  try { rows = readPluginDeclarativeDataRowsV1(value, node.rows); }
+  catch { throw new PluginDeclarativeCountedGroupsError('The countedGroups rows path must point to an array of groups.'); }
+  for (const [index, row] of rows.entries()) {
+    for (const key of countedGroupFields) {
+      const field = node[key];
+      if (!field) continue;
+      let scalar: string | number | boolean | undefined;
+      try { scalar = readPluginDeclarativeDataFieldV1(row, field); }
+      catch { /* Missing and mistyped values use the same repair message. */ }
+      const prefix = `Group ${index + 1} ${key} must be`;
+      if (key === 'count') {
+        if (typeof scalar !== 'number' || !Number.isInteger(scalar) || scalar < 0) {
+          throw new PluginDeclarativeCountedGroupsError(`${prefix} a whole number, 0 or more.`);
+        }
+      } else if (key === 'state') {
+        if (!PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1.some(state => state === scalar)) {
+          throw new PluginDeclarativeCountedGroupsError(`${prefix} one of ${PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1.join(', ')}.`);
+        }
+      } else if (typeof scalar !== 'string') {
+        throw new PluginDeclarativeCountedGroupsError(`${prefix} a string.`);
+      }
     }
   }
 }
@@ -162,6 +236,20 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
       comparison: { ...node.comparison, value: { path: ['comparison'], type: node.comparison.value.type } } };
   }
   const rows = readPluginDeclarativeDataRowsV1(value, node.rows);
+  if (node.kind === 'countedGroups') {
+    const { example } = node;
+    return {
+      ...node, rows: [],
+      data: { kind: 'value', value: rows.map(row => ({
+        name: readPluginDeclarativeDataFieldV1(row, node.name),
+        count: readPluginDeclarativeDataFieldV1(row, node.count),
+        ...(example ? { example: readPluginDeclarativeDataFieldV1(row, example) } : {}),
+        state: readPluginDeclarativeDataFieldV1(row, node.state),
+      })) },
+      name: { path: ['name'], type: 'string' }, count: { path: ['count'], type: 'number' },
+      ...(example ? { example: { path: ['example'], type: 'string' } } : {}), state: { path: ['state'], type: 'string' },
+    };
+  }
   if (node.kind === 'chart') {
     if ('y' in node) return {
       ...node, data: { kind: 'value', value: rows.map(row => ({
@@ -187,17 +275,10 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
  * metric, any string column, a chart series, or a string x axis not marked as a period.
  */
 export function pluginDeclarativeDataNodeShowsTextV1(node: PluginDeclarativeDataNodeV1): boolean {
+  if (node.kind === 'countedGroups') return true;
   if (node.kind === 'metric') return node.value.type === 'string' || node.comparison?.value.type === 'string';
   if (node.kind === 'chart') return 'series' in node || (node.x.type === 'string' && node.x.period !== true);
   return node.columns.some((column) => column.field.type === 'string');
-}
-
-function parsePluginDeclarativeDataNodeV1(record: Readonly<Record<string, unknown>>): PluginDeclarativeDataNodeV1 | null {
-  const parsed = record.kind === 'metric' ? PluginDeclarativeMetricNodeV1Schema.safeParse(record)
-    : record.kind === 'table' ? PluginDeclarativeTableNodeV1Schema.safeParse(record)
-      : record.kind === 'rows' ? PluginDeclarativeRowsNodeV1Schema.safeParse(record)
-        : PluginDeclarativeChartNodeV1Schema.safeParse(record);
-  return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -213,9 +294,10 @@ export function pluginDeclarativeDocumentShowsTextV1(root: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     // Normalized render trees carry host-only path/order annotations.
     const { path: _path, order: _order, ...record } = value as Readonly<Record<string, unknown>>;
-    if (typeof record.kind === 'string' && isPluginDeclarativeDataNodeV1({ kind: record.kind })) {
-      const node = parsePluginDeclarativeDataNodeV1(record);
-      if (!node || pluginDeclarativeDataNodeShowsTextV1(node)) return true;
+    const tag = typeof record.kind === 'string' ? { kind: record.kind } : null;
+    if (tag && isPluginDeclarativeDataNodeV1(tag)) {
+      const parsed = dataNodeSchemas[tag.kind].safeParse(record);
+      if (!parsed.success || pluginDeclarativeDataNodeShowsTextV1(parsed.data)) return true;
       continue;
     }
     if (Array.isArray(record.children)) pending.push(...record.children);

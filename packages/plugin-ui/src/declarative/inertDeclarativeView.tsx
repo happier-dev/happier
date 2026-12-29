@@ -9,6 +9,7 @@ import type { HappierUiTheme } from '../environment/index.js';
 import { useOptionalHappierUiTypography } from '../environment/context.js';
 import { HappierMarkdown } from '../presentation/content/Markdown.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
+import type { HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import {
@@ -24,7 +25,15 @@ export type InertDeclarativeLabels = Readonly<{
   warning: string;
   error: string;
   incomplete: string;
+  /** Absent, a page reads English, the public pages' language. */
+  countedGroups?: HappierCountedGroupsWords;
 }>;
+
+const ENGLISH_COUNTED_GROUPS_WORDS: HappierCountedGroupsWords = {
+  states: { known: 'I know this', needsYou: 'I need you here', asks: 'I’ll ask you' },
+  total: (count) => `${count} in all`,
+  markUnit: (count) => `each mark is ${count}`,
+};
 
 const InertThemeContext = createContext<HappierUiTheme | null>(null);
 
@@ -55,6 +64,7 @@ function createInertRenderingHost(
             ? labels.error
             : null,
     incompleteText: labels.incomplete,
+    countedGroupsWords: labels.countedGroups ?? ENGLISH_COUNTED_GROUPS_WORDS,
     readDataNode: (value) => {
       const parsed = PluginDeclarativeNodeV2Schema.safeParse(value);
       return parsed.success ? parsed.data : null;

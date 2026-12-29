@@ -6,7 +6,7 @@ import { PublicProfileViewV1Schema, PublicProfileContextV1Schema, type PublicPro
   type PublicProfileLocalPreviewViewV1 } from './publicProfilePublication.js';
 import { PublicProfileLayoutV1Schema, type PublicProfileLayoutV1, type WidgetPublicSnapshotDocumentV1 } from '../widgets/widgetPublicSnapshotV1.js';
 import { zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '../actions/actionInputJsonSchema.js';
-import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1, validatePluginDeclarativeDataNodeFieldTypesV1, type PluginDeclarativeDataNodeV1,
+import { excludePluginDeclarativeDataFieldsV1, freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldsV1, validatePluginDeclarativeDataNodeFieldTypesV1, type PluginDeclarativeDataNodeV1,
   type PluginDeclarativeDataFieldV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
 import type { PluginDeclarativeNodeV2 } from '../plugins/contributions/ui/v2.js';
 import type { BuiltinUsagePublicPresentationV1 } from '../widgets/builtinWidgetDescriptorV1.js';
@@ -192,9 +192,7 @@ function assertField(field: PluginDeclarativeDataFieldV1, prefix: readonly strin
   if (!schema || schema.type !== field.type && !(schema.type === 'integer' && field.type === 'number')) throw new Error('public_profile_binding_invalid');
 }
 function fields(node: PluginDeclarativeDataNodeV1): readonly PluginDeclarativeDataFieldV1[] {
-  return node.kind === 'metric' ? [node.value, ...(node.comparison ? [node.comparison.value] : [])]
-    : node.kind === 'chart' ? [node.x, ...('y' in node ? [node.y] : [node.series, node.value])]
-    : [...node.columns.map(column => column.field), ...(node.mark ? [node.mark.field] : [])];
+  return node.kind === 'chart' && 'y' in node ? [node.x, node.y] : readPluginDeclarativeDataFieldsV1(node);
 }
 /** Symbolic dependencies need only the layout, never a counterfactual snapshot or model rebuild. */
 export function resolvePublicProfileFieldDependencies(input: PublicProfileLayoutV1): ReadonlyMap<string, ReadonlySet<PublicProfileField>> {
@@ -257,6 +255,10 @@ function compileNode(node: PluginDeclarativeNodeV2, view: Readonly<{ snapshot: P
       if (!allowed(node.value)) return null;
       const { comparison, ...rest } = node;
       selected = { ...rest, ...(comparison && allowed(comparison.value) ? { comparison } : {}) };
+    } else if (node.kind === 'countedGroups') {
+      const groups = excludePluginDeclarativeDataFieldsV1(node, field => !allowed(field));
+      if (!groups) return null;
+      selected = groups;
     } else if (fields(node).some(field => !allowed(field))) return null;
     try { return freezePluginDeclarativeDataNodeV1({ ...selected, data: { kind: 'value', value: view } }, view); }
     catch { return null; }

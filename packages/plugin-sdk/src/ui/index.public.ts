@@ -59,8 +59,8 @@ export type {
 } from './collectionFilters.js';
 export { getWidgetSizeFootprintV1, WIDGET_SIZE_POLICY_V1 } from './widgetSizes.js';
 export type { WidgetGroupWidthV1, WidgetSurfaceRefV1 } from './widgetSizes.js';
-export { PluginDeclarativeNodeV2Schema, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from './declarativeData.js';
-export type { PluginDeclarativeDataFieldV1 } from './declarativeData.js';
+export { PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1, PluginDeclarativeNodeV2Schema, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from './declarativeData.js';
+export type { PluginDeclarativeCountedGroupStateV1, PluginDeclarativeCountedGroupsNodeV1, PluginDeclarativeDataFieldV1 } from './declarativeData.js';
 export type { PluginCollectionListExtensionInputV1 } from './contributions.js';
 export type {
     PluginUiDownloadFileRequestV1,

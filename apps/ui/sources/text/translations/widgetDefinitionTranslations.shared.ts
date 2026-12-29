@@ -5,6 +5,11 @@ export type WidgetDefinitionTranslation = Readonly<{
     yourWidgetsHint: string;
     yourWidget: string;
     moreInSource: string;
+    groupKnown: string;
+    groupNeedsYou: string;
+    groupAsks: string;
+    groupTotal: (params: Readonly<{ count: string }>) => string;
+    groupMarkUnit: (params: Readonly<{ count: string }>) => string;
     notCurrent: string;
     aboutMenu: string;
     aboutTitle: string;
@@ -92,6 +97,11 @@ export const widgetDefinitionTranslationsEnglish = { en: {
         yourWidgetsHint: "made by you or your agents",
         yourWidget: "Your widget",
         moreInSource: "There is more in the source than this shows.",
+        groupKnown: "I know this",
+        groupNeedsYou: "I need you here",
+        groupAsks: "I’ll ask you",
+        groupTotal: ({ count }: Readonly<{ count: string }>) => `${count} in all`,
+        groupMarkUnit: ({ count }: Readonly<{ count: string }>) => `each mark is ${count}`,
         notCurrent: "Not current",
         aboutMenu: "About this widget",
         aboutTitle: "About this widget",

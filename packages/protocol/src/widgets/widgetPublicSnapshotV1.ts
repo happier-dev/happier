@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { PluginDeclarativeDocumentStructureV1Schema } from '../plugins/contributions/ui/declarativeDocumentAuthoringV1.js';
+import { isPluginDeclarativeDataNodeV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
 import { preflightPluginDeclarativeDocumentV1 } from '../plugins/contributions/ui/declarativeDocumentPreflightV1.js';
 import { WidgetGridSizeV1Schema, WidgetGroupWidthV1Schema, resolveWidgetGroupWidthFitV1 } from './widgetPresentationV1.js';
 import { validatePublicProfileDocumentBindings } from '../account/projectPublicProfile.js';
@@ -9,7 +10,6 @@ import { BuiltinPublicPresentationV1Schema, readBuiltinWidgetDescriptorV1 } from
 
 const symbolicSource = z.strictObject({ kind: z.literal('value'), value: z.strictObject({ kind: z.literal('public_profile') }) });
 const inertKinds = new Set(['text', 'status', 'stack', 'group', 'list', 'section', 'item', 'metadata', 'state']);
-const dataKinds = new Set(['metric', 'table', 'rows', 'chart']);
 
 /** Specialize the incumbent recursive grammar, including its generated schema. */
 function specializePublicDocument<T extends z.core.$ZodType>(source: T, cache = new WeakMap<z.core.$ZodType, z.core.$ZodType>()): T {
@@ -23,9 +23,10 @@ function specializePublicDocument<T extends z.core.$ZodType>(source: T, cache = 
       case 'object': {
         const kindSchema = def.shape.kind as z.core.$ZodLiteral | undefined;
         const kind = kindSchema?._zod.def.type === 'literal' ? kindSchema._zod.def.values[0] : undefined;
-        if (typeof kind === 'string' && !inertKinds.has(kind) && !dataKinds.has(kind)) return z.never();
+        const isDataNode = typeof kind === 'string' && isPluginDeclarativeDataNodeV1({ kind });
+        if (typeof kind === 'string' && !inertKinds.has(kind) && !isDataNode) return z.never();
         const shape = Object.fromEntries(Object.entries(def.shape).filter(([key]) => kind !== 'item' || key !== 'action' && key !== 'input')
-          .map(([key, schema]) => [key, key === 'data' && typeof kind === 'string' && dataKinds.has(kind) ? symbolicSource : child(schema)]));
+          .map(([key, schema]) => [key, key === 'data' && isDataNode ? symbolicSource : child(schema)]));
         return clone({ shape });
       }
       // A filtered discriminated union becomes an ordinary union: rejected arms

@@ -8,6 +8,7 @@ import {
   type PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1,
 } from './declarativeDocument.js';
 import { PluginDeclarativeProjectedModelV1Schema } from './declarativeProjectedModelV1.js';
+import type { PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
 import { PluginIdSchema } from '../../pluginId.js';
 import {
   PluginUiRendererV2Schema,
@@ -108,7 +109,7 @@ export type StablePluginDeclarativeActionNode =
     }>);
 
 export type StablePluginDeclarativeNode =
-    | (Extract<PluginDeclarativeNormalizedNodeV1, { kind: 'metric' | 'table' | 'rows' | 'chart' }>)
+    | (Extract<PluginDeclarativeNormalizedNodeV1, { kind: PluginDeclarativeDataNodeV1['kind'] }>)
     | (StablePluginDeclarativeNodeBase & Readonly<{ kind: 'dragSource'; source: PluginDeclarativeQualifiedReferenceV1; reference: PluginJsonValueV2; organizing?: boolean; children: readonly StablePluginDeclarativeNode[] }>)
     | (StablePluginDeclarativeNodeBase & Readonly<{ kind: 'dropTarget'; target: PluginDeclarativeQualifiedReferenceV1; input?: PluginJsonValueV2; children: readonly StablePluginDeclarativeNode[] }>)
     | (StablePluginDeclarativeNodeBase & Readonly<{ kind: 'widgetArea'; area: string; context?: Readonly<Record<string, PluginJsonValueV2>> }>)
@@ -577,6 +578,7 @@ export function createStablePluginDeclarativeModel(params: Readonly<{
             case 'table':
             case 'rows':
             case 'chart':
+            case 'countedGroups':
                 projected = Object.freeze({ ...source });
                 break;
             case 'dragSource':

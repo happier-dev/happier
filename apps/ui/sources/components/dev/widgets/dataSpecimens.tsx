@@ -45,6 +45,23 @@ const PEOPLE_DOCUMENT = { version: 1, root: { kind: 'table', label: 'Newest peop
     { label: 'Joined', field: { path: ['c3'], type: 'string' } },
 ] } };
 
+const countedGroups = (label: string, value: readonly Readonly<Record<string, string | number>>[]) => ({ version: 1, root: {
+    kind: 'countedGroups', label, rows: [], data: { kind: 'value', value }, name: { path: ['name'], type: 'string' },
+    count: { path: ['count'], type: 'number' }, example: { path: ['example'], type: 'string' }, state: { path: ['state'], type: 'string' } } });
+
+const QUESTIONS_DOCUMENT = countedGroups('Your last questions', [
+    { name: 'Delivery', count: 17, example: 'Do you deliver to Norway?', state: 'known' },
+    { name: 'Broken pieces', count: 9, example: 'My teapot arrived with a broken lid.', state: 'needsYou' },
+    { name: 'Opening hours', count: 6, example: 'Are you open on Mondays?', state: 'known' },
+    { name: 'Something else', count: 8, example: 'Can I pay with a gift card?', state: 'asks' },
+]);
+
+const ORDERS_DOCUMENT = countedGroups('Orders of this year', [
+    { name: 'Sent on the same day', count: 2140, example: 'Breakfast mug, 2 pieces', state: 'known' },
+    { name: 'Address was incomplete', count: 312, example: 'House number missing, Hauptstraße, 04109 Leipzig', state: 'needsYou' },
+    { name: 'Paid twice', count: 3, example: 'Order 1184', state: 'asks' },
+]);
+
 const ERROR_RATE_DOCUMENT = { version: 1, root: { kind: 'chart', label: 'Error rate', style: 'line', rows: [], data: { kind: 'value', value: [
     3.1, 2.8, 3.4, 2.2, 1.9, 2.4, 1.6, 1.4, 1.8, 1.2,
 ].map((y, index) => ({ x: index === 9 ? 'today' : index === 0 ? '10 days ago' : `${10 - index} days ago`, y })) },
@@ -113,11 +130,21 @@ function DataColumns(props: Readonly<{ phone: boolean; firstRead?: boolean }>) {
 const stylesheet = StyleSheet.create((theme) => ({
     columns: { width: 1380, flexDirection: 'row', gap: theme.space.s24, alignItems: 'flex-start' },
     column: { flex: 1, gap: theme.space.s16 },
+    reading: { width: 704, gap: theme.space.s16 },
     phone: { width: 390, gap: theme.space.s12, paddingHorizontal: theme.space.s16 },
     meta: { ...Typography.default(), ...happierPageTextMetrics('meta'), color: theme.colors.text.tertiary },
 }));
 
+function GroupsCards(props: Readonly<{ phone: boolean }>) {
+    return <View style={props.phone ? stylesheet.phone : stylesheet.reading}>
+        <DataCard testID="dg.questions" title="Your last questions" source="Claude" document={QUESTIONS_DOCUMENT} />
+        <DataCard testID="dg.orders" title="Orders of this year" source="Claude" document={ORDERS_DOCUMENT} />
+    </View>;
+}
+
 export const DATA_SPECIMEN_FRAMES: WidgetSpecimenFrames = {
+    DG: ({ phone }) => <GroupsCards phone={phone} />,
+    DGp: () => <GroupsCards phone />,
     DP: ({ phone }) => <DataColumns phone={phone} />,
     DPp: () => <DataColumns phone />,
     // The same cards while each read is in flight, for comparing a widget's loading shape with what lands.

@@ -4,7 +4,7 @@ export const HAPPIER_VISUAL_SUGGESTION_GUIDANCE = 'Show a chart for a trend, a t
 /** How to show a visual; always delivered so an explicit request still works. */
 export const HAPPIER_VISUAL_AUTHORING_GUIDANCE = `A \`mermaid\` code block in your Markdown reply renders as a diagram in the transcript; it needs no visual item.
 
-Prefer typed declarative charts and tables. Map chart rows via typed x/series/value fields: bar and area stack, line is independent, and x/y is single-series. Use one observation per x/series pair and omit missing observations. Validate declarative content with the Action result instead of a browser or preview server. For custom visuals, use a self-contained HTML entrypoint and relative assets, preferably from the Action's workspace source.
+Prefer typed declarative charts and tables. Map chart rows via typed x/series/value fields: bar and area stack, line is independent, and x/y is single-series. Use one observation per x/series pair and omit missing observations. When you have sorted many items into a few groups, \`countedGroups\` shows each with its name, count, an example and a state (\`known\`, \`needsYou\` or \`asks\`); Happier adds up the counts, and plain words are often better. Validate declarative content with the Action result instead of a browser or preview server. For custom visuals, use a self-contained HTML entrypoint and relative assets, preferably from the Action's workspace source.
 
 Call \`action_execute\` with \`session.board.item.upsert\` and structured input. The default destination is transcript. \`board\` or \`both\` puts it on the Board's first view unless \`placement\` names another. Pin/Unpin updates the same item's layout. Keep the item id and use the exact returned revision for updates.
 

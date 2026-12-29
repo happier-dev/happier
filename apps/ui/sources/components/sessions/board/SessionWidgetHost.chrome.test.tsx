@@ -202,7 +202,17 @@ describe('SessionWidgetHost chrome', () => {
     });
 
     it('fits an auto-height native card to what it draws, not to its fallback size', async () => {
-        const screen = await renderCard();
+        const item = noteItem({ source: { kind: 'declarative', document: { version: 1, root: {
+            kind: 'countedGroups', label: 'Questions', rows: [],
+            data: { kind: 'value', value: [{ name: 'Billing', count: 3, state: 'needsYou', example: 'Refunds' }] },
+            name: { path: ['name'], type: 'string' },
+            count: { path: ['count'], type: 'number' },
+            state: { path: ['state'], type: 'string' },
+            example: { path: ['example'], type: 'string' },
+        } } } });
+        const screen = await renderCard({ item });
+        expect(screen.findHostByTestId('plugin-declarative-countedGroups-group-0')?.props)
+            .toMatchObject({ role: 'listitem', accessibilityLabel: 'Billing, 3, I need you here, Refunds' });
         const bodyHeight = () => {
             const style = screen.findHostByTestId('widget-body')?.props.style as unknown;
             const flat = (Array.isArray(style) ? style : [style]).reduce<Record<string, unknown>>(
@@ -220,8 +230,8 @@ describe('SessionWidgetHost chrome', () => {
         });
         expect(bodyHeight()).toBe(140);
 
-        // Saved again with as many lines as before: the body keeps its size, so the platform reports no new layout.
-        await screen.update(cardElement({ item: { ...noteItem(), revision: 'note-r2' } }));
+        // Saved again at the same size, so the platform reports no new layout.
+        await screen.update(cardElement({ item: { ...item, revision: 'note-r2' } }));
         expect(bodyHeight()).toBe(140);
     });
 
