@@ -5,6 +5,9 @@ import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
+import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { preparePiQualifiedConnectedAccounts } from '../../../runtime/qualifiedConnectedAccounts.js';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { activate, PLUGIN_MANIFEST } from '../../../../index.js';
@@ -19,7 +22,15 @@ import {
 import {
   applyConnectedAccountRequestAuthRecovery,
 } from '../../../../../../../../apps/cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthRecovery.ts';
-import { PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } from './purposes.js';
+import { classifySelectedConnectedServiceRuntimeFailure } from '../../../../../../../../apps/cli/src/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification.ts';
+import { recoverConnectedServiceRuntimeFailure } from '../../../../../../../../apps/cli/src/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure.ts';
+import {
+  ConnectedServiceTemporaryThrottleRetryScheduler,
+  type ConnectedServiceTemporaryThrottleRetryIntent,
+} from '../../../../../../../../apps/cli/src/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler.ts';
+import { connectedServiceRecoveryScopeKey } from '../../../../../../../../apps/cli/src/daemon/connectedServices/runtimeRegistry/target.ts';
+import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from './index.js';
+import { PI_REQUEST_AUTH_DECLARED_PURPOSES, PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } from './purposes.js';
 import { buildPiRequestAuthExtensionSource } from './source.js';
 import { createPiRequestAuthTestWorkspace, PI_REQUEST_AUTH_TEST_PACKAGE_DIRECTORY } from './workspace.testkit.js';
 
@@ -47,6 +58,8 @@ type Scenario = Readonly<{
   independentSecondPrompt?: boolean;
   reportStatus?: string;
   switchAccountOnReport?: boolean;
+  singleAccountResetAtMs?: number;
+  continueBackgroundRun?: boolean;
   denyReplayLookupAfterReport?: boolean;
   corruptReplayCodexHeader?: boolean;
 }>;
@@ -82,16 +95,7 @@ async function reportConnectedAccountQuotaFailure(input) {
 }
 `;
 
-const PURPOSES = Object.freeze({
-  anthropic: {
-    consumer: { pluginId: 'happier.agent.pi', localId: 'pi' },
-    purpose: 'anthropic-upstream',
-  },
-  'openai-codex': {
-    consumer: { pluginId: 'happier.agent.pi', localId: 'pi' },
-    purpose: 'openai-codex-upstream',
-  },
-});
+const PURPOSES = PI_REQUEST_AUTH_DECLARED_PURPOSES;
 
 const require = createRequire(import.meta.url);
 
@@ -1084,28 +1088,30 @@ async function runScenario(
   const reportRelease = new Promise<void>((resolve) => {
     releaseReport = resolve;
   });
+  const service = scenario.providerId === 'anthropic'
+    ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+    : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const singleAccount = scenario.singleAccountResetAtMs !== undefined;
   const requestAuthBinding = {
     purpose: PURPOSES[scenario.providerId],
-    target: {
-      kind: 'group',
-      service: scenario.providerId === 'anthropic'
-        ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
-        : { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-      groupId: 'group-composed',
-    },
+    target: singleAccount
+      ? { kind: 'account', account: { service, accountId: 'account-a' } }
+      : { kind: 'group', service, groupId: 'group-composed' },
   } as const;
   const resolveCurrentBinding = (): ConnectedAccountRequestAuthResolvedBinding | null => (
     scenario.denyReplayLookupAfterReport && state.recoveryEffects.length > 0
       ? null
       : ({
     account: {
-      service: requestAuthBinding.target.service,
+      service,
       accountId: currentAccountId,
     },
-    group: {
-      groupId: requestAuthBinding.target.groupId,
-      generation: currentAccountId === 'account-a' ? 1 : 2,
-    },
+    ...(requestAuthBinding.target.kind === 'group' ? {
+      group: {
+        groupId: requestAuthBinding.target.groupId,
+        generation: currentAccountId === 'account-a' ? 1 : 2,
+      },
+    } : {}),
     credentialRevision: currentAccountId === 'account-a'
       ? 'csr_aaaaaaaaaaaaaaaaaaaaaa'
       : 'csr_bbbbbbbbbbbbbbbbbbbbbb',
@@ -1239,6 +1245,7 @@ async function runScenario(
   let session: Awaited<ReturnType<typeof modules.coding.createAgentSession>>['session'] | undefined;
   let disposeSubscription: (() => void) | undefined;
   const promptBoundaries: Array<Readonly<Record<string, number>>> = [];
+  let lastAssistantEvent: Readonly<Record<string, unknown>> = {};
   try {
     await resourceLoader.reload();
     const provider = modules.providers.builtinProviders()
@@ -1277,6 +1284,7 @@ async function runScenario(
       `${version}/${scenario.id}: extension diagnostics`,
     ).toEqual([]);
     disposeSubscription = session.subscribe((event) => {
+      if (event.type === 'message_end' && event.message.role === 'assistant') lastAssistantEvent = event;
       if (event.type === 'auto_retry_start' || event.type === 'agent_end') {
         state.events.push(event as unknown as Readonly<Record<string, unknown>>);
       }
@@ -1372,6 +1380,106 @@ async function runScenario(
         ).not.toContain(scenario.expected.finalDiagnosticExcludes);
       }
     }
+    if (singleAccount) {
+      let nowMs = Date.now();
+      const prepared = await preparePiQualifiedConnectedAccounts({
+        launchEnvironment: { values: {
+          PI_CODING_AGENT_DIR: root,
+          [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]: join(root, 'fixture-capability.json'),
+        }, unset: [] },
+        context: { signal: new AbortController().signal, services: { connectedAccounts: {
+          async getBinding(purpose) {
+            return purpose === requestAuthBinding.purpose.purpose ? {
+              purpose, service, account: { service, accountId: 'account-a' },
+              target: { kind: 'account', displayName: 'Single account' },
+            } : null;
+          },
+          async materialize(purpose) {
+            if (purpose !== PI_REQUEST_AUTH_DECLARED_PURPOSES.anthropic.purpose) {
+              throw new Error('Expected Claude OAuth materialization only');
+            }
+            throw new PluginError({
+              code: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth.requestAuthRequiredErrorCode,
+              message: 'Claude OAuth requires per-request authorization',
+              retryable: false,
+            });
+          },
+          watch(_purpose, onObservation) {
+            void onObservation({ kind: 'resync', authorityChanged: false });
+            return { dispose() {} };
+          },
+        } } },
+      });
+      try {
+        const diagnostic = readPiProviderFailureDiagnostic(
+          lastAssistantEvent, prepared.nativeModelServices,
+        );
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        expect(diagnostic).toMatchObject({
+          piRetryable: false,
+          usageLimit: {
+            limitCategory: 'usage_limit', quotaScope: 'account',
+            resetAtMs: scenario.singleAccountResetAtMs,
+            connectedService: { serviceId },
+          },
+        });
+        const selection = { kind: 'profile', serviceId, profileId: 'account-a', credentialRevision } as const;
+        const classification = classifySelectedConnectedServiceRuntimeFailure({ details: diagnostic }, [selection], [serviceId]);
+        expect(classification).toMatchObject({
+          kind: 'usage_limit', quotaScope: 'account', serviceId,
+          profileId: 'account-a', groupId: null, expectedCredentialRevision: credentialRevision,
+          resetsAtMs: scenario.singleAccountResetAtMs,
+        });
+        if (scenario.continueBackgroundRun) {
+          if (!classification || classification.resetsAtMs === null) throw new Error('Expected the Run’s classified Pi failure with a reset');
+          const scope = { kind: 'run', runId: 'single-chatgpt' } as const;
+          const sessionId = connectedServiceRecoveryScopeKey(scope);
+          const clock = () => nowMs;
+          const stop = new AbortController();
+          let intent: ConnectedServiceTemporaryThrottleRetryIntent | null = null;
+          const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: clock,
+            store: { read: () => intent, write: (_key, value) => { intent = value; } },
+            resume: async () => { throw new Error('Expected the Run to retain its own waiter'); },
+          });
+          const waiting = Promise.withResolvers<unknown>();
+          try {
+            const recovery = recoverConnectedServiceRuntimeFailure({
+              scope, selection, classification, switchCoordinator: null, temporaryThrottleScheduler: scheduler,
+              continuation: {
+                interruptedOriginId: 'first-request', resumePromptMode: 'standard',
+                customResumePrompt: null, recoveryKind: 'usage_limit',
+              },
+              signal: stop.signal, isCurrent: () => !stop.signal.aborted, nowMs: clock,
+              onRecoveryWaiting: waiting.resolve,
+            });
+            expect(await Promise.race([waiting.promise, recovery])).toMatchObject({
+              status: 'waiting', nextCheckAtMs: scenario.singleAccountResetAtMs,
+              selectedAuth: { kind: 'profile', serviceId, profileId: 'account-a' },
+            });
+            expect(scheduler.read(sessionId)).toMatchObject({ scope, resetAtMs: scenario.singleAccountResetAtMs });
+            expect(state.attempts).toHaveLength(1);
+            nowMs = classification.resetsAtMs;
+            await scheduler.wake({ sessionId, reason: 'timer' });
+            const resumed = await recovery;
+            expect(resumed).toMatchObject({ status: 'continue', rematerialize: true });
+            if (resumed.status !== 'continue') throw new Error('Expected a Run continuation');
+            await session.prompt(resumed.input);
+            expect(session.messages.at(-1)).toMatchObject({
+              role: 'assistant', content: [{ type: 'text', text: 'continued on the same account' }],
+            });
+            expect(await scheduler.wake({ sessionId, reason: 'timer' })).toMatchObject({ status: 'awaiting_outcome' });
+            expect(state.attempts.map(({ accountId }) => accountId)).toEqual(['account-a', 'account-a']);
+          } finally {
+            stop.abort();
+            scheduler.dispose();
+          }
+        }
+      } finally {
+        await prepared.dispose();
+      }
+    }
     return finalAssistant;
   } finally {
     disposeSubscription?.();
@@ -1431,13 +1539,48 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
 });
 
 describe('Pi request-auth quota timing', () => {
+  it('waits and continues a Run once after Pi’s single ChatGPT account refusal', async () => {
+    const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 181_000;
+    await runScenario('1.8.0', await loadExactPiModules('1.8.0'), {
+      id: 'single-chatgpt-window',
+      continueBackgroundRun: true,
+      providerId: 'openai-codex',
+      retryEnabled: true,
+      switchAccountOnReport: false,
+      singleAccountResetAtMs: resetAtMs,
+      responses: [() => new Response(JSON.stringify({ error: {
+        type: 'usage_limit_reached',
+        plan_type: 'plus',
+        message: 'Usage limit reached.',
+        resets_at: resetAtMs / 1000,
+      } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+      () => codexSuccess('continued on the same account')],
+      expected: {
+        attempts: 1,
+        lookups: 1,
+        reports: 1,
+        agentSessionRetries: 0,
+        accounts: ['account-a'],
+        finalDiagnosticIncludes: 'You have hit your ChatGPT usage limit (plus plan).',
+        evidence: [{
+          httpStatus: 429,
+          limitCategory: 'usage_limit',
+          quotaScope: 'account',
+          evidenceSource: { kind: 'structured' },
+          resetAtMs,
+        }],
+      },
+    });
+  }, 60_000);
+
   it('reports the spent Anthropic subscription window from the actual response', async () => {
     const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
-    const finalAssistant = await runScenario('1.8.0', await loadExactPiModules('1.8.0'), {
+    await runScenario('1.8.0', await loadExactPiModules('1.8.0'), {
       id: 'vendor-subscription-window',
       providerId: 'anthropic',
       retryEnabled: true,
       switchAccountOnReport: false,
+      singleAccountResetAtMs: resetAtMs,
       responses: [() => {
         const response = jsonError(429, 'rate_limit_error',
           "This request would exceed your account's rate limit. Please try again later.");
@@ -1462,20 +1605,6 @@ describe('Pi request-auth quota timing', () => {
           evidenceSource: { kind: 'structured' },
           resetAtMs,
         }],
-      },
-    });
-    const serviceId = 'happier.agent.claude/claude-subscription';
-    const diagnostic = readPiProviderFailureDiagnostic(
-      { type: 'message_end', message: finalAssistant },
-      new Map([['anthropic', serviceId]]),
-    );
-    expect(diagnostic).toMatchObject({
-      piRetryable: false,
-      usageLimit: {
-        limitCategory: 'usage_limit',
-        quotaScope: 'account',
-        resetAtMs,
-        connectedService: { serviceId },
       },
     });
   }, 60_000);

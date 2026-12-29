@@ -7,6 +7,22 @@ import {
 } from './providerFailureDiagnostic';
 
 describe('readPiProviderFailureDiagnostic', () => {
+  it('uses the rounded delay in Pi’s ChatGPT refusal only as a fallback', () => {
+    const message = {
+      role: 'assistant', provider: 'openai-codex', stopReason: 'error', content: [],
+      errorMessage: 'You have hit your ChatGPT usage limit (plus plan). Try again in ~3 min.',
+    };
+    const services = new Map([['openai-codex', 'happier.agent.codex/openai-codex' as const]]);
+    expect(readPiProviderFailureDiagnostic({ type: 'message_end', message }, services)).toMatchObject({
+      piRetryable: false,
+      usageLimit: {
+        limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: 180_000,
+        connectedService: { serviceId: 'happier.agent.codex/openai-codex' },
+      },
+    });
+    expect(readPiProviderFailureDiagnostic({ type: 'message_end', message })?.usageLimit).toBeUndefined();
+  });
+
   // A4 r1115f retained invalid_api_key without an HTTP status. Credential fully redacted.
   it.each([
     { message: '[REDACTED]', type: 'invalid_request_error', param: null, code: 'invalid_api_key' },

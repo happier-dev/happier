@@ -503,6 +503,20 @@ function wrapProviderStream(providerId, purpose, baseStream) {
             && !responseEventEscaped
             && hasReportableEvidence
           ) {
+            if (providerId === "openai-codex" && failure === exact && resetAtMs !== undefined) {
+              // Pi's message rounds the reset. Keep it alongside the vendor's exact timestamp.
+              terminalError = {
+                ...terminalError,
+                error: {
+                  ...terminalError.error,
+                  happierRequestAuthProviderDiagnostic: JSON.stringify({
+                    status: observedStatus,
+                    message: terminalError.error.errorMessage,
+                    resetAtMs,
+                  }),
+                },
+              };
+            }
             try {
               outcome = await reportFailure(
                 failure,
