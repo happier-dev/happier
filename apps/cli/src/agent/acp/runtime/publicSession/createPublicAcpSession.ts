@@ -3194,9 +3194,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             retryable: true,
           };
         }
-        // The running prompt is waiting on a permission/question answer (or has not moved on since one);
-        // providers such as agy refuse a steer then, so keep the input pending instead.
-        if (!providerSteer && !backend.isInFlightSteerWindowOpen()) {
+        // A denied prompt can still be unwinding when the person submits their follow-up.
+        if (!backend.isInFlightSteerWindowOpen(Boolean(providerSteer))) {
           return {
             status: 'rejected' as const,
             diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),

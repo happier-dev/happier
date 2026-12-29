@@ -1,3 +1,5 @@
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { TestInteractions } from '@/agent/acp/testkit/interactionsFixture';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import { expect, it } from 'vitest';
@@ -20,6 +22,8 @@ const definitions = {
 };
 
 it.each([
+  { engine: 'copilot', advertise: true, permission: 'denied', description: 'keeps words for a new turn after a denial' },
+  { engine: 'copilot', advertise: true, permission: 'approved', description: 'steers after approval' },
   { engine: 'copilot', advertise: true, description: 'injects into the incumbent turn' },
   { engine: 'copilot', advertise: true, dropped: true, description: 'keeps a native idle refusal retryable' },
   { engine: 'copilot', advertise: false, description: 'refuses a session without the extension' },
@@ -35,6 +39,7 @@ it.each([
   { engine: 'ohmypi', advertise: false, description: 'refuses a session without the extension' },
 ] as const)('$engine ACP steering $description', async (scenario) => {
   const { engine, advertise } = scenario;
+  const permission = 'permission' in scenario ? scenario.permission : null;
   const disconnect = 'disconnect' in scenario;
   const cleanExit = 'cleanExit' in scenario;
   const dropped = 'dropped' in scenario;
@@ -47,6 +52,7 @@ it.each([
       import { setTimeout } from 'node:timers/promises';
       const engine = ${JSON.stringify(engine)};
       const advertise = ${advertise};
+      const permission = ${JSON.stringify(permission)};
       const disconnect = ${disconnect};
       const cleanExit = ${cleanExit};
       const dropped = ${dropped};
@@ -57,8 +63,9 @@ it.each([
         sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
       } });
       let original;
+      let answer;
       for await (const line of createInterface({ input: process.stdin })) {
-        const { method, id, params } = JSON.parse(line);
+        const { method, id, params, result: response } = JSON.parse(line);
         if (method === 'initialize') {
           send({ id, result: { protocolVersion: 1, authMethods: engine === 'grok'
             ? [{ id: 'cached_token', name: 'Cached credentials' }] : [], agentCapabilities: { _meta: {
@@ -71,6 +78,24 @@ it.each([
         } else if (method === 'session/prompt' && original === undefined) {
           original = id;
           chunk('incumbent working');
+          if (permission) send({ id: 700, method: 'session/request_permission', params: {
+            sessionId, toolCall: { toolCallId: 'command', title: 'Run command', kind: 'execute', status: 'pending',
+              rawInput: { command: 'echo ready', commands: [] } },
+            options: [
+              { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+              { optionId: 'reject_once', kind: 'reject_once', name: 'Deny' },
+            ],
+          } });
+        } else if (method === undefined && id === 700) {
+          answer = response;
+        } else if (method === '_test/permission_answer') {
+          send({ id, result: answer ?? null });
+        } else if (method === '_test/finish_denied_prompt') {
+          send({ id: original, result: { stopReason: 'cancelled' } });
+          send({ id, result: {} });
+        } else if (permission === 'denied' && method === 'session/prompt') {
+          chunk(params.prompt[0].text);
+          send({ id, result: { stopReason: 'end_turn' } });
         } else if (engine === 'antigravity' && method === 'session/prompt' && params?.sessionId === sessionId) {
           chunk(params.prompt[0].text);
           send({ id: original, result: { stopReason: 'end_turn' } });
@@ -129,7 +154,12 @@ it.each([
       systemTools: { resolve: async ({ toolId }) => ({ toolId, launch: {
         kind: 'binary', executablePath: process.execPath, args: [script],
       } }) },
-      interactions: { async request() { throw new Error('Unexpected interaction'); } },
+      interactions: new TestInteractions(async request => {
+        if (request.kind !== 'approval' || !permission) throw new Error('Unexpected interaction');
+        return { requestId: 'command-approval', kind: 'approval', status: permission === 'denied' ? 'declined' : 'approved',
+          ...(request.nativeChoices ? { nativeChoice: { requirementId: request.nativeChoices.requirementId,
+            choiceId: permission === 'denied' ? 'reject_once' : 'allow_once' } } : {}) };
+      }),
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     });
@@ -155,10 +185,22 @@ it.each([
     const subscription = session.watch(event => events.push(event));
     try {
       expect(session.inFlightSteerSupported).toBe(expectedSupport);
-      await session.send({ inputIds: ['original'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'incumbent' } });
+      await session.send({ inputIds: ['original'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'incumbent' },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
       await expect.poll(() => events.some(event => event.kind === 'message-delta')).toBe(true);
+      if (permission) await expect.poll(() => session.requestExtension('_test/permission_answer', {}))
+        .toMatchObject({ outcome: { outcome: 'selected', optionId: permission === 'denied' ? 'reject_once' : 'allow_once' } });
       const delivery = { kind: 'steer', turnId: 'incumbent' } as const;
       const result = await session.send({ inputIds: ['input-steer'], input: { text: marker }, delivery });
+      if (permission === 'denied') {
+        expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: STEER_REQUIRES_OWN_TURN }, retryable: true });
+        await session.requestExtension('_test/finish_denied_prompt', {});
+        await expect.poll(() => events.some(event => event.kind === 'turn-cancelled' && event.turnId === 'incumbent')).toBe(true);
+        await session.send({ inputIds: ['input-steer'], input: { text: marker }, delivery: { kind: 'newTurn', turnId: 'following' } });
+        await expect.poll(() => events.find(event => event.kind === 'message-delta' && event.text === marker))
+          .toMatchObject({ turnId: 'following' });
+        return;
+      }
       if (!expectedSupport) {
         expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_steer_unsupported' } });
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));

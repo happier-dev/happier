@@ -3237,7 +3237,8 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   /** Whether a steer prompt can reach the running turn now, rather than waiting on a provider input request. */
-  isInFlightSteerWindowOpen(): boolean {
+  isInFlightSteerWindowOpen(nativeSteering: boolean): boolean {
+    if (nativeSteering) return this.refusedToolTurnGeneration !== this.turnGeneration;
     return this.unansweredProviderInputRequestCount === 0
       && this.inFlightSteerHeldTurnGeneration !== this.turnGeneration;
   }
