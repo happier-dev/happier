@@ -390,6 +390,32 @@ describe('PhoneDestinationsMenu', () => {
         );
     });
 
+    it('announces when the Plugins column App Pages menu opens and closes', async () => {
+        surfaceState.platformOS = 'web';
+        vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        setCatalog({ pages: [page('notes', RAIL)] });
+        const { PluginsNavigationColumn } = await import('@/components/settings/plugins/PluginsNavigationColumn');
+        const screen = await render(<PluginsNavigationColumn />);
+        const id = 'plugins-column:pages.trigger';
+        const isExpanded = () => {
+            const trigger = screen.findHostByTestId(id);
+            expect(trigger).not.toBeNull();
+            return trigger?.props['aria-expanded'] ?? trigger?.props.accessibilityState?.expanded;
+        };
+        expect(isExpanded()).toBe(false);
+        vi.useFakeTimers();
+        try {
+            await screen.pressByTestIdAsync(id);
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(isExpanded()).toBe(true);
+        await screen.pressByTestIdAsync(id);
+        expect(isExpanded()).toBe(false);
+    });
+
     it('names why a pinned destination is unavailable, and dims an unavailable one in More without repeating it', async () => {
         surfaceState.platformOS = 'web';
         setCatalog({

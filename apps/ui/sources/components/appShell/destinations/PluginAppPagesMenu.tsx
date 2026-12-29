@@ -61,12 +61,13 @@ export function PluginAppPagesMenu(): React.ReactElement | null {
         variant="slim"
         matchTriggerWidth={false}
         popoverPortalWebTarget="body"
-        trigger={({ toggle }) => <CollectionNavigationRow
+        trigger={({ open, toggle }) => <CollectionNavigationRow
             rowRole="item"
             testID="plugins-column:pages.trigger"
             title={item.title}
             icon={item.icon}
             selected={false}
+            accessibilityExpanded={open}
             onPress={toggle}
         />}
     />;
