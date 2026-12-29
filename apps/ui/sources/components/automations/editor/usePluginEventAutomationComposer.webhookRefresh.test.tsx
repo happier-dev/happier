@@ -1434,7 +1434,8 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(0);
     });
 
-    it.each(['unchanged', 'source version changed', 'payload schema changed'] as const)(
+    it.each(['unchanged', 'display changed', 'required reordered', 'enum reordered', 'source version changed', 'payload schema changed',
+        'setup input changed', 'permission changed'] as const)(
         'reconciles an open Event editor when the catalog is republished (%s)', async (contract) => {
             const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
             const { Modal } = await import('@/modal');
@@ -1443,7 +1444,14 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 ...fixture,
                 setupAction: {
                     ...fixture.setupAction,
-                    inputSchema: { type: 'object', properties: { repositoryId: { type: 'string' } }, additionalProperties: false },
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            repositoryId: { type: 'string' },
+                            scope: { default: 'all', enum: ['all', { mode: 'limited', include: ['issues', 'pulls'] }] },
+                        },
+                        ...(contract === 'required reordered' ? { required: ['repositoryId', 'scope'] } : {}),
+                    },
                     inputHints: { fields: [{ path: 'repositoryId', title: 'Repository', widget: 'text' }] },
                 },
                 observationBinding: {
@@ -1495,12 +1503,42 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 await screen.update(<Editor inputs={projectionInputs(event)} />);
                 await waitForHomeGovernance(() => expect(model().eligibleEvents[0]?.event.occurrenceId).toBe(event.event.occurrenceId));
             };
-            const next = publication('github-generation-b', contract === 'source version changed' ? 4 : 3,
+            const republished = publication('github-generation-b', contract === 'source version changed' ? 4 : 3,
                 contract === 'payload schema changed'
                     ? { type: 'object', properties: { eventId: { type: 'integer' } } }
-                    : previous.event.payloadSchema);
+                    : contract === 'display changed'
+                        ? { ...previous.event.payloadSchema, description: 'Repository event payload',
+                            properties: { eventId: { type: 'string', title: 'Event ID' } } }
+                        : previous.event.payloadSchema);
+            const next = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...republished,
+                event: contract === 'display changed' ? {
+                    ...republished.event, title: 'Repository activity', description: 'Updates from your repository',
+                } : contract === 'permission changed' ? {
+                    ...republished.event, automation: { ...republished.event.automation,
+                        source: { ...republished.event.automation.source, strangersCanWrite: true } },
+                } : republished.event,
+                setupAction: contract === 'display changed' ? {
+                    ...republished.setupAction, title: 'Choose a repository', description: 'Select a repository to watch',
+                    inputSchema: { ...republished.setupAction.inputSchema,
+                        properties: { ...republished.setupAction.inputSchema.properties,
+                            repositoryId: { type: 'string', description: 'Repository identifier' } } },
+                } : contract === 'required reordered' || contract === 'enum reordered' ? {
+                    ...republished.setupAction,
+                    inputSchema: contract === 'required reordered'
+                        ? { ...republished.setupAction.inputSchema, required: ['scope', 'repositoryId'] }
+                        : { ...republished.setupAction.inputSchema, properties: {
+                            ...republished.setupAction.inputSchema.properties,
+                            scope: { default: 'all', enum: [{ include: ['issues', 'pulls'], mode: 'limited' }, 'all'] },
+                        } },
+                } : contract === 'setup input changed' ? {
+                    ...republished.setupAction,
+                    inputSchema: { ...republished.setupAction.inputSchema, properties: { repositoryId: { type: 'integer' } } },
+                } : republished.setupAction,
+            });
             await announce(next);
-            if (contract !== 'unchanged') {
+            if (contract === 'source version changed' || contract === 'payload schema changed'
+                || contract === 'setup input changed' || contract === 'permission changed') {
                 expect(model()).toMatchObject({ selectedEvent: null, sourceStatus: 'unavailable', createDraft: null });
                 expect(model().sourceFailure?.reason).toBe('event_contribution_not_current');
                 expect(invocations).toHaveLength(0);
@@ -1509,6 +1547,8 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
 
             expect(model().selectedEvent?.event.occurrenceId).toBe(next.event.occurrenceId);
             expect(screen.findByTestId(filterInput)?.props.value).toBe('kept');
+            expect(model().filterValid).toBe(true);
+            if (contract === 'required reordered' || contract === 'enum reordered') return;
             const openSetup = async () => {
                 const priorShows = vi.mocked(Modal.show).mock.calls.length;
                 const shown = createDeferred<ActionInputFormModalProps['form']>();

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -33,6 +33,8 @@ import { resolvePluginEventSourceFailureCopy, resolvePluginExecutionOriginReason
 import { Modal } from '@/modal';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { readUnreadSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -444,13 +446,18 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         : machineNamesById[eventMachineId] ?? t('machine.unnamedMachine');
     const legacy = props.set ? describeLegacyTriggerSet(props.set,
         (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })) : null;
-    const sessionRows = props.sessionRows?.map(({ automationId, sessionId, trigger }) => {
+    const linkedSessionAddresses = React.useMemo(() =>
+        props.sessionRows?.map(({ sessionId }) => ({ sessionId, serverId })) ?? [],
+    [props.sessionRows, serverId]);
+    const linkedSessionTitles = useSessionDisplayTitles(linkedSessionAddresses);
+    const sessionRows = props.sessionRows?.map(({ automationId, sessionId, trigger }, index) => {
         const key = `${automationId}:${trigger.id}`;
         const href = serverId ? resolveTriggerEditorHref({
             serverId, automationId, triggerId: trigger.id, scopeSessionId: sessionId,
         }) : null;
         return <Item key={key} testID={`${props.testIDPrefix}-session-trigger:${key}`}
-            title={formatTriggerSetSentence([trigger])} dimmed={!trigger.enabled}
+            title={joinHappierFacts(formatTriggerSetSentence([trigger]),
+                linkedSessionTitles[index] ?? readUnreadSessionName())} dimmed={!trigger.enabled}
             mode={href ? 'interactive' : 'info'} onPress={href ? () => router.push(href as never) : undefined} />;
     }) ?? [];
     const readState = props.status === 'ready' ? null : rows.length > 0 || sessionRows.length > 0 || legacy ? (

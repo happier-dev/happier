@@ -260,6 +260,9 @@ function MachineServicePresent(props: Readonly<{
   const menuStop = controllable && offered.stop;
   const serviceActions = useMachineServiceActions({ serverId: props.serverId, machineId: props.machineId,
     machineName, service, offline: props.offline, active: props.active });
+  const serviceActionsDisabled = control.pending !== null || serviceActions.pending;
+  const addCheck = serviceActions.addCheck;
+  const onAddCheck = addCheck ? () => fireAndForget(addCheck(), { tag: 'MachineServices.addCheck' }) : null;
   // Run a command (P30 §463) reaches the service's own container at the generation the page shows; a watched
   // Compose project with several members asks which one.
   const generation = service.generation;
@@ -304,7 +307,7 @@ function MachineServicePresent(props: Readonly<{
         back={props.back}
         description={meta || null}
         // ⋯ is the head's own action on the name's line; the visible controls follow in one row beneath.
-        actions={menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.addCheckRefusal || serviceActions.unwatch ? (
+        actions={menuStop || menuStart || runCommand || serviceActions.shell || onAddCheck || serviceActions.addCheckRefusal || serviceActions.unwatch ? (
           <ServiceMoreMenu
             serviceName={serviceName}
             stop={menuStop}
@@ -312,10 +315,10 @@ function MachineServicePresent(props: Readonly<{
             onRunCommand={runCommand}
             onOpenShell={serviceActions.shell}
             shellMembers={serviceActions.members}
-            onAddCheck={serviceActions.addCheck}
+            onAddCheck={onAddCheck}
             addCheckRefusal={serviceActions.addCheckRefusal}
             onUnwatch={serviceActions.unwatch}
-            disabled={control.pending !== null || serviceActions.pending}
+            disabled={serviceActionsDisabled}
             onRun={control.run}
           />
         ) : null}
@@ -474,7 +477,7 @@ function MachineServicePresent(props: Readonly<{
       ) : null}
       {/* What starts here by itself (OPS-AUTOMATIONS-1102 D2): triggers on this service's Machine, set up from here. */}
       <SubjectTriggersSection subject={triggerSubject} subjectName={serviceName} serverId={props.serverId}
-        addCheckPlacement={serviceActions.checkPlacement} />
+        onAddCheck={onAddCheck} addCheckRefusal={serviceActions.addCheckRefusal} addCheckDisabled={serviceActionsDisabled} />
     </View>
   );
 }
@@ -529,7 +532,7 @@ function ServiceMoreMenu(props: Readonly<{
   /** Opens the shell; with several Compose members, in the one the person picks from the row's submenu. */
   onOpenShell: ((member?: string) => void) | null;
   shellMembers: readonly string[];
-  onAddCheck: (() => Promise<void>) | null;
+  onAddCheck: (() => void) | null;
   addCheckRefusal: string | null;
   onUnwatch: (() => Promise<void>) | null;
 }>) {
@@ -573,7 +576,7 @@ function ServiceMoreMenu(props: Readonly<{
         if (id === 'command') props.onRunCommand?.();
         else if (id === 'shell') props.onOpenShell?.();
         else if (id.startsWith('shell:')) props.onOpenShell?.(id.slice('shell:'.length));
-        else if (id === 'add-check' && props.onAddCheck) fireAndForget(props.onAddCheck(), { tag: 'MachineServices.addCheck' });
+        else if (id === 'add-check' && props.onAddCheck) props.onAddCheck();
         else if (id === 'unwatch' && props.onUnwatch) fireAndForget(props.onUnwatch(), { tag: 'MachineServices.unwatch' });
         else if (id === 'stop' || id === 'start') props.onRun(id);
       }}

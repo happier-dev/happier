@@ -77,9 +77,9 @@ function committedLink() {
     if (!request) throw new Error('Expected a dispatched relationship creation');
     const { actionInput } = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(request.payload);
     return WorkspaceSyncRelationshipCreateResultV1Schema.parse({ v: 1, relationshipId: 'created-relationship', created: true,
-        controllerMachineId: 'machine-a', sourceWorkspaceRefId: actionInput.sourceWorkspaceRefId,
-        targetWorkspaceRefId: 'target-ref', status: { relationshipId: 'created-relationship', controllerMachineId: 'machine-a',
-            state: 'watching', alphaPath: '/source', betaPath: actionInput.targetPath, mode: actionInput.mode,
+        controllerMachineId: request.machineId, sourceWorkspaceRefId: actionInput.sourceWorkspaceRefId,
+        targetWorkspaceRefId: 'target-ref', status: { relationshipId: 'created-relationship', controllerMachineId: request.machineId,
+            state: 'watching', alphaPath: actionInput.sourceWorkspaceRefId === 'hub-ref' ? '/hub-checkout' : '/source', betaPath: actionInput.targetPath, mode: actionInput.mode,
             endpointStates: { alpha: null, beta: null }, conflictCount: 0, lastCycleObservedAtMs: null },
     });
 }
@@ -163,7 +163,7 @@ async function installSourceMachineActionReceiver() {
         }
     };
     for (const actionId of ['workspace.sync.relationship.create', 'workspace.sync.relationship.replace'] as const) {
-        await answerMachineAction(actionId, ['machine-a'], machineId => createExternalActionAccountHttpBoundary({ ...base, machineId, actionId,
+        await answerMachineAction(actionId, ['machine-a', 'machine-c'], machineId => createExternalActionAccountHttpBoundary({ ...base, machineId, actionId,
             failure: readActionFailureEnvelope,
             execute: async (input, { target, invocation, authorization, requestId, signal }) => settle(await receiver.execute(actionId, input, {
                 surface: invocation.surface, authority: invocation.authority, serverId: workspace.serverId, serverIdentityId,
@@ -302,6 +302,41 @@ async function startAddMachineLink(options: Readonly<{
 }
 
 describe('Project Add machine modal', () => {
+    it('adds a machine through the existing hub when launched from its spoke', async () => {
+        const hub = { id: 'hub-ref', serverId: workspace.serverId, machineId: 'machine-c', rootPath: '/hub-checkout', createdAtMs: 1 };
+        const machine = createHydratedPlainMachineFixture({ id: hub.machineId, accountId: workspace.accountId,
+            machine: { activeAt: Date.now(), isShared: false } });
+        const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+        const refs = [{ ...source(), createdAtMs: 1 }, hub];
+        const relationships = [{ v: 1 as const, relationshipId: 'existing-link', controllerMachineId: hub.machineId,
+            alphaWorkspaceRefId: hub.id, betaWorkspaceRefId: source().id, mode: 'keep_both_in_sync' as const,
+            contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+            enabled: true, createdAtMs: 1, updatedAtMs: 1 }];
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, displayName: 'Existing hub' } }],
+            false, { sourceServerId: workspace.serverId, sourceAccountId: workspace.accountId });
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: refs, relationships });
+        workspace.home.answer(workspace.serverId, 'POST /v1/account/project-rows/list', { body:
+            createPlainProjectAccountRowListFixture({ workspaceRefs: refs, relationships }) });
+
+        owner.openWorkspaceSyncAddMachine(source(), vi.fn());
+        const modal = await renderOpenedModal();
+        try {
+            await chooseTarget(modal.screen, '/occupied');
+            expect(modal.screen.getTextContent()).toContain(`workspaceSync.endpoint.source:{"label":"/hub-checkout"} Existing hub`);
+            await vi.waitFor(() => expect(modal.submit().props.disabled, modal.screen.getTextContent()).toBe(false));
+            await act(async () => { modal.submit().props.onPress(); });
+            const creates = () => callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE);
+            await vi.waitFor(() => expect(creates(), modal.screen.getTextContent()).toHaveLength(1));
+            const request = creates()[0]!;
+            expect(request.machineId).toBe(hub.machineId);
+            expect(WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(request.payload).actionInput).toMatchObject({
+                sourceWorkspaceRefId: hub.id, targetMachineId: 'machine-b', targetPath: '/occupied',
+                destinationIntent: 'use_existing',
+            });
+            await act(async () => pendingCreate.resolve(committedLink()));
+        } finally { await modal.screen.unmount(); }
+    });
+
     it('sends All files when adding a machine to a folder without Git', async () => {
         await startAddMachineLink();
         const request = callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0];

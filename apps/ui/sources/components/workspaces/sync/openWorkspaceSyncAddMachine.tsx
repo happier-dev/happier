@@ -65,8 +65,6 @@ type SourceWorkspace = Readonly<{ serverId: string; machineId: string }> & (
 type AddMachineOperation = { inFlight: boolean; abortController: AbortController | null };
 type AddMachineOptions = Readonly<{
     targetMachineId?: string;
-    /** A folder on `targetMachineId` the person asked to prepare from the source: filled in, reviewed as always. */
-    prepareFolder?: string;
     purpose?: 'worker_clean_copy'; replace?: WorkspaceSyncRelationshipSummary;
 }>;
 type AddMachineProps = CustomModalInjectedProps & Readonly<{
@@ -157,13 +155,13 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         && (props.source.rootPath === undefined || sourceRef.rootPath === props.source.rootPath)
         ? sourceRef
         : props.source.rootPath !== undefined ? { ...props.source, rootPath: props.source.rootPath } : null;
-    const linkedSource = summaries.some((summary) => props.source.id
+    const useLinkedHub = summaries.some((summary) => props.source.id
         && (summary.alpha.workspaceRefId === props.source.id || summary.beta.workspaceRefId === props.source.id));
-    const hubFolder = linkedSource
+    const hubFolder = useLinkedHub
         ? selectWorkspaceSyncAddMachineHub(summaries, props.source.id ?? '')
         : source;
     const hub = hubFolder && !isManagedWorkspaceRefV2(hubFolder) ? hubFolder : null;
-    const hubConflict = linkedSource && !hub;
+    const hubConflict = useLinkedHub && !hub;
     const allMachines = React.useMemo(() => resolveServerScopedMachines({
         serverId: props.source.serverId,
         serverIdAliases: getServerProfileLegacyServerIds(props.source.serverId),
@@ -200,10 +198,10 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const [machineId, setMachineId] = React.useState<string | null>(props.options.targetMachineId ?? null);
     const replacement = props.options.replace;
     const extraIgnorePatterns = replacement?.relationship.contentPolicy.extraIgnorePatterns;
-    const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? props.options.prepareFolder ?? '');
+    const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? '');
     const [mode, setMode] = React.useState<WorkspaceSyncPersistentModeV1>(replacement?.relationship.mode ?? 'keep_synced');
     const [chosenDestinationIntent, setDestinationIntent] = React.useState<WorkspaceSyncDestinationIntentV1>(
-        props.options.purpose === 'worker_clean_copy' || props.options.prepareFolder ? 'materialize_from_source_workspace' : 'use_existing');
+        props.options.purpose === 'worker_clean_copy' ? 'materialize_from_source_workspace' : 'use_existing');
     const [chosenContentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>();
     const contentSelection = chosenContentSelection ?? replacement?.relationship.contentPolicy.selection
         ?? defaultProjectWorkspaceContentSelection(Boolean(hub && 'repositoryIdentity' in hub && hub.repositoryIdentity));

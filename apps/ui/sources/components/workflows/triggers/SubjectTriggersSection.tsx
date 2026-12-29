@@ -9,7 +9,6 @@ import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deploymen
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
-import type { ServiceCheckPlacement } from '@/components/machines/services/useServiceCheckPlacement';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -40,7 +39,6 @@ import type { SessionWorkflowSentenceOptions } from '@/components/workflows/auth
 
 import { formatAutomationSourceStatusWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
 import type { AccountTriggerRow, TriggerSubject } from './accountTriggerRows';
-import { NewAccountTriggerPopover } from './AccountTriggersSection';
 import { DeploymentPushTriggerSetup } from './DeploymentPushTriggerSetup';
 import type { DeploymentPushSetupConfig } from './deploymentPushSetup';
 import { ScheduledServiceJobSetup } from './ScheduledServiceJobSetup';
@@ -95,8 +93,6 @@ function describeAutomationsSection(kind: SubjectTriggersSectionProps['subject']
 
 type Opening =
   | Readonly<{ kind: 'scheduledJob' | 'deployOnPush'; anchor: React.RefObject<View | null> }>
-  /** Add a check: the New trigger editor opened at the subject's own health form (the bound health-setup seed). */
-  | Readonly<{ kind: 'check'; anchor: React.RefObject<View | null>; monitoringMachineId?: string }>
   /** Link workflow: an existing workflow, a When from this resource's starts, and the same-step share question (D8). */
   | Readonly<{ kind: 'link'; anchor: React.RefObject<View | null>; exactTurn?: ExactTurnWorkflowTrigger }>
   /** Automate… and the sentence starters: the builder, seeded with this resource's place and the starter's When (D10). */
@@ -147,7 +143,9 @@ export type SubjectTriggersSectionProps = Readonly<{
       deploymentSourceName?: string;
       sourceAudience?: readonly PrincipalRefV1[];
       controllerMachineId?: string;
-      addCheckPlacement?: ServiceCheckPlacement | null;
+      onAddCheck?: (() => void) | null;
+      addCheckRefusal?: string | null;
+      addCheckDisabled?: boolean;
       pushSetup?: DeploymentPushSetupConfig;
       /** The page already says its subject is offline: starts it can't read then add no line and hold no Link place. */
       offlineStatedAbove?: boolean;
@@ -272,9 +270,9 @@ export const SubjectTriggersSectionContent = React.memo(
       setLinkOpenRef.current?.(next?.kind === 'link' && next.exactTurn === undefined);
     }, []);
     React.useEffect(() => () => setLinkOpenRef.current?.(false), []);
-    const { addCheckPlacement } = props;
+    const { onAddCheck, addCheckRefusal } = props;
     const starterAvailable = (starter: SubjectTriggerStarter) => {
-      if (starter === 'addCheck') return addCheckPlacement !== null && addCheckPlacement?.kind !== 'unavailable';
+      if (starter === 'addCheck') return Boolean(onAddCheck || addCheckRefusal);
       if (starter === 'scheduledJob') return props.deploymentEnvironment !== undefined;
       return starter !== 'deployOnPush' || props.pushSetup !== undefined;
     };
@@ -352,13 +350,13 @@ export const SubjectTriggersSectionContent = React.memo(
     }, [presented, props.exactTurnPrefill, session, openSentence]);
     const openStarter = React.useCallback((starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => {
       if (starter === 'scheduledJob' || starter === 'deployOnPush') setOpening({ kind: starter, anchor });
-      else if (starter === 'addCheck') setOpening({ kind: 'check', anchor,
-        monitoringMachineId: addCheckPlacement?.kind === 'open' ? addCheckPlacement.monitoringMachineId : undefined });
+      else if (starter === 'addCheck') onAddCheck?.();
       else openSentence(starter, anchor);
-    }, [addCheckPlacement, openSentence, setOpening]);
+    }, [onAddCheck, openSentence, setOpening]);
     const renderStarter = (starter: SubjectTriggerStarter) => (
       <StarterRow key={starter} starter={starter} onOpen={openStarter}
-        refusal={starter === 'addCheck' && addCheckPlacement?.kind === 'refused' ? addCheckPlacement.reason : undefined} />
+        refusal={starter === 'addCheck' ? addCheckRefusal ?? undefined : undefined}
+        disabled={starter === 'addCheck' && props.addCheckDisabled} />
     );
     // Nothing known yet: the section keeps its place with its header and two placeholder rows, so the
     // page does not move when the rows land. With nothing retained, a failed read says so in place, with Retry.
@@ -463,17 +461,6 @@ export const SubjectTriggersSectionContent = React.memo(
             machineId={machineId ?? null} accountLifetime={accountLifetime}
             onRequestClose={close} onLinked={close} />
         ) : null}
-        {opening?.kind === 'check' ? (
-          <NewAccountTriggerPopover
-            anchorRef={opening.anchor}
-            onRequestClose={close}
-            {...(project ? { initialProject: project } : {})}
-            accountLifetime={accountLifetime}
-            deploymentEnvironment={props.deploymentEnvironment}
-            eventSeed={legacy ? subjectStarterEventSeed('addCheck', { subject: legacy,
-              controllerMachineId: opening.monitoringMachineId ?? props.controllerMachineId }) : undefined}
-          />
-        ) : null}
         {opening?.kind === 'sentence' ? (
           <WorkflowSentenceBuilder key={opening.key} anchorRef={opening.anchor} intent={opening.intent}
             resourceName={props.subjectName} accountLifetime={opening.lifetime} onRequestClose={close}
@@ -500,6 +487,7 @@ const StarterRow = React.memo(function StarterRow(
   props: Readonly<{
     starter: SubjectTriggerStarter;
     refusal?: string;
+    disabled?: boolean;
     onOpen: (starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => void;
   }>,
 ) {
@@ -521,6 +509,7 @@ const StarterRow = React.memo(function StarterRow(
             color={theme.colors.text.secondary}
           />
         }
+        disabled={props.disabled}
         onPress={props.refusal === undefined ? handlePress : undefined}
       />
     </View>

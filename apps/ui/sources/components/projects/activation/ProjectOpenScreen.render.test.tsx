@@ -9,7 +9,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installFileFindAccountBoundaryMocks } from '@/components/appShell/panes/fileFindSeedTestHelpers';
-import { getUiListsModalMockRef, installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
+import { installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -636,7 +636,7 @@ describe('Project Open rendered choices', () => {
     });
 
     /** Copy once into a folder that already has files, in the real sheet, confirmed and refused once. */
-    async function renderRefusedCopy(options: Readonly<{ role?: 'manage' | 'use'; managedSource?: boolean }> = {}) {
+    async function renderRefusedCopy(options: Readonly<{ role?: 'manage' | 'use'; managedSource?: boolean; linkedSource?: boolean }> = {}) {
         const { serverId } = await addProjectOpenHome();
         const draftId = '00000000-0000-4000-8000-000000000081';
         const scope = { serverId, accountId: 'account' };
@@ -655,20 +655,35 @@ describe('Project Open rendered choices', () => {
             ...(options.managedSource
                 ? { v: 2 as const, kind: 'managed' as const, managedId: 'guest', controller: { machineId: 'source-machine', installationId: 'install' } }
                 : { machineId: 'source-machine' }) };
+        if (options.linkedSource) {
+            const sourceMachines = [
+                { id: 'source-machine', displayName: 'Selected computer' },
+                { id: 'hub-machine', displayName: 'Sync hub' },
+            ].map(({ id, displayName }) => ({
+                ...destination, id, metadata: { ...destination.metadata!, displayName },
+            }));
+            storage.getState().applyMachines(sourceMachines, false, { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        }
         const checkout = workspaceAddressFromRefV2(sourceRef);
-        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
-            workspaceRefs: [sourceRef],
-            relationships: [], organizations: [], revisionsByPhysicalKey: {} });
         const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+        const hub = { id: 'existing-hub', serverId, machineId: 'hub-machine', rootPath: '/hub-checkout', createdAtMs: 1 };
+        const link = { v: 1 as const, relationshipId: 'existing-link', controllerMachineId: hub.machineId,
+            alphaWorkspaceRefId: hub.id, betaWorkspaceRefId: sourceRef.id, mode: 'keep_both_in_sync' as const,
+            contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+            enabled: true, createdAtMs: 1, updatedAtMs: 1 };
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: options.linkedSource ? [sourceRef, hub] : [sourceRef],
+            relationships: options.linkedSource ? [link] : [], organizations: [], revisionsByPhysicalKey: {} });
         writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: seeded.machine.id,
             source: { ...source, checkout }, materialization: { kind: 'sync', targetPath: '/occupied',
                 workspaceAction: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } } } });
 
+        const selected = vi.fn();
         function Sheet() {
             const [footer, setFooter] = React.useState<React.ReactNode>(null);
             const setChrome = React.useCallback<NonNullable<React.ComponentProps<typeof ProjectOpenScreen>['setChrome']>>(
                 chrome => setFooter(chrome?.kind === 'card' ? chrome.footer : null), []);
-            return <><ProjectOpenScreen routeParams={{ draftId, serverId }} setChrome={setChrome} onClose={() => {}} />{footer}</>;
+            return <><ProjectOpenScreen routeParams={{ draftId, serverId }} setChrome={setChrome} onSelected={selected} onClose={() => {}} />{footer}</>;
         }
         projectOpenAccountActionBoundary.capture = true;
         projectOpenAccountActionBoundary.opened = { kind: 'refused', code: 'approval_stale', effectAttempted: false,
@@ -682,7 +697,7 @@ describe('Project Open rendered choices', () => {
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const folder = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.destination');
         await vi.waitFor(() => expect(folder()?.props.error).toBeTruthy());
-        return { screen, submit, folder, serverId, destination };
+        return { screen, submit, folder, serverId, destination, selected };
     }
 
     it('keeps the Copy once sheet editable after the selected folder is refused', async () => {
@@ -703,32 +718,26 @@ describe('Project Open rendered choices', () => {
         expect(submit()?.props.disabled).toBe(false);
     });
 
-    it('opens Add a machine for the refused folder with its source, computer and folder filled in', async () => {
-        const { screen, folder, serverId, destination } = await renderRefusedCopy();
-        // The way through is not part of the refusal: it reads at its own button.
-        expect(screen.findByTestId('projects.open.destination.addMachine.note')?.props.children)
-            .toBe(t('projects.open.copyDestinationAddMachine', { addMachine: t('settings.addMachine') }));
-        await screen.pressByTestIdAsync('projects.open.destination.addMachine');
-        const { show } = getUiListsModalMockRef().current.spies;
-        await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
-        const config = show.mock.calls[0][0];
-        const dialog = await renderScreen(React.createElement(config.component, { ...config.props, onClose: () => {}, setChrome: () => {} }));
-        const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
-        const { PathSelectionList } = await import('@/components/ui/pathPicker/PathSelectionList');
-        expect(dialog.getTextContent()).toContain('/source');
-        expect(dialog.findByType(MachineSelector).props).toMatchObject({ serverId, selectedMachine: { id: destination.id } });
-        expect(dialog.findByType(PathSelectionList).props.initialValue).toBe('/occupied');
-        // The folder has files, and replacing them is what the person came for.
-        expect(dialog.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.title === t('workspaceSync.addMachine.folderSetup'))
-            ?.props.selectedId).toBe('materialize_from_source_workspace');
-        // Behind it the sheet still holds what was chosen.
-        expect(folder()?.props.value).toBe('/occupied');
+    it('starts Copy once from a linked checkout without creating a persistent link', async () => {
+        const { screen, folder, serverId, destination, selected } = await renderRefusedCopy({ linkedSource: true });
+        expect(screen.findByTestId('projects.open.destination.addMachine')).toBeNull();
+
+        await act(async () => { folder()!.props.onDraftChange('/empty-folder'); });
+        projectOpenAccountActionBoundary.opened = { kind: 'opened', directory: '/empty-folder', setup: 'notRequired',
+            workspace: { serverId, machineId: destination.id, workspaceId: 'target-checkout', rootPath: '/empty-folder' } };
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(selected).toHaveBeenCalledExactlyOnceWith(projectOpenAccountActionBoundary.opened));
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(2);
+        expect(projectOpenAccountActionBoundary.calls[1]).toMatchObject({ actionId: 'projects.open', input: {
+            machineId: destination.id, source: { checkout: { workspaceId: 'source-checkout', machineId: 'source-machine', rootPath: '/source' } },
+            materialization: { kind: 'sync', targetPath: '/empty-folder', workspaceAction: { kind: 'copy_once' } },
+        } });
     });
 
     it.each([
         ['a colleague’s computer that can only be used', { role: 'use' as const }],
         ['a source folder on a server', { managedSource: true }],
-    ])('only asks for another folder where Add a machine cannot take this one: %s', async (_case, options) => {
+    ])('keeps Copy once editable after an occupied-folder refusal: %s', async (_case, options) => {
         const { screen, folder } = await renderRefusedCopy(options);
         expect(folder()?.props.error).toBe(t('projects.open.copyDestinationOccupied'));
         expect(screen.findByTestId('projects.open.destination.addMachine')).toBeNull();

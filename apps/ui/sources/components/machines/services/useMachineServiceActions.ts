@@ -119,5 +119,5 @@ export function useMachineServiceActions(input: Readonly<{
       });
     }
   } : null;
-  return { command, members, shell, unwatch, addCheck, addCheckRefusal, checkPlacement: placement, pending: current?.pending ?? false, outcome: current?.outcome ?? null };
+  return { command, members, shell, unwatch, addCheck, addCheckRefusal, pending: current?.pending ?? false, outcome: current?.outcome ?? null };
 }

@@ -1001,6 +1001,76 @@ describe('MachineServicesTab rendered production wiring', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('waits for the same Health setup Action in the Service suggestion and menu', async () => {
+        const row = service('Web', { baseUrl: 'https://web.example.test' });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: {
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        } });
+        const projection = createDeferred<void>();
+        const requested = vi.fn();
+        machineTransport.rpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                requested();
+                await projection.promise;
+                return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {} } };
+            }
+            return { ok: false, code: 'method_not_found' };
+        });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(requested).toHaveBeenCalled();
+                expect(screen.getTextContent()).toContain(t('workflows.triggers.section.serviceEmpty'));
+            });
+            await screen.pressByTestIdAsync('machine-service-more');
+            const starter = 'subject-triggers-starter:addCheck';
+            expect(screen.findHostByTestId('machine-service-add-check')).toBeNull();
+            expect(screen.findHostByTestId(starter)).toBeNull();
+            await act(async () => { projection.resolve(); });
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId('machine-service-add-check')).not.toBeNull();
+                expect(screen.findHostByTestId(starter)).not.toBeNull();
+            });
+        } finally {
+            projection.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it('disables the Service suggestion while Unwatch is pending', async () => {
+        const row = service('Web', { baseUrl: 'https://web.example.test' });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: {
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        } });
+        machineTransport.rpc.mockImplementation(async ({ method }) => (
+            method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+                ? { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {} } }
+                : { ok: false, code: 'method_not_found' }
+        ));
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const reply = createDeferred<ActionExecuteResult>();
+        const unwatch = vi.fn(() => reply.promise);
+        answerActionExecution('machines.services.unwatch', unwatch);
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        const suggestion = () => screen.findHostByTestId('subject-triggers-starter:addCheck');
+        try {
+            await waitForHomeGovernance(() => expect(suggestion()).not.toBeNull());
+            expect(suggestion()?.props.accessibilityState?.disabled).not.toBe(true);
+            await screen.pressByTestIdAsync('machine-service-more');
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-unwatch')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-service-unwatch');
+            await vi.waitFor(() => {
+                expect(unwatch).toHaveBeenCalledOnce();
+                expect(screen.findHostByTestId('machine-service-more')?.props.accessibilityState?.disabled).toBe(true);
+            });
+            expect(suggestion()?.props.accessibilityState?.disabled).toBe(true);
+        } finally {
+            await act(async () => { reply.resolve({ ok: false, errorCode: 'stale_revision', error: 'stale_revision' }); });
+            await screen.unmount();
+        }
+    });
+
     it('offers Add Check in the watched Service menu to a Machine manager', async () => {
         await shareWith('manage');
         const row = service('Web');

@@ -23890,7 +23890,6 @@ const enProjects = {
       destinationExists: 'A folder with that name is already there',
       destinationExistsHint: 'Nothing was cloned. Choose another folder name, or open that folder as it is with “A folder on a machine…”.',
       copyDestinationOccupied: 'This folder isn’t empty, so nothing was copied. To copy once, choose an empty folder.',
-      copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `To use this folder instead, choose “${addMachine}”. After you confirm, files with the same name are replaced and the folder stays in sync.`,
       privateDestinationTitle: 'Your copy needs its own folder',
       privateDestinationReview: ({ folder }: { folder: string }) => `This machine keeps each person’s work separate, so your copy goes in ${folder}. Use this folder, then confirm with Open project.`,
       privateDestinationUse: 'Use this folder',

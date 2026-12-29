@@ -1,4 +1,5 @@
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     arePluginMachineExecutionOriginsEqual,
@@ -23,6 +24,7 @@ export function arePluginContributionIdentitiesEqual(
 }
 
 type EligibleEvent = DaemonContributionRegistryProjectionAutomationEligibleEventV1;
+type PluginJsonSchemaV2 = EligibleEvent['setupAction']['inputSchema'];
 
 export function resolveUniquePluginEventAutomationEligibleEvent(
     events: readonly EligibleEvent[] | undefined,
@@ -48,10 +50,44 @@ export function matchesPluginEventAutomationSourceContract(
         && arePluginContributionIdentitiesEqual(event.setupAction.identity, source.setupActionRef);
 }
 
-/** A form can follow a replacement occurrence while its Event and filter contract stay compatible. */
+// Strip presentation at schema nodes only. Property names and literal values can contain these same keys.
+function schemaContract(schema: PluginJsonSchemaV2): PluginJsonSchemaV2 {
+    const { title: _title, description: _description, ...contract } = schema;
+    if (contract.required) contract.required = [...new Set(contract.required)].sort();
+    if (contract.enum) contract.enum = [...new Set(contract.enum.map(createCanonicalJsonSigningInput))].sort();
+    for (const key of ['properties', 'definitions', '$defs'] as const) {
+        const children = contract[key];
+        if (children) {
+            contract[key] = Object.fromEntries(
+                Object.entries(children).map(([name, child]) => [name, schemaContract(child)]),
+            );
+        }
+    }
+    for (const key of ['propertyNames', 'not', 'additionalProperties', 'additionalItems'] as const) {
+        const child = contract[key];
+        if (typeof child === 'object') contract[key] = schemaContract(child);
+    }
+    for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
+        const children = contract[key];
+        if (children) contract[key] = children.map(schemaContract);
+    }
+    if (contract.items) {
+        contract.items = Array.isArray(contract.items) ? contract.items.map(schemaContract) : schemaContract(contract.items);
+    }
+    return contract;
+}
+
+function areSchemaContractsEqual(left?: PluginJsonSchemaV2, right?: PluginJsonSchemaV2): boolean {
+    return left === right || (left !== undefined && right !== undefined
+        && sameStrictJsonValue(schemaContract(left), schemaContract(right)));
+}
+
+/** A form can follow a replacement occurrence while the Event and setup contracts still fit. */
 export function arePluginEventAutomationSelectionsCompatible(current: EligibleEvent, retained: EligibleEvent): boolean {
     return arePluginEventAutomationSourceSelectionsCompatible(current, retained)
-        && sameStrictJsonValue(current.event.payloadSchema ?? null, retained.event.payloadSchema ?? null);
+        && current.event.automation.source.strangersCanWrite === retained.event.automation.source.strangersCanWrite
+        && areSchemaContractsEqual(current.event.payloadSchema, retained.event.payloadSchema)
+        && areSchemaContractsEqual(current.setupAction.inputSchema, retained.setupAction.inputSchema);
 }
 
 export function arePluginEventAutomationSourceSelectionsCompatible(current: EligibleEvent, retained: EligibleEvent): boolean {

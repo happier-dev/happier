@@ -269,9 +269,14 @@ vi.mock('@/voice/session/voiceSession', () => ({
     useVoiceSessionSnapshot: () => ({ status: 'disconnected' }),
     voiceSessionManager: {},
 }));
-vi.mock('@/utils/timing/runAfterInteractionsWithFallback', () => ({
-    runAfterInteractionsWithFallback: () => () => {},
-}));
+let runSessionOpenEffects = false;
+vi.mock('@/utils/timing/runAfterInteractionsWithFallback', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/timing/runAfterInteractionsWithFallback')>();
+    return {
+        runAfterInteractionsWithFallback: (callback: () => void) => runSessionOpenEffects
+            ? actual.runAfterInteractionsWithFallback(callback) : () => {},
+    };
+});
 
 type HttpWrite = Readonly<{ url: URL; method: string; body: Record<string, unknown>; authorization: string | null }>;
 type RpcCall = Readonly<{ targetId: string; method: string; payload: unknown; token: unknown }>;
@@ -751,6 +756,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         (globalThis as { __DEV__?: boolean }).__DEV__ = false;
         httpWrites.length = 0;
         pendingReads.length = 0;
+        runSessionOpenEffects = false;
         queueComputerOffline = false;
         showQueueTranscript = false;
         showFullTranscript = false;
@@ -2537,7 +2543,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['Bash', 'AskUserQuestion', 'ExitPlanMode'])('says only that the Machine is away once the answer to %s waits for it, also after a reload', async (tool) => {
+    it.each(['Bash', 'AskUserQuestion', 'ExitPlanMode'])('says only that the Machine is away once the answer to %s waits for it', async (tool) => {
         const request = (createdAt: number) => tool === 'Bash'
             ? { tool, kind: 'permission' as const, arguments: { command: 'date' }, createdAt, turnId: 'turn-1' }
             : { tool, kind: 'user_action' as const, arguments: { plan: 'Go', questions: [{ header: 'Colour', question: 'Which?', options: [{ label: 'Green', description: '' }] }] }, createdAt, turnId: 'turn-1' };
@@ -2558,8 +2564,42 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await keep('first', 'second');
             expect(queueLine(screen)?.text).toBe(away);
         } finally { await screen.unmount(); }
-        const reopened = await renderSessionView({ routeServerId: runtime.serverId });
-        try { expect(queueLine(reopened)?.text).toBe(away); } finally { await reopened.unmount(); }
+    });
+
+    it('reads the kept permission answer from Home after a fresh App Account restore', async () => {
+        updateSession({ active: false, presence: 0, agentStateVersion: 1, agentState: { controlledByUser: false,
+            requests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' },
+                createdAt: 100, turnId: 'turn-1' } } } });
+        setMachineOnline(false);
+        const first = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(first)?.text).toBe('session.permissionUnreachable.status');
+        } finally { await first.unmount(); }
+
+        const homeSession = { ...currentSession(), pendingVersion: 3, pendingCount: 1 };
+        const answerId = 'kept-permission-answer';
+        pendingReadOverride = () => Response.json({ pending: [{
+            localId: answerId, messageRole: 'non_user', authorAccountId: 'account-a',
+            status: 'queued', deliveryStatus: { status: 'queued' }, position: 0, createdAt: 200, updatedAt: 200,
+            requestedAction: { v: 3, kind: 'respond_to_agent' },
+            content: { t: 'plain', v: { id: 'perm-1', turnId: 'turn-1', approved: true } },
+        }] });
+        await runtime.restoreRealm({ accountId: 'account-a' });
+        storage.getState().applySessions([{ ...homeSession, serverId: runtime.serverId }]);
+        setMachineOnline(false);
+        expect(storage.getState().sessionPending.s1?.messages ?? []).toEqual([]);
+        const readsBeforeMount = pendingReads.length;
+        runSessionOpenEffects = true;
+        const fresh = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => {
+                expect(pendingReads.length).toBeGreaterThan(readsBeforeMount);
+                expect(storage.getState().sessionPending.s1?.messages).toEqual([
+                    expect.objectContaining({ localId: answerId }),
+                ]);
+                expect(queueLine(fresh)?.text).toBe('session.inactiveMachineOffline');
+            });
+        } finally { await fresh.unmount(); }
     });
 
     it('starts the sleeping Machine from the line that says a permission question waits', async () => {

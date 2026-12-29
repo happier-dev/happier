@@ -6,7 +6,7 @@ import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openPro
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { resolveWorkspacePathBasenameV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { ensureSessionDraftAddressesHydrated, flushSessionDraftLocally, prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -74,7 +74,6 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { WorkspaceActivationSyncFields } from '@/components/workspaces/activation/WorkspaceActivationEditor';
 import { resolveWorkspaceSyncErrorTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
-import { resolveWorkspaceSyncDestinationPlacement } from '@/sync/ops/workspaceSyncRelationshipCreate';
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
 import { formatProjectSourceAddress } from '../sources/projectSourceAddress';
@@ -403,22 +402,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     && result && 'kind' in result && result.kind === 'refused' && result.effectAttempted === false
     && result.code === 'approval_stale' && result.failureCause?.phase === 'workspace_sync.target_bootstrap.approval'
     && result.failureCause.nativeErrorReason === 'approval_absent';
-  // Add a machine can take the occupied folder after its own review: between computers' folders (Sync's rule), and
-  // where its placement owner lets the link be made from the source. A Can use destination can only open there.
-  const copySource = options.find((option) => option.use === 'copy')?.from ?? null;
-  const addMachineSource = destinationOccupied && machine && copySource && !isManagedWorkspaceRefV2(copySource)
-    && !copyMaterialization?.targetManaged
-    && resolveWorkspaceSyncDestinationPlacement(machine) === 'source_relationship' ? copySource : null;
   const destinationError = destinationOccupied ? t('projects.open.copyDestinationOccupied') : undefined;
-  const openAddMachine = async (source: MachineWorkspaceRefV1, targetMachineId: string) => {
-    const [{ openWorkspaceSyncAddMachine }, { openWorkspaceSyncRelationshipDetails }] = await Promise.all([
-      import('@/components/workspaces/sync/openWorkspaceSyncAddMachine'),
-      import('@/components/workspaces/sync/openWorkspaceSyncRelationshipDetails'),
-    ]);
-    openWorkspaceSyncAddMachine({ id: source.id, serverId: props.scope.serverId, machineId: source.machineId, rootPath: source.rootPath },
-      (summary) => openWorkspaceSyncRelationshipDetails(summary, source.id),
-      { targetMachineId, prepareFolder: effectiveDestination });
-  };
   const submitDisabled = !effectiveDraft || (!(result && 'kind' in result && result.kind === 'opened')
       && !buildProjectOpenInput(effectiveDraft, checkouts, machineHomeDir)) || open.pending
     || (open.result && 'kind' in open.result && open.result.kind === 'outcomeUnknown') === true;
@@ -649,12 +633,6 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             destination={effectiveDestination}
             destinationPlaceholder={suggestProjectOpenDestination(choiceBase)}
             destinationError={destinationError}
-            destinationErrorAction={addMachineSource && machine ? {
-              testID: 'projects.open.destination.addMachine',
-              label: t('settings.addMachine'),
-              note: t('projects.open.copyDestinationAddMachine', { addMachine: t('settings.addMachine') }),
-              onPress: () => { void openAddMachine(addMachineSource, machine.id); },
-            } : undefined}
             branch={branch}
             onSelect={setUse}
             onChangeDestination={setDestination}

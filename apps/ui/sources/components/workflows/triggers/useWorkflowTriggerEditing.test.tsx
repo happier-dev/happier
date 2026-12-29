@@ -27,7 +27,8 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationDetailsFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
-import { createSessionFixture, createSessionListRenderableSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createLockedEncryptedSessionByIdResponseFixture, createPlainSessionByIdResponseFixture,
+    createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowRunAutomationSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { TriggerWhenValue } from './sessionTriggerForm';
@@ -701,7 +702,10 @@ describe('workflow trigger editing lifetime', () => {
         expect(writes).toHaveLength(2);
     });
 
-    it('shows the saved Needs you trigger on Workflow reopen without drafting a Session write', async () => {
+    it.each([
+        { secondSession: 'readable', expectedTitle: 'Release review' },
+        { secondSession: 'encrypted', expectedTitle: 'session.access.lockedTitleFallback' },
+    ] as const)('names the Sessions for saved Needs you triggers when the second Session is $secondSession', async ({ secondSession, expectedTitle }) => {
         seed(set);
         const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
         const subject = { kind: 'session' as const, serverId: resolvePortableServerIdentityForRoutingId(serverId)!, sessionId: 'session-a' };
@@ -710,6 +714,31 @@ describe('workflow trigger editing lifetime', () => {
             policy: { kind: 'currentTurn', sourceTurnId: 'native-turn-2' },
         });
         rows = [AutomationDefinitionDetailSchema.parse({ ...rows[0], scopeSessionId: subject.sessionId, triggers: [retained] })];
+
+        const otherSessionId = 'session-b';
+        const otherAutomationId = 'set-session-b';
+        const other = AutomationDefinitionDetailSchema.parse({ ...rows[0], id: otherAutomationId, scopeSessionId: otherSessionId,
+            triggers: [persistedTrigger('trigger-b', {
+                kind: 'sessionLifecycle', subject: { ...subject, sessionId: otherSessionId },
+                events: ['userActionRequired'], enabled: true,
+                policy: { kind: 'currentTurn', sourceTurnId: 'native-turn-3' },
+            }, 1, otherAutomationId)] });
+        rows.push(other);
+        installRow(other.id);
+        const firstSession = storage.getState().sessions[subject.sessionId]!;
+        const isEncrypted = secondSession === 'encrypted';
+        const secondSessionRecord = isEncrypted
+            ? { ...firstSession, id: otherSessionId, encryptionMode: 'e2ee' as const,
+                metadata: null, ownerMetadataView: null, encryptedContentAvailability: 'encrypted_content_unavailable' as const }
+            : { ...firstSession, id: otherSessionId, metadata: { ...firstSession.metadata!, name: 'Release review' } };
+        storage.getState().applySessions([
+            { ...firstSession, metadata: { ...firstSession.metadata!, name: 'Checkout review' } },
+            secondSessionRecord,
+        ]);
+        home.answer(serverId, '/v2/sessions/session-b', {
+            body: isEncrypted ? await createLockedEncryptedSessionByIdResponseFixture(secondSessionRecord)
+                : createPlainSessionByIdResponseFixture(secondSessionRecord),
+        });
 
         const options = { definitionId, sourceKey: 'saved-account', projectTarget };
         const scoped = await renderHook(() => useWorkflowTriggerEditing({ ...options, lifetimeSession: { sessionId: subject.sessionId } }));
@@ -739,12 +768,23 @@ describe('workflow trigger editing lifetime', () => {
             const screen = await renderScreen(section);
             try {
                 const row = `reopened-session-trigger:${rows[0]!.id}:${retained.id}`;
+                const otherRow = `reopened-session-trigger:${other.id}:${other.triggers[0]!.id}`;
                 expect(screen.findHostByTestId(row)).not.toBeNull();
+                expect(screen.findHostByTestId(otherRow)).not.toBeNull();
                 expect(screen.findByTestId('reopened-triggers-empty')).toBeNull();
+                const { Item } = await import('@/components/ui/lists/Item');
+                const rowTitle = (testID: string) => screen.findAllByType(Item).find(item => item.props.testID === testID)?.props.title;
+                expect(rowTitle(row)).toContain('Checkout review');
+                expect(rowTitle(otherRow)).toContain(expectedTitle);
                 await screen.pressByTestIdAsync(row);
                 expect(workflowRoute.push).toHaveBeenLastCalledWith({
                     pathname: '/session/[id]/triggers',
                     params: { id: subject.sessionId, serverId, trigger: rows[0]!.id, triggerId: retained.id },
+                });
+                await screen.pressByTestIdAsync(otherRow);
+                expect(workflowRoute.push).toHaveBeenLastCalledWith({
+                    pathname: '/session/[id]/triggers',
+                    params: { id: otherSessionId, serverId, trigger: other.id, triggerId: other.triggers[0]!.id },
                 });
                 await screen.update(React.cloneElement(section, { presentation: 'sentence' }));
                 expect(screen.findHostByTestId(row)).not.toBeNull();
