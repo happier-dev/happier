@@ -17,6 +17,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createWorkBoardArtifactBoundary } from '../../../protocol/src/boards/workBoardArtifactV1.testkit.js';
 import { createWorkBoardArtifactPortV1 } from '../../../protocol/src/boards/workBoardArtifactV1.js';
 import { createWorkBoardV1 } from '../../../protocol/src/boards/workBoardV1.js';
+import { createPluginJsonSchemaZodValueAdapter } from '../../../protocol/src/plugins/actions/jsonSchemaValidation.js';
 import { createWorkBoardWidgetActionPortV1 } from '../../../protocol/src/widgets/workBoardWidgetActionPortV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../../protocol/src/artifacts/artifactActionsV1.js';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
@@ -585,19 +586,32 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             const owner = bindRequester(surface.accountId);
             expect(registeredPlugin.manifest.contributes.actions?.find(action => action.id === ANALYTICS_VIEW_ACTION_IDS.create)?.execution)
                 .toMatchObject({ target: 'account', invokingUi: true });
-            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
+            const created = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
                 title: 'Visits', source: productSource, presentation,
-            }, owner)).resolves.toMatchObject({ artifactId });
+            }, owner);
+            expect(created).toMatchObject({ artifactId, revision });
             expect(lists).toEqual([]);
             const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(
                 await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.list, {}, owner));
             expect(inventory.items.map(item => ({ artifactId: item.artifactId, title: item.header.title })))
                 .toEqual([{ artifactId, title: 'Visits' }]);
             expect(lists).toEqual([surface.accountId]);
-            await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
+            const placed = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
                 artifactId: inventory.items[0]!.artifactId, serverId: surface.serverId, accountId: surface.accountId,
                 boardId: surface.owner.boardId, instanceId: 'visits',
             }, owner);
+            expect(placed).toMatchObject({ ref: { instanceId: 'visits' }, instance: { id: 'visits' } });
+            for (const [id, output] of [
+                [ANALYTICS_VIEW_ACTION_IDS.create, created],
+                [ANALYTICS_VIEW_ACTION_IDS.list, inventory],
+                [ANALYTICS_VIEW_ACTION_IDS.place, placed],
+            ] as const) {
+                const schema = registeredPlugin.manifest.contributes.actions?.find(action => action.id === id)?.resultSchema;
+                if (!schema) throw new Error(`Action ${id} is missing its result schema`);
+                const advertisedResult = createPluginJsonSchemaZodValueAdapter(schema);
+                expect(advertisedResult.safeParse(output).success, id).toBe(true);
+                expect(advertisedResult.safeParse({}).success, id).toBe(false);
+            }
             const placement = (await boardStore.readBoard(surface.owner.boardId))?.widgets?.[0]?.instance;
             expect(placement?.bindings).toEqual({ artifactId: { kind: 'value', value: artifactId } });
             expect(reads).toEqual([]);

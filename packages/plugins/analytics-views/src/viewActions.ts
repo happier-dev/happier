@@ -12,6 +12,10 @@ import {
     defineProtocolUnion,
     projectNativeJsonValueForTransport,
     ProtocolActionApprovalRequestCreatedResultSchema,
+    ProtocolArtifactListOutputV1Schema,
+    ProtocolWidgetItemAddOutputV1Schema,
+    type ProtocolComposableSchema,
+    type ProtocolJsonValue,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
@@ -43,6 +47,11 @@ const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
 const viewResult = { title: text, source: DataViewRefV1Schema };
 const observedView = { ...viewResult, observedAtMs: defineProtocolNumber() };
 const preserve = { policy: 'additive-open/preserve' } as const;
+
+const listResult = defineProtocolUnion([ProtocolArtifactListOutputV1Schema, ProtocolActionApprovalRequestCreatedResultSchema]);
+const placeResult: ProtocolComposableSchema<unknown, ProtocolJsonValue> = defineProtocolUnion([
+    ProtocolWidgetItemAddOutputV1Schema, ProtocolActionApprovalRequestCreatedResultSchema,
+]);
 
 const statementFields = {
     ...observedView, result: DatabaseOperationResultV1Schema,
@@ -201,8 +210,9 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.create]: accountActions[ANALYTICS_VIEW_ACTION_IDS.create],
         [ANALYTICS_VIEW_ACTION_IDS.list]: {
             ...readOnly, title: { key: 'plugins.analytics-views.actions.list', fallback: 'List Data Views' }, inputSchema: listInput,
+            resultSchema: listResult,
             async run(input: ReturnType<typeof listInput.parse>, context: ActionContext) {
-                return projectNativeJsonValueForTransport(await listAnalyticsViews(context, input));
+                return projectNativeJsonValueForTransport(await listAnalyticsViews(context, input)) as ProtocolSchemaOutput<typeof listResult>;
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.read]: createOrdinaryReadAction(queryReadAction),
@@ -230,6 +240,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             ...write, title: { key: 'plugins.analytics-views.actions.board-place', fallback: 'Add Data View to Board' },
             confirmation: { title: { key: 'plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion', fallback: 'Add this Data View to the Board?' } }, confirmationWhen: { presentUserUi: false },
             inputSchema: placeInput,
+            resultSchema: placeResult,
             async run({ artifactId, accountId, serverId, boardId, instanceId }: ReturnType<typeof placeInput.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
                 const placed = await context.services.actions.execute('widgets.item.add', {

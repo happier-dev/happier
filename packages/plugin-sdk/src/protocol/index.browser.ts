@@ -157,7 +157,8 @@ export { ProjectExecutionOperationRefV1ProtocolSchema } from './projectExecution
 export type { ProjectSetupConsentRequiredV1 } from './projectExecution.js';
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';
 export type { ProtocolArrayOptions } from './protocolFacade.js';
-export { ProtocolArtifactGetOutputV1Schema } from './artifact.js';
+export { ProtocolArtifactCreateOutputV1Schema, ProtocolArtifactGetOutputV1Schema, ProtocolArtifactListOutputV1Schema } from './artifact.js';
+export { ProtocolWidgetItemAddOutputV1Schema } from './widget.js';
 export { ProtocolAutomationTriggerRevisionV1Schema } from './automationTriggerIdentity.js';
 export { ProtocolCloudflareTunnelConnectorsPerMachineV1Schema } from './deployment.js';
 export type { ProtocolCollectionContractRefV1 } from './collectionContractRef.js';

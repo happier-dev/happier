@@ -241,7 +241,8 @@ export { encodeBase64, decodeBase64, readPaddedBase64DecodedLength } from './enc
 export { createPortablePathCollisionRegistry, isPortableRelativePath } from './portablePaths.js';
 export { projectNativeJsonValueForTransport, isStrictPluginJsonValue } from './strictJsonValue.js';
 /** Fresh exact Artifact reads for feature handoffs; stored operands are not grants. */
-export { ProtocolArtifactGetOutputV1Schema } from './artifact.js';
+export { ProtocolArtifactCreateOutputV1Schema, ProtocolArtifactGetOutputV1Schema, ProtocolArtifactListOutputV1Schema } from './artifact.js';
+export { ProtocolWidgetItemAddOutputV1Schema } from './widget.js';
 export {
     ProtocolDeploymentPreviewProvenanceV1Schema, deploymentPreviewHeadNeedsRedeployV1, applyDeploymentPreviewHeadV1, buildDeploymentPreviewEnvironmentQueryV1,
     isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewDomainStateV1, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1,
