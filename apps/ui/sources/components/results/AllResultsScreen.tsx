@@ -98,9 +98,10 @@ export function AllResults(props: Readonly<{
     const open = React.useCallback((key: string | null) => {
         const row = key === null ? undefined : rowByKey.get(key);
         if (!row) { setOpenKey(null); return; }
-        if (!opensInArtifactView(row.artifact)) router.push(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
+        // The page stays behind whatever opens over it, so Back finds the search, the open result and the scroll.
+        if (!opensInArtifactView(row.artifact)) router.pushRetainingCurrent(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
         else if (besidePage) setOpenKey(row.key);
-        else router.push(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
+        else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
     }, [besidePage, router, rowByKey]);
     const close = React.useCallback(() => setOpenKey(null), []);
     const opened = openKey === null ? null : rowByKey.get(openKey) ?? null;
@@ -128,7 +129,7 @@ export function AllResults(props: Readonly<{
 
     return <NavigationBackChromeProvider control={phone ? null : inheritedBack}>
         <View style={styles.screen}>
-            {phone ? <PhonePageBackLine control={phoneBack} page /> : null}
+            {phone && !opened ? <PhonePageBackLine control={phoneBack} page /> : null}
             <DetailsPaneHost testID="results:detail"
                 mainColumn={{
                     hideLabel: t('panes.mainColumn.hidePage', { title: t('sessionWork.allResults.title') }),
@@ -148,7 +149,7 @@ export function AllResults(props: Readonly<{
                         title: present(opened).title,
                         actions: <CorePluginUiPresentationScope><DetailsPaneOpenAsPageButton testID="results:detail:openAsPage"
                             accessibilityLabel={t('artifacts.browser.openAsPage')}
-                            onPress={() => router.push(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: opened.returnedVersion }) as never)} />
+                            onPress={() => router.pushRetainingCurrent(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: opened.returnedVersion }) as never)} />
                         </CorePluginUiPresentationScope>,
                     },
                     content: <ArtifactView key={opened.key} artifactId={opened.key} artifact={opened.artifact}

@@ -169,6 +169,8 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
     const read = useArtifactVersion(props.artifactId, props.bodyVersion, props.lifetime);
     const router = useRouter();
     const latestHref = artifactViewRoute(props.artifactId, { serverId: read.lifetime?.scope.serverId });
+    // A pane belongs to the page beside it: that page stays as it is for Back.
+    const viewLatest = () => (props.presentation === 'pane' ? router.pushRetainingCurrent : router.push)(latestHref as never);
     const opened = read.latest?.isDecrypted ? read.latest : null;
     // A kind the document reader refuses, and a Review, open where they live.
     const refused = readArtifactKindRefusalHeader(read);
@@ -181,14 +183,14 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
         const card = <SurfaceStateCard testID="artifact:versionUnavailable" kind="unavailable"
             title={t('artifacts.browser.history.retainedUnavailable')}
             reason={t('artifacts.browser.history.retainedUnavailableReason', { n: props.bodyVersion })}
-            action={{ label: t('artifacts.browser.history.viewLatest'), testID: 'artifact:viewLatest', onPress: () => router.push(latestHref as never) }}
+            action={{ label: t('artifacts.browser.history.viewLatest'), testID: 'artifact:viewLatest', onPress: viewLatest }}
             accessibilitySemantics="status" />;
         return props.presentation === 'page'
             ? <><NavigationChromeTitle title={props.artifact?.title || t('artifacts.kind')} />{card}</> : card;
     }
     return <ArtifactDocumentView {...props} artifact={null} body={read}
         earlier={read.latest?.bodyVersion !== undefined && read.latest.bodyVersion > props.bodyVersion
-            ? { latest: read.latest, bodyVersion: props.bodyVersion, onViewLatest: () => router.push(latestHref as never) } : null} />;
+            ? { latest: read.latest, bodyVersion: props.bodyVersion, onViewLatest: viewLatest } : null} />;
 }
 
 /** A newer version exists: which one is open is said by the facts line, this says that it isn't the newest. */

@@ -49,10 +49,11 @@ describe('/projects/results', () => {
     let screen: Screen | undefined;
     let updatedAt: number;
     let answer: NonNullable<Parameters<typeof createArtifactInventoryDemandHarness>[0]>['handleRequest'];
-    const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
+    const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() };
 
     beforeEach(async () => {
         navigation.push.mockClear();
+        navigation.pushRetainingCurrent.mockClear();
         updatedAt = Date.now() - 3.5 * 60 * 60 * 1000;
         fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
             const response = await answer?.(url, init);
@@ -154,7 +155,9 @@ describe('/projects/results', () => {
         const page = await openPage({ serverId: serverId(), sessionId }, 390);
         await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
         await page.pressByTestIdAsync(row(1));
-        expect(navigation.push).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(id(1), { serverId: serverId(), bodyVersion: 1 }));
+        // Opened over the list, so Back finds the search and the place in it.
+        expect(navigation.pushRetainingCurrent).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(id(1), { serverId: serverId(), bodyVersion: 1 }));
+        expect(navigation.push).not.toHaveBeenCalled();
         expect(page.findHostByTestId('results:detail')).toBeNull();
     });
 
@@ -179,7 +182,7 @@ describe('/projects/results', () => {
         await vi.waitFor(() => expect(page.getTextContent()).toContain(pinnedBody));
         expect(page.findHostByTestId(row(1))).not.toBeNull();
         expect(page.findHostByTestId('results:detail')).not.toBeNull();
-        expect(navigation.push).not.toHaveBeenCalled();
+        expect(navigation.pushRetainingCurrent).not.toHaveBeenCalled();
         expect(page.findHostByTestId('results:search')?.props.value).toBe('release');
 
         await act(async () => {
@@ -191,7 +194,8 @@ describe('/projects/results', () => {
         expect(page.getTextContent()).not.toContain(newerBody);
         await vi.waitFor(() => expect(page.findHostByTestId('artifact:viewLatest')).not.toBeNull());
         await page.pressByTestIdAsync('artifact:viewLatest');
-        expect(navigation.push).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(id(1), { serverId: serverId() }));
+        expect(navigation.pushRetainingCurrent).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(id(1), { serverId: serverId() }));
+        expect(navigation.push).not.toHaveBeenCalled();
         await page.pressByTestIdAsync('results:detail.header.close');
         expect(page.findHostByTestId('results:detail')).toBeNull();
         expect(page.findHostByTestId('results:search')?.props.value).toBe('release');
