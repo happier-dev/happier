@@ -26,8 +26,10 @@ export async function resolveOriginalAccountMachineTarget(input: Readonly<{
     execution: {
       ok: false as const,
       errorCode,
-      // The code stays typed; the text says what the member can do about a key the Machine doesn't have yet.
-      error: errorCode === 'recipient_key_pending' ? RECIPIENT_KEY_PENDING_MESSAGE : errorCode,
+      // The code stays typed; the text says what the member can do about missing access or a key the Machine doesn't have yet.
+      error: errorCode === 'recipient_key_pending' ? RECIPIENT_KEY_PENDING_MESSAGE
+        : errorCode === 'access_denied' ? 'You don’t have access to this computer, or it no longer exists. Ask its owner to share it with you.'
+          : errorCode,
       effectAttempted: false,
       ...(details ? { details } : {}),
       failureCause: projectActionFailureCauseV1({ code: errorCode }, 'dispatch.machine_selection', { allowUnknownErrorCode: true }),
