@@ -189,6 +189,21 @@ function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySe
   return conditional;
 }
 
+/** Whether this start's own inputs already switch a step off. Anything decided while the Run works counts as able to run. */
+function isStepSwitchedOffByInput(definition: WorkflowDefinitionV1 | undefined, blockId: string,
+  frames: readonly WorkflowResolvedInputsV1[]): boolean {
+  const step = definition && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find(block => block.id === blockId);
+  const condition = step?.kind === 'step' ? step.onlyWhen : undefined;
+  if (condition?.kind !== 'compare' || condition.operator !== 'eq'
+    || condition.left.kind !== 'input' || condition.right.kind !== 'literal') return false;
+  const { left: { name }, right: { value: expected } } = condition;
+  const fallback = definition?.inputs.find(field => field.name === name)?.default;
+  return frames.length > 0 && frames.every(inputs => {
+    const value = Object.hasOwn(inputs, name) ? inputs[name] : fallback;
+    return value !== undefined && !hasUnresolvedValue(value) && !sameStrictJsonValue(value, expected);
+  });
+}
+
 function unavailable(blockId: string, details?: WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1,
   field?: string): WorkflowMaterializationFailure {
   if (details?.code === 'role_policy_unenforceable') {
@@ -1946,6 +1961,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const availability = leafAvailabilities[index]!;
       if (availability === true) continue;
       const { blockId, selected } = leafAvailabilityChecks[index]!;
+      if (availability !== false && availability.code === 'role_policy_unenforceable'
+        && isStepSwitchedOffByInput(definitions.get(selected.sourceKey), blockId, sourceInputs.get(selected.sourceKey) ?? [])) continue;
       const binding = selected.participantBindings?.reference ?? selected.engineBindings?.reference;
       return unavailable(blockId, availability === false ? undefined : availability,
         selected.sourceKey === '$root' && binding?.kind === 'input' ? binding.name : undefined);

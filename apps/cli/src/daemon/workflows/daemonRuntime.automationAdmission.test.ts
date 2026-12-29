@@ -55,11 +55,13 @@ describe('scoped Automation daemon admission', () => {
     { agentId: 'external.review/assistant', target: { kind: 'agent' as const, identity: { pluginId: 'external.review', localId: 'assistant' } } },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, differentMachine: true },
+    { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, secondOpinion: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, stoppedGuest: true },
-  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, stoppedGuest=$stoppedGuest)', async ({ agentId, target, ...scenario }) => {
+  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, secondOpinion=$secondOpinion, stoppedGuest=$stoppedGuest)', async ({ agentId, target, ...scenario }) => {
     const r41d = 'r41d' in scenario;
     const differentMachine = 'differentMachine' in scenario;
     const stoppedGuest = 'stoppedGuest' in scenario;
+    const secondOpinion = 'secondOpinion' in scenario;
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'origin-launch', enabled: true,
       definition: { kind: 'inline', profile: { v: 3, id: 'origin-launch', name: 'Origin launch', createdAt: 1, updatedAt: 1 } },
       promptStack: [], secretBindings: {},
@@ -70,7 +72,8 @@ describe('scoped Automation daemon admission', () => {
         selection: 'profile' as const, profileId: 'beee2181-b6ad-463c-8c96-5922f24555cd' },
     } };
     // R41d's available second family was configured ACP, even with the
-    // optional second opinion disabled. Admission still resolves that leaf.
+    // optional second opinion disabled. Admission still resolves that leaf. This
+    // Agent can't be limited to reading files, which matters only once it is asked.
     const secondOpinionTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
       definitionId: 'qa-c-exact-args' };
     const secondOpinionKey = buildBackendTargetKeyV2(secondOpinionTarget);
@@ -160,7 +163,7 @@ describe('scoped Automation daemon admission', () => {
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) result = {
         protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { [agentId]: {
           id: agentId, identity: target.identity,
-          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } },
         }, ...(r41d ? { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
           capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } : {}) } },
       };
@@ -203,7 +206,7 @@ describe('scoped Automation daemon admission', () => {
       definitionEnvelope: JSON.stringify({ t: 'plain', v: {
         workflowTarget: { workflowDefinitionId: 'builtin:keep-going', owner: null },
         workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
-        inputs: { maxRounds: 4, strikes: 3, secondOpinion: false },
+        inputs: { maxRounds: 4, strikes: 3, secondOpinion },
       } }),
     });
     if (differentMachine) {
@@ -213,6 +216,13 @@ describe('scoped Automation daemon admission', () => {
       });
       expect(snapshots).toEqual([]);
       expect(await resolveWorkflowSessionConversation({ credentials, sessionId, machineId })).toBeNull();
+      return;
+    }
+    if (secondOpinion) {
+      await expect(admission).resolves.toMatchObject({
+        state: 'failed', reason: 'role_policy_unenforceable', blockId: 'second-opinion', admission: 'refused',
+      });
+      expect(snapshots).toEqual([]);
       return;
     }
     await expect(admission.catch(error => { if (error !== captured) throw error; return 'captured'; }).then(result => {
