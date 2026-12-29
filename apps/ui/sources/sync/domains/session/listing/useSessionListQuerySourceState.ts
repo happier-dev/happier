@@ -668,7 +668,9 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         }
     }, [accountScopesByServerId, homes, ordinaryObservationsByServerId]);
 
-    React.useEffect(() => {
+    // A frozen tab reconnects layout effects without rerunning unchanged passive effects.
+    // Reapply selection when the controller is reattached so a covered Home can become ready again.
+    React.useLayoutEffect(() => {
         for (const home of homes) {
             const controller = controllersRef.current.get(home.serverId);
             if (!controller) continue;
