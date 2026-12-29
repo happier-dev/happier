@@ -361,7 +361,7 @@ export function WorkspaceProvider(props: Readonly<{
             else if (phoneTransport && ((transition === 'open' && !replace) || latest.current.phoneTabHref === null) && projected !== '/') {
                 if (Platform.OS !== 'web' && entry?.target.kind === 'project'
                     && readProjectFileRouteTarget(entry.target.params) && navigationRef.isReady()) {
-                    const source: Readonly<{ key: string }> | undefined = navigationRef.getCurrentRoute();
+                    const source = navigationRef.getCurrentRoute() as Readonly<{ key: string }> | undefined;
                     if (source) {
                         const file = new URL(projected, 'https://happier.invalid');
                         file.searchParams.set(PROJECT_FILE_BACK_TO_ROUTE_PARAM, source.key);
