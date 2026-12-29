@@ -846,6 +846,35 @@ describe('reachable preset detail', () => {
       expect(onChanged).toHaveBeenCalledTimes(2);
     } finally { await hook.unmount(); await modalHost.unmount(); }
   });
+  it('reveals the typed preparation response and request ID on a failed build click', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found',
+      preset: createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } }) } });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, machineId: preset.controller.machineId,
+      installationId: preset.controller.installationId, tokenEpoch: 0, requesterInvocation: 'optional',
+      failure: result => ActionExecuteFailureSchema.parse(result),
+      execute: () => ({
+        ok: false, errorCode: 'native_build_failed', error: 'native_build_failed', requestId: 'fixture-build-request',
+        details: { kind: 'managedNative', nativeCause: { localCause: 'native_command_failed', command: 'create',
+          exitCode: 1, stderr: 'cannot write layer: no space left on device' } },
+      }),
+    });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.preparation.prepare')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('machine-preset.preparation.prepare');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machinePresets.prepareFailedCommand')));
+      expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull();
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain('cannot write layer: no space left on device');
+      expect(screen.getTextContent()).toContain('fixture-build-request');
+    } finally { await screen.unmount(); }
+  });
+
   it.each([false, true])('preset preparation shows Interrupted and Retry admits the current revision, while Stop uses the actual live builder (pool=%s)', async pooled => {
     const serverId = await seed(pooled);
     const scopeId = await seedConfiguration(serverId);
@@ -1013,6 +1042,49 @@ describe('reachable preset detail', () => {
       await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
       expect(screen.getTextContent()).toContain(code);
     } finally { await screen.unmount(); }
+  });
+
+  it('shows a terminal image-build failure while the saved preset still reports building', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { replaceManagedMachinePresetPreparationV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
+    const operationId = 'terminal-build';
+    const prepared = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain', content: stored.content, expectedOperationId: null,
+      prepared: { operationId, status: 'building', binding: { machineId: 'prepare-host', cliIdentity: 'supplier-identity', credentialConfigurations: [],
+        configuration: { launch: { provider: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, choices: preset.launch.choices } } } } });
+    if (!prepared) throw new Error('Expected the preparation binding');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: { ...stored, content: prepared.content } } });
+    const error = { errorCode: 'native_build_failed', error: 'native_build_failed',
+      details: { kind: 'managedNative', nativeCause: { localCause: 'native_command_failed', command: 'create',
+        exitCode: 1, stderr: 'cannot write layer: no space left on device' } } };
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const answer = createDeferred<unknown>();
+    const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 2,
+      actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, state: 'failed', scope: { accountId: 'owner', machineId: 'prepare-host' },
+      title: 'Prepare preset', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', error });
+    const rpc = boundary.rpc.getMockImplementation();
+    boundary.rpc.mockImplementation(async request => request.method === ACTION_OPERATION_RPC_METHODS_V2.get
+      ? answer.promise : rpc?.(request));
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: ACTION_OPERATION_RPC_METHODS_V2.get, machineId: 'prepare-host', payload: { operationId, waitForTerminal: true },
+      })));
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: scopeId, snapshots: [snapshot] }));
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machinePresets.prepareFailedCommand')));
+      expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull();
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain('cannot write layer: no space left on device');
+    } finally {
+      await screen.unmount();
+      answer.resolve({ kind: 'not_found' });
+      actionOperationStore.reset();
+    }
   });
 
   it('offers the existing in-place Review when preset preparation Stop awaits approval and cancels its actual builder after confirmation', async () => {

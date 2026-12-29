@@ -6,7 +6,7 @@ type PresetMutationResultV1 = OpenedMachinePresetActionOutputV1<'machines.preset
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, type MachinePresetActionInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { ActionOperationProgressStepV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { ActionOperationAcceptedResultSchema, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionOperationAcceptedResultSchema, type ActionOperationAcceptedResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/configurationPresentation';
@@ -59,7 +59,7 @@ export function useMachinePresetPreparation(input: Readonly<{
     callbacks.current = input;
     const request = React.useRef<AbortController | null>(null);
     const [pendingScope, setPendingScope] = React.useState<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ scopeKey: string; code: string }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ scopeKey: string; value: ActionExecuteFailure }> | null>(null);
     const [accepted, setAccepted] = React.useState<Readonly<{
         scopeKey: string; presetRevision: number; value: ActionOperationAcceptedResult;
     }> | null>(null);
@@ -87,13 +87,15 @@ export function useMachinePresetPreparation(input: Readonly<{
                 signal: controller.signal, onApprovalPending: approval.requestApproval,
             });
             if (controller.signal.aborted || !binding.isCurrent()) return null;
-            if (!result.ok) { setFailure({ scopeKey, code: result.errorCode }); return null; }
+            if (!result.ok) { setFailure({ scopeKey, value: result }); return null; }
             const value = ActionOperationAcceptedResultSchema.parse(result.result);
             setAccepted({ scopeKey, presetRevision: preset.revision, value });
             callbacks.current.onChanged();
             return value;
         } catch {
-            if (!controller.signal.aborted && binding.isCurrent()) setFailure({ scopeKey, code: 'request_failed' });
+            if (!controller.signal.aborted && binding.isCurrent()) {
+                setFailure({ scopeKey, value: { ok: false, errorCode: 'request_failed', error: 'request_failed' } });
+            }
             return null;
         } finally {
             retirement.dispose();
@@ -126,7 +128,8 @@ export function useMachinePresetPreparation(input: Readonly<{
     const preparing = prepared?.status === 'building' || currentAccepted !== null;
     const awaitingOperation = preparing && owner !== undefined && operation === null && !operationUnavailable;
     const interrupted = preparing && (operationUnavailable || operation === null && !awaitingOperation
-        || prepared?.status === 'building' && operation !== null && isActionOperationTerminal(operation.snapshot.state));
+        || prepared?.status === 'building' && operation !== null
+            && operation.snapshot.state !== 'failed' && isActionOperationTerminal(operation.snapshot.state));
     const previous = React.useRef({ scopeKey, operationId, state: operation?.snapshot.state });
     React.useEffect(() => {
         const state = operation?.snapshot.state;
@@ -149,7 +152,7 @@ export function useMachinePresetPreparation(input: Readonly<{
     const readySummary = React.useMemo(() => readPresetPreparedSummary(preset, prepared), [prepared, preset]);
     return { prepared, estimates, steps, readySummary, reportedStatus: prepared?.status ?? null, mayPrepare, prepare, retry: prepare,
         pending: pendingScope === scopeKey && !approval.approvalPending,
-        error: failure?.scopeKey === scopeKey ? failure.code : null,
+        error: failure?.scopeKey === scopeKey ? failure.value : null,
         approval, operation, openOperation, canCancel, stopControl, interrupted, awaitingOperation };
 }
 

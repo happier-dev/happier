@@ -36,7 +36,7 @@ function result(stdout: unknown, exitCode = 0): PluginProcessResult {
     termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode } } };
 }
 function fixture(options: { runtime?: 'docker' | 'podman'; foreign?: 'tag' | 'provider'; interrupted?: boolean; unavailable?: boolean;
-  payload?: string; recoverHostDns?: boolean } = {}) {
+  payload?: string; recoverHostDns?: boolean; buildFailure?: PluginProcessResult } = {}) {
   const requests: Parameters<ExecService['run']>[0][] = [];
   let exists = Boolean(options.foreign);
   const run: ExecService['run'] = async request => {
@@ -49,6 +49,7 @@ function fixture(options: { runtime?: 'docker' | 'podman'; foreign?: 'tag' | 'pr
       // No current-directory files, credentials or checkout are sent as build context.
       expect(await readdir(args.at(-1)!)).toEqual(options.payload ? ['happier-cli-payload.tar.gz'] : []);
       if (options.payload) expect(await readFile(join(args.at(-1)!, 'happier-cli-payload.tar.gz'), 'utf8')).toBe(options.payload);
+      if (options.buildFailure) return options.buildFailure;
       exists = true;
       if (options.interrupted) throw new Error('transport disconnected after build');
       return result('built');
@@ -97,6 +98,19 @@ describe('Devcontainer image preparation', () => {
       expect(h.requests.filter(request => request.args?.[0] === 'build')).toHaveLength(1);
     } finally { await kit.dispose(); }
   });
+  it('retains the Docker exit and safe build diagnostic when the image needs reconciliation', async () => {
+    const h = fixture({ buildFailure: { ...result('', 1), stderr: Buffer.from('cannot write layer: no space left on device') } });
+    const services = { exec: { run: h.run }, managedServices: { dependencies: { status: async () => ({ state: 'ready',
+      executable: { kind: 'managedDependency', id: { pluginId: contributionRef.pluginId, localId: 'docker' } } }) } } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
+    try {
+      expect(await kit.invokeAction('prepare-build', { operationId, input: buildInput() }, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'unknown', code: 'native_build_failed', nativeOperationRef: { value: { operationId } },
+          nativeCause: { localCause: 'native_command_failed', command: 'create', exitCode: 1,
+            stderr: 'cannot write layer: no space left on device' } });
+    } finally { await kit.dispose(); }
+  });
+
   it('sends only the supplied Home CLI payload files and removes its temporary context', async () => {
     const h = fixture({ payload: 'canonical-archive-bytes' });
     const input = resolveDevcontainerPreparationInput(buildInput());

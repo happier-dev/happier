@@ -99,13 +99,13 @@ function MachinePresetPrepareSection(props: Readonly<{
     const operation = preparation.operation;
     const active = !preparation.interrupted && (preparation.awaitingOperation
         || operation !== null && !isActionOperationTerminal(operation.snapshot.state));
-    const retry = preparation.interrupted || preparation.reportedStatus === 'failed' || preparation.reportedStatus === 'cancelled'
+    const retry = preparation.error !== null || preparation.interrupted || preparation.reportedStatus === 'failed' || preparation.reportedStatus === 'cancelled'
         || operation?.snapshot.state === 'failed' || operation?.snapshot.state === 'cancelled';
     // The image's reported state in the one owner's words (the Presets table says the same): "Image ready", "Image out
     // of date", "Not built yet". A live operation, an interruption or a failed request says its own word first.
     const image = describePresetImage({ ...props.preset, preparation: props.preparation }, preparation.readySummary);
     const settledReady = preparation.reportedStatus === 'ready' && !active && !retry;
-    const status = preparation.error ? t('ui.pluginUi.actionFailed') : preparation.interrupted ? t('voiceAssistant.interrupted')
+    const status = preparation.interrupted ? t('voiceAssistant.interrupted')
         : settledReady ? image.word
         : operation
             ? describeActionOperationStatusLabel(resolveActionOperationStatus(operation.snapshot, operation.observation).label)
@@ -118,7 +118,7 @@ function MachinePresetPrepareSection(props: Readonly<{
             title={t('common.stop')} disabled={disabled || preparation.stopControl.pending || preparation.stopControl.stopRequested}
             loading={preparation.stopControl.pending} onPress={preparation.stopControl.requestStop} />
         : !active ? <SectionActionButton testID={retry ? 'machine-preset.preparation.retry' : 'machine-preset.preparation.prepare'}
-            title={retry || preparation.error ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
+            title={retry ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
             disabled={disabled || machineId === null} loading={preparation.pending}
             onPress={() => fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' })} /> : null;
     // Turning the switch on is asking for an image: once a revision that wants one is saved, its build starts through the
@@ -144,8 +144,8 @@ function MachinePresetPrepareSection(props: Readonly<{
     const statusLine = building ? startedAt != null ? t('machinePresets.prepareStarted', { time: formatAsOfTime(startedAt) }) : null
         : describePreparedImageBuilt(summary);
     // A failed build says why in one line, with its typed cause behind Details and Retry in the same place.
-    const failure = active || preparation.interrupted || preparation.error ? null
-        : describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null);
+    const failure = preparation.error || !active && !preparation.interrupted
+        ? describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null, preparation.error) : null;
     const steps = building || retry ? projectPresetPreparationSteps(preparation.steps) : [];
     return <ItemGroup testID="machine-preset.prepare" title={t('machinePresets.prepareSection')}
         description={t(props.bills ? 'machinePresets.prepareSectionHelp' : 'machinePresets.prepareSectionHelpLocal')}>

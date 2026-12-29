@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { buildMachineProvisionerPreparationInstallScript, createManagedMachinePresetPreparationBuildInputV1Schema, type ManagedMachinePresetPreparationBuildInputV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { buildMachineProvisionerPreparationInstallScript, createManagedMachinePresetPreparationBuildInputV1Schema, projectMachineProvisionerGuestCommandFailure, type ManagedMachinePresetPreparationBuildInputV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createHappierTempDir, removeHappierTempDirAsync, canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { DevcontainerImageIdSchema, DevcontainerReviewQuerySchema, DevcontainerRuntimeSchema } from './schemas.js';
 import { DEVCONTAINER_PREPARATION_HOME } from './effectReview.js';
@@ -138,7 +138,16 @@ export function createDevcontainerPreparation(input: Readonly<{
           '--label', `${operationLabel}=${id}`, '--label', `${providerLabel}=${providerIdentity}`,
           ...(hostNetwork ? ['--network', 'host'] : []),
           '--file', '-', directory], Buffer.from(dockerfile.join('\n') + '\n'), true);
-        if (!isSuccessfulProcessResult(built)) return unknown(operation, 'native_build_failed');
+        if (!isSuccessfulProcessResult(built)) {
+          const failure = unknown(operation, 'native_build_failed');
+          const { requestedBy, observed } = built.termination;
+          if (requestedBy.kind !== 'none' || observed.kind !== 'exit') return failure;
+          return { ...failure, nativeCause: projectMachineProvisionerGuestCommandFailure({
+            command: 'create', exitCode: observed.exitCode,
+            // BuildKit can echo the inline RUN command and its setup output.
+            ...(query.setupScript === undefined ? { stderr: built.stderr, stderrTruncated: built.stderrTruncated } : {}),
+          }) };
+        }
         const inspected = await inspectNative(operation);
         if (inspected.kind === 'ready' || inspected.kind === 'unknown') return inspected;
         return unknown(operation, inspected.kind === 'refused' ? inspected.code : 'native_build_unconfirmed');

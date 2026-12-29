@@ -1,4 +1,5 @@
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ManagedNativeFailureDetailsV1Schema, type ActionOperationProgressStepV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { hasManagedMachinePresetPreviousImageCleanupFailureV1, readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 
@@ -7,7 +8,7 @@ import type { SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { describeManagedAcquisitionRefusal, describeManagedNativeCause, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
+import { describeManagedAcquisitionRefusal, describeManagedActionFailureDiagnostic, describeManagedNativeCause, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
 
 const STEP_STATE = {
   pending: 'upcoming',
@@ -94,14 +95,22 @@ export function readPresetPreparedSummary(
 }
 
 /**
- * Why the last build failed, in one sentence, with its typed cause for Details. The preset's own record keeps the
- * builder's original cause, so it wins over its operation's error; a newer operation speaks for itself. `null` when
- * nothing failed: a build the person stopped or that lost its computer has its own word.
+ * A failed Prepare request speaks first. For an admitted build, the matching preset record
+ * keeps the builder's original cause and wins over the operation's error.
  */
 export function describePresetPreparationFailure(
   prepared: PresetPreparedImage | null,
   operation: Pick<ActionOperationSnapshotV1, 'operationId' | 'state' | 'error'> | null,
+  requestFailure: ActionExecuteFailure | null = null,
 ): Readonly<{ reason: string; detail: string | null }> | null {
+  if (requestFailure) {
+    const { errorCode, details, requestId, failureCause } = requestFailure;
+    const native = ManagedNativeFailureDetailsV1Schema.safeParse(details);
+    return {
+      reason: describePreparationCause(errorCode, native.success ? native.data.nativeCause : undefined),
+      detail: describeManagedActionFailureDiagnostic(errorCode, details, requestId, failureCause),
+    };
+  }
   const cleanupFailed = hasManagedMachinePresetPreviousImageCleanupFailureV1(prepared);
   if (prepared && (cleanupFailed || prepared.status === 'failed'
     && (operation === null || operation.operationId === prepared.operationId))) {
@@ -127,7 +136,8 @@ function describePreparationCause(
   if (refusal) return refusal;
   if (cause && 'localCause' in cause && cause.localCause === 'native_command_failed') {
     if (cause.exitCode === null && cause.failureCause) return t('machinePresets.prepareFailedConnection');
-    if (cause.exitCode !== null && cause.command === 'run') return t('machinePresets.prepareFailedCommand');
+    if (cause.exitCode !== null && (cause.command === 'run' || code === 'native_build_failed'))
+      return t('machinePresets.prepareFailedCommand');
   }
   return cause && 'httpStatusClass' in cause && cause.httpStatusClass === '4xx'
     ? t('machinePresets.prepareFailedRefused') : t('machinePresets.prepareFailedStopped');
