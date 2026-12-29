@@ -13,6 +13,7 @@ import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
 import { readHomeCloudRunningTurns } from './homeCloudTurnPort';
 import { prepareAdmittedHomeCloudRuntime, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
+import { recoverAdmittedHomeCloudStart } from './retryAdmittedHomeCloudStart';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
 
 /** Reopen after Session admission using the committed Session's runtime and credential selection. */
@@ -46,6 +47,9 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${SESSION_OPEN_ACTION_ID_V1}`,
             details: { cause: 'action_scope_restricted' } } as const;
     }
+    const opened = { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
+        address: { sessionId, serverId: homeId } } } as const;
+    if (!metadata.active && await recoverAdmittedHomeCloudStart({ ...params, metadata })) return opened;
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
     const [runningTurn] = !metadata.active && metadata.runningTurnId
@@ -64,8 +68,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         runningTurn: runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId },
         ...(stop && 'requestId' in stop ? { resumedStopRequestId: stop.requestId } : {}),
     });
-    return { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
-        address: { sessionId, serverId: homeId } } } as const;
+    return opened;
 }
 
 /** The saved Pending row outlives the HTTP request that released it. */

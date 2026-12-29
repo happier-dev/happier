@@ -29,6 +29,7 @@ import {
     type PersistedPendingOutboxMessage,
 } from '@/sync/domains/state/pendingOutboxPersistence';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { isRetainedBrokerStartInput } from '@/sync/domains/pending/readBrokerStartRetryCandidate';
 import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
@@ -1175,7 +1176,7 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
         pendingRecovery: row.recovery,
         pendingSentWithLimitedAccess: row.sentWithLimitedAccess,
         pendingDeliveryDisposition: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.disposition : undefined,
-        pendingDeliveryRuntimeIssue: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.runtimeIssueV1 : undefined,
+        pendingDeliveryRuntimeIssue: 'runtimeIssueV1' in row.deliveryStatus ? row.deliveryStatus.runtimeIssueV1 : undefined,
         ...(row.deliveryStatus.status === 'delivering' && row.deliveryStatus.detail
             ? { pendingDeliveryDetail: row.deliveryStatus.detail }
             : {}),
@@ -2324,16 +2325,20 @@ export async function fetchAndApplyPendingMessagesV2(params: {
         pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
         transcriptAtCapture = storage.getState().sessionMessages[sessionId];
     }
-    const mainSnapshot = storage.getState().sessionPending[sessionId]?.mainSnapshot;
-    // The exact response can reach us before the Session update for that same queue revision.
+    const openingState = storage.getState();
+    const queue = openingState.sessionPending[sessionId];
+    const session = openingState.sessions[sessionId];
+    const mainSnapshot = queue?.mainSnapshot;
+    // A scoped cached queue can already cover the version, but only Home can see a retained Broker admission.
     if (params.reason === 'session_open' && !params.recipient && !params.invalidateSnapshot
         && pendingVersionAtCapture !== null && mainSnapshot && mainSnapshot.version >= pendingVersionAtCapture
-        && areServerAccountScopesEqual(mainSnapshot.scope, params.outboxScope)) {
+        && areServerAccountScopesEqual(mainSnapshot.scope, params.outboxScope)
+        && !queue?.messages.some(message => isPendingOutboxProjectionInScope(message, params.outboxScope)
+            && isRetainedBrokerStartInput(message, session))) {
         return;
     }
     // A nonzero revision with no queued inputs can still have recoverable discarded inputs.
     // Only the never-written queue proves an empty snapshot from the scoped Session facts.
-    const session = storage.getState().sessions[sessionId];
     const skipHttpRead = params.reason === 'session_open' && !params.recipient && !params.invalidateSnapshot
         && pendingVersionAtCapture === 0 && session?.pendingCount === 0 && session.pendingVersion === 0
         && areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
@@ -2413,7 +2418,8 @@ async function fetchAndApplyPendingMessagesV2Owned(
     let snapshotVersion: number | null = refreshToken.skipHttpRead ? 0 : null;
     if (!refreshToken.skipHttpRead) {
         if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
-        const query = params.recipient ? 'includeDiscarded=1' : 'includeDiscarded=1&includeNativeAnswers=1';
+        const query = params.recipient ? 'includeDiscarded=1'
+            : `includeDiscarded=1&includeNativeAnswers=1${params.reason === 'session_open' ? '&reconcileAdmittedStart=1' : ''}`;
         const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?${query}`, { method: 'GET', cache: 'no-store' });
         if (!await isRefreshScopeCurrent()) return;
         // A failed refresh clears discarded history only for its Home Account and recipient.

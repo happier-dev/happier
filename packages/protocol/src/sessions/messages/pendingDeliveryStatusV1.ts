@@ -130,8 +130,8 @@ export type PendingDeliveryRecoveryV1 = z.infer<typeof PendingDeliveryRecoveryV1
 export type PendingDeliveryDetailV1 = 'custody_observed' | 'awaiting_acceptance';
 
 export type PendingDeliveryStatusV1 =
-  | Readonly<{ status: 'queued' }>
-  | Readonly<{ status: 'delivering'; detail?: PendingDeliveryDetailV1 }>
+  | Readonly<{ status: 'queued'; runtimeIssueV1?: SessionRuntimeIssueV1 }>
+  | Readonly<{ status: 'delivering'; detail?: PendingDeliveryDetailV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ status: 'external_handoff' }>
   | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; disposition?: 'rejected_before_effect'; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ status: 'discarded'; reason: string | null; runtimeIssueV1?: SessionRuntimeIssueV1 }>;
@@ -203,7 +203,7 @@ export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPe
   }
 
   if (fields.deliveryState === 'delivering') {
-    return { status: 'delivering', detail: 'awaiting_acceptance' };
+    return { status: 'delivering', detail: 'awaiting_acceptance', ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
   }
   if (fields.deliveryState === 'external_handoff') {
     return { status: 'external_handoff' };
@@ -214,18 +214,18 @@ export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPe
       ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure), ...readPendingDeliveryDisposition(fields.deliveryFailure) };
   }
 
-  return { status: 'queued' };
+  return { status: 'queued', ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
 }
 
 export function parsePendingDeliveryStatusV1(value: unknown): PendingDeliveryStatusV1 | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (record.status === 'queued') {
-    return { status: 'queued' };
+    return { status: 'queued', ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
   }
   if (record.status === 'delivering') {
     const detail = readPendingDeliveryDetailV1(record.detail);
-    return detail ? { status: 'delivering', detail } : { status: 'delivering' };
+    return { status: 'delivering', ...(detail ? { detail } : {}), ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
   }
   if (record.status === 'external_handoff') {
     return { status: 'external_handoff' };

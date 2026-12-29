@@ -64,63 +64,83 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
 
     async function stream(request: SessionRequest, pictures?: readonly string[], effectSignal?: AbortSignal): Promise<AgentSessionSendResult> {
         const ready = Promise.withResolvers<AgentSessionSendResult>();
-        void read().catch(() => {
-            ready.resolve(unavailable('broker_operation_outcome_uncertain'));
-        });
+        let admitted = false;
+        let hasObservationStream = false;
+        let reportedFirstInput = false;
+        let cause: 'connectionLost' | 'protocolError' = 'connectionLost';
+        let refusalCode: string | undefined;
+        let definitelyNotStarted = false;
+        void read().catch(error => {
+            if (error instanceof BrokerNdjsonProtocolError) cause = 'protocolError';
+        }).finally(() => {
+            const diagnostic = refusalCode ? { code: refusalCode, severity: 'error' } as const
+                : admitted && cause === 'connectionLost' ? { code: HOME_BROKER_REPLY_STREAM_LOST, severity: 'warning' } as const : undefined;
+            ready.resolve(unavailable(refusalCode ?? 'broker_operation_outcome_uncertain'));
+            if (request.kind === 'start' && !signal.aborted && !reportedFirstInput) {
+                const firstInput = { sessionId, sequence: sequence + 1, emittedAtMs: Date.now(), inputIds: [request.inputId] };
+                if (definitelyNotStarted && diagnostic) {
+                    // This signed Start is settled. A person's next press creates a new operation.
+                    publish({ ...firstInput, kind: 'input-rejected', diagnostic, retryable: false });
+                } else {
+                    publish({ ...firstInput, kind: 'input-custody-unknown',
+                        issue: { code: 'broker_operation_outcome_uncertain', severity: 'error' } });
+                }
+            }
+            if (!signal.aborted && (hasObservationStream || request.kind === 'start')) publish({ kind: 'runtime-ended', sessionId, sequence: sequence + 1,
+                emittedAtMs: Date.now(), cause, retryable: true, ...(diagnostic ? { diagnostic } : {}) });
+        }).catch(() => undefined);
         return await ready.promise;
 
         async function read() {
             const body = pictures?.length ? pictureBody(request, pictures, effectSignal ?? signal) : undefined;
             const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, request, signal, undefined, undefined, body);
             if (!submitted.ok) {
-                ready.resolve(unavailable(submitted.body.errorCode));
+                refusalCode = submitted.body.errorCode;
                 return;
             }
             const { response } = submitted;
             if (!response.ok) {
                 const failure = ActionExecuteFailureSchema.safeParse(await response.json());
-                ready.resolve(unavailable(failure.success ? failure.data.errorCode : undefined));
+                if (failure.success) recordBrokerRefusal(failure.data);
                 return;
             }
             if (!response.body || !response.headers.get('content-type')?.startsWith(BROKER_NDJSON_CONTENT_TYPE)) {
-                ready.resolve(unavailable());
+                cause = 'protocolError';
+                if (request.kind !== 'start') refusalCode = 'broker_operation_unavailable';
                 return;
             }
-            let cause: 'connectionLost' | 'protocolError' = 'connectionLost';
-            let admitted = false;
-            let refusalCode: string | undefined;
-            try {
-                for await (const value of readBrokerNdjson(response.body)) {
-                    const event = privateBrokerSessionEventSchema.safeParse(value);
-                    if (event.success && event.data.event.sessionId === sessionId) {
-                        publish(event.data.event);
-                        continue;
+            hasObservationStream = true;
+            for await (const value of readBrokerNdjson(response.body)) {
+                const event = privateBrokerSessionEventSchema.safeParse(value);
+                if (event.success && event.data.event.sessionId === sessionId) {
+                    const observation = event.data.event;
+                    if (request.kind === 'start' && ('inputIds' in observation) && observation.inputIds.includes(request.inputId)
+                        && (observation.kind === 'input-rejected' || observation.kind === 'input-accepted' || observation.kind === 'input-custody-unknown')) {
+                        reportedFirstInput = true;
                     }
-                    const readingAsked = privateBrokerSessionReadingSchema.safeParse(value);
-                    if (readingAsked.success) {
-                        ({ reading } = readingAsked.data);
-                        continue;
-                    }
-                    if (privateBrokerSessionAcceptedSchema.safeParse(value).success) {
-                        admitted = true;
-                        ready.resolve({ status: 'admitted' });
-                        continue;
-                    }
-                    const refusal = ActionExecuteFailureSchema.safeParse(value);
-                    if (!refusal.success) throw new BrokerNdjsonProtocolError('Invalid Broker Session observation');
-                    refusalCode = refusal.data.errorCode;
-                    ready.resolve(unavailable(refusalCode));
-                    return;
+                    publish(observation);
+                    continue;
                 }
-            } catch (error) {
-                if (error instanceof BrokerNdjsonProtocolError) cause = 'protocolError';
-            } finally {
-                ready.resolve(unavailable('broker_operation_outcome_uncertain'));
-                const diagnostic = refusalCode ? { code: refusalCode, severity: 'error' } as const
-                    : admitted && cause === 'connectionLost' ? { code: HOME_BROKER_REPLY_STREAM_LOST, severity: 'warning' } as const : undefined;
-                if (!signal.aborted) publish({ kind: 'runtime-ended', sessionId, sequence: sequence + 1,
-                    emittedAtMs: Date.now(), cause, retryable: true, ...(diagnostic ? { diagnostic } : {}) });
+                const readingAsked = privateBrokerSessionReadingSchema.safeParse(value);
+                if (readingAsked.success) {
+                    ({ reading } = readingAsked.data);
+                    continue;
+                }
+                if (privateBrokerSessionAcceptedSchema.safeParse(value).success) {
+                    admitted = true;
+                    ready.resolve({ status: 'admitted' });
+                    continue;
+                }
+                const refusal = ActionExecuteFailureSchema.safeParse(value);
+                if (!refusal.success) throw new BrokerNdjsonProtocolError('Invalid Broker Session observation');
+                recordBrokerRefusal(refusal.data);
+                return;
             }
+        }
+
+        function recordBrokerRefusal(failure: z.output<typeof ActionExecuteFailureSchema>) {
+            refusalCode = failure.errorCode;
+            definitelyNotStarted = failure.effectAttempted === false;
         }
     }
 

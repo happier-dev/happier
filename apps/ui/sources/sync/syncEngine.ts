@@ -6061,6 +6061,7 @@ class Sync {
         deliveryIntent?: SendPendingMessageNowDeliveryIntent;
     }, options?: PendingQueueOwnerOptions & {
         targetExecutionRunId?: string;
+        retryBrokerStart?: (session: Session) => Promise<SendPendingMessageNowResult | undefined>;
         prepareRetainedInput?: (session: Session) => Promise<void>;
     }): Promise<SendPendingMessageNowResult> {
         const embedScope = this.embedSessionScope;
@@ -6103,6 +6104,11 @@ class Sync {
         }
 
         await assertPendingMessageProjectionTransportableV2(sessionId, pending.localId, outboxScope);
+
+        if (options?.retryBrokerStart) {
+            const brokerRetry = await options.retryBrokerStart(session);
+            if (brokerRetry) return brokerRetry;
+        }
         await options?.prepareRetainedInput?.(session);
 
         const deliveryIntent = pending.deliveryIntent ?? 'interrupt_and_send';

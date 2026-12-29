@@ -51,6 +51,7 @@ const install = `${brokerAccountClosureSchema}
         digest text NOT NULL,
         result jsonb
     );
+    ALTER TABLE broker_operation ADD COLUMN IF NOT EXISTS cloud_start jsonb;
     ${brokerRentalSchema}
     CREATE TABLE IF NOT EXISTS broker_data_view_arm (
         home_id text NOT NULL,
@@ -109,6 +110,12 @@ export type BrokerEntryRow = Readonly<{
 }>;
 
 export type BrokerPinnedEntryRow = BrokerEntryRow & Readonly<{ pinned_digest: string }>;
+
+export type BrokerCloudStartScope = Readonly<{
+    homeId: string; accountId: string; sessionId: string; localId: string; entryDigest: string; launchDigest: string;
+}>;
+
+type BrokerCloudStart = BrokerCloudStartScope & Readonly<{ retryOf?: string; retriedBy?: string }>;
 
 // A pin resolves in one join. Only activation moves these links, and every link goes straight to the current entry.
 const resolvedBrokerEntry = (standingRental = false) => `FROM broker_credential_binding AS pin
@@ -465,11 +472,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 'reauthRequired' in replacement]);
             return rows[0]?.storage_version ?? null;
         },
-        async readEntries(digests: readonly string[], { standingRental = false }: { standingRental?: boolean } = {}): Promise<BrokerPinnedEntryRow[]> {
+        async readEntries(digests: readonly string[], { standingRental = false }: { standingRental?: boolean } = {}) {
             // A running rental keeps the signed provider terms and envelope it was admitted with.
             // Only withdrawal follows the signed successor.
             const entry = standingRental ? 'pin' : 'live';
-            const { rows } = await pool.query<BrokerPinnedEntryRow>(`SELECT ${entry}.scope, ${entry}.entry_digest, pin.entry_digest AS pinned_digest, ${entry}.envelope,
+            const { rows } = await pool.query<BrokerPinnedEntryRow & { resource_id: string }>(`SELECT
+                ${entry}.resource_id, ${entry}.scope, ${entry}.entry_digest, pin.entry_digest AS pinned_digest, ${entry}.envelope,
                 live.withdrawn OR live.target->>'oauth' IS NOT DISTINCT FROM 'replaced' AS withdrawn,
                 ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${entry}.target->'installation' AS installation,
                 ARRAY(SELECT key FROM jsonb_each(live.target->'pins') WHERE value <> 'null'::jsonb) AS active_scope_keys
@@ -496,9 +504,10 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         },
         async consumeEntries(
             digests: readonly string[], operationId: string, digest: string,
-            { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false }: {
+            { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false, cloudStart }: {
                 database?: Pool | PoolClient;
                 initialResult?: object;
+                cloudStart?: BrokerCloudStart;
                 permissionResourceId?: string;
                 allowWithdrawn?: boolean;
                 standingRental?: boolean;
@@ -515,17 +524,65 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 )) AND pin.entry_digest = ANY($1::text[]) AND ($5::boolean OR (NOT live.withdrawn AND ${entry}.envelope IS NOT NULL))
                 ORDER BY live.entry_digest COLLATE "C" FOR UPDATE OF live
             ), consumed AS (
-                INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest, result)
-                SELECT $2, resource_id, revision, $3, $6::jsonb FROM active
+                INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest, result, cloud_start)
+                SELECT $2, resource_id, revision, $3, $6::jsonb, $7::jsonb FROM active
                 WHERE (SELECT COUNT(*) FROM active) = cardinality($1::text[])
                 ORDER BY pinned_digest COLLATE "C" LIMIT 1
                 ON CONFLICT (operation_id) DO NOTHING RETURNING operation_id
             ) SELECT scope, entry_digest, pinned_digest, envelope, withdrawn, storage_version, reauth_required, installation FROM active
                 WHERE EXISTS (SELECT 1 FROM consumed) ORDER BY pinned_digest COLLATE "C"`, [
-                digests, operationId, digest, permissionResourceId ?? null, allowWithdrawn, initialResult ?? null,
+                digests, operationId, digest, permissionResourceId ?? null, allowWithdrawn, initialResult ?? null, cloudStart ?? null,
             ]);
 
             return rows.length ? rows : undefined;
+        },
+        async consumeCloudStartRetry({ scope, operationId, digest, initialResult, previousOperationId, expiredPrevious }: {
+            scope: BrokerCloudStartScope;
+            operationId: string;
+            digest: string;
+            initialResult: object;
+            previousOperationId: string;
+            expiredPrevious?: Readonly<{ digest: string; result: object }>;
+        }): Promise<'admitted' | 'unavailable' | 'uncertain'> {
+            const refused = Symbol();
+            const uncertain = Symbol();
+            try {
+                return await inBrokerTransaction(pool, async database => {
+                    // Hold the existing credential consumption lock until the prior Start is linked or closed.
+                    const consumed = await this.consumeEntries([scope.entryDigest], operationId, digest, {
+                        database, initialResult, cloudStart: { ...scope, retryOf: previousOperationId },
+                    });
+                    if (!consumed) return 'unavailable';
+                    const linked = await database.query(`UPDATE broker_operation
+                        SET cloud_start = cloud_start || jsonb_build_object('retriedBy', $3::uuid)
+                        WHERE operation_id = $1 AND cloud_start @> $2::jsonb AND NOT (cloud_start ? 'retriedBy')
+                          AND result->'ok' = 'false'::jsonb AND result->'effectAttempted' = 'false'::jsonb`,
+                    [previousOperationId, scope, operationId]);
+                    if (linked.rowCount === 1) return 'admitted';
+
+                    if (expiredPrevious) {
+                        // Only a verified expired press can supply missing history. An existing row always wins.
+                        const closed = await database.query(`INSERT INTO broker_operation
+                            (operation_id, resource_id, credential_revision, digest, result, cloud_start)
+                            SELECT $1, resource_id, credential_revision, $4, $5::jsonb, $2::jsonb || jsonb_build_object('retriedBy', $3::uuid)
+                            FROM broker_operation WHERE operation_id = $3
+                            ON CONFLICT (operation_id) DO NOTHING`,
+                        [previousOperationId, scope, operationId, expiredPrevious.digest, expiredPrevious.result]);
+                        if (closed.rowCount === 1) return 'admitted';
+                    }
+
+                    const unresolved = await database.query(`SELECT 1 FROM broker_operation
+                        WHERE operation_id = $1 AND cloud_start @> $2::jsonb
+                          AND result->'ok' IS DISTINCT FROM 'true'::jsonb
+                          AND result->'effectAttempted' IS DISTINCT FROM 'false'::jsonb`, [previousOperationId, scope]);
+                    // A refusal rolls back the replacement consumption as well.
+                    throw unresolved.rowCount === 1 ? uncertain : refused;
+                });
+            } catch (error) {
+                if (error === refused) return 'unavailable';
+                if (error === uncertain) return 'uncertain';
+                throw error;
+            }
         },
         async read(resourceId: string): Promise<BindingRow | undefined> {
             if (isDeploymentBrokerGrantResourceIdV1(resourceId)) return undefined;
@@ -764,8 +821,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             return rows[0];
         },
         async readOutcome(operationId: string, activeGrant?: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'>) {
-            const { rows } = await pool.query<{ digest: string; result: unknown; resource_id: string }>(
-                `SELECT o.digest, o.result, o.resource_id FROM broker_operation o WHERE o.operation_id = $1
+            const { rows } = await pool.query<{ digest: string; result: unknown; resource_id: string; cloud_start: BrokerCloudStart | null }>(
+                `SELECT o.digest, o.result, o.resource_id, o.cloud_start FROM broker_operation o WHERE o.operation_id = $1
                     ${activeGrant ? `AND o.resource_id = $2 AND o.credential_revision = $3 AND EXISTS (
                         SELECT 1 FROM broker_credential_binding b WHERE b.resource_id = o.resource_id
                             AND b.revision = o.credential_revision AND NOT b.withdrawn
@@ -773,11 +830,11 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             return rows.at(0);
         },
         async claimAdmittedOperation(operationId: string, digest: string, admission: object) {
-            const result = await pool.query(
-                'UPDATE broker_operation SET result = NULL WHERE operation_id = $1 AND digest = $2 AND result = $3',
+            const { rows } = await pool.query<{ resource_id: string }>(
+                'UPDATE broker_operation SET result = NULL WHERE operation_id = $1 AND digest = $2 AND result = $3 RETURNING resource_id',
                 [operationId, digest, admission],
             );
-            return result.rowCount === 1;
+            return rows[0]?.resource_id;
         },
         async settle(operationId: string, result: object) {
             await pool.query('UPDATE broker_operation SET result = $2 WHERE operation_id = $1 AND result IS NULL', [operationId, result]);

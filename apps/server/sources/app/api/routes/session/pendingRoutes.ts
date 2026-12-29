@@ -62,7 +62,7 @@ import { log } from "@/utils/logging/log";
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import { PendingDeliveryBlockedReasonSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { PendingDeliveryBlockedReasonSchema, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingMessageRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -585,6 +585,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             .union([z.literal("true"), z.literal("false"), z.literal("1"), z.literal("0")])),
                         projection: z.optional(z.literal("localIds")),
                         includeNativeAnswers: z.optional(z.literal('1')),
+                        reconcileAdmittedStart: z.optional(z.literal('1')),
                         activationRequestId: z.optional(z.string().check(z.minLength(1))),
                     })),
             },
@@ -644,9 +645,24 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (request.params.runId && !targetPendingState) {
                 return reply.code(500).send({ error: "internal" });
             }
-            const pendingJson = projection === "localIds"
-                ? res.pending.map((row) => ({ localId: row.localId }))
-                : (res.pending as PendingMessageRow[]).map(toPendingJson);
+            const fullRows = projection === 'full' ? res.pending as PendingMessageRow[] : undefined;
+            if (request.query?.reconcileAdmittedStart === '1' && !request.params.runId && activationRequestId === undefined
+                && authentication.verifiedPresentAccountCredential && fullRows) {
+                const candidateLocalIds = fullRows.filter(row => row.status === 'queued' && row.content.t === 'plain'
+                    && row.authorAccountId === request.userId
+                    && (row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                        || row.deliveryBlockedReason === 'delivery_outcome_uncertain' || row.requestedAction?.kind === 'send_now'))
+                    .map(row => row.localId);
+                if (candidateLocalIds.length) {
+                    const reportCleanupFailure = (error: unknown) => logUnexpectedRequestError(error, {
+                        module: 'fastify-error', httpRequestId: request.id, method: request.method, route: request.routeOptions.url,
+                    });
+                    void import('@/app/session/cloud/retryAdmittedHomeCloudStart').then(({ recoverAdmittedHomeCloudStartOnPendingRead }) =>
+                        recoverAdmittedHomeCloudStartOnPendingRead({ sessionId, accountId: request.userId, candidateLocalIds,
+                            openPublisher: app.openHomeCloudPublisher, reportCleanupFailure })).catch(reportCleanupFailure);
+                }
+            }
+            const pendingJson = fullRows ? fullRows.map(toPendingJson) : res.pending.map(row => ({ localId: row.localId }));
             return sendJsonWithHttpEntityTag(request, reply, { pending: pendingJson,
                 ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
                 ...(request.params.runId ? {
@@ -882,6 +898,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 if (res.error === "session-not-found" || res.error === "not-found") return reply.code(404).send({ error: res.error });
                 if (res.error === "action-conflict" || res.error === "already-sent") return reply.code(409).send({ error: res.error });
                 if (res.error === "reset-start-unsupported") return reply.code(409).send({ error: res.error });
+                if (res.error === 'broker-admission-refused') return reply.code(409).send(res.failure);
                 if (res.error === "transaction-unavailable") return sendTransactionUnavailable(reply, res);
                 return reply.code(500).send({ error: res.error });
             }

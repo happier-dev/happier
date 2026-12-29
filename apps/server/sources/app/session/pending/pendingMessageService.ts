@@ -25,6 +25,7 @@ import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, ty
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import type { PrivateBrokerSendAdmission } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
 import { admitHomeCloudBrokerSend } from '../cloud/admitHomeCloudBrokerSend';
@@ -3806,7 +3807,8 @@ export type UpdatePendingRequestedActionResult =
         homeWakePlacement?: HomeSessionRuntimePlacement;
       }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "already-sent" | "action-conflict" | "reset-start-unsupported" | "internal" }
-    | { ok: false; error: "transaction-unavailable"; retryAfterMs: number };
+    | { ok: false; error: "transaction-unavailable"; retryAfterMs: number }
+    | typeof pendingBrokerSignerUnavailable;
 
 export async function updatePendingRequestedAction(params: Readonly<{
     actorUserId: string;
@@ -3820,6 +3822,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
     resumeWhenAvailable?: boolean;
     expectedQuotaRefusalAtMs?: number;
     authentication: SessionAccessAuthentication;
+    /** Internal result of Broker retry admission, never read from a Pending PATCH. */
+    admittedBrokerStartRetry?: Readonly<{ requester: HomeCloudRequester; previousOperationId: string }>;
 }>): Promise<UpdatePendingRequestedActionResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
@@ -3880,6 +3884,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 deliveryBlockedReason: true,
                 discardedReason: true,
                 deliveryFailure: true,
+                requesterBootstrap: true,
                 targetExecutionRunId: true,
                 providerAction: true,
                 requestedAction: true,
@@ -3906,6 +3911,15 @@ export async function updatePendingRequestedAction(params: Readonly<{
         }
         if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false,
             error: existing.discardedReason === "provider_accepted" ? "already-sent" : "not-found" } as const;
+        const signedStart = readHomeCloudPendingRequester(existing.requesterBootstrap)?.brokerJob?.press.request;
+        const changesDispatch = requestedActionResult.data.kind === "send_now" || requestedActionResult.data.kind === "steer_now";
+        const retry = params.admittedBrokerStartRetry;
+        if (retry && signedStart?.operationId !== retry.previousOperationId) {
+            return { ok: false, error: "action-conflict" } as const;
+        }
+        if (changesDispatch && signedStart?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !retry) {
+            return pendingBrokerSignerUnavailable;
+        }
         const currentActionResult = PendingRequestedActionV1StoredSchema.safeParse(
             existing.requestedAction ?? { v: 1, kind: "enqueue" },
         );
@@ -3919,11 +3933,11 @@ export async function updatePendingRequestedAction(params: Readonly<{
         const canReplaceQueued = existing.status === "queued" && existing.deliveryState === null;
         const canReplaceBlocked = existing.status === "queued"
             && existing.deliveryState === "blocked"
-            && !isPendingDeliveryProviderEffectPossibleV1(normalizePendingDeliveryStatusV1({
+            && (retry !== undefined || !isPendingDeliveryProviderEffectPossibleV1(normalizePendingDeliveryStatusV1({
                 status: existing.status,
                 deliveryState: existing.deliveryState,
                 deliveryBlockedReason: existing.deliveryBlockedReason,
-            }));
+            })));
         let matchedQuotaRefusal: SessionRuntimeIssueV1 | undefined;
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
@@ -4014,7 +4028,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 requestedAction: requested,
                 resumeWhenAvailable: params.resumeWhenAvailable,
             });
-            if (!canReplaceBlocked && existing.providerAction === null && isDeepStrictEqual(currentAction, requestedActionResult.data)) {
+            if (!retry && !canReplaceBlocked && existing.providerAction === null && isDeepStrictEqual(currentAction, requestedActionResult.data)) {
                 const retained = await tx.sessionPendingMessage.count({ where: frozenWhere });
                 if (retained !== 1) {
                     return { ok: false, error: "action-conflict" } as const;
@@ -4069,10 +4083,14 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
-                        matchedQuotaRefusal
+                        retry !== undefined || (matchedQuotaRefusal
                             ? wasRefusedInputSentAgain(existing.requestedAction)
-                            : isRefusedInputSentAgainByPerson(existing, params.authentication),
+                            : isRefusedInputSentAgainByPerson(existing, params.authentication)),
                     ),
+                    ...(retry ? {
+                        requesterBootstrap: storeHomeCloudPendingRequester(retry.requester),
+                        deliveryFailure: existing.deliveryFailure ?? getActivePrismaRuntime().DbNull,
+                    } : {}),
                 },
             })).count;
             if (updatedCount !== 1) {

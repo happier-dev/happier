@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -12,6 +13,7 @@ export const BROKER_SESSIONS_PATH = '/v1/broker/sessions';
 const id = z.string().check(z.minLength(1));
 const target = { startOperationId: id, sessionId: id };
 const turn = { turnId: id, agentTurnId: id };
+const startRetryRead = z.strictObject({ previousJob: BrokerJobV1Schema });
 
 const sendProof = { operationId: z.uuid(), pressDigest: id };
 const sessionSelection = z.optional(AgentSessionSelectionV1Schema);
@@ -22,6 +24,7 @@ export const privateBrokerSendAdmittedSchema = z.strictObject({ ok: z.literal(tr
 export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('models'), job: BrokerJobV1Schema }),
     z.strictObject({ kind: z.literal('start'), job: BrokerJobV1Schema, turnId: id, inputId: id }),
+    z.strictObject({ kind: z.literal('admit-start-retry'), job: BrokerJobV1Schema, previousJob: z.optional(BrokerJobV1Schema) }),
     z.strictObject({ kind: z.literal('attach'), ...target }),
     z.strictObject({ kind: z.literal('admit-send'), ...target, job: BrokerJobV1Schema }),
     z.strictObject({ kind: z.literal('send'), ...target, admission: z.strictObject(sendProof), localId: id, sessionSelection,
@@ -30,8 +33,22 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('take-up'), ...target, turn: z.strictObject({
         ...turn, providerStopAccepted: z.optional(z.literal(true)),
     }) }),
-    z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)) }),
+    z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)),
+        startRetry: z.optional(startRetryRead) }),
 ]);
+
+export const privateBrokerStartRetryAdmissionSchema = z.strictObject({
+    kind: z.literal('cloud-session-start-admitted'), job: BrokerJobV1Schema,
+});
+
+export const privateBrokerStartRetryReadSchema = z.strictObject({
+    ok: z.literal(true),
+    result: z.nullable(z.discriminatedUnion('state', [
+        z.strictObject({ state: z.literal('admitted'), operationId: z.uuid(), job: BrokerJobV1Schema }),
+        z.strictObject({ state: z.enum(['started', 'uncertain']), operationId: z.uuid() }),
+        z.strictObject({ state: z.literal('refused'), operationId: z.uuid(), failure: ActionExecuteFailureSchema }),
+    ])),
+});
 
 // Broker replies can carry a code alone. Supply severity for the Home runtime without changing the wire reply.
 export const privateBrokerSessionDiagnosticSchema = z.looseObject({

@@ -118,7 +118,7 @@ export function readBrokerSignedPressDigest(job: BrokerJobV1, signedInput?: Uint
 /** Admit an already parsed press before either the read or the effectful path opens an entry. */
 export async function admitBrokerPress(input: Readonly<{
     job: BrokerJobV1;
-    store: Pick<Awaited<ReturnType<typeof connectPrivateBrokerStore>>, 'readEntries'>;
+    store: { readEntries(digests: readonly string[]): Promise<BrokerPinnedEntryRow[]> };
     settings: Pick<BrokerJobSettings, 'brokerId' | 'proofLifetimeMs' | 'restoredAt'>;
     readOAuthMode?: ReadOAuthMode;
     admittedPerson?: Readonly<{ ownerAccountId: string; signingInput: Uint8Array }>;

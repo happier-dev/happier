@@ -4,10 +4,14 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AgentsModelsListInputSchema } from '@happier-dev/protocol/actions/specs/agentCatalog';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -17,19 +21,19 @@ import type { AgentSessionOpenRequest, AgentSessionSendRequest } from '@happier-
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { activateHomeCloudAgent } from '@/app/session/cloud/homeCloudAgentCatalog';
-import { buildHomeCloudLaunchMetadata } from '@/app/session/cloud/createHomeCloudSessionBirth';
+import { buildHomeCloudLaunchMetadata, readHomeCloudLaunchToolPolicy } from '@/app/session/cloud/createHomeCloudSessionBirth';
 import { readHomeCloudStartSelection } from '@/app/session/cloud/prepareAdmittedHomeCloudRuntime';
 import { readCloudModelInventory, requireHomeCloudModelProbe } from '@/app/session/cloud/readHomeCloudAgentModels';
 import { projectHomeCloudRuntimeConfiguration } from '@/app/session/cloud/projectHomeCloudOpenConfiguration';
 
-import type { BrokerEntryRow } from './privateBrokerStore';
+import type { BrokerCloudStartScope, BrokerEntryRow, BrokerPinnedEntryRow } from './privateBrokerStore';
 import { BROKER_BINARY_CONTENT_TYPE, readBrokerBinaryBody } from './privateBrokerBinaryBody';
 import { readPrivateBrokerSessionPictures } from './readPrivateBrokerSessionPictures';
 import { openBrokerNdjson } from './privateBrokerNdjson';
 import type { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
 import { createPrivateBrokerCloudSend } from './privateBrokerCloudSend';
 import { bindPrivateBrokerCloudInvocation, openPrivateBrokerCloudRuntime, reportBrokerCloudCleanupFailure } from './openPrivateBrokerCloudRuntime';
-import { privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema } from './privateBrokerSessionContract';
+import { privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryAdmissionSchema } from './privateBrokerSessionContract';
 import type { admitBrokerPress, readBrokerSignedPressDigest, registerPrivateBrokerJobRoutes } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
@@ -47,9 +51,45 @@ type StartRecord = z.output<typeof startRecord>['result'];
 type Opened = Awaited<ReturnType<typeof openPrivateBrokerCloudRuntime>>;
 type JobSettings = Parameters<typeof registerPrivateBrokerJobRoutes>[2];
 type BrokerStore = Parameters<typeof registerPrivateBrokerJobRoutes>[1];
+type SessionEvent = z.output<typeof privateBrokerSessionEventSchema>;
+type SessionRequest = z.output<typeof privateBrokerSessionRequestSchema>;
 
-function failure(error: unknown) {
-    return isPluginError(error) && error.code !== 'outcome_unknown' ? brokerFailure(error.code) : brokerUncertain();
+const retryAdmitted = (job: BrokerJobV1) => ({ kind: 'cloud-session-start-admitted', job } as const);
+const sessionAdmitted = { ok: true, result: 'admitted' } satisfies z.output<typeof privateBrokerSessionAcceptedSchema>;
+
+function readStartInput(job: BrokerJobV1) {
+    const { entries, operationId, requester: { sessionId } } = job.press.request;
+    const original = SessionSpawnNewHomeActionInputV2Schema.safeParse(job.input);
+    if (!original.success || !sessionId || entries.length !== 1) return undefined;
+    const { brokerRetryOf: retry, initialInput, homePictureUploadIds: pictureIds } = original.data;
+    const prompt = initialInput?.text;
+    if (!prompt && !pictureIds?.length) return undefined;
+    if (retry && (retry.sessionId !== sessionId || retry.operationId === operationId || !z.uuid().safeParse(retry.operationId).success)) return undefined;
+    const selection = readHomeCloudStartSelection(original.data);
+    if (!selection) return undefined;
+    const { agentTarget, connectedServices, configuration } = original.data;
+    const { allowedTools, unlistedTools } = readHomeCloudLaunchToolPolicy(original.data);
+    const launchDigest = computeCanonicalDomainSeparatedDigest('happier:broker:cloud-start-launch:v1', [
+        createCanonicalJsonSigningInput({
+            agentTarget,
+            connectedServices: connectedServices?.bindingsByServiceId ?? {},
+            providerEnvironment: configuration?.providerEnvironment ?? {},
+            providerSessionResume: configuration?.providerSessionResume ?? {},
+            allowedTools: allowedTools ?? [],
+            unlistedTools: unlistedTools ?? null,
+        }),
+    ]);
+    return { original: original.data, sessionId, entryDigest: entries[0]!.entryDigest, launchDigest, retry, selection, prompt, pictureIds };
+}
+
+function startRefused(result: ReturnType<typeof brokerFailure>) {
+    return { ...result, effectAttempted: false };
+}
+
+function failure(error: unknown, starting = false) {
+    if (!isPluginError(error) || error.code === 'outcome_unknown') return brokerUncertain();
+    const result = brokerFailure(error.code);
+    return starting && 'effectAttempted' in error.data && error.data.effectAttempted === false ? startRefused(result) : result;
 }
 
 export function createPrivateBrokerSessions(
@@ -94,6 +134,7 @@ export function createPrivateBrokerSessions(
         },
         row: Parameters<typeof openPrivateBrokerCloudRuntime>[0]['row'],
         suppliedAgent?: Parameters<typeof openPrivateBrokerCloudRuntime>[0]['agent'],
+        writeEvent: (event: SessionEvent) => void = stream.write,
     ) {
         const agent = suppliedAgent ?? await activateHomeCloudAgent(record.identity, stream.signal, reportBrokerCloudCleanupFailure);
         if (!agent) throw new Error('Cloud Session is unavailable on the Broker');
@@ -135,7 +176,7 @@ export function createPrivateBrokerSessions(
             if (event.kind === 'provider-session-id') providerSessionId = event.providerSessionId;
             try {
                 const parsed = privateBrokerSessionEventSchema.safeParse({ event: opened.protect(event) });
-                if (parsed.success) stream.write(parsed.data);
+                if (parsed.success) writeEvent(parsed.data);
                 else stream.abort();
             } catch {
                 stream.abort();
@@ -155,6 +196,7 @@ export function createPrivateBrokerSessions(
         pictures: Extract<Awaited<ReturnType<typeof readPrivateBrokerSessionPictures>>, { ok: true }>,
         row?: BrokerEntryRow,
         sessionSelection?: AgentSessionSelectionV1,
+        starting = false,
     ) {
         const outcome = Promise.withResolvers<z.output<typeof privateBrokerSessionSendAcceptedSchema> | ReturnType<typeof brokerFailure>>();
         const input: AgentSessionSendRequest = { inputIds: [inputId], input: {
@@ -173,7 +215,11 @@ export function createPrivateBrokerSessions(
                     outcome.resolve(accepted);
                 }
             });
-            if (event.kind === 'input-rejected') outcome.resolve(brokerFailure(event.diagnostic.code));
+            if (event.kind === 'input-rejected') {
+                const rejected = brokerFailure(event.diagnostic.code);
+                outcome.resolve(starting ? startRefused(rejected) : rejected);
+            }
+            if (starting && event.kind === 'input-custody-unknown') outcome.resolve(brokerUncertain());
         });
         const lost = () => outcome.resolve(brokerUncertain());
         signal.addEventListener('abort', lost, { once: true });
@@ -188,8 +234,10 @@ export function createPrivateBrokerSessions(
                 }
             }
             const result = await opened.runtime.send(input, { signal });
-            return result.status === 'admitted' ? brokerUncertain() : brokerFailure(result.diagnostic.code);
-        }, signal, operationId, row, pictures.readVerifiedImage).then(outcome.resolve, error => outcome.resolve(failure(error)));
+            if (result.status === 'admitted') return brokerUncertain();
+            const rejected = brokerFailure(result.diagnostic.code);
+            return starting ? startRefused(rejected) : rejected;
+        }, signal, operationId, row, pictures.readVerifiedImage).then(outcome.resolve, error => outcome.resolve(failure(error, starting)));
         try { return await outcome.promise; }
         finally {
             signal.removeEventListener('abort', lost);
@@ -202,8 +250,83 @@ export function createPrivateBrokerSessions(
         return { ok: true, result: result ?? { status: 'unsupported' } };
     }
 
-    async function press(job: BrokerJobV1, actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1, homeId: string) {
-        return await admit({ job, store, settings, authenticatedHome: homeId, operation: { actionId, allowsSessionRequester: true } });
+    async function press(
+        job: BrokerJobV1, actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        homeId: string, verificationTime?: number,
+    ) {
+        return await admit({ job, store, settings, authenticatedHome: homeId, verificationTime, operation: { actionId, allowsSessionRequester: true } });
+    }
+
+    async function verifyExpiredStart(job: BrokerJobV1, previousOperationId: string, scope: BrokerCloudStartScope) {
+        const { operationId, issuedAt, expiresAt, requester } = job.press.request;
+        if (operationId !== previousOperationId || expiresAt > Date.now() || requester.accountId !== scope.accountId) return undefined;
+        const previous = readStartInput(job);
+        if (!previous || previous.sessionId !== scope.sessionId || previous.entryDigest !== scope.entryDigest
+            || previous.launchDigest !== scope.launchDigest) return undefined;
+        const creationTag = previous.retry ? undefined : projectPresentSessionSpawnFirstInputCreationTagV1(job.input, '');
+        const localId = previous.retry?.localId ?? (creationTag ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creationTag }) : undefined);
+        if (localId !== scope.localId) return undefined;
+        const verified = await press(job, SESSION_SPAWN_NEW_ACTION_ID_V1, scope.homeId, issuedAt);
+        return verified.ok ? { digest: verified.digest, result: startRefused(brokerUnavailable()) } : undefined;
+    }
+
+    async function admitStartRetry({ job, previousJob }: Extract<SessionRequest, { kind: 'admit-start-retry' }>, homeId: string) {
+        const { operationId, requester: { accountId } } = job.press.request;
+        const start = readStartInput(job);
+        if (!start?.retry || job.press.request.homeId !== homeId || job.press.request.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            return brokerUnavailable();
+        }
+        const digest = readPressDigest(job);
+        if (!digest) return brokerUnavailable();
+        const { sessionId, entryDigest, launchDigest, retry } = start;
+        const scope = { homeId, accountId, sessionId, entryDigest, launchDigest, localId: retry.localId };
+
+        const previous = await store.readOutcome(operationId);
+        if (previous) return previous.digest === digest && previous.cloud_start?.retryOf === retry.operationId ? sessionAdmitted : brokerUnavailable();
+
+        const admitted = await press(job, SESSION_SPAWN_NEW_ACTION_ID_V1, homeId);
+        if (!admitted.ok) return admitted;
+        const expiredPrevious = previousJob && await verifyExpiredStart(previousJob, retry.operationId, scope);
+        const consumed = await store.consumeCloudStartRetry({
+            scope, operationId, digest, initialResult: retryAdmitted(job), previousOperationId: retry.operationId, expiredPrevious,
+        });
+        if (consumed === 'admitted') return sessionAdmitted;
+        if (consumed === 'uncertain') return brokerUncertain();
+        // Another request may have reserved this exact signed Retry while admission was in flight.
+        const replay = await store.readOutcome(operationId);
+        return replay?.digest === digest && replay.cloud_start?.retryOf === retry.operationId ? sessionAdmitted : brokerUnavailable();
+    }
+
+    async function readStartRetry(previousJob: BrokerJobV1, operationId: string, sessionId: string, homeId: string) {
+        const { operationId: signedOperationId, homeId: signedHomeId, requester, actionId } = previousJob.press.request;
+        if (signedOperationId !== operationId || signedHomeId !== homeId || requester.sessionId !== sessionId
+            || actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return brokerUnavailable();
+        const digest = readPressDigest(previousJob);
+        if (!digest) return brokerUnavailable();
+        const previous = await store.readOutcome(operationId);
+        if (!previous) return { ok: true, result: null } as const;
+        const scope = previous.cloud_start;
+        if (previous.digest !== digest || scope?.homeId !== homeId || scope.sessionId !== sessionId
+            || scope.accountId !== requester.accountId) return brokerUnavailable();
+        if (!scope.retriedBy) {
+            // Home can have adopted this Retry just before it stopped, leaving it unclaimed.
+            const current = scope.retryOf && privateBrokerStartRetryAdmissionSchema.safeParse(previous.result);
+            return { ok: true, result: current && current.success
+                ? { state: 'admitted', operationId, job: current.data.job } : null } as const;
+        }
+        // Only consumeCloudStartRetry writes this link, in the same transaction as the scoped replacement.
+        const replacement = await store.readOutcome(scope.retriedBy);
+        if (!replacement || replacement.cloud_start?.retryOf !== operationId) return brokerUnavailable();
+        const admitted = privateBrokerStartRetryAdmissionSchema.safeParse(replacement.result);
+        if (admitted.success) return { ok: true, result: {
+            state: 'admitted', operationId: scope.retriedBy, job: admitted.data.job,
+        } } as const;
+        const failure = ActionExecuteFailureSchema.safeParse(replacement.result);
+        if (failure.success && failure.data.effectAttempted === false) {
+            return { ok: true, result: { state: 'refused', operationId: scope.retriedBy, failure: failure.data } } as const;
+        }
+        const state = startRecord.safeParse(replacement.result).success ? 'started' : 'uncertain';
+        return { ok: true, result: { state, operationId: scope.retriedBy } } as const;
     }
 
     return async function handle(request: FastifyRequest, reply: FastifyReply) {
@@ -266,64 +389,94 @@ export function createPrivateBrokerSessions(
             }
             return reply;
         }
+        if (input.kind === 'read' && input.startRetry) {
+            const result = await readStartRetry(input.startRetry.previousJob, input.startOperationId, input.sessionId, homeId);
+            if (result.ok) reply.header('cache-control', 'no-store').send(result);
+            else refuse(result);
+            return reply;
+        }
+        if (input.kind === 'admit-start-retry') {
+            const result = await admitStartRetry(input, homeId);
+            if (result.ok) reply.send(result);
+            else refuse(result);
+            return reply;
+        }
         if (input.kind === 'start') {
-            const job = input.job;
+            const { job } = input;
             const { request: proof } = job.press;
-            const admitted = await press(job, SESSION_SPAWN_NEW_ACTION_ID_V1, homeId);
-            if (!admitted.ok) {
+            const start = readStartInput(job);
+            if (!start) {
+                refuse();
+                return reply;
+            }
+            const { original, sessionId, entryDigest, launchDigest, retry, selection, prompt, pictureIds } = start;
+            const { operationId, requester: { accountId } } = proof;
+            const scope = { homeId, accountId, sessionId, entryDigest, launchDigest, localId: input.inputId };
+
+            const admitted = retry ? undefined : await press(job, SESSION_SPAWN_NEW_ACTION_ID_V1, homeId);
+            if (admitted && !admitted.ok) {
                 refuse(admitted);
                 return reply;
             }
-            const original = SessionSpawnNewHomeActionInputV2Schema.safeParse(job.input);
-            const sessionId = proof.requester.sessionId;
-            const prompt = original.success ? original.data.initialInput?.text : undefined;
-            const pictureIds = original.success ? original.data.homePictureUploadIds : undefined;
-            if (!original.success || !sessionId || (!prompt && !pictureIds?.length) || admitted.entries.length !== 1) {
+            const digest = admitted?.digest ?? readPressDigest(job);
+            if (!digest || retry && (retry.localId !== input.inputId || proof.homeId !== homeId || proof.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1)) {
                 refuse();
                 return reply;
             }
-            const selection = readHomeCloudStartSelection(original.data);
-            if (!selection) {
-                refuse();
-                return reply;
-            }
-            const { operationId } = proof;
             await handlers.get(operationId);
             const stream = openBrokerNdjson(reply, closing);
             if (stream.signal.aborted) return reply;
-            const row = admitted.entries[0]!;
             let connectedHere = false;
+            let rejectedEvent: SessionEvent | undefined;
             const task = runConsumedPrivateBrokerOperation({
-                store, operationId, digest: admitted.digest, signal: stream.signal, success: startRecord,
+                store, operationId, digest, signal: stream.signal, success: startRecord,
                 preInvocationFailure: brokerUnavailable,
-                consume: () => store.consumeEntries(admitted.digests, operationId, admitted.digest),
+                async consume() {
+                    if (!retry) return await store.consumeEntries([entryDigest], operationId, digest, { cloudStart: scope });
+                    return await store.claimAdmittedOperation(operationId, digest, retryAdmitted(job));
+                },
                 readOutcome: () => store.readOutcome(operationId),
-                async run(rows) {
+                async run(consumed) {
+                    let entry: BrokerPinnedEntryRow;
+                    if (typeof consumed === 'string') {
+                        const [current] = await store.readEntries([entryDigest]);
+                        if (!current || current.withdrawn || current.resource_id !== consumed) {
+                            return startRefused(brokerFailure('broker_credential_withdrawn'));
+                        }
+                        entry = current;
+                    } else {
+                        entry = consumed[0]!;
+                    }
                     const pictures = await readPrivateBrokerSessionPictures(pictureIds, body, selection.identity);
-                    if (!pictures.ok) return pictures;
+                    if (!pictures.ok) return startRefused(pictures);
                     const agent = await activateHomeCloudAgent(selection.identity, stream.signal, reportBrokerCloudCleanupFailure);
-                    if (!agent) return brokerUnavailable();
+                    if (!agent) return startRefused(brokerUnavailable());
                     const descriptor = agent.resolveCloudSource(selection.selection.launch)?.descriptor;
-                    const entry = rows[0]!;
                     let binding;
                     try { binding = agent.resolveCredentialBinding(selection.connectedServices); }
                     catch (error) {
                         await agent.dispose().catch(reportBrokerCloudCleanupFailure);
-                        return failure(error);
+                        return startRefused(failure(error));
                     }
                     if (!descriptor || entry.scope.destination !== null || !('service' in entry.scope.ref) || !sameQualifiedConnectedAccountRef(binding.account, entry.scope.ref)) {
                         await agent.dispose().catch(reportBrokerCloudCleanupFailure);
-                        return brokerUnavailable();
+                        return startRefused(brokerUnavailable());
                     }
                     const { modelRef: _modelRef, ...configuration } = projectHomeCloudRuntimeConfiguration(
-                        buildHomeCloudLaunchMetadata(original.data, descriptor), selection.identity, agent.capabilities.cloudModels === true,
+                        buildHomeCloudLaunchMetadata(original, descriptor), selection.identity, agent.capabilities.cloudModels === true,
                     );
                     const record = { kind: 'cloud-session' as const, homeId, sessionId, accountId: proof.requester.accountId,
                         entryDigest: entry.pinned_digest, descriptor, identity: selection.identity, configuration };
                     const providerSessionId = selection.selection.launch.kind === 'resume' ? selection.selection.launch.providerSessionId : undefined;
-                    const connection = await openConnection(operationId, stream, { ...record, providerSessionId }, entry, agent);
+                    const connection = await openConnection(operationId, stream, { ...record, providerSessionId }, entry, agent, event => {
+                        // Publish the first-input rejection after settling the operation that enables a Retry.
+                        if (rejectedEvent) return;
+                        if (event.event.kind === 'input-rejected' && event.event.inputIds.includes(input.inputId)) rejectedEvent = event;
+                        else stream.write(event);
+                    }).catch(error => failure(error, true));
+                    if ('ok' in connection) return connection;
                     connectedHere = true;
-                    const accepted = await send(connection, operationId, prompt ?? '', input.inputId, input.turnId, pictures);
+                    const accepted = await send(connection, operationId, prompt ?? '', input.inputId, input.turnId, pictures, undefined, undefined, true);
                     if (!accepted.ok) return accepted;
                     const retainedId = connection.readProviderSessionId();
                     if (!retainedId) return brokerUncertain();
@@ -331,10 +484,17 @@ export function createPrivateBrokerSessions(
                 },
             }).then(async outcome => {
                 if (outcome.ok && !open.has(operationId)) {
-                    await openConnection(operationId, stream, outcome.result, row);
+                    const retained = await readStart(operationId, sessionId, homeId);
+                    if (!retained.ok) {
+                        stream.write(retained);
+                        stream.finish();
+                        return;
+                    }
+                    await openConnection(operationId, stream, retained.record, retained.row);
                     connectedHere = true;
                 }
-                stream.write(outcome.ok ? { ok: true, result: 'admitted' } : outcome);
+                if (rejectedEvent) stream.write(rejectedEvent);
+                stream.write(outcome.ok ? sessionAdmitted : outcome);
                 if (!outcome.ok || !connectedHere) stream.finish();
             }).catch(error => { stream.write(failure(error)); stream.finish(); }).finally(() => {
                 if (handlers.get(operationId) === task) handlers.delete(operationId);

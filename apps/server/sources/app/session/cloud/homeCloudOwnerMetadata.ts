@@ -73,6 +73,7 @@ export async function readAdmittedHomeCloudOwnerMetadata(params: Readonly<{
         active: row.active,
         hasTurn: row.latestTurnId !== null,
         runningTurnId: row.latestTurnStatus === 'in_progress' ? row.latestTurnId : null,
+        placement,
         admittedSharedMetadata: sharedMetadata.data,
         sharedMetadata: { ciphertext: row.metadata, expectedVersion: row.metadataVersion },
         agentState: { ciphertext: row.agentState, expectedVersion: row.agentStateVersion },
@@ -147,6 +148,17 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
         });
     });
     return {
+        replaceBrokerStartOperation(previousOperationId: string, operationId: string, expiresAt: number) {
+            return updateRuntime(runtime => {
+                if (runtime.cloudBrokerStartOperationId === operationId) return runtime;
+                if (runtime.cloudBrokerStartOperationId !== previousOperationId) {
+                    throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
+                }
+                const launch = runtime.cloudBrokerStartLaunchV1;
+                return { ...runtime, cloudBrokerStartOperationId: operationId,
+                    ...(launch ? { cloudBrokerStartLaunchV1: { ...launch, expiresAt } } : {}) };
+            });
+        },
         publishModeObservation(snapshot: AgentSessionModesSnapshot) {
             if (snapshot.modes === null && !snapshot.currentModeId) return;
             void updateRuntime(runtime => {

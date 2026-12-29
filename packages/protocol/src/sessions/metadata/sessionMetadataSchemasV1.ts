@@ -1,8 +1,11 @@
+import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
+import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
 import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
 import { AgentActivityKindV1Schema } from '../work/agentActivity/agentActivityKindV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
+import { DeploymentTimestampV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
@@ -1149,6 +1152,12 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   sessionExplicitStopV1: z.optional(SessionExplicitStopV1Schema),
   cloudStopAcceptedTurnId: z.optional(BoundedIdentifierSchema),
   cloudBrokerStartOperationId: z.optional(BoundedIdentifierSchema),
+  cloudBrokerStartLaunchV1: z.optional(z.strictObject({
+    localId: PendingLocalIdSchema,
+    expiresAt: z.optional(DeploymentTimestampV1Schema),
+    providerEnvironment: z.optional(AgentSessionProviderEnvironmentV1Schema),
+    providerSessionResume: z.optional(AgentSessionProviderResumeV1Schema),
+  })),
   providerBindingV1: z.optional(SessionProviderBindingMetadataV1Schema),
   modelSelectionIntentV1: z.optional(SessionModelSelectionIntentV1Schema),
   modelSelectionIntentV2: z.optional(SessionModelSelectionV2Schema),
@@ -2190,6 +2199,7 @@ const RUNTIME_OWNER_KEYS = [
   'sessionExplicitStopV1',
   'cloudStopAcceptedTurnId',
   'cloudBrokerStartOperationId',
+  'cloudBrokerStartLaunchV1',
   'providerBindingV1',
   'modelSelectionIntentV1',
   'modelSelectionIntentV2',

@@ -39,6 +39,7 @@ import { isTranscriptRowBodyTap } from '@/components/sessions/transcript/message
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { canRequestBrokerStartRetry } from '@/sync/domains/pending/readBrokerStartRetryCandidate';
 import { resolvePendingDeliveryFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { PopoverAnchor } from '@/components/ui/popover';
@@ -861,9 +862,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             : null;
         // The row's own blocked reason reads on its status line, after the state (the owner decides whether
         // the row states one). It needs the person, so it reads whole and wraps where the row is narrow.
-        const blockedDeliveryLabel = presentation.statesBlockedReason && deliveryBlockedPresentation
-            ? deliveryBlockedPresentation.message ?? t(deliveryBlockedPresentation.labelKey)
-            : null;
+        const statedIssue = presentation.statesBlockedReason ? deliveryBlockedPresentation : visualState.retryingDeliveryIssue;
+        const blockedDeliveryLabel = statedIssue ? statedIssue.message ?? t(statedIssue.labelKey) : null;
         const blockedDeliveryTestID = deliveryBlockedPresentation?.isUnknown
             ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`;
         // A block the start-failure banner states keeps "Queued" on the line; assistive tech still hears that cause here.
@@ -966,7 +966,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                    icon: 'paper-plane',
 	                    disabled: deliveryActionBusy,
 	                });
-	            } else if (canUseDirectDeliveryActions && !deliversByResume) {
+	            } else if (!deliversByResume && (canUseDirectDeliveryActions || canRequestBrokerStartRetry(message, session))) {
 	                forward.push({
 	                    id: 'sendNow',
 	                    title: sendNowActionLabel,

@@ -36,6 +36,8 @@ import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionIdSchema } from '../idsV1.js';
+import { BoundedIdentifierSchema } from '../metadata/sessionModelCatalogV1.js';
+import { PendingLocalIdProtocolSchema } from '../pending/pendingLocalId.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionInitialTriggerAdmissionV1Schema } from './sessionInitialTriggerAdmissionV1.js';
 import { SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
@@ -318,6 +320,11 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     directory: ManagedSessionDirectoryIntentV1Schema,
     sessionPlacement: SessionSpawnNewHomePlacementV1Schema,
     homePictureUploadIds: z.optional(HomePictureUploadIdsV1Schema),
+    brokerRetryOf: z.optional(z.strictObject({
+      operationId: BoundedIdentifierSchema,
+      sessionId: asProtocolZod(SessionIdSchema),
+      localId: asProtocolZod(PendingLocalIdProtocolSchema),
+    })),
     initialTriggers: z.optional(z.strictObject({
       preparedFinalSessionId: asProtocolZod(SessionIdSchema),
       definitions: z.array(SessionInitialTriggerAdmissionV1Schema),
@@ -327,8 +334,11 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home execution requires a Cloud Agent selection', ['configuration']) });
     }
-    refineCloudSessionFirstInput(applyFirstMessageTitle(input).initialInput, context, true);
-    if (input.homePictureUploadIds && !input.creationKey) {
+    refineCloudSessionFirstInput(input.brokerRetryOf ? input.initialInput : applyFirstMessageTitle(input).initialInput, context, true);
+    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement)) {
+      context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Start retry addresses an existing Session', ['brokerRetryOf']) });
+    }
+    if (input.homePictureUploadIds && !input.creationKey && !input.brokerRetryOf) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home pictures require a draft creation key', ['creationKey']) });
     }
   }));

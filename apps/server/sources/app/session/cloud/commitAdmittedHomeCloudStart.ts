@@ -24,6 +24,7 @@ import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCl
 import { prepareAdmittedHomeCloudRuntime, readHomeCloudStartSelection, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
 import { wakeIdleHomeCloudSession } from './reopenAdmittedHomeCloudSession';
+import { retryAdmittedHomeCloudStart } from './retryAdmittedHomeCloudStart';
 
 /** Resolve the first prompt and retain the new Session at Home before opening its publisher. */
 export async function commitAdmittedHomeCloudStart(params: Readonly<{
@@ -106,7 +107,8 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             homeId, input: existing ? { ...input, initialTriggers: undefined } : input, authentication: requester.authentication,
             descriptor: source.descriptor, providerSessionId: prepared?.providerSessionId,
             preparedSessionId: brokerProof?.requester.sessionId ?? undefined,
-            brokerStartOperationId: brokerProof?.operationId,
+            brokerStart: brokerProof && { operationId: brokerProof.operationId, expiresAt: brokerProof.expiresAt,
+                localId: buildSessionSpawnInitialInputLocalIdV1(identity) },
             accountSettings: params.accountSettings ?? undefined,
             birth: {
                 ...encryptionPolicy,
@@ -158,6 +160,9 @@ type AdmittedStart = Parameters<typeof commitAdmittedHomeCloudStart>[0];
 export async function startAdmittedHomeCloudSession(params: AdmittedStart & Readonly<{
     openPublisher: OpenHomeCloudPublisher;
 }>) {
+    if (params.input.brokerRetryOf) {
+        return await retryAdmittedHomeCloudStart({ ...params, retryOf: params.input.brokerRetryOf });
+    }
     const committed = await commitAdmittedHomeCloudStart(params);
     if (committed.kind === 'rejected') return committed;
     const { birth, initialInput } = committed;

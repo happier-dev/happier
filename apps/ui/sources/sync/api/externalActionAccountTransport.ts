@@ -73,7 +73,8 @@ import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/a
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
-import { deriveSessionCreationTagV1, resolveSessionSpawnCreationKeyV1, SESSION_CREATION_TAG_V1_PREFIX } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { deriveSessionCreationTagV1, resolveSessionSpawnCreationKeyV1, SESSION_CREATION_TAG_V1_PREFIX, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -1188,7 +1189,7 @@ export async function executeWithStagedHomeSessionPictures(params: Readonly<{
     }
 }
 
-function readRetainedHomeCloudCredentialSelection(metadata: SessionOwnerMetadataV1): HomeCloudCredentialSelection | null {
+export function readRetainedHomeCloudCredentialSelection(metadata: SessionOwnerMetadataV1): HomeCloudCredentialSelection | null {
     if (!metadata.nativeSession) return null;
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata.nativeSession);
     return agentTarget ? { agentTarget, connectedServices: metadata.connectedServices?.connectedServices } : null;
@@ -1216,7 +1217,7 @@ export function readHomeCloudSessionModelDiscovery(ownerMetadata: SessionOwnerMe
     };
 }
 
-async function readHomeCloudSendOptions(
+export async function readHomeCloudSendOptions(
     account: LazyActionAccountContext,
     ownerMetadata: SessionOwnerMetadataV1,
     metadata: Readonly<Record<string, unknown>>,
@@ -1248,6 +1249,17 @@ async function readHomeCloudSendOptions(
         return !disabled && requestedValue !== undefined && saved
             ? [[option.id, { value: requestedValue, updatedAtMs: saved.updatedAt }]] : [];
     }));
+}
+
+const HOME_CLOUD_START_SESSION_ID_PREFIX = 'cloud-start-';
+
+/** Previously created Sessions have no retained launch authoring. Their conventional address names the birth tag. */
+export function isLegacyHomeCloudStartFirstInput(sessionId: string, localId: string): boolean {
+    if (!sessionId.startsWith(HOME_CLOUD_START_SESSION_ID_PREFIX)) return false;
+    const tag = SessionCreationTagV1Schema.safeParse(
+        SESSION_CREATION_TAG_V1_PREFIX + sessionId.slice(HOME_CLOUD_START_SESSION_ID_PREFIX.length),
+    );
+    return tag.success && buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: tag.data }) === localId;
 }
 
 async function readHomeCloudPressSigner(params: Readonly<{
@@ -1372,11 +1384,14 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
     account.assertCurrent();
     signal?.throwIfAborted();
     const target = context?.externalActionTarget;
+    const targetSessionId = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        ? params.input.brokerRetryOf?.sessionId
+        : params.input.sessionId;
     if (account.credentialAuthorityKind !== 'account' || context?.authority === 'account_automation'
         || context?.actionCaller && context.actionCaller.kind !== 'host'
         || context?.externalActionExecutionAuthorization || context?.actionRequestAttributionV1
         || context?.admittedMachineTarget || target && (target.kind !== 'session'
-            || !('sessionId' in params.input) || target.sessionId !== params.input.sessionId)) {
+            || target.sessionId !== targetSessionId)) {
         return { ...failure('admission_unavailable'), effectAttempted: false };
     }
     let issued = false;
@@ -1390,10 +1405,12 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
             const creationTag = creationKey && deriveSessionCreationTagV1({
                 callerCreationNamespace: JSON.stringify(['cloud-session', account.serverIdentityId, account.accountId]), creationKey,
             });
-            const sessionId = params.input.initialTriggers?.preparedFinalSessionId
-                ?? (creationTag ? `cloud-start-${creationTag.slice(SESSION_CREATION_TAG_V1_PREFIX.length)}` : undefined);
+            const retry = params.input.brokerRetryOf;
+            const sessionId = retry?.sessionId ?? params.input.initialTriggers?.preparedFinalSessionId
+                ?? (creationTag ? HOME_CLOUD_START_SESSION_ID_PREFIX + creationTag.slice(SESSION_CREATION_TAG_V1_PREFIX.length) : undefined);
             const ref = readHomeCloudCredentialRef(params.input);
-            const signer = await readHomeCloudPressSigner({ account, actionId: params.actionId, ref, sessionId, signal });
+            const signer = await readHomeCloudPressSigner({ account, actionId: params.actionId, ref, sessionId, signal,
+                requiresBroker: retry !== undefined });
             if (signer.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
             if (await account.resolveAccountMode(signal) === 'e2ee') {
                 const refusal = await readHomeCloudDisclosureRefusal({ account, ref, context, signal,

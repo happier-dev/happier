@@ -56,6 +56,7 @@ export type PendingMessageVisualState = Readonly<{
     iconName: 'cloud-arrow-up' | 'clock' | 'navigation-arrow' | 'warning-circle';
     statusLabelKey?: TranslationKeyNoParams;
     deliveryBlockedPresentation?: PendingDeliveryBlockedReasonPresentation;
+    retryingDeliveryIssue?: PendingDeliveryBlockedReasonPresentation;
     deliveryMutationPolicy?: 'effect_possible';
     queuedRequestedAction?: NonNullable<PendingMessage['pendingRequestedAction']>['kind'];
     queuedReason?:
@@ -543,6 +544,23 @@ export function isPendingMessageProviderDeliveryInFlight(message: PendingMessage
 }
 
 export function getPendingMessageVisualState(
+    message: PendingMessage,
+    options?: Readonly<{ materializingLocalIds?: ReadonlySet<string> }> & PendingMessageQueuedStateOptions,
+): PendingMessageVisualState {
+    const state = projectPendingMessageVisualState(message, options);
+    if (!message.pendingDeliveryRuntimeIssue || (state.kind !== 'queued' && state.kind !== 'delivering' && state.kind !== 'materializing')) {
+        return state;
+    }
+    return {
+        ...state,
+        retryingDeliveryIssue: getPendingDeliveryBlockedReasonPresentation({
+            ...message,
+            pendingDeliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+        }),
+    };
+}
+
+function projectPendingMessageVisualState(
     message: PendingMessage,
     options?: Readonly<{ materializingLocalIds?: ReadonlySet<string> }> & PendingMessageQueuedStateOptions,
 ): PendingMessageVisualState {

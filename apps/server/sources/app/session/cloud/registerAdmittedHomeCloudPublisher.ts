@@ -21,6 +21,7 @@ export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepare
         placement: HomeSessionRuntimePlacement;
         expectedPublisherGeneration: bigint;
         metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
+        beforeOpen?(authority: HomeSessionPublisherAuthority): Promise<void>;
         /** The retained vendor turn this requester is admitted to take up. */
         runningTurn?: Readonly<{
             turnId: string; agentTurnId: string;
@@ -32,11 +33,12 @@ export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepare
 /** Adopt the registered generation before the admitted Open reaches the vendor. */
 export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters<typeof openAdmittedHomeCloudPublisher>[0], 'authority'> & Readonly<{
     presence: Presence;
+    beforeOpen?: Parameters<OpenHomeCloudPublisher>[0]['beforeOpen'];
     placement: HomeSessionRuntimePlacement;
     expectedPublisherGeneration: bigint;
     runningTurn?: Parameters<OpenHomeCloudPublisher>[0]['runningTurn'];
 }>) {
-    const { presence, placement, expectedPublisherGeneration, runningTurn, ...open } = params;
+    const { presence, placement, expectedPublisherGeneration, runningTurn, beforeOpen, ...open } = params;
     const { sessionId, accountId: publisherAccountId } = placement;
     const { signal: hostSignal, openSignal, requester, reportCleanupFailure } = open;
     const lifetime = new AbortController();
@@ -55,6 +57,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         });
         if (registered.status === 'rejected') throw new PluginError({ code: registered.reason, effectAttempted: false });
         authority = { ...placement, publisherGeneration: registered.publisherGeneration };
+        if (beforeOpen) await beforeOpen(authority);
         void publishSessionAfterCommit(sessionId, 'Runtime registered', () => publishSessionPublisherReachability({
             sessionId, publisherAccountId, result: registered,
         }));
