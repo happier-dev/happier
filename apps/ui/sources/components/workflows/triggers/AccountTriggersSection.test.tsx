@@ -387,7 +387,7 @@ function listRequests() {
 }
 function writtenContext(input: ReturnType<typeof AutomationDefinitionReconcileRequestSchema.parse>) {
     if (input.executionRecipe?.v !== 2 || input.executionRecipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
-    return input.executionRecipe.workflow.v;
+    return AutomationStoredWorkflowDefinitionV2Schema.parse(input.executionRecipe.workflow.v);
 }
 
 // The retained Account adapter below exercises settings, source intake and legacy
@@ -2556,7 +2556,7 @@ describe('Account Workflow Library and settings', () => {
             expect(writes()[1]?.triggers).toMatchObject([{ trigger: { schedule: { scheduleExpr: expect.stringMatching(/^30 10 /) } } }]);
             const current = rows[0]?.executionRecipe;
             if (current?.v !== 2 || current.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
-            expect(current.workflow.v.actionApprovals).toEqual(approved);
+            expect(AutomationStoredWorkflowDefinitionV2Schema.parse(current.workflow.v).actionApprovals).toEqual(approved);
             await reopened.pressByTestIdAsync(row);
             expect(approval(reopened)).toBe('automatic');
             await act(async () => reopened.findByType(ActionInputFields).props.onPatch({ argv: ['task', 'weekly'] }));

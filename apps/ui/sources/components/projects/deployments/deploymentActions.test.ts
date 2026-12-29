@@ -446,7 +446,7 @@ describe('deployment UI Action callbacks', () => {
         const recipe = row.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
         const { actionApprovals: _stored, ...asking } = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
-        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: asking } } });
+        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: projectNativeJsonValueForTransport(asking) } } });
         await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('0 6 * * *') });
         expect(stored()).toMatchObject({ schedule: { scheduleExpr: '0 6 * * *' }, enabled: true, automatic: false });
         expect(automations.rows.size).toBe(1);

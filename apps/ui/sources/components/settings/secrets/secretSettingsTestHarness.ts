@@ -79,7 +79,7 @@ export type SecretSettingsTestHarness = {
     resources: SavedSecretResourceMaterialV1[];
     recipients: SavedSecretResourceEnvelopeCensusRecipientV1[];
     updates: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>>;
-    creations: Array<ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>>;
+    creations: Array<ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse> & { resourceId: string }>;
     deletes: Array<ReturnType<typeof SharedSavedSecretDeleteInputV1Schema.parse>>;
     repairs: Array<ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>>;
     settingsWrites: unknown[];
@@ -170,7 +170,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const resources: SavedSecretResourceMaterialV1[] = [];
     const recipients: SavedSecretResourceEnvelopeCensusRecipientV1[] = [];
     const updates: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>> = [];
-    const creations: Array<ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>> = [];
+    const creations: SecretSettingsTestHarness['creations'] = [];
     const deletes: Array<ReturnType<typeof SharedSavedSecretDeleteInputV1Schema.parse>> = [];
     const repairs: Array<ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>> = [];
     const settingsWrites: unknown[] = [];
@@ -267,7 +267,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         }
         if (path === '/v1/account/saved-secrets/resources' && init?.method === 'POST') {
             const body=SharedSavedSecretCreateInputV1Schema.parse(JSON.parse(String(init.body)));
-            creations.push(body);
+            if (!body.resourceId) throw new Error('The App names the secret it creates');
+            creations.push({ ...body, resourceId: body.resourceId });
             const ownerEnvelope=body.keyEnvelopes?.find(envelope=>envelope.recipientAccountId===accountId);
             resources.push(SavedSecretResourceMaterialV1Schema.parse({resourceId:body.resourceId,encryptionMode:body.encryptionMode,
                 storedContent:body.storedContent,recipientEnvelope:ownerEnvelope?{encryptedDataKey:ownerEnvelope.encryptedDataKey,

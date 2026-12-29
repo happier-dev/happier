@@ -23,6 +23,7 @@ import {
 import {
   ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import {
   SESSION_RUNNER_RUNTIME_METADATA_KEY,
   type SessionRunnerRuntimeStateV1} from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
@@ -6862,8 +6863,8 @@ describe('SessionView (direct sessions)', () => {
     // The runner restores its working intent after the transition is refused.
     const committed = storage.getState().sessions.s1;
     const ownerMetadata = readSessionOwnerMetadataView(committed);
-    const committedIntent = ownerMetadata?.modelSelectionIntentV2;
-    if (!ownerMetadata || !committedIntent) throw new Error('Expected the committed model intent');
+    if (!ownerMetadata) throw new Error('Expected the committed model intent');
+    const committedIntent = SessionModelSelectionV2Schema.parse(ownerMetadata.modelSelectionIntentV2);
     expect(committedIntent.ref).toMatchObject({ modelId: next.modelId });
     expect(ownerMetadata.sessionModelsV1?.activeSelectionV1).toBeUndefined();
     const restored = createModelIntentV2MetadataCasCandidate({
