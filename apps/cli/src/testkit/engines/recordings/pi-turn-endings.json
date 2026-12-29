@@ -4,7 +4,7 @@
   "cases": {
     "a rejected credential": {
       "status": "failed",
-      "personReads": "Authentication failed",
+      "personReads": "The Provider rejected the credential[.]",
       "frames": [
         {"type": "agent_start"},
         {"type": "turn_start"},

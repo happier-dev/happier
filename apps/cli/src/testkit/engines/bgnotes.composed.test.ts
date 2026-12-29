@@ -91,8 +91,10 @@ describe.each(notices)('$agent recorded non-terminal notice', ({ withEngine, mes
       expect.soft(result, 'the final answer excludes the warning').toEqual({ kind: 'text', value: answer });
       if (surface === 'attached') {
         expect(JSON.stringify(run.readRunTranscriptSources().rows)).toContain(message);
-      } else if (result?.kind === 'text' && result.value === answer) {
-        expect(JSON.stringify(await run.readAppTranscript()), 'opt-in detached transcript').toContain(message);
+      } else {
+        await vi.waitFor(async () => {
+          expect(JSON.stringify((await run.readAppTranscript()).transcript), 'opt-in detached transcript').toContain(message);
+        });
       }
     } finally {
       await run.dispose();
@@ -149,21 +151,25 @@ it('retains the detached transcript across reopening, disregards an interrupted 
 
 it('only returns detached transcript rows to the Account recorded as the starter', () => withCodexEngine(async engine => {
   const run = await startRun(engine, 'First message', { accountId: 'original-starter', provedStarter: true });
+  const notice = 'Starter-only notice';
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     await engine.vendor.replay!([{ method: 'guardianWarning', params: {
-      threadId: '$conversation', message: 'Starter-only notice',
+      threadId: '$conversation', message: notice,
     } }]);
     await engine.vendor.say('Original starter answer');
     await engine.vendor.finishTurn();
-    await run.outcome();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(async () => {
+      expect(JSON.stringify((await run.readAppTranscript()).transcript?.messages)).toContain(notice);
+    });
     expect(await run.readAppTranscript({ accountId: 'installed-owner' })).not.toHaveProperty('transcript');
     expect(await run.readAppTranscript({ accountId: 'another-person' })).not.toHaveProperty('transcript');
     expect(await run.readAppTranscript({ omitRequester: true })).not.toHaveProperty('transcript');
-    expect(await run.readAppTranscript()).toHaveProperty('transcript.messages');
     expect(await run.readAppTranscriptAfterHostExit({ accountId: 'installed-owner' }, 'installed-owner'))
       .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
-    expect(await run.readAppTranscriptAfterHostExit(undefined, 'installed-owner')).toHaveProperty('transcript.messages');
+    const reopened = await run.readAppTranscriptAfterHostExit(undefined, 'installed-owner');
+    expect(JSON.stringify(reopened.transcript?.messages)).toContain(notice);
   } finally {
     await run.dispose();
   }
@@ -278,8 +284,10 @@ it.each(['damaged row', 'missing key', 'unreadable journal'] as const)('keeps th
       await engine.vendor.say('The complete answer');
       await engine.vendor.finishTurn();
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
-      const original = JSON.stringify(await run.readAppTranscript());
-      for (const notice of notices) expect(original).toContain(notice);
+      await vi.waitFor(async () => {
+        const original = JSON.stringify((await run.readAppTranscript()).transcript);
+        for (const notice of notices) expect(original).toContain(notice);
+      });
       if (fault === 'damaged row') {
         const lines = (await readFile(path, 'utf8')).split('\n');
         const parts = (JSON.parse(lines[1]!) as string).split('.');
