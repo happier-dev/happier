@@ -417,11 +417,12 @@ trim_cache() { # mark bytes folders...
 }
 
 # What the runs that just started will still take, given what a small and a large one takes. Without this, many runs that
-# start at the same time all see the same free disk and memory and fill it together. Most small runs are done with
-# starting after three minutes; the large ones build for up to ten.
+# start at the same time all see the same free disk and memory and fill it together. Kept longer than a run takes to grow, it
+# counts twice: on 29 December 2026 small runs had what they use on average after two minutes, large ones after three minutes,
+# and 66 GB were kept for runs that already used theirs.
 still_takes() { # small large
   local start sum=0
-  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -3 -o -name 'large-*.start' -mmin -10 \) 2>/dev/null); do
+  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -2 -o -name 'large-*.start' -mmin -3 \) 2>/dev/null); do
     (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) sum=$((sum + $1)) ;; *) sum=$((sum + $2)) ;; esac
   done
   echo "$sum"
