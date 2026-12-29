@@ -640,9 +640,11 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       selectionAvailable = true;
       await refuse({ ...request, sessionId: 'foreign-session' }, 'unsupported_action');
       await refuse({ ...request, roleId: 'missing-role' }, 'role_target_unavailable');
+      await setAccountPolicy({ workDepthLimit: 4 });
       turnDepth = 4;
       await refuse(request, 'work_depth_exceeded');
       turnDepth = 0;
+      await setAccountPolicy({});
       permission = 'read-only';
       // A read-only Agent is refused at its tool's entrance, before anything of a Run exists.
       expect(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' }))

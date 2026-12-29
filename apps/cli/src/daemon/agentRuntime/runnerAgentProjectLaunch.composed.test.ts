@@ -675,10 +675,16 @@ it.each(['before_launch', 'after_dispatch'] as const)('preserves native input cu
   const outcomes: SessionProviderInputOutcome[] = [];
   const unsubscribe = host.subscribeProviderInputOutcomes?.(outcome => outcomes.push(outcome));
   onTestFinished(() => unsubscribe?.());
-  const result = await host.deliverInput('run', { text: 'Start' }, { localId: 'input' });
-  expect(result, nativeMethods.join(', ')).toMatchObject(phase === 'before_launch'
-    ? { status: 'rejected', diagnostic: { code: 'project_requester_credentials_unavailable' } }
-    : { status: 'unavailable', diagnostic: { code: 'codex_send_outcome_unknown' } });
+  const delivery = host.deliverInput('run', { text: 'Start' }, { localId: 'input' });
+  if (phase === 'before_launch') {
+    await expect(delivery, nativeMethods.join(', ')).resolves.toMatchObject({
+      status: 'rejected', diagnostic: { code: 'project_requester_credentials_unavailable' },
+    });
+  } else {
+    await expect(delivery, nativeMethods.join(', ')).rejects.toMatchObject({
+      executionRunErrorCode: 'codex_send_outcome_unknown',
+    });
+  }
   expect(turnDispatched, nativeMethods.join(', ')).toBe(phase === 'after_dispatch');
   expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(phase === 'after_dispatch');
   expect(events.some(event => event.kind === 'input-accepted')).toBe(false);

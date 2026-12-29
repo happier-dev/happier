@@ -18,6 +18,7 @@ import { inspectExternalSessionDestructiveQuiescence } from '@/api/session/exter
 import { readRetainedPlainRunnerExitMarker, retireExactTerminalControlServiceability, retireStoppedPlainRunnerControlServiceability } from './retireTerminalControlServiceability';
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
 import { writeSessionMarker } from '../sessionRegistry';
+import { readProcessIdentityByPid } from '../processIdentity';
 import type { TrackedSession } from '../types';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -394,6 +395,9 @@ describe('retireExactTerminalControlServiceability', () => {
         'does not retire hosted metadata without dead-runner and absent-host authority: $state, projection=$hasProjection', async ({ state, hasProjection }) => {
         await withConfiguredDaemonTestHome({ prefix: 'retire-host-authority-' }, async ({ homeDir }) => {
             const pid = state === 'live-runner' ? process.pid : 999_123_456;
+            const identity = state === 'live-runner' ? await readProcessIdentityByPid(pid) : undefined;
+            if (state === 'live-runner' && identity?.processStartTimeMs == null) throw new Error('Expected the live runner birth');
+            const startTimeMs = identity?.processStartTimeMs ?? 1;
             const sessionId = 'session-retire-host';
             if (state === 'present-host' || state === 'unreadable-host') {
                 await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId, handle: {
@@ -404,12 +408,12 @@ describe('retireExactTerminalControlServiceability', () => {
             vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).includes('/v2/sessions/')
                 ? { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 0,
                     metadata: JSON.stringify({ path: homeDir, hostPid: state === 'replacement-runner' ? pid + 1 : pid,
-                        hostProcessStartTimeMs: 1, terminal: { mode: 'tmux', ...(hasProjection ? { controlServiceabilityV1: {
+                        hostProcessStartTimeMs: startTimeMs, terminal: { mode: 'tmux', ...(hasProjection ? { controlServiceabilityV1: {
                             v: 1, attachmentId: 'old-host', state: 'servable', observedAt: 1 } } : {}) } }) }) }
                 : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }));
             const patch = vi.spyOn(axios, 'patch').mockRejectedValue(new Error('Unexpected metadata retirement'));
             const retirement = retireExactTerminalControlServiceability({ credentials: { token: 'fixture', encryption: null },
-                sessionId, terminalMode: 'plain', expectedRunner: { pid, startTimeMs: 1 }, stoppedAt: 1234 });
+                sessionId, terminalMode: 'plain', expectedRunner: { pid, startTimeMs }, stoppedAt: 1234 });
             if (state === 'replacement-runner') await expect(retirement).resolves.toBe('superseded');
             else await expect(retirement).rejects.toThrow('terminal_control_serviceability_retirement_runner_or_host_unresolved');
             expect(patch).not.toHaveBeenCalled();

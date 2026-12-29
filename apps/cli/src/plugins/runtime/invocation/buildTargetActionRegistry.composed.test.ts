@@ -963,6 +963,9 @@ describe('buildTargetActionInvocationRegistry', () => {
                                     ? { id: 'dpl-selected', projectId: 'prj-selected', readyState: request.method === 'POST' ? 'BUILDING' : 'READY' }
                                     : url.pathname.startsWith('/v9/projects/')
                                     ? { id: projectId, accountId: providerAccountId, name: 'Selected project',
+                                        ...(url.searchParams.get('rollbackInfo') === 'true' ? { targets: { production: {
+                                            id: 'dpl-selected', aliasAssigned: true,
+                                        } } } : {}),
                                         link: { type: 'github', org: repositoryOwner, repo: repositoryName, repoId: '42' } }
                                     : { repos: [{ id: 42, provider: 'github', namespace: repositoryOwner, slug: repositoryName }] };
                             } else if (url.pathname === '/client/v4/zones/zone-selected') {
@@ -1093,7 +1096,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                 : provider === 'preview' ? [
                     { method: 'GET', path: '/client/v4/accounts' },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
-                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews/${encodeURIComponent(previewName)}` },
@@ -1101,7 +1104,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}` }]
                 : provider === 'workers' ? [{ method: 'GET', path: '/client/v4/accounts' },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
-                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/triggers` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}` },
@@ -1353,9 +1356,12 @@ describe('buildTargetActionInvocationRegistry', () => {
                     value: { state: provider === 'vercel' ? 'succeeded' : 'running', providerDeploymentId } });
                 expect(await invokeRole('deploy', { ...deployInput, providerDeploymentId }))
                     .toMatchObject({ status: 'executed', value: { state: provider === 'vercel' ? 'succeeded' : 'running', providerDeploymentId } });
-                expect(requests).toEqual(provider === 'vercel' ? [{ method: 'POST', path: '/v13/deployments' },
+                expect(requests).toEqual(provider === 'vercel' ? [{ method: 'GET', path: `/v9/projects/${projectId}` },
+                    { method: 'POST', path: '/v13/deployments' },
                     { method: 'GET', path: '/v13/deployments/dpl-selected' },
-                    { method: 'GET', path: '/v13/deployments/dpl-selected' }]
+                    { method: 'GET', path: `/v9/projects/${projectId}` },
+                    { method: 'GET', path: '/v13/deployments/dpl-selected' },
+                    { method: 'GET', path: `/v9/projects/${projectId}` }]
                     : [{ method: 'POST', path: provider === 'preview'
                         ? `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/previews/${previewId}/builds`
                         : `/client/v4/accounts/${'a'.repeat(32)}/builds/triggers/trigger-selected/builds` },
@@ -1500,7 +1506,10 @@ describe('buildTargetActionInvocationRegistry', () => {
                                 requests.push(request.url);
                                 expect(request.headers?.authorization === 'Bearer fixture-provider-credential').toBe(true);
                                 const branch = {
-                                    id: 'branch-native', project_ref: 'preview-ref', parent_project_ref: 'parent-ref', name: branchName, persistent: false,
+                                    id: 'branch-native', name: branchName, persistent: false,
+                                    ...(request.method === 'POST'
+                                        ? { project_ref: 'created-preview-ref', parent_project_ref: 'preview-ref' }
+                                        : { project_ref: 'preview-ref', parent_project_ref: 'parent-ref' }),
                                 };
                                 return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(
                                     provider === 'Neon' ? { branches: [{ id: 'branch-native', project_id: 'parent-ref', name: branchName,
@@ -1523,11 +1532,12 @@ describe('buildTargetActionInvocationRegistry', () => {
                         sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'immutable-alpha', installSource: 'archive' as const } } } : {}) });
                 if (variant === 'owner' || variant === 'mutation') {
                     expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: variant === 'mutation'
-                        ? { status: 'provisioned', branchId: 'branch-native', providerEnvironment: { kind: 'native', selection: { branchId: 'preview-ref' } } }
+                        ? { status: 'provisioned', branchId: 'branch-native', providerEnvironment: { kind: 'native', selection: { branchId: 'created-preview-ref' } } }
                         : { branches: [{ branchId: 'branch-native', ...(provider === 'Neon'
                             ? { providerProjectId: 'parent-ref' } : { projectRef: 'preview-ref' }) }] } });
                     expect(requests).toEqual([provider === 'Neon' ? 'https://console.neon.tech/api/v2/projects/parent-ref/branches'
-                        : 'https://api.supabase.com/v1/projects/parent-ref/branches']);
+                        : variant === 'mutation' ? 'https://api.supabase.com/v1/projects/preview-ref/branches'
+                            : 'https://api.supabase.com/v1/projects/parent-ref/branches']);
                     expect(acquisitions).toBe(1);
                     if (variant === 'mutation') return;
                 } else {

@@ -4063,7 +4063,8 @@ describe('runPermissionModePromptLoop', () => {
 
     // Two mode changes and one /clear each replaced the Agent.
     expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledTimes(3);
-    expect(asked).toEqual(['first', 'reading', 'cleared']);
+    // A write in read-only mode is denied before an approval can be opened.
+    expect(asked).toEqual(['first', 'cleared']);
     expect(answers).toEqual(['approved_for_session', 'denied', 'approved_for_session', 'denied']);
   });
 

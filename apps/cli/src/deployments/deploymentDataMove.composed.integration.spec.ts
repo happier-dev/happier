@@ -201,7 +201,10 @@ function fixture(options: Options = {}) {
         completeReview: async () => {
             const hold = store.list().find(row => row.blockKind === 'wait' && row.lifecycle === 'waiting_for_review');
             if (!hold) throw new Error('Recovery review missing');
-            await store.commitFact({ key: hold.key, lifecycle: 'completed', result: { reviewed: true } });
+            const revision = hold.contentRevision;
+            if (revision === undefined) throw new Error('Recovery review revision missing');
+            await store.commitFact({ key: hold.key, lifecycle: 'completed',
+                review: { decision: { kind: 'use_result', requestedFromContentRevision: revision } } });
             return coordinator().run(input);
         } };
 }

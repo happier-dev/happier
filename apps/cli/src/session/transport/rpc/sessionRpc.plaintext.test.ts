@@ -1,4 +1,5 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -405,7 +406,7 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
       expect(JSON.parse(body)).toMatchObject({ v: 1, input: { sessionId } });
       cancellation.abort();
       await Promise.all([invocation, closed.promise]);
-      expect(requests).toEqual(['POST /v1/actions/session.goal.get']);
+      expect(requests).toEqual([`GET ${ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1}`, 'POST /v1/actions/session.goal.get']);
       expect(io).not.toHaveBeenCalled();
       expect(process.listenerCount('SIGINT')).toBe(interruptListeners);
     } finally {

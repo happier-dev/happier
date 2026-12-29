@@ -42,7 +42,7 @@ it('resolves a launch selection with one admitted discover request and no Team c
   expect(reads).toEqual([{ teamIds: [], resourceIds: ['chosen'], application }]);
 });
 
-it('falls back to legacy Team discovery only for a rejected request shape', async () => {
+it('carries an invalid selected discovery shape without falling back to a Team census', async () => {
   const reads: unknown[] = [];
   await expect(readSessionTeamCredentialResourceCatalog({
     applications: [application], resourceIds: ['chosen'],
@@ -51,11 +51,8 @@ it('falls back to legacy Team discovery only for a rejected request shape', asyn
       if (request.actionId === 'teams.list') return { items: [], nextCursor: null };
       return { error: 'invalid_resource_input' };
     },
-  })).resolves.toEqual([]);
-  expect(reads).toEqual([
-    { teamIds: [], resourceIds: ['chosen'], application },
-    { v: 1, scope: 'member', archived: 'active' },
-  ]);
+  })).rejects.toMatchObject({ failureCause: { actionCause: { errorCode: 'invalid_resource_input' } } });
+  expect(reads).toEqual([{ teamIds: [], resourceIds: ['chosen'], application }]);
 });
 
 it('carries the selected Team qualification refusal without widening the read', async () => {
