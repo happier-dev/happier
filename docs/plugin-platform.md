@@ -4655,8 +4655,11 @@ The ordinary `session.status.get` read carries an optional exact `agentTarget`
 projected from readable owner metadata by the shared Agent resolver. Its
 explicit accepted-workspace read remains the checkout authority; display paths
 and unreadable or older status responses supply neither proof. Portable
-configured Triage uses these existing reads and Session creation/input Actions,
-not a separate launcher. This is development source, not released availability.
+configured Triage uses these existing reads and Session creation/input Actions.
+When a Machine-hosted plugin Action starts a Session, its host-reviewed
+`session.spawn_new` child can prepare the directory and read the selected Agent’s
+readiness on the same admitted Machine installation. This behavior applies to
+0.3 development source.
 
 Dynamic host requests use the SDK `parsePluginHostActionInvocation` facade over
 Protocol's canonical plugin-surface identifier/input schemas, then ordinary

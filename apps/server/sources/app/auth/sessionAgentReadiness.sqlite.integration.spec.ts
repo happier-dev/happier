@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1,
     signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -301,6 +302,69 @@ describe('signed Session Agent readiness children', () => {
             await expect(verify({ witness: reviewedChild, method: RPC_METHODS.BASH })).resolves.toBeNull();
             await expect(verify({ witness: { ...reviewedChild, role: 'unreviewed' } })).resolves.toBeNull();
         } finally { await f.app.close(); }
+    });
+
+    it.each(['person', 'api_token'] as const)('spends a reviewed plugin Session start only on its admitted installation (%s)', async transport => {
+        const f = await createSignedDiscussionHttpFixture();
+        try {
+            await db.machine.update({ where: { id: f.machine.id }, data: { active: true, lastActiveAt: new Date(),
+                operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                    requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
+            const rootInput = { action: { pluginId: 'happier.triage', localId: 'sessions/start-entry-v1' }, input: {} };
+            const authorization = await f.mint(ACTION_INVOKE_ACTION_ID_V1, rootInput, transport === 'person');
+            const effectActionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+            const reviewedChild = { actionId: effectActionId, role: 'actions.execute',
+                inputDigest: computeActionInputApprovalDigestV1(effectActionId, { directory: { kind: 'path', path: '/workspace' } }) };
+            const refusals: string[] = [];
+            function verify(machineId: string, installationId: string, child?: ReviewedActionChildHttpProofV1) {
+                const method = `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`;
+                const requestId = randomUUID();
+                const params = 'opaque-directory';
+                const target = authorization.binding.target;
+                const proof = { authorizationToken: authorization.token, effectActionId, target, installationId,
+                    method, requestId, params, ...(child ? { reviewedChild: child } : {}) };
+                return verifyExternalActionMachineRpcExecution({ v: 1, authorization, effectActionId, target, installationId,
+                    ...(child ? { reviewedChild: child } : {}),
+                    machineSignature: signExternalActionMachineRpcRequestV1({ ...proof, privateKey: f.keyPair.secretKey }) },
+                { method, requestId, params, onRefusal: phase => { refusals.push(phase); } });
+            }
+            const installationId = f.machine.installationId!;
+            await expect(verify(f.machine.id, installationId, reviewedChild)).resolves.toMatchObject({ effectActionId,
+                binding: { accountId: f.account.id, machineId: f.machine.id } });
+            await expect(verify(f.machine.id, installationId)).resolves.toBeNull();
+            expect(refusals).toEqual(['effect_family']);
+            await expect(verify(f.machine.id, installationId, { ...reviewedChild, role: 'unreviewed' })).resolves.toBeNull();
+            await expect(verify(randomUUID(), installationId, reviewedChild)).resolves.toBeNull();
+            await expect(verify(f.machine.id, randomUUID(), reviewedChild)).resolves.toBeNull();
+        } finally { await f.app.close(); }
+    });
+
+    it('refuses contributed Start admission on another Account’s Machine and with Can use alone', async () => {
+        const owner = await createSignedDiscussionHttpFixture();
+        const guest = await createSignedDiscussionHttpFixture();
+        try {
+            await db.machine.update({ where: { id: owner.machine.id }, data: { active: true, lastActiveAt: new Date(),
+                operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                    requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
+            const requestAdmission = () => guest.app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+                headers: { authorization: `Bearer ${guest.presentUserToken}` },
+                payload: { v: 1, machineId: owner.machine.id, envelope: { v: 1, requestId: randomUUID(),
+                    target: { kind: 'machine', machineId: owner.machine.id },
+                    input: { action: { pluginId: 'happier.triage', localId: 'sessions/start-entry-v1' }, input: {} } } } });
+            const foreign = await requestAdmission();
+            expect(foreign.statusCode, foreign.body).toBe(409);
+            expect(foreign.json()).toMatchObject({ code: 'target_unavailable' });
+            const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: owner.account.id, machineId: owner.machine.id,
+                principal: { kind: 'account', accountId: guest.account.id }, level: 'view' }));
+            expect(grant.kind).toBe('saved');
+            const guestOnly = await requestAdmission();
+            expect(guestOnly.statusCode, guestOnly.body).toBe(403);
+            expect(guestOnly.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+        } finally {
+            await Promise.all([owner.app.close(), guest.app.close()]);
+        }
     });
 
     it('forwards the original signed readiness child through the real Home RPC router', async () => {

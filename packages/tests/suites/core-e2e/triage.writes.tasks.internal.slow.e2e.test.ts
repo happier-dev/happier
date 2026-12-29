@@ -2,14 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+  TriageStartEntrySessionResultV1Schema } from '../../../plugins/triage/src/actions/entrySessionProtocol';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '../../../plugins/triage/src/composer/openEntryDetails';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
   InternalTaskListOutputSchema,
   InternalTaskMutationOutputSchema,
   InternalTaskReadOutputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { connectUiTriageActionClient } from '@happier-tests/ui-action-client';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { connectUiPersonActionClient, connectUiTriageActionClient } from '@happier-tests/ui-action-client';
 
 import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -17,10 +22,61 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { createRunDirs } from '../../src/testkit/runDir';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { fetchMessagesPage } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 // QB: QB-60, QB-36 / U: U-TASKS-T4, U-TASKS-T5, U-TASKS-T8, U-TASKS-T9
 const run = createRunDirs({ runLabel: 'triage-writes-tasks-internal' });
+
+it('takes a ready Task through the Triage Action and delivers its first Session message', async () => {
+  const testDir = run.testDir('take-internal-task');
+  const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
+  onTestFinished(() => home.stop());
+  const owner = await home.createAccount('task-owner');
+  await home.claimHomeOwner(owner);
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent'),
+    captureEnvironmentKeys: [], logFullStdin: true, scenario: 'delegate-json' });
+  const machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const action = { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
+  const person = await connectUiPersonActionClient({ ...home.personActionConnection, accountSecret: owner.auth.accountSigningSeed,
+    presentedMachineAction: { action, target: { serverIdentityId: home.serverId, machineId: machine.target.machineId } } });
+  onTestFinished(() => person.close());
+  await waitFor(() => person.isAccountReady() && person.isMachineControlReady(machine.target.machineId));
+  await person.waitForPluginAccountAvailability();
+  await waitFor(person.isPresentedMachineActionReady);
+  const invoke = async (id: ActionId, input: unknown) => {
+    const result = await person.executeConfirmed(id, input, { surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, serverId: person.serverId });
+    if (!result.ok) throw new Error(`Action ${id} refused: ${JSON.stringify(result)}`);
+    return result.result;
+  };
+  const title = 'Take this Task from Triage';
+  const created = InternalTaskMutationOutputSchema.parse(await invoke('tasks.internal.create', { fields: { title } }));
+  if (created.status !== 'applied' || created.todo.version === undefined) throw new Error('Task version unavailable');
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(created.todo.id) };
+  const { sourceInstanceId } = INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1;
+  const display = { scopeLabel: 'Tasks', locator: { v: 1, displayPath: title, routingToken: created.todo.id } };
+  const text = 'Start work on this Task.';
+  const result = TriageStartEntrySessionResultV1Schema.parse(await person.pressInOwnPage(TRIAGE_APP_PAGE_LOCAL_ID_V1, {
+    v: 1, workspaceMode: 'reference_only', entryRef, sourceInstanceId, display,
+    destination: { kind: 'new', creationKey: randomUUID(),
+      spawn: { executionTarget: machine.target,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      materialization: { kind: 'referenceOnly', directory: machine.workspaceDir } },
+    finalOpen: 'suppressed', take: { expectedVersion: created.todo.version },
+    delivery: { kind: 'send', text, idempotencyKey: randomUUID(), attachments: [{ entryRef, sourceInstanceId, display, title }] },
+  }));
+  expect(result, JSON.stringify(result)).toMatchObject({ type: 'linked', sessionId: expect.any(String) });
+  if (result.type !== 'linked') throw new Error('Triage Start did not finish');
+  const claimed = InternalTaskReadOutputSchema.parse(await invoke('tasks.internal.read', { taskId: created.todo.id }));
+  expect(claimed).toMatchObject({ status: 'applied', todo: { attemptBinding: { sessionId: result.sessionId } } });
+  await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes(text));
+  const transcript = await fetchMessagesPage({ baseUrl: home.server.baseUrl, token: owner.auth.token,
+    sessionId: result.sessionId, afterSeq: 0, role: 'user' });
+  expect(transcript.messages).toHaveLength(1);
+});
 
 describe('Triage writes: internal Tasks through the Account Action boundary', () => {
   let server: StartedServer;

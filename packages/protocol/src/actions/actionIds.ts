@@ -153,7 +153,8 @@ export const MCP_APP_ACTION_IDS_V1 = [MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_AP
 export const SESSION_TOOLS_ACTION_IDS_V1 = [
   SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1,
 ] as const;
-export const ACTION_INVOKE_ACTION_ID_V1 = 'action.invoke' as const;
+import { ACTION_INVOKE_ACTION_ID_V1 } from './invokeActionIdV1.js';
+export { ACTION_INVOKE_ACTION_ID_V1 };
 export const WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 = 'workflow.anomaly.backtest' as const;
 export const WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 = { pluginId: 'happier.analytics-views', localId: 'read-series' } as const;
 export const PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 = 'projects.service.relocate' as const;

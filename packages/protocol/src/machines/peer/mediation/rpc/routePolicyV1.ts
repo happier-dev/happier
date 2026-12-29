@@ -1,7 +1,7 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
 import { MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1,
   SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
@@ -1487,13 +1487,13 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     return binding.actionId;
   }
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
-    // The receiving fresh-spawn Action already admitted this exact requester
-    // and Machine. Keep its private directory preparation on that local hop;
-    // materializing preparation and raw spawn retain their separate policies.
-    return binding?.actionId === 'session.spawn_new' && binding.target.kind === 'machine'
-      && binding.target.machineId === binding.machineId
-      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
-      ? binding.actionId : null;
+    if (!binding || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+      || (selectedTarget && (selectedTarget.machineId !== binding.machineId || selectedTarget.installationId !== binding.installationId))) return null;
+    // The native Start and the plugin's host-reviewed Start child spend the
+    // admission for this installation when checking the directory.
+    const reviewedPluginStart = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.contributedActionId !== undefined
+      && reviewedChild?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && reviewedChild.role === 'actions.execute';
+    return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || reviewedPluginStart ? SESSION_SPAWN_NEW_ACTION_ID_V1 : null;
   }
   if (method === RPC_METHODS.APPROVAL_REQUEST_DECIDE || method === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED) {
     // This is the fresh reviewer's decision authority, not the Artifact's

@@ -9327,7 +9327,8 @@ export async function verifyExternalActionMachineRpcExecution(
         && binding.handoffAdmission && execution.effectActionId !== binding.actionId && !handoffTargetBootstrapPurpose) {
         return refuse('effect_family');
     }
-    if ('authentication' in binding || binding.handoffContinuation || binding.handoffPreflight) {
+    const directoryPreflight = request.method.slice(separator + 1) === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+    if ('authentication' in binding || binding.handoffContinuation || binding.handoffPreflight || directoryPreflight) {
         const prefix = `${workflowSessionTarget?.sessionId ?? sessionRpcTarget?.sessionId ?? binding.machineId}:`;
         const method = managedGuestActivity && guestMethod ? guestMethod
             : request.method.startsWith(prefix) ? request.method.slice(prefix.length) : request.method;
@@ -9339,7 +9340,7 @@ export async function verifyExternalActionMachineRpcExecution(
                 ? binding.actionId : null
             : pendingEvent
             ? request.method === request.event ? 'session.message.send' : null
-            : method === RPC_METHODS.CAPABILITIES_DETECT
+            : method === RPC_METHODS.CAPABILITIES_DETECT || directoryPreflight
                 ? resolveMachineRpcExternalActionEffectV1(method, binding, {
                     machineId: request.method.slice(0, Math.max(separator, 0)), installationId: execution.installationId,
                 }, execution.reviewedChild)

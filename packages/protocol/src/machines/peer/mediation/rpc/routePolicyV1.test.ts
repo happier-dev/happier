@@ -246,6 +246,34 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, binding)).toBeNull();
     expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, binding)).toBeNull();
   });
+  it('keeps a contributed Session start’s directory and Agent reads on its admitted installation', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const target = { machineId: 'machine', installationId: 'installation' };
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'plugin-root', binding: {
+      ...target, accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', actionId: 'action.invoke', contributedActionId: 'test.plugin/actions/session-start',
+      requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: target.machineId },
+    } }).binding;
+    const child = { actionId: 'session.spawn_new', role: 'actions.execute', inputDigest: 'a'.repeat(43) };
+    const method = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+    expect(resolve(method, binding, target, child)).toBe('session.spawn_new');
+    expect(resolve(method, binding, target)).toBeNull();
+    expect(resolve(method, { ...binding, contributedActionId: undefined }, target, child)).toBeNull();
+    expect(resolve(method, binding, target, { ...child, role: 'deployment.prepare' })).toBeNull();
+    expect(resolve(method, binding, target, { ...child, actionId: 'session.message.send' })).toBeNull();
+    expect(resolve(method, binding, { ...target, machineId: 'other' }, child)).toBeNull();
+    expect(resolve(method, binding, { ...target, installationId: 'replacement' }, child)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, binding, target, child)).toBeNull();
+    expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, binding, target, child)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, binding, target, child)).toBeNull();
+    const inventory = { ...child, actionId: 'machines.agents.list', role: 'session_agent_inventory' };
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, target, inventory)).toBe('machines.agents.list');
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, target, child)).not.toBe(inventory.actionId);
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, target, { ...inventory, role: child.role })).not.toBe(inventory.actionId);
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, { ...target, installationId: 'replacement' }, inventory)).not.toBe(inventory.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, binding, target,
+      { ...child, actionId: 'machines.agents.install', role: 'session_agent_acquire' })).toBeNull();
+  });
   it('spends the admitted capability-refresh Action on its native detection effect', async () => {
     const { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'refresh-root', binding: {

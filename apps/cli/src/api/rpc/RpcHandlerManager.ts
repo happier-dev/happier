@@ -839,7 +839,9 @@ export class RpcHandlerManager {
             // The Home already verified the installed signer and opaque request. Keep its original
             // Action identity distinct from the relay's target-local cancellation correlation.
             const expectedAuthority = resolveExternalActionRootInvocationAuthority(parsedInputAuthorization.data);
-            const effectActionId = resolveMachineRpcExternalActionEffectV1(this.readUnprefixedMethod(request.method), binding);
+            // Home spent the reviewed Session start when admitting this exact preflight.
+            const homeAdmittedDirectoryPreflight = source === 'authenticated_home_socket'
+                && targetMethod === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
             return binding.machineId === this.scopePrefix && binding.machineId === this.localMachineId
                 && admission.machineId === binding.machineId && admission.installationId === binding.installationId
                 && admission.actorAccountId === binding.accountId && admission.custodianAccountId === binding.custodianAccountId
@@ -848,7 +850,8 @@ export class RpcHandlerManager {
                     ? source === 'authenticated_home_socket' && binding.target.kind === 'session'
                     : binding.target.kind === 'machine' && binding.target.machineId === binding.machineId)
                 && request.method === `${this.scopePrefix}:${this.readUnprefixedMethod(request.method)}`
-                && (effectActionId === binding.actionId
+                && (homeAdmittedDirectoryPreflight
+                    || resolveMachineRpcExternalActionEffectV1(targetMethod, binding) === binding.actionId
                     || isReviewScmPreparationEffectV1(binding.actionId, targetMethod))
                 && request.callerAuthority === expectedAuthority
                 && isDeepStrictEqual(binding.sessionActionOrigin, request.sessionActionOrigin);
