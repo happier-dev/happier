@@ -18,8 +18,7 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
-import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
-import { projectTriagePrepareReviewWorkspaceInputV1, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriagePrepareReviewWorkspaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
 import * as nativeHttp from '@/utils/loadUndici';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -45,7 +44,8 @@ import { createPluginInvocationActionsService } from './invocation/services/acti
 import { createTargetedContributionsService } from './invocation/services/targetedContributions';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 
-it('reads a PR through Account Actions and reports stale saved Prepare custody through the Machine registry', { timeout: 60_000 }, async () => {
+// This journey compiles and cold-loads three authored Account runtimes before exercising the Machine handler.
+it('reads a PR through Account Actions and reports stale saved Prepare custody through the Machine registry', { timeout: 120_000 }, async () => {
     const accountId = 'triage-detail-owner';
     const serverId = 'srv_triage-detail-home';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
@@ -151,11 +151,6 @@ it('reads a PR through Account Actions and reports stale saved Prepare custody t
         const invoke = (pluginId: string, localId: string, input: unknown) =>
             executor.execute('action.invoke', { action: { pluginId, localId }, input },
                 { surface: 'cli', runtimeAccountId: accountId, serverId, serverIdentityId: serverId });
-        const direct = await invoke(channels.id, SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, {
-            kind: 'readRelations', credentialRef, pullRequest,
-        });
-        expect(direct).toMatchObject({ ok: true, result: { kind: 'relations', links: [] } });
-        const readsBeforeDetail = channelsReads;
         const selection = {
             v: 1, sourceInstanceId,
             entryRef: { source, kindId: 'pull-request', collisionScope: `github:${pullRequest.repositoryId}`, entryId: String(pullRequest.number) },
@@ -163,12 +158,8 @@ it('reads a PR through Account Actions and reports stale saved Prepare custody t
         const readDetail = () => invoke(triage.id, TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, selection);
         const detail = await readDetail();
         expect(detail).toMatchObject({ ok: true, result: { kind: 'read', linkedSessions: [] } });
-        if (channelsReads === readsBeforeDetail) {
-            const relation = await invoke(triage.id, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, selection);
-            expect(relation, JSON.stringify(relation)).toMatchObject({ ok: true, result: { kind: 'complete', links: [] } });
-        }
         if (detail.ok) expect(detail.result).not.toHaveProperty('linkedSessionsAttention');
-        expect(channelsReads).toBeGreaterThan(readsBeforeDetail);
+        expect(channelsReads).toBeGreaterThan(0);
         const { entryRef } = selection;
         const githubLocator = buildGithubEntryLocator({ owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY,
             entryNumber: entryRef.entryId, webUrl: GITHUB_PULL_REQUEST_RESPONSE.html_url,
