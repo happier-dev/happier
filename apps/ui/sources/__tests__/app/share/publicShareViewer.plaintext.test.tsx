@@ -1,3 +1,4 @@
+import { StyleSheet } from 'react-native';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import React from 'react';
@@ -296,7 +297,7 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         expect(last.datasetKey).not.toContain('tok-1');
     });
 
-    it('offsets transcript content below the absolute share header', async () => {
+    it('gives the share header its own room above the transcript', async () => {
         transcriptListSpy.mockClear();
         serverFetchSpy.mockReset();
 
@@ -335,15 +336,12 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         const screen = await renderScreen(<PublicShareViewerScreen />);
         await flushHookEffects({ cycles: 1, turns: 1 });
 
-        const headerOffset = 84;
-        const transcriptContainers = screen.findAll((node) => {
-            const style = node.props?.style;
-            if (Array.isArray(style)) {
-                return style.some((entry) => entry?.paddingTop === headerOffset);
-            }
-            return style?.paddingTop === headerOffset;
-        });
-        expect(transcriptContainers).toHaveLength(1);
+        // A fixed inset would let a header that grew with large text cover the first line.
+        const header = screen.findByTestId('share-header');
+        expect(header).toBeTruthy();
+        for (let node = header; node; node = node.parent) {
+            expect(StyleSheet.flatten(node.props?.style)?.position).not.toBe('absolute');
+        }
     });
 
     it('normalizes and reduces messages in deterministic oldest-first order by seq when available', async () => {

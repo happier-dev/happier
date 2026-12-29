@@ -47,8 +47,6 @@ import {
 } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readStoredSessionRawRecord } from '@/sync/runtime/readStoredSessionContent';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useHeaderHeight } from '@/utils/platform/responsive';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
@@ -357,8 +355,6 @@ export default memo(function PublicShareViewerScreen() {
     const router = useRouter();
     const leaveHome = useConnectFamilyGoHome();
     const { theme } = useUnistyles();
-    const safeArea = useChromeSafeAreaInsets();
-    const headerHeight = useHeaderHeight();
     const tokenParam = resolvePublicShareTokenParam(
         typeof token === 'string' ? token : null,
         typeof window === 'undefined' ? null : window.location.pathname,
@@ -798,15 +794,14 @@ export default memo(function PublicShareViewerScreen() {
         <>
             <View style={{ flex: 1 }}>
                 <PaneHeaderScrollScope>
-                <View style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1000 }}>
-                    <PaneHeader
-                        testID="share-header"
-                        title={sessionName}
-                        subtitle={t('session.sharing.sharedBy', { name: ownerName })}
-                        navigation={{ onBack: () => router.back(), includeTopInset: true }}
-                    />
-                </View>
-                <View style={{ flex: 1, paddingTop: safeArea.top + headerHeight }}>
+                {/* The header takes its own room, so it can grow with large text without covering the transcript. */}
+                <PaneHeader
+                    testID="share-header"
+                    title={sessionName}
+                    subtitle={t('session.sharing.sharedBy', { name: ownerName })}
+                    navigation={{ onBack: () => router.back(), includeTopInset: true }}
+                />
+                <View style={{ flex: 1 }}>
                     <PublicShareTranscript
                         key={publicDatasetKey}
                         dataset={dataset}
