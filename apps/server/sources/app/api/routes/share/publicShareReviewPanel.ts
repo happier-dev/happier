@@ -317,7 +317,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     type ReactorName = ReturnType<typeof indexReactorNames>;
     function showReactors(comment: PublicShareGuestComment, anchor: Element, reactorName: ReactorName, key?: string) {
-        openPublicShareReactorList(panel, { anchor, reactions: comment.reactions, selected: key, nameOf: reactorName, signal,
+        openPublicShareReactorList(panel, { anchor, targetId: comment.id, reactions: comment.reactions, selected: key, nameOf: reactorName, signal,
             ...(canPost() && !writing ? { remove: (reaction: PublicShareGuestCommentReaction) => {
                 if (reaction.viewerToken) toggleReaction(comment, { operation: 'remove', equalityToken: reaction.viewerToken });
             } } : {}) });
@@ -666,7 +666,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         // A refused write can read the comments before the first GET answers.
         loaded = true;
         const visibilityChanged = previous?.commentVisibility !== newest.review.commentVisibility;
-        if (visibilityChanged || previous?.commentMode !== newest.review.commentMode) closeReactorList();
+        const rosterTarget = panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.dataset.reactorList;
+        if (rosterTarget !== undefined) {
+            const before = previouslyVisible.find(comment => comment.id === rosterTarget)?.reactions;
+            const after = comments.find(comment => comment.id === rosterTarget)?.reactions;
+            if (visibilityChanged || previous?.commentMode !== newest.review.commentMode
+                || JSON.stringify(before) !== JSON.stringify(after)) closeReactorList();
+        }
         nextBeforeSeq = newest.nextBeforeSeq;
         if (nextBeforeSeq === null) discardMissingDrafts();
         else if (previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {

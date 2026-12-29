@@ -21,6 +21,7 @@ function monogram(name: string): string {
  */
 export function openPublicShareReactorList(host: HTMLElement, input: Readonly<{
     anchor: Element;
+    targetId: string;
     reactions: readonly PublicShareGuestCommentReaction[];
     /** The reaction whose tab opens; all of them when absent. */
     selected?: string;
@@ -36,7 +37,7 @@ export function openPublicShareReactorList(host: HTMLElement, input: Readonly<{
         if (text !== undefined) node.textContent = text;
         return node;
     };
-    const dialog = element('dialog', { 'data-reactor-list': '', 'aria-label': 'Reactions' });
+    const dialog = element('dialog', { 'data-reactor-list': input.targetId, 'aria-label': 'Reactions' });
     const abort = new AbortController();
     const close = () => dialog.close();
     const listen = { signal: abort.signal };

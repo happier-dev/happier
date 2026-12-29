@@ -1726,8 +1726,8 @@ it("keeps reading comments when a refused post overtook the first read", async (
   }
 });
 
-it.each(["narrowed on tab return", "narrowed while paging", "closed"] as const)(
-  "closes the open list of reactors when the link is %s", async change => {
+it.each(["narrowed on tab return", "narrowed while paging", "closed", "unchanged", "missing the last reaction"] as const)(
+  "reconciles an open reactor list when the link is %s", async change => {
   const { showModal, close } = HTMLDialogElement.prototype;
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.dispatchEvent(new Event("close")); };
@@ -1739,9 +1739,13 @@ it.each(["narrowed on tab return", "narrowed while paging", "closed"] as const)(
   }] };
   const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
   let changed = false;
+  const sameAudience = change === "unchanged" || change === "missing the last reaction";
   const fetch: typeof globalThis.fetch = async () => !changed
     ? Response.json({ ...openReview, nextBeforeSeq: 2, comments: [theirs] })
     : change === "closed" ? new Response(null, { status: 404 })
+    : sameAudience ? Response.json({ ...openReview, nextBeforeSeq: null, comments: [
+      { ...theirs, reactions: change === "unchanged" ? theirs.reactions : [] },
+    ] })
     : Response.json({ ...narrowed, nextBeforeSeq: null, comments: [] });
   try {
     mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
@@ -1752,8 +1756,11 @@ it.each(["narrowed on tab return", "narrowed while paging", "closed"] as const)(
     changed = true;
     if (change === "narrowed while paging") clickButton(panel, "Load earlier comments");
     else document.dispatchEvent(new Event("visibilitychange"));
-    await vi.waitFor(() => expect(panel.textContent).not.toContain("Another guest"));
-    expect(panel.querySelector("dialog")).toBeNull();
+    await vi.waitFor(() => expect(panel.textContent).not.toContain("Load earlier comments"));
+    if (sameAudience) expect(panel.textContent).toContain("Another guest");
+    else expect(panel.textContent).not.toContain("Another guest");
+    if (change === "unchanged") expect(panel.querySelector("dialog[open] [data-reactor]")).not.toBeNull();
+    else expect(panel.querySelector("dialog")).toBeNull();
   } finally {
     controller.abort();
     panel.remove();
