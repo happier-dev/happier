@@ -1,4 +1,7 @@
-import type { BrowserWaitCondition } from './v1.js';
+import { stripBrowserDiagnosticUrlValues } from '../diagnostics/egress/url.js';
+import type { resolveBrowserPointerTarget } from './locators.js';
+import { browserContextSensitiveElementPredicate } from '../context/privacy.js';
+import type { BrowserCheckExpectationV1, BrowserCheckOutcomeV1, BrowserWaitCondition } from './v1.js';
 
 function readWaitMatch(
   element: Element | null,
@@ -16,6 +19,74 @@ function readWaitMatch(
   }
   const revision = hash >>> 0;
   return revision === condition.since ? null : { text, revision };
+}
+
+export function readBrowserCheck(
+  expectation: BrowserCheckExpectationV1,
+  page: { url: string } | {
+    elements: readonly Element[];
+    resolveTarget: typeof resolveBrowserPointerTarget;
+    readVisibility: (element: Element) => string;
+    isSensitive: (element: Element) => boolean;
+  },
+): { check: BrowserCheckOutcomeV1 } | { errorCode: 'selector_ambiguous' } {
+  const kind = expectation.kind;
+  const expected = 'match' in expectation ? `${kind} ${expectation.match} ${expectation.value}`
+    : 'value' in expectation ? `${kind} equals ${expectation.value}` : kind;
+  let observed: string | number | boolean | undefined;
+  let unavailable = 'no matching element';
+
+  if (kind === 'url') {
+    observed = 'url' in page ? page.url : undefined;
+  } else if ('elements' in page && kind === 'count') {
+    observed = page.elements.length;
+  } else if ('elements' in page) {
+    const { elements } = page;
+    // Use the same target choice as page input. A native select can be represented by
+    // a visible widget and a hidden backing field, so only a sole native select falls back.
+    const target = page.resolveTarget(elements, page.readVisibility, kind === 'value'
+      && elements.length === 1 && elements[0].tagName.toLowerCase() === 'select');
+    if (kind === 'visible' || kind === 'hidden') {
+      const visible = !('errorCode' in target) || target.errorCode === 'selector_ambiguous';
+      return { check: { met: kind === 'visible' ? visible : !visible, expected,
+        observed: visible ? 'visible' : elements.length > 0 ? 'hidden' : unavailable } };
+    }
+    if ('errorCode' in target) {
+      if (target.errorCode === 'selector_ambiguous') return { errorCode: target.errorCode };
+      if (elements.length > 0) unavailable = 'no visible matching element';
+    } else {
+      const element = target.element;
+      if (page.isSensitive(element)) {
+        unavailable = 'protected element';
+      } else if (kind === 'text') {
+        observed = 'innerText' in element && typeof element.innerText === 'string'
+          ? element.innerText : element.textContent ?? '';
+      } else if (kind === 'value' && 'value' in element && typeof element.value === 'string') {
+        observed = element.value;
+      } else if (kind === 'checked' && 'checked' in element && typeof element.checked === 'boolean') {
+        observed = element.checked;
+      } else {
+        unavailable = `element has no ${kind}`;
+      }
+    }
+  }
+
+  const met = observed !== undefined && 'value' in expectation
+    && ('match' in expectation && expectation.match === 'contains' && typeof observed === 'string'
+      ? observed.includes(expectation.value) : observed === expectation.value);
+  return { check: { met, expected, observed: observed === undefined ? unavailable : String(observed) } };
+}
+
+export function readBrowserCheckUrl(expectation: Extract<BrowserCheckExpectationV1, { kind: 'url' }>, url: string) {
+  return readBrowserCheck(expectation, { url: stripBrowserDiagnosticUrlValues(url) });
+}
+
+export function synthesizeBrowserCheckMatcher(): string {
+  return `(${readBrowserCheck.toString()})`;
+}
+
+export function synthesizeBrowserCheckPrivacyPredicate(): string {
+  return browserContextSensitiveElementPredicate;
 }
 
 /** Evaluated by both Browser Automation hosts, in the selected document. */

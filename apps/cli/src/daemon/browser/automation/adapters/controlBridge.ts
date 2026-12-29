@@ -2,8 +2,9 @@ import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
+import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserAutomationLocator, parseLocator, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
-import { synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
+import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ConfidentialSecretFillTarget } from '../../../surfaces/confidentialSecretFill';
@@ -110,6 +111,15 @@ function waitForLocatorExpression(selector: string | ParsedLocator, condition: u
   const elementExpression = synthesizeLocatorElementExpression(locator);
   if (condition === undefined) return `(() => !!(${elementExpression}))()`;
   return `(${synthesizeBrowserWaitMatcher()})(${elementExpression}, ${JSON.stringify(condition)})`;
+}
+
+function checkLocatorExpression(selector: ParsedLocator, expectation: BrowserCheckExpectationV1): string {
+  return `${synthesizeBrowserCheckMatcher()}(${JSON.stringify(expectation)}, {
+    elements: ${synthesizeLocatorElementsExpression(selector)},
+    resolveTarget: (${resolveBrowserPointerTarget.toString()}),
+    readVisibility: element => getComputedStyle(element).visibility,
+    isSensitive: ${synthesizeBrowserCheckPrivacyPredicate()},
+  })`;
 }
 
 function locatorTargetExpression(locator: ParsedLocator, allowHidden: boolean): string {
@@ -776,17 +786,44 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             data: { summary: summary.summary, ...(summary.truncated ? { truncated: true } : {}) },
           };
         }
+        case 'check':
         case 'waitFor': {
+          // The Action schema validates the expectation before dispatch to either page host.
+          const expectation = query.actionKind === 'check' ? query.payload.expect as BrowserCheckExpectationV1 : undefined;
           const selector = normalizeBrowserAutomationLocator(query.payload);
-          if (!selector) {
-            return { ok: false, errorCode: 'unsupported_action' };
-          }
-          const expression = waitForLocatorExpression(selector, query.payload.condition);
+          const isUrl = expectation?.kind === 'url';
+          const expression = isUrl ? 'location.href' : selector
+            ? expectation ? checkLocatorExpression(selector, expectation) : waitForLocatorExpression(selector, query.payload.condition)
+            : null;
+          if (!expression) return { ok: false, errorCode: 'unsupported_action' };
+          let lastCheck: Record<string, unknown> | null = null;
           while (true) {
-            const value = evaluateValue(await evaluate(handle, expression, query));
-            if (query.signal?.aborted || query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return browserCdpOperationFailure(query);
-            const match = value === true ? { present: true } : record(value);
-            if (match) return { ok: true, data: match };
+            if (lastCheck && query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) {
+              return { ok: true, data: { check: lastCheck } };
+            }
+            let value: unknown;
+            try {
+              value = evaluateValue(await evaluate(handle, expression, query));
+            } catch (error) {
+              const failure = browserCdpOperationFailure(query, error);
+              return lastCheck && failure.errorCode === 'timed_out' ? { ok: true, data: { check: lastCheck } } : failure;
+            }
+            if (query.signal?.aborted) return browserCdpOperationFailure(query);
+            if (expectation) {
+              const observation = expectation.kind === 'url' && typeof value === 'string'
+                ? readBrowserCheckUrl(expectation, value)
+                : record(value);
+              const observationData = record(observation);
+              if (observationData?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
+              const check = record(observationData?.check);
+              if (!check) return { ok: false, errorCode: 'runtime_unavailable' };
+              if (check.met === true || query.deadlineMs === undefined) return { ok: true, data: { check } };
+              lastCheck = check;
+            } else {
+              if (query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return browserCdpOperationFailure(query);
+              const match = value === true ? { present: true } : record(value);
+              if (match) return { ok: true, data: match };
+            }
             // Direct seam callers have no containing action; they can only request a single probe.
             if (query.deadlineMs === undefined) return { ok: false, errorCode: 'timed_out' };
             await delay(Math.min(100, Math.max(0, query.deadlineMs - Date.now())), undefined, { signal: query.signal });

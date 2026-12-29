@@ -14,7 +14,7 @@ import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserDiagnosticsEvalRequestV1Schema } from '../diagnostics/v1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import { BrowserAutomationErrorCodeV1Schema } from './errors.js';
-import { parseLocator } from './locators.js';
+import { normalizeBrowserAutomationLocator, parseLocator } from './locators.js';
 import { BrowserReviewedFormV1Schema } from './reviewedForm.js';
 import { BrowserAutomationFidelityV1Schema } from './fidelity.js';
 import {
@@ -90,6 +90,7 @@ const BROWSER_AUTOMATION_ADAPTER_CAPABILITY_KINDS_V1 = [
   'upload',
   'drag',
   'waitFor',
+  'check',
   'evaluate',
   'elementPicker',
   'screenshotReference',
@@ -195,6 +196,35 @@ export function browserAutomationInteractionPayloadSchema(actionKind: BrowserAut
     : interactionPayloadSchemas[actionKind];
 }
 
+export const BrowserCheckPayloadV1Schema = lazyZodSchema(() => {
+  const match = z.enum(['contains', 'equals']);
+  const expect = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('visible') }),
+    z.strictObject({ kind: z.literal('hidden') }),
+    z.strictObject({ kind: z.literal('text'), match, value: z.string() }),
+    z.strictObject({ kind: z.literal('url'), match, value: z.string() }),
+    z.strictObject({ kind: z.literal('value'), value: z.string() }),
+    z.strictObject({ kind: z.literal('checked'), value: z.boolean() }),
+    z.strictObject({ kind: z.literal('count'), value: NonNegativeIntSchema }),
+  ]);
+  return z.strictObject({
+    locator: z.optional(z.union([z.string(), z.record(z.string(), z.unknown())])),
+    expect,
+  }).check(z.superRefine((payload, context) => {
+    if (payload.expect.kind === 'url' ? payload.locator !== undefined : !normalizeBrowserAutomationLocator(payload)) {
+      context.addIssue({ code: 'custom', path: ['locator'], message: 'A locator is required for element checks and omitted for URL checks.' });
+    }
+  }));
+});
+export type BrowserCheckExpectationV1 = z.infer<typeof BrowserCheckPayloadV1Schema>['expect'];
+
+export const BrowserCheckOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
+  met: z.boolean(),
+  expected: z.string(),
+  observed: z.string(),
+}));
+export type BrowserCheckOutcomeV1 = z.infer<typeof BrowserCheckOutcomeV1Schema>;
+
 export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     automationRequestId: IdSchema.check(z.describe(
@@ -209,10 +239,11 @@ export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.stri
     dialogResponse: z.optional(BrowserAutomationJavaScriptDialogResponseV1Schema),
     timeoutMs: z.optional(PositiveTimeoutMsSchema),
   }).check(z.superRefine((request, context) => {
-    if (request.timeoutMs === undefined && request.requestedBy !== 'user') {
+    if (request.timeoutMs === undefined && request.requestedBy !== 'user' && request.actionKind !== 'check') {
       context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
     }
-    const payloadSchema = browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
+    const payloadSchema = request.actionKind === 'check' ? BrowserCheckPayloadV1Schema
+      : browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
     if (payloadSchema) {
       const parsed = payloadSchema.safeParse(request.payload);
       if (!parsed.success) {
@@ -305,6 +336,7 @@ const voicePayloadSchemas = lazyDefinition(() => {
     cancelActive: empty(),
     queryElements: z.strictObject({ locator: locator() }),
     waitFor: z.strictObject({ locator: locator(), condition: z.optional(browserWaitConditionSchema) }),
+    check: BrowserCheckPayloadV1Schema,
     focus: z.strictObject({ locator: locator() }),
     navigate: z.strictObject({ url: BrowserHttpUrlV1Schema }),
     click: BrowserReviewedClickPayloadV1Schema,
@@ -326,13 +358,14 @@ const voicePayloadSchemas = lazyDefinition(() => {
  * address and requester. A call may leave out the deadline: it bounds only waiting for a page element, and ten
  * seconds is about as long as a person on a call sits through silence.
  */
-export type VoiceBrowserAutomationOperandsV1 = Readonly<{ payload: Readonly<Record<string, unknown>>; timeoutMs: number }>;
+export type VoiceBrowserAutomationOperandsV1 = Readonly<{ payload: Readonly<Record<string, unknown>>; timeoutMs?: number }>;
 export function voiceBrowserAutomationOperandsV1Schema(kind: keyof typeof voicePayloadSchemas) {
   const payload: z.ZodMiniType = voicePayloadSchemas[kind];
+  const timeoutMs = z.optional(z.number().check(z.int(), z.positive(),
+    z.describe('How long to wait for the page, in milliseconds.')));
   return z.strictObject({
     payload: z.safeParse(payload, {}).success ? z._default(z.optional(payload), {}) : payload,
-    timeoutMs: z._default(z.optional(z.number().check(z.int(), z.positive(),
-      z.describe('How long to wait for the page, in milliseconds.'))), 10_000),
+    timeoutMs: kind === 'check' ? timeoutMs : z._default(timeoutMs, 10_000),
   });
 }
 
@@ -412,6 +445,7 @@ export const BrowserAutomationActionResultV1Schema = lazyZodSchema(() => z.stric
     diagnostics: z._default(z.optional(TimelineDetailsSchema), {}),
     resultSummary: z._default(z.optional(TimelineDetailsSchema), {}),
     interactionResult: z.optional(BrowserInteractionResultV1Schema),
+    check: z.optional(BrowserCheckOutcomeV1Schema),
   }));
 export type BrowserAutomationActionResultV1 = z.infer<typeof BrowserAutomationActionResultV1Schema>;
 
@@ -560,6 +594,7 @@ export const BrowserAutomationActionCapabilityMapV1Schema = lazyZodSchema(() => 
     upload: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     drag: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     waitFor: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
+    check: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     evaluate: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     elementPicker: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     screenshotReference: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),

@@ -289,7 +289,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
     if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(runtime, request, controlEpoch, 'view_closed');
     // A form is read to be sent next. While the person has the page that is refused, so it is before the form is read out.
-    if (requestedBy === 'agent' && request.actionKind === 'queryElements' && (request.payload?.form === true || request.payload?.reviewForm !== undefined)
+    if (requestedBy === 'agent' && (request.actionKind === 'check'
+      || request.actionKind === 'queryElements' && (request.payload?.form === true || request.payload?.reviewForm !== undefined))
       && runtime.inputControl.getStatus().controller === 'human') {
       return failureResult(runtime, request, controlEpoch, 'human_interrupted');
     }
@@ -356,7 +357,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       );
       if (!ownsInput && !readOutcome) {
         const refusal = runtime.inputControl.getObservationFailure('agent');
-        return failureResult(runtime, request, controlEpoch, refusal ? browserAdmissionError(refusal) : 'policy_denied');
+        if (refusal) return failureResult(runtime, request, controlEpoch, browserAdmissionError(refusal));
+        const interruptedCheck = request.actionKind === 'check' && requestedBy === 'agent'
+          && runtime.inputControl.getStatus().controlEpoch !== controlEpoch;
+        return failureResult(runtime, request, controlEpoch, interruptedCheck ? 'human_interrupted' : 'policy_denied');
       }
       const execution = ownsInput ? await runtime.inputControl.execute({
         requestedBy,

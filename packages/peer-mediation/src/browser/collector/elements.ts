@@ -4,7 +4,7 @@ import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
-import { synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
+import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
   function selectorPathFor(node) {
@@ -696,12 +696,16 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   var matchAutomationWait = ${synthesizeBrowserWaitMatcher()};
+  var readAutomationCheck = ${synthesizeBrowserCheckMatcher()};
+  var isSensitiveCheckElement = ${synthesizeBrowserCheckPrivacyPredicate()};
 
   function handleAutomationWaitFor(command, startedAt) {
     var payload = command.payload || {};
     var pollMs = Math.max(25, Math.min(Number(payload.pollMs || 100), 1000));
     // The containing Action chooses expiry. Poll cadence is not another operation budget.
     var expiresAt = typeof payload.deadlineMs === 'number' ? payload.deadlineMs : undefined;
+    var expectation = command.commandName === 'check' ? payload.expect : undefined;
+    var lastCheck;
     var settled = false;
     var pending = { commandId: command.commandId, cancel: function () { finish(false, 'user_canceled'); } };
     automationTimers.push(pending);
@@ -719,13 +723,34 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     function check() {
       if (settled) return;
       if (expiresAt !== undefined && now() >= expiresAt) {
-        finish(false, 'timed_out');
+        if (lastCheck) finish(true, undefined, { check: lastCheck });
+        else finish(false, 'timed_out');
         return;
       }
-      var match = matchAutomationWait(firstAutomationElement(payload), payload.condition);
-      if (match) {
-        finish(true, undefined, match.present ? { matched: true } : match);
-        return;
+      if (expectation) {
+        var observation = readAutomationCheck(expectation, expectation.kind === 'url'
+          ? { url: sanitizeUrl(window.location.href) }
+          : {
+            elements: queryAutomationElements(payload),
+            resolveTarget: resolveBrowserPointerTarget,
+            readVisibility: function (element) { return window.getComputedStyle(element).visibility; },
+            isSensitive: isSensitiveCheckElement,
+          });
+        if (observation.errorCode) {
+          finish(false, observation.errorCode);
+          return;
+        }
+        lastCheck = observation.check;
+        if (lastCheck.met || expiresAt === undefined) {
+          finish(true, undefined, observation);
+          return;
+        }
+      } else {
+        var match = matchAutomationWait(firstAutomationElement(payload), payload.condition);
+        if (match) {
+          finish(true, undefined, match.present ? { matched: true } : match);
+          return;
+        }
       }
       timerId = setTimeout(function () {
         timerId = null;

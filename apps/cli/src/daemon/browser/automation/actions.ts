@@ -79,7 +79,7 @@ export async function executeBrowserAutomationAction(input: Readonly<{
   }
 
   const status: BrowserAutomationActionStatusV1 = adapterResult.status;
-  const resultSummary = redactDetails(adapterResult.resultSummary, { preserveLocatorValues: true });
+  const { check, ...resultSummary } = redactDetails(adapterResult.resultSummary, { preserveLocatorValues: true });
   const timelineResultSummary = hasPrivateInteractionContent(input.request) ? {} : redactDetails(adapterResult.resultSummary);
   const diagnostics = redactDetails(adapterResult.diagnostics);
 
@@ -98,6 +98,7 @@ export async function executeBrowserAutomationAction(input: Readonly<{
     ...(adapterResult.errorCode ? { errorCode: adapterResult.errorCode } : {}),
     diagnostics,
     resultSummary,
+    ...(input.request.actionKind === 'check' && status === 'succeeded' ? { check } : {}),
     ...(adapterResult.interactionResult ? { interactionResult: adapterResult.interactionResult } : {}),
   });
 

@@ -71,6 +71,7 @@ const READ_ONLY_QUERY_ACTIONS = new Set<BrowserAutomationActionKindV1>([
   'queryElements',
   'getDiagnosticsSummary',
   'waitFor',
+  'check',
   'clipboardRead',
   'download',
   'getInteractionState',

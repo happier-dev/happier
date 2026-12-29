@@ -1373,6 +1373,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.automation.semanticSnapshot',
     'browser.automation.queryElements',
     'browser.automation.waitFor',
+    'browser.automation.check',
     'browser.automation.timeline.get',
     'browser.automation.cancelActive',
     'browser.automation.navigate',

@@ -61,6 +61,11 @@ function redactRecord(
       continue;
     }
 
+    if (compact === 'check' && isRecord(nested) && typeof nested.met === 'boolean' && !options.preserveLocatorValues) {
+      redacted[key] = { met: nested.met };
+      continue;
+    }
+
     if (typeof nested === 'string') {
       const lengthKey = lengthKeyFor(key);
       if (lengthKey && !options.preserveLocatorValues) {

@@ -521,6 +521,7 @@ const RUNTIME_ACTION_IDS = [
   'browser.automation.semanticSnapshot',
   'browser.automation.queryElements',
   'browser.automation.waitFor',
+  'browser.automation.check',
   'browser.automation.timeline.get',
   'browser.automation.cancelActive',
   'browser.automation.navigate',
@@ -1577,6 +1578,7 @@ describe('Action Spec Registry', () => {
       'browser.automation.semanticSnapshot': 'semanticSnapshot',
       'browser.automation.queryElements': 'queryElements',
       'browser.automation.waitFor': 'waitFor',
+  'browser.automation.check': 'check',
       'browser.automation.timeline.get': 'getActionTimeline',
       'browser.automation.navigate': 'navigate',
       'browser.automation.reload': 'reload',
@@ -1607,6 +1609,7 @@ describe('Action Spec Registry', () => {
         requestedBy: 'agent',
         requesterRef: { kind: 'session', id: 'session-1' },
         timeoutMs: 1_000,
+        ...(actionKind === 'check' ? { payload: { expect: { kind: 'url', match: 'equals', value: 'https://example.test/' } } } : {}),
       };
 
       expect(inputSchema.safeParse({ ...request, actionKind }).success).toBe(true);

@@ -5837,6 +5837,7 @@ describe('agent approval floor is derived from the danger SSOT (CON-1..3/6)', ()
     'browser.automation.semanticSnapshot',
     'browser.automation.queryElements',
     'browser.automation.waitFor',
+    'browser.automation.check',
     'browser.automation.timeline.get',
     'browser.view.focus',
     'browser.target.set',

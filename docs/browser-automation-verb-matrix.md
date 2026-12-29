@@ -306,6 +306,13 @@ Managed pointer input uses a nonempty fragment of the match. `setValue` replaces
 while `type` appends by default. Managed keyboard input establishes focus before dispatch and
 refuses an unfocusable target. Uploads can target hidden file inputs. Injected uploads attach the
 complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
+
+`browser.automation.check` reads one expectation and returns `check.met`, `check.expected`, and
+`check.observed`. An unmet expectation is a successful Action. A Workflow can branch on
+`check.met`. Pass a locator for `visible`, `hidden`, `text`, `value`, `checked`, or `count`.
+Use a locator-free `url` expectation to check the redacted page URL. Text and URL support
+`contains` and `equals`. With a caller deadline, the check waits for a match and returns the
+last observation if the deadline expires. Without a timeout, it reads the page once.
 With a `text_changed` condition, the page compares the selected element's current text revision
 with `since` and returns the new text and revision. Omit `since` to read the baseline. The Action
 redacts the returned text and passes the revision through. Voice reports changes in the redacted text.
@@ -827,18 +834,18 @@ with the loaded UI, daemon, Agent and model identified.
   silently swallow.
 
 <!-- BEGIN GENERATED: automation-verb-matrix -->
-The protocol declares **31 action kinds** and **19 adapter capability kinds**. The table covers **10 engine capability scenarios**, not a fixed surface count.
+The protocol declares **32 action kinds** and **20 adapter capability kinds**. The table covers **10 engine capability scenarios**, not a fixed surface count.
 
 ### Surfaces
 
 | Surface | Capability flags available | Disabled reasons reported |
 |---|---|---|
-| External URL · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| External URL · iOS/Android (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| External URL · desktop (`desktopWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `screenshotReference` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| External URL · desktop with reverse-capture handler | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `screenshotReference`, `recording` | `browser_automation_eval_disabled`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| Local service preview · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| Local service preview · native (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · iOS/Android (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · desktop (`desktopWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check`, `screenshotReference` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · desktop with reverse-capture handler | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check`, `screenshotReference`, `recording` | `browser_automation_eval_disabled`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| Local service preview · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| Local service preview · native (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
 | Hosted plugin web view | _none_ | `hosted_plugin_automation_policy_unavailable` |
 | Simulator preview | _none_ | `target_kind_unavailable` |
 | Streamed browser surface (daemon-owned automation) | _none_ | `target_kind_unavailable` |
@@ -861,6 +868,7 @@ The protocol declares **31 action kinds** and **19 adapter capability kinds**. T
 | `upload` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `drag` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `waitFor` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
+| `check` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `evaluate` | **nowhere** | `browser_automation_eval_disabled`, `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `elementPicker` | **nowhere** | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable`, `unsupported_action` |
 | `screenshotReference` | External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler | `hosted_plugin_automation_policy_unavailable`, `screenshot_reference_unavailable`, `target_kind_unavailable` |
@@ -879,6 +887,7 @@ The protocol declares **31 action kinds** and **19 adapter capability kinds**. T
 | `getDiagnosticsSummary` | _not registered_ | _none_ |
 | `getActionTimeline` | _not registered_ | _none_ |
 | `waitFor` | `waitFor` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) |
+| `check` | `check` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) |
 | `clipboardRead` | _not registered_ | _none_ |
 | `download` | _not registered_ | _none_ |
 | `getInteractionState` | _not registered_ | _none_ |

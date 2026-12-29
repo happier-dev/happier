@@ -223,6 +223,7 @@ export function createBrowserAutomationControlService(
     }
 
     function projectActionResult(active: ActiveAction, result: BrowserAutomationResult): BrowserAutomationActionResultV1 {
+        const { check, ...resultSummary } = redactBrowserAutomationActionResultDetails(result.resultSummary ?? {}) as Record<string, unknown>;
         return BrowserAutomationActionResultV1Schema.parse({
             v: 1,
             automationRequestId: active.request.automationRequestId,
@@ -236,7 +237,8 @@ export function createBrowserAutomationControlService(
             controlEpochBefore: active.controlEpochBefore,
             controlEpochAfter: controllerFor(browserViewKey(active.request)).controlEpoch,
             ...(result.errorCode ? { errorCode: result.errorCode } : {}),
-            resultSummary: redactBrowserAutomationActionResultDetails(result.resultSummary ?? {}),
+            resultSummary,
+            ...(active.request.actionKind === 'check' && result.status === 'succeeded' ? { check } : {}),
         });
     }
 
@@ -372,11 +374,13 @@ export function createBrowserAutomationControlService(
      * arbitration. It replaced a lease that no caller could mint, so the check it nominally
      * performed never actually ran — this one does, on the real dispatch path.
      */
-    function admitMutatingAction(request: BrowserAutomationRequest): BrowserAutomationResult | null {
-        if (!isMutatingAction(request.actionKind)) return null;
+    function admitControlSensitiveAction(request: BrowserAutomationRequest): BrowserAutomationResult | null {
+        const mutating = isMutatingAction(request.actionKind);
+        if (!mutating && request.actionKind !== 'check') return null;
         const controller = controllerFor(browserViewKey(request));
-        if (controller.activeAutomationRequestId) return unavailableResult('policy_denied', 'automation_busy');
+        if (mutating && controller.activeAutomationRequestId) return unavailableResult('policy_denied', 'automation_busy');
         if (request.requestedBy !== 'user' && controller.humanHeld) return unavailableResult('interrupted', 'human_interrupted');
+        if (!mutating) return null;
         if (request.requestedBy !== 'user' && controller.requiresObservation) return unavailableResult('stale', 'stale_navigation');
         return null;
     }
@@ -396,7 +400,7 @@ export function createBrowserAutomationControlService(
         controller.requiresObservation ||= 'required';
         controller.controller = 'human';
         const canceled = cancelActiveActionsForView(viewKey, 'interrupted', 'human_interrupted', (active) => (
-            !active.interruption && isMutatingAction(active.request.actionKind)
+            !active.interruption && (isMutatingAction(active.request.actionKind) || active.request.actionKind === 'check')
             && active.request.requestedBy !== 'user'
         ));
         return changed || canceled > 0;
@@ -479,7 +483,7 @@ export function createBrowserAutomationControlService(
             if (!owner.supportedActions.includes(request.actionKind)) {
                 return Promise.resolve(rejectAndRecord(request, owner, 'unsupported', 'unsupported_action'));
             }
-            const admissionError = admitMutatingAction(request);
+            const admissionError = admitControlSensitiveAction(request);
             if (admissionError) {
                 return Promise.resolve(rejectAndRecord(
                     request,
@@ -515,7 +519,8 @@ export function createBrowserAutomationControlService(
                 controller.controller = controller.humanHeld || request.requestedBy === 'user' ? 'human' : request.requestedBy === 'system' ? 'system' : 'agent';
             }
             emitChange();
-            if (request.timeoutMs !== undefined) active.timeoutId = setTimeout(() => {
+            // A reached check returns its last observation at the page deadline.
+            if (request.timeoutMs !== undefined && request.actionKind !== 'check') active.timeoutId = setTimeout(() => {
                 interruptActiveAction(active, { status: 'timed_out', errorCode: 'timed_out' });
             }, request.timeoutMs);
 

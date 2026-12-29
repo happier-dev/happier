@@ -110,8 +110,8 @@ export function createBrowserAutomationReverseDispatcher(input: Readonly<{
     const principalAccountId = readActionPrincipalAccountId(args.context);
     try {
       // The mounted page starts the wait budget after delivery. Hold the RPC for
-      // the caller's lifetime so it can return the page's typed timeout.
-      const timeoutMs = actionKind.success && actionKind.data === 'waitFor'
+      // the caller's lifetime so it can return the page's outcome.
+      const timeoutMs = actionKind.success && (actionKind.data === 'waitFor' || actionKind.data === 'check')
         ? null : typeof record.timeoutMs === 'number' ? record.timeoutMs : undefined;
       const response = await client.callConnectedClientRpc(method, request.data,
         { ...(timeoutMs === undefined ? {} : { timeoutMs }),

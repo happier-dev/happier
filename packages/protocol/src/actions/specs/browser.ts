@@ -16,6 +16,7 @@ import type { ActionInputFieldHint } from '../actionInputHints.js';
 import { SecretFillSettlementV1Schema } from '../../computer/v1.js';
 import {
   BrowserAutomationActionRequestV1Schema,
+  BrowserCheckPayloadV1Schema,
   BrowserAutomationSecretFillRequestV1Schema,
   BrowserAutomationActionResultV1Schema as BrowserAutomationEngineActionResultV1Schema,
   BrowserAutomationCancelActiveInputV1Schema,
@@ -140,7 +141,7 @@ function createBrowserAutomationActionInputSchema<
 >(actionKind: TActionKind) {
   return lazyZodSchema(() => z.intersection(
     BrowserAutomationActionRequestV1Schema,
-    z.looseObject({ actionKind: z.literal(actionKind) }),
+    z.looseObject({ actionKind: z.literal(actionKind), ...(actionKind === 'check' ? { payload: BrowserCheckPayloadV1Schema } : {}) }),
   ));
 }
 
@@ -323,6 +324,7 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.automation.semanticSnapshot': 'Capture browser semantic snapshot',
   'browser.automation.queryElements': 'Query browser elements',
   'browser.automation.waitFor': 'Wait for browser condition',
+  'browser.automation.check': 'Check the page',
   'browser.automation.timeline.get': 'Get browser automation timeline',
   'browser.automation.cancelActive': 'Cancel active browser automation',
   'browser.automation.navigate': 'Automate browser navigation',
@@ -407,6 +409,7 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.automation.semanticSnapshot': 'Capture a semantic accessibility snapshot of the browser view.',
   'browser.automation.queryElements': 'Query elements in the browser view by selector or role.',
   'browser.automation.waitFor': 'Wait for a browser condition before continuing automation.',
+  'browser.automation.check': 'Check one page expectation and return whether it was met.',
   'browser.automation.timeline.get': 'Read the recorded browser automation action timeline.',
   'browser.automation.cancelActive': 'Cancel the active browser automation operation.',
   'browser.automation.navigate': 'Automate navigation of the browser view to a URL.',
@@ -524,6 +527,7 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.automation.semanticSnapshot': createBrowserAutomationActionInputSchema('semanticSnapshot'),
   'browser.automation.queryElements': createBrowserAutomationActionInputSchema('queryElements'),
   'browser.automation.waitFor': createBrowserAutomationActionInputSchema('waitFor'),
+  'browser.automation.check': createBrowserAutomationActionInputSchema('check'),
   'browser.automation.timeline.get': createBrowserAutomationActionInputSchema('getActionTimeline'),
   'browser.automation.cancelActive': BrowserAutomationCancelActiveInputV1Schema,
   'browser.automation.navigate': createBrowserAutomationActionInputSchema('navigate'),
@@ -655,6 +659,7 @@ const browserRuntimeOutputAutomationSchemas = {
   'browser.automation.semanticSnapshot': BrowserAutomationActionResultV1Schema,
   'browser.automation.queryElements': BrowserAutomationActionResultV1Schema,
   'browser.automation.waitFor': BrowserAutomationActionResultV1Schema,
+  'browser.automation.check': BrowserAutomationActionResultV1Schema,
   'browser.automation.timeline.get': BrowserAutomationTimelineV1Schema,
   'browser.automation.cancelActive': BrowserAutomationCancelActiveResultV1Schema,
   'browser.automation.navigate': BrowserAutomationActionResultV1Schema,
@@ -769,6 +774,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.automation.semanticSnapshot': 'screen_capture',
     'browser.automation.queryElements': 'screen_capture',
     'browser.automation.waitFor': 'none',
+    'browser.automation.check': 'none',
     'browser.automation.timeline.get': 'none',
     'browser.automation.clipboardRead': 'clipboard',
     'browser.automation.download': 'download',

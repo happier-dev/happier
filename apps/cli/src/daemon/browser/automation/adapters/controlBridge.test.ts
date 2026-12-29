@@ -34,6 +34,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '../../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '../../../workflows/workflowCoordinator.testkit';
 import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
 import { createConfidentialSecretFillExecutor } from '../../../surfaces/confidentialSecretFill';
 import axios from 'axios';
@@ -368,6 +369,7 @@ type FakeBridgeElement = Readonly<{
   innerText: string;
   children: readonly FakeBridgeElement[];
   getAttribute(name: string): string | null;
+  hasAttribute(name: string): boolean;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
   getClientRects(): readonly Readonly<{ left: number; top: number; width: number; height: number }>[];
   scrollIntoView(): void;
@@ -391,6 +393,9 @@ function bridgeElement(input: Readonly<{
     getAttribute(name) {
       return input.attributes?.[name] ?? null;
     },
+    hasAttribute(name) {
+      return input.attributes?.[name] !== undefined;
+    },
     getBoundingClientRect() {
       return input.rect;
     },
@@ -407,7 +412,15 @@ function bridgeElement(input: Readonly<{
 }
 
 function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ querySelectorAll(selector: string): readonly FakeBridgeElement[] }>): unknown {
-  return Function('document', 'getComputedStyle', `return ${expression};`)(documentValue, () => ({ visibility: 'visible' }));
+  class PageElement {
+    static [Symbol.hasInstance](element: unknown): boolean {
+      return !!element && typeof element === 'object' && 'tagName' in element;
+    }
+  }
+  const getComputedStyle = () => ({ visibility: 'visible', getPropertyValue: () => 'none' });
+  return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', `return ${expression};`)(
+    documentValue, getComputedStyle, { getComputedStyle }, PageElement, PageElement,
+  );
 }
 
 function cdpEvaluateValue(value: unknown): Readonly<{ result: { type: string; value: unknown } }> {
@@ -1382,6 +1395,99 @@ describe('control adapter automation transport bridge', () => {
       await vi.advanceTimersByTimeAsync(200);
       expect(await pending).toMatchObject({ ok: true, data: { present: true } });
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    { kind: 'text', initial: 'ready', met: true, observed: 'ready' },
+    { kind: 'text', initial: 'pending', later: 'ready', met: true, observed: 'ready' },
+    { kind: 'text', initial: 'pending', met: false, observed: 'pending' },
+    { kind: 'visible', initial: null, met: false, observed: 'no matching element' },
+    { kind: 'hidden', initial: null, met: true, observed: 'no matching element' },
+  ] as const)('reports a page check for $kind ($initial → $observed)', async test => {
+    let text: string | null = test.initial;
+    const firstRead = Promise.withResolvers<void>();
+    const { surface } = fakeContextCapture((_method, params) => {
+      const observation = evaluateBridgeExpression(String(params?.expression), {
+        querySelectorAll: selector => selector === '#state' && text !== null
+          ? [bridgeElement({ tagName: 'span', textContent: text, rect: { left: 0, top: 0, width: 10, height: 10 } })] : [],
+      });
+      firstRead.resolve();
+      return cdpEvaluateValue(observation);
+    });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    try {
+      const expectInput = test.kind === 'text' ? { kind: 'text', match: 'equals', value: 'ready' } : { kind: test.kind };
+      const pending = createBrowserAutomationRoutes({ service }).dispatch('browser.automation.check', {
+        ...view, v: 1, automationRequestId: 'check-state', actionKind: 'check', navigationGeneration: 0,
+        requestedBy: 'agent', requesterRef: { kind: 'account', id: 'tester' },
+        ...('later' in test || test.kind === 'text' && !test.met ? { timeoutMs: 300 } : {}),
+        payload: { locator: '#state', expect: expectInput },
+      }, { authority: 'account_automation' });
+      if ('later' in test) {
+        await Promise.race([firstRead.promise, pending]);
+        text = test.later;
+      }
+      expect(await pending).toMatchObject({ status: 'succeeded', check: { met: test.met, observed: test.observed } });
+    } finally { service.dispose(); }
+  });
+
+  it.each([true, false])('stores the page check verdict %s and branches on it in a Workflow', async met => {
+    const { surface } = fakeContextCapture((_method, params) => cdpEvaluateValue(
+      Function('location', `return ${String(params?.expression)};`)({ href: 'https://example.test/ready?session=private' }),
+    ));
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        runtimeActionExecute: args => routes.dispatch(args.actionId, args.input, args.context),
+        machinesList: async () => ({ items: [] }),
+      }));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        executeStep: async () => { throw new Error('No Agent step in this workflow'); },
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
+        action: {
+          executor,
+          buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+          observeRun: async () => { throw new Error('Immediate Action has no awaited Run'); },
+        },
+      });
+      const outcome = await coordinator.run({
+        runId: 'browser-check-workflow', inputs: {}, executionTarget: { kind: 'session' },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'action', id: 'check', actionId: 'browser.automation.check', input: {
+            v: { kind: 'literal', value: 1 },
+            browserSessionId: { kind: 'literal', value: view.browserSessionId },
+            viewId: { kind: 'literal', value: view.viewId },
+            navigationGeneration: { kind: 'literal', value: 0 },
+            automationRequestId: { kind: 'literal', value: 'workflow-check' },
+            requestedBy: { kind: 'literal', value: 'agent' },
+            requesterRef: { kind: 'literal', value: { kind: 'account', id: 'tester' } },
+            actionKind: { kind: 'literal', value: 'check' },
+            payload: { kind: 'literal', value: { expect: { kind: 'url', match: 'equals',
+              value: met ? 'https://example.test/ready' : 'https://example.test/other' } } },
+          } },
+          { kind: 'if', id: 'branch', when: { kind: 'compare', operator: 'eq',
+            left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['check', 'met'] },
+            right: { kind: 'literal', value: true } },
+            then: [{ kind: 'action', id: 'matched', actionId: 'machines.list', input: {} }],
+            otherwise: [{ kind: 'action', id: 'missed', actionId: 'machines.list', input: {} }],
+          },
+        ] },
+      });
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(store.list().find(row => row.blockId === 'check')).toMatchObject({
+        lifecycle: 'completed', result: { status: 'succeeded', check: { met, observed: 'https://example.test/ready' } },
+      });
+      expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId))
+        .toContain(met ? 'matched' : 'missed');
+    } finally { service.dispose(); }
   });
 
   it('settles a pending wait when its view closes without a page reply', async () => {

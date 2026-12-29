@@ -118,6 +118,7 @@ export function classifyBrowserAgentActivity(actionKind: string | null | undefin
         case 'semanticSnapshot':
         case 'queryElements':
         case 'waitFor':
+        case 'check':
             return 'look';
         default:
             return 'other';

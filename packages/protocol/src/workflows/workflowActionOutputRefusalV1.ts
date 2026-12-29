@@ -1,4 +1,6 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
+import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetadata.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
@@ -20,6 +22,7 @@ import {
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
+import { WORKFLOW_BROWSER_CHECK_NOT_MET } from './workflowOperationErrorCodeV1.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 
 export type WorkflowActionOutputRefusalV1 = Readonly<{
@@ -90,6 +93,12 @@ export function readWorkflowActionOutputRefusalV1(
   purpose?: WorkflowDefinitionV1['purpose'],
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
+  if (purpose === 'test' && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1) {
+    const result = BrowserAutomationActionResultV1Schema.safeParse(output);
+    if (result.success && result.data.status === 'succeeded' && result.data.check?.met === false) {
+      return { code: WORKFLOW_BROWSER_CHECK_NOT_MET };
+    }
+  }
   if (isWorkflowExecutionRunStartAndWaitV1(actionId, input)) {
     const observation = ExecutionRunWaitResultSchema.safeParse(readRecord(output).wait);
     if (!observation.success) return { code: 'execution_run_failed' };
