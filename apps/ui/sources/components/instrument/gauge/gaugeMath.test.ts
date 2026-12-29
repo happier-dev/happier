@@ -22,11 +22,10 @@ describe('gaugeMath', () => {
     });
 
     describe('resolveUsageTone', () => {
-        // Thresholds mirror contextWarning.ts: remaining ≤5% → danger, ≤10% → warn.
         it('maps pct to ok/warn/danger', () => {
             expect(resolveUsageTone(0)).toBe('ok');
-            expect(resolveUsageTone(89.9)).toBe('ok');
-            expect(resolveUsageTone(90)).toBe('warn');
+            expect(resolveUsageTone(84.9)).toBe('ok');
+            expect(resolveUsageTone(85)).toBe('warn');
             expect(resolveUsageTone(94.9)).toBe('warn');
             expect(resolveUsageTone(95)).toBe('danger');
             expect(resolveUsageTone(100)).toBe('danger');

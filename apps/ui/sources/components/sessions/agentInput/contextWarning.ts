@@ -1,3 +1,4 @@
+import { resolveUsageTone } from '@/components/instrument/gauge/gaugeMath';
 import type { Theme } from '@/theme';
 import { t } from '@/text';
 import {
@@ -42,9 +43,10 @@ export function getContextWarning({
     if (percentageUsed === null) return null;
     const percentageRemaining = Math.max(0, Math.min(100, 100 - percentageUsed));
 
-    if (percentageRemaining <= 5) {
+    const tone = resolveUsageTone(percentageUsed);
+    if (tone === 'danger') {
         return { text: t('agentInput.context.remaining', { percent: Math.round(percentageRemaining) }), color: theme.colors.state.danger.textForeground };
-    } else if (percentageRemaining <= 15) {
+    } else if (tone === 'warn') {
         return { text: t('agentInput.context.remaining', { percent: Math.round(percentageRemaining) }), color: theme.colors.state.warning.textForeground };
     } else if (alwaysShow) {
         // Show context remaining in neutral color when not near limit

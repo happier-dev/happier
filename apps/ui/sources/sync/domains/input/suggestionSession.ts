@@ -4,8 +4,7 @@ import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacing
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { selectSessionDisplayNameSource, storage } from '@/sync/domains/state/storage';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
-import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
-import { getSessionName, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
+import { getSessionName, getSessionWorkContextParts, readSessionPlace } from '@/utils/sessions/sessionUtils';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
@@ -124,12 +123,11 @@ function projectSession(
     serverId: string,
 ): ComposerSessionSuggestionItem {
     const metadata = session.metadata ?? null;
-    const path = normalizeTrimmed(metadata?.path);
     const flavor = normalizeTrimmed(metadata?.flavor);
     return {
         id: session.id,
         title: getSessionName(session, serverId),
-        workspaceLabel: path ? formatSessionPath(path, metadata?.homeDir ?? undefined) : null,
+        workspaceLabel: readSessionPlace(session, serverId),
         agentLabel: flavor,
         // Layout-specific identity interpretation belongs to the shared Session
         // presentation reader. In particular, layout-v1 reads only the strict
