@@ -9,7 +9,7 @@ import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actio
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { ProjectStarterCreateInputV1Schema, ProjectStarterReceiptRetryV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { ProjectSourcesCreateOutputV1Schema, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { prepareProjectOpenReceiptPersistence } from '@/daemon/actionOperations/projectOpenReceiptPersistence';
@@ -75,7 +75,7 @@ it('retains the confirmed Starter continuation after losing the submitting proce
         expect(request.url).toBe(`${serverHttpBaseUrl}/v1/projects/sources`);
         expect(request.method).toBe('POST');
         if (!sourceAvailable) return { status: 503, data: { ok: false, error: 'source_backend_unavailable' } };
-        const { name, repository, defaultRef, audience } = request.data;
+        const { name, repository, defaultRef, audience } = ProjectSourcesCreateInputV1Schema.parse(request.data);
         const response = ProjectSourcesCreateOutputV1Schema.parse({ ok: true, canManage: true,
             source: { id: 'bakery-source', revision: 1, name, repository, defaultRef, audience,
                 createdByAccountId: accountId, owner: { kind: 'account', accountId } } });

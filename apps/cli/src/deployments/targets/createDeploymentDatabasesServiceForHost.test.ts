@@ -641,6 +641,7 @@ describe('managed database attachment at the deployment owner', () => {
             if (request.url === 'https://home.test/v1/account/saved-secrets/resources') {
                 expect(request.method).toBe('POST');
                 const { resourceId, displayName } = SharedSavedSecretCreateInputV1Schema.parse(request.data);
+                if (displayName === undefined) throw new Error('The saved reader needs its generated display name');
                 savedReaderId = resourceId;
                 savedReaderNames.push(displayName);
                 expect(savedReaderId).toEqual(expect.any(String));
