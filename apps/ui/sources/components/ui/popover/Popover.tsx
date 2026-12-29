@@ -2389,6 +2389,24 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         },
     });
 
+    // A finger held on the row opens its menu; letting go ends that same press. The browser then sends the
+    // press again as a mouse press on the row, whose focus would read as leaving the menu.
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !open || typeof document === 'undefined') return;
+        const keepFocus = (event: Event) => event.preventDefault();
+        const release = () => document.addEventListener('mousedown', keepFocus, { capture: true, once: true });
+        const forget = () => {
+            document.removeEventListener('pointerup', release, true);
+            document.removeEventListener('mousedown', keepFocus, true);
+        };
+        document.addEventListener('pointerup', release, { capture: true, once: true });
+        document.addEventListener('pointerdown', forget, { capture: true, once: true });
+        return () => {
+            forget();
+            document.removeEventListener('pointerdown', forget, true);
+        };
+    }, [open]);
+
     // A retained body can move into a new shell during layout. Release this shell's
     // dismissal listeners before that move restores focus in the new presentation.
     React.useLayoutEffect(() => {

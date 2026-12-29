@@ -10,6 +10,7 @@ import {
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Tree, type TreeItem } from './Tree.js';
 import { Icon } from './Icon.js';
+import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { HappierTreeRow } from '../presentation/navigation/TreeRow.js';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
@@ -271,6 +272,52 @@ describe('Tree', () => {
     expect(row.querySelector('[data-row-actions]')).toBeNull();
     await act(async () => row.focus());
     expect(row.querySelector('[data-row-actions]')).not.toBeNull();
+    view.unmount();
+  });
+
+  it('keeps the row actions under a mouse that moves from the row onto them, until it leaves the row', async () => {
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <HappierTreeRow
+          node={{ key: 'hover.ts', parentKey: null, depth: 0, kind: 'leaf', expanded: false }}
+          title="hover.ts"
+          renderActions={() => <HappierPressable testID="row-more" onPress={() => {}}>{null}</HappierPressable>}
+          tabStop
+          theme={context.theme}
+          onActivate={() => {}}
+          onFocus={() => {}}
+          onKeyDown={() => false}
+          controlRef={() => {}}
+          testID="hover-row"
+        />
+      </PluginUiProvider>,
+    );
+    // What a browser sends as the mouse crosses from one element to the next.
+    const moveMouse = (from: Element, to: Element) => act(async () => {
+      const chain = (element: Element) => { const all: Element[] = []; for (let at: Element | null = element; at; at = at.parentElement) all.push(at); return all; };
+      const send = (target: Element, name: string, other: Element, bubbles: boolean) => {
+        for (const family of ['pointer', 'mouse']) {
+          const event = new MouseEvent(family + name, { bubbles, cancelable: bubbles, relatedTarget: other });
+          if (family === 'pointer') Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+          target.dispatchEvent(event);
+        }
+      };
+      send(from, 'out', to, true);
+      for (const left of chain(from).filter(element => !element.contains(to))) send(left, 'leave', to, false);
+      send(to, 'over', from, true);
+      for (const entered of chain(to).filter(element => !element.contains(from)).reverse()) send(entered, 'enter', from, false);
+    });
+    const row = view.container.querySelector<HTMLElement>('[data-testid="hover-row"]')!;
+    const more = () => row.querySelector<HTMLElement>('[data-testid="row-more"]');
+    expect(more()).toBeNull();
+    await moveMouse(document.body, row);
+    expect(more()).not.toBeNull();
+    const button = more()!;
+    await moveMouse(row, button);
+    expect(more()).toBe(button);
+    await moveMouse(button, document.body);
+    expect(more()).toBeNull();
     view.unmount();
   });
 

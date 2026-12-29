@@ -101,7 +101,16 @@ describe('a file row and its menu', () => {
         };
         await act(async () => touch('touchstart'));
         await settle(700);
-        await act(async () => touch('touchend'));
+        // A browser follows the lifted finger with a mouse press on the same row, which focuses it unless refused.
+        await act(async () => {
+            row.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+            touch('touchend');
+        });
+        await act(async () => {
+            if (row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))) row.focus();
+            row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+            row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+        });
         await settle(400);
 
         const panel = menuPanel();
@@ -111,6 +120,10 @@ describe('a file row and its menu', () => {
         expect(top).toBeGreaterThan(ROW.centerY);
         expect(top).toBeLessThan(ROW.centerY + 60);
         expect(opened).not.toHaveBeenCalled();
+        // The next focus change is the person's own: leaving the menu still closes it.
+        await act(async () => row.focus());
+        await settle(400);
+        expect(menuPanel()).toBeNull();
     });
 
     it('opens the menu, not the file, from the … under a mouse', async () => {

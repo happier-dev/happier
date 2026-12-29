@@ -284,6 +284,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
       webRole="treeitem"
       // Tree rows stack flush: the row's own box is its hit area, never reaching over the next row.
       hitReach={0}
+      hoverWithin
       accessibilityLevel={node.depth + 1}
       {...(props.position ? { accessibilityPositionInSet: props.position.positionInSet, accessibilitySetSize: props.position.setSize } : {})}
       accessibilityLabel={props.title}

@@ -118,6 +118,11 @@ export type HappierPressableProps = Readonly<{
   onFocusChange?: (focused: boolean) => void;
   /** The pointer's hover entering and leaving, from the same hover fact the chrome uses (never touch). */
   onHoverChange?: (hovered: boolean) => void;
+  /**
+   * The control stays hovered while the pointer is on a control inside it. A row that shows its actions on hover
+   * needs this: otherwise the row's hover ends on the action itself and takes it away.
+   */
+  hoverWithin?: boolean;
   disabled?: boolean;
   /**
    * The control shows a value that cannot be changed right now (a field read under its ask, `HappierField readOnly`):
@@ -287,6 +292,7 @@ export function HappierPressable({
   onKeyDown,
   onFocusChange,
   onHoverChange,
+  hoverWithin,
   disabled,
   readOnly,
   onDisabledPress,
@@ -330,6 +336,7 @@ export function HappierPressable({
   const [pendingPress, setPendingPress] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const pointerWithin = useRef(false);
   const surfaceReducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion;
   const reducedMotion = surfaceReducedMotion === true || hostReducedMotion === true;
   const [focused, setFocused] = useState(false);
@@ -617,8 +624,15 @@ export function HappierPressable({
       onKeyDown={Platform.OS === 'web' ? handleKeyDown : undefined}
       // A finger has no hover: a touch that RNW reports as a pointer entering never paints hover
       // chrome or opens a hover tooltip.
-      onHoverIn={(event: unknown) => { if (isTouchPointer(event)) return; setHovered(true); onHoverChange?.(true); }}
-      onHoverOut={() => { setHovered(false); onHoverChange?.(false); }}
+      onHoverIn={(event: unknown) => { if (isTouchPointer(event) || pointerWithin.current) return; setHovered(true); onHoverChange?.(true); }}
+      onHoverOut={() => { if (pointerWithin.current) return; setHovered(false); onHoverChange?.(false); }}
+      // React Native Web ends a control's hover when the pointer enters a control inside it; entering and leaving
+      // the element itself does not.
+      onPointerEnter={hoverWithin ? (event: unknown) => {
+        if (isTouchPointer(event) || (isDisabled && !keepsDisabledReachable)) return;
+        pointerWithin.current = true; setHovered(true); onHoverChange?.(true);
+      } : undefined}
+      onPointerLeave={hoverWithin ? () => { pointerWithin.current = false; setHovered(false); onHoverChange?.(false); } : undefined}
       onFocus={(event: unknown) => {
         if (blurCommitRef.current !== null) clearTimeout(blurCommitRef.current);
         blurCommitRef.current = null;
