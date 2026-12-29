@@ -38,7 +38,7 @@ describe('native Agent authentication required', () => {
 
     it('names the Agent and asks for sign-in or an account, never a Provider secret', () => {
         const native = presentSessionAgentAuthRequired(issue({}));
-        expect(native).toEqual({ agentId: 'codex', title: 'Codex isn’t signed in', message: 'Sign in to Codex or choose a Codex account.' });
+        expect(native).toEqual({ agentId: 'codex', title: 'Codex isn’t signed in', message: 'Sign in to Codex or choose an account for Codex.' });
         expect(presentSessionRuntimeIssue(issue({})).message).toBe(native?.message);
     });
 
@@ -56,7 +56,7 @@ describe('native Agent authentication required', () => {
             await useLanguage(language);
             const message = presentSessionAgentAuthRequired(issue({}))?.message;
             expect(message, language).toBeTruthy();
-            expect(message, language).not.toBe('Sign in to Codex or choose a Codex account.');
+            expect(message, language).not.toBe('Sign in to Codex or choose an account for Codex.');
             expect(message, language).toContain('Codex');
         }
     });

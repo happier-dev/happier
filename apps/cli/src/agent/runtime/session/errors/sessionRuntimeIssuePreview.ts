@@ -23,7 +23,7 @@ export function presentNativeSessionSignInPreview(issue: Pick<SessionRuntimeIssu
   const agentId = readSessionRuntimeIssueNativeAuthAgentId(issue);
   if (!agentId) return null;
   const title = resolveAgentDisplayTitle(agentId);
-  return title ? `Sign in to ${title} or choose a ${title} account.` : 'Sign in to the Agent or choose an account.';
+  return title ? `Sign in to ${title} or choose an account for ${title}.` : 'Sign in to the Agent or choose an account.';
 }
 
 /** CLI and transcript readers without a model picker still need a recovery step. */

@@ -214,7 +214,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
             occurredAt: 1000, agentId: 'codex' } }) as AgentTextMessage['meta'];
         const providerText = 'codex turn failed: The Provider endpoint requires a credential. Add a Saved Secret to the Provider connection.';
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('auth_error'), text: providerText })).text)
-            .toMatch(/^Codex .+ · Sign in to Codex or choose a Codex account\.$/u);
+            .toMatch(/^Codex .+ · Sign in to Codex or choose an account for Codex\.$/u);
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('agent_session_error'), text: providerText })).text)
             .toBe(t('session.providerEndpointFailure.authRequired'));
     });

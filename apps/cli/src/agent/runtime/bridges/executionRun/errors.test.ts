@@ -196,9 +196,9 @@ describe('Run startup failure redaction', () => {
         } } });
         const projected = projectExecutionRunError(sanitizeExecutionRunError(failure, redactBugReportSensitiveText));
         // Named as for a Session, so nobody is sent to the Providers for the Agent's own sign-in.
-        expect(projected).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose a Codex account.' });
+        expect(projected).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose an account for Codex.' });
         expect(projected.runtimeIssueV1).toMatchObject({ code: 'provider_endpoint_auth_required', agentId: 'codex',
-            source: 'auth_error', sanitizedPreview: 'Sign in to Codex or choose a Codex account.',
+            source: 'auth_error', sanitizedPreview: 'Sign in to Codex or choose an account for Codex.',
             failureCause: { phase: 'thread_open', httpStatus: 401 },
         });
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_');

@@ -11097,7 +11097,7 @@ const enSession = {
   agentAuthRequired: {
     /** What failed, before the step that fixes it, on the transcript's failure line. */
     title: ({ agent }: { agent: string }) => `${agent} isn’t signed in`,
-    message: ({ agent }: { agent: string }) => `Sign in to ${agent} or choose a ${agent} account.`,
+    message: ({ agent }: { agent: string }) => `Sign in to ${agent} or choose an account for ${agent}.`,
     action: 'Sign in or choose account',
   },
   staleRunner: {

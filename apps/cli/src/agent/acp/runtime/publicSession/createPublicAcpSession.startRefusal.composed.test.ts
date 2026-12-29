@@ -205,7 +205,7 @@ it('retains a native ACP authentication refusal through host publication, attest
           expect(runtime.assistant).toEqual([]);
           expect(runtime.turns).toContainEqual(expect.objectContaining({ action: 'fail',
             issue: expect.objectContaining({ code: 'provider_endpoint_auth_required', source: 'auth_error',
-              sanitizedPreview: 'Sign in to Conversation fixture or choose a Conversation fixture account.',
+              sanitizedPreview: 'Sign in to Conversation fixture or choose an account for Conversation fixture.',
               failureCause: expect.objectContaining({ failureReason: 'authentication_required', providerErrorCode: -32000 }) }) }));
           // A definite native rejection settles without repeating session/new
           // or admitting the initial prompt.

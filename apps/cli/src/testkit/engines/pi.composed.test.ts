@@ -190,7 +190,7 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('tell
       engine.vendor.refuseNextMessage!(refusal);
       const conversation = await start(engine, 'First message');
       try {
-        await vi.waitFor(() => expect(conversation.shown()).toMatch(/Sign in to Pi or choose a Pi account\./), { timeout: 5_000 });
+        await vi.waitFor(() => expect(conversation.shown()).toMatch(/Sign in to Pi or choose an account for Pi\./), { timeout: 5_000 });
         expect(conversation.shown()).not.toContain('/opt/pi');
       } finally { await conversation.dispose(); }
     });

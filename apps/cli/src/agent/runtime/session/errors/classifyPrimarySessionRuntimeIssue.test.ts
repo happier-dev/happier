@@ -394,7 +394,7 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       details: { v: 1, source: 'auth_error' } };
     const native = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', error: diagnostic, occurredAt: 100 });
     expect(native).toMatchObject({ code: diagnostic.code, source: 'auth_error',
-      sanitizedPreview: 'Sign in to Codex or choose a Codex account.' });
+      sanitizedPreview: 'Sign in to Codex or choose an account for Codex.' });
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
       error: Object.assign(new Error('PRIVATE_UPSTREAM_BODY'), { diagnostic }) })).toEqual(native);
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
