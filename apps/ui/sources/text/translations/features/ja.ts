@@ -17842,6 +17842,7 @@ const sessionBoardTranslations = { ja: {
                 note: 'メモ',
                 chart: 'グラフ',
                 table: '表',
+                groups: 'グループ',
                 interactiveView: 'インタラクティブビュー',
                 snapshot: 'スナップショット',
                 snapshotByYou: 'あなたのスナップショット',

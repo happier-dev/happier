@@ -17782,6 +17782,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 note: '笔记',
                 chart: '图表',
                 table: '表格',
+                groups: '分组',
                 interactiveView: '交互视图',
                 snapshot: '快照',
                 snapshotByYou: '你发布的快照',

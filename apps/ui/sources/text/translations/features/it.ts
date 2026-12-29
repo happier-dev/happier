@@ -17901,6 +17901,7 @@ const sessionBoardTranslations = { it: {
                 note: 'Nota',
                 chart: 'Grafico',
                 table: 'Tabella',
+                groups: 'Gruppi',
                 interactiveView: 'Vista interattiva',
                 snapshot: 'Istantanea',
                 snapshotByYou: 'Istantanea creata da te',

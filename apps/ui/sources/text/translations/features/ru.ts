@@ -17934,6 +17934,7 @@ const sessionBoardTranslations = { ru: {
                 note: 'Заметка',
                 chart: 'График',
                 table: 'Таблица',
+                groups: 'Группы',
                 interactiveView: 'Интерактивный вид',
                 snapshot: 'Снимок',
                 snapshotByYou: 'Ваш снимок',

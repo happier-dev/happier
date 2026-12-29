@@ -95,9 +95,10 @@ export type SessionBoardTranslation = Readonly<{
         rendererUnavailable: SessionBoardStateTranslation;
         provenance: Readonly<{
             note: string;
-            /** An agent visual whose root is a declarative chart or table. */
+            /** An agent visual whose root is a declarative chart, table or counted groups. */
             chart: string;
             table: string;
+            groups: string;
             interactiveView: string;
             /** A posted snapshot of a widget's values. */
             snapshot: string;
@@ -397,6 +398,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 note: 'Note',
                 chart: 'Chart',
                 table: 'Table',
+                groups: 'Groups',
                 interactiveView: 'Interactive view',
                 snapshot: 'Snapshot',
                 snapshotByYou: 'Snapshot by you',

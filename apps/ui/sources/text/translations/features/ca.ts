@@ -17893,6 +17893,7 @@ const sessionBoardTranslations = { ca: {
                 note: 'Nota',
                 chart: 'Gràfic',
                 table: 'Taula',
+                groups: 'Grups',
                 interactiveView: 'Vista interactiva',
                 snapshot: 'Instantània',
                 snapshotByYou: 'Instantània teva',

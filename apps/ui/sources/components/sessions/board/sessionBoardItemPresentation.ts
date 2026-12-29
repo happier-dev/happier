@@ -12,7 +12,10 @@ export function resolveSessionBoardItemMark(state: SessionBoardItemState): IconN
     if (state.kind !== 'ready') return 'squares-four';
     switch (state.item.source.kind) {
         case 'walkthrough': return 'path';
-        case 'declarative': return (state.item.source.document as { root?: { kind?: unknown } }).root?.kind === 'chart' ? 'chart-bar' : 'note';
+        case 'declarative': {
+            const root = (state.item.source.document as { root?: { kind?: unknown } }).root?.kind;
+            return root === 'chart' ? 'chart-bar' : root === 'countedGroups' ? 'squares-four' : 'note';
+        }
         case 'hostedHtml': return 'squares-four';
         case 'widget': return 'puzzle-piece';
     }

@@ -17803,6 +17803,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 note: '筆記',
                 chart: '圖表',
                 table: '表格',
+                groups: '分組',
                 interactiveView: '互動檢視',
                 snapshot: '快照',
                 snapshotByYou: '你發佈的快照',
