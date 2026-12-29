@@ -2782,7 +2782,7 @@ describe('native Agent session host adapter', () => {
             expect(nativePrompts).toEqual([{ text: 'input-0', launchMode: 'default' }, { text: 'input-1', launchMode: 'safe-yolo' }]);
             expect(open.mock.calls.map(([request]) => request)).toMatchObject([
                 { kind: 'create', configuration: { permissionIntent: { value: 'safe-yolo' } } },
-                { kind: 'resume', providerSessionId: nativeSessionId, configuration: { permissionIntent: { value: 'default' } } },
+                { kind: 'create', configuration: { permissionIntent: { value: 'default' } } },
                 { kind: 'resume', providerSessionId: nativeSessionId, configuration: { permissionIntent: { value: 'safe-yolo' } } },
             ]);
             expect(session.getMetadataSnapshot()?.permissionMode).toBe('safe-yolo');
