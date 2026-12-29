@@ -2,6 +2,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/proto
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesUnavailableV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
@@ -414,9 +415,9 @@ async function evaluateWorkflowConditionLeaf(
       ]);
       if (leftResult.status === 'rejected') throw leftResult.reason;
       if (rightResult.status === 'rejected') throw rightResult.reason;
-      const left = leftResult.value;
-      const right = rightResult.value;
-      if (left === undefined || right === undefined) return false;
+      if (leftResult.value === undefined || rightResult.value === undefined) return false;
+      const left = projectComparedResultValue(leftResult.value);
+      const right = projectComparedResultValue(rightResult.value);
       if (condition.operator === 'eq') return sameStrictJsonValue(left, right);
       if (condition.operator === 'neq') return !sameStrictJsonValue(left, right);
       // Ordering compares homogeneous operands only: two numbers numerically,

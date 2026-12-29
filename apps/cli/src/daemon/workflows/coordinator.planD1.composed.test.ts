@@ -657,21 +657,17 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(store.list().find(row => row.blockId === 'check')?.result).toEqual({ decision, reason: 'checked' });
   });
 
-  it('warns about a whole Code decision compared to a word and still runs saved definitions', async () => {
-    const definitionWithComparison = (value: JsonValue) => WorkflowDefinitionV1Schema.parse({
+  it('compares a whole Code decision with a word by what it decided', async () => {
+    const saved = WorkflowDefinitionV1Schema.parse({
       version: 1, inputs: [], defaults: {},
       blocks: [{ kind: 'code', id: 'check', code: 'return { decision: "stop" };', input: [], output: decisionOutput },
         { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
           left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
-          right: { kind: 'literal', value },
+          right: { kind: 'literal', value: 'stop' },
         }, then: [{ kind: 'finish', id: 'finish', outcome: 'no_work' }], otherwise: [] }],
     });
 
-    const saved = definitionWithComparison('stop');
-    expect(validateWorkflowDefinition(saved)).toMatchObject({ valid: true, issues: [
-      expect.objectContaining({ code: 'invalid_condition', severity: 'warning', blockId: 'route' }),
-    ] });
-    expect(validateWorkflowDefinition(definitionWithComparison({ decision: 'stop' })).issues).toEqual([]);
+    expect(validateWorkflowDefinition(saved).issues).toEqual([]);
 
     const coordinator = createTestWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(),
@@ -680,7 +676,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
     await expect(coordinator.run({ runId: 'saved-code-comparison', definition: saved, inputs: {},
       executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } } }))
-      .resolves.toMatchObject({ state: 'succeeded' });
+      .resolves.toMatchObject({ state: 'skipped' });
   });
 
   const jsonOutput = {

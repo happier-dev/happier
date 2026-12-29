@@ -46,7 +46,7 @@ import {
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
 import { createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
-import { projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames, workflowCodeDecisionOutput } from './workflowResultFieldsV1.js';
+import { projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
@@ -677,12 +677,6 @@ function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueRefer
   }
 }
 
-function comparesWholeCodeDecisionToText(state: WalkState, result: WorkflowValueReference, other: WorkflowValueReference): boolean {
-  if (result.kind !== 'result' || result.path.length !== 0 || other.kind !== 'literal' || typeof other.value !== 'string') return false;
-  const producer = getWorkflowDraftBlockIndex(state.definition).blocksById.get(result.producer.blockId);
-  return workflowCodeDecisionOutput(producer) !== undefined;
-}
-
 function validateCondition(
   state: WalkState,
   condition: WorkflowCondition,
@@ -704,9 +698,6 @@ function validateCondition(
     if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
-    } else if (current.kind === 'compare' && (comparesWholeCodeDecisionToText(state, current.left, current.right)
-      || comparesWholeCodeDecisionToText(state, current.right, current.left))) {
-      state.issues.push({ ...issue('invalid_condition', path, 'Select the decision field to compare a Code decision with text.', blockId), severity: 'warning' });
     } else if (current.kind === 'compare' && current.right.kind === 'literal' && typeof current.right.value === 'string'
       && isDeclaredNumberOperand(state, current.left)) {
       const unfinished = /^[\s.-]*$/u.test(current.right.value);

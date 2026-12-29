@@ -1,3 +1,4 @@
+import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -845,7 +846,7 @@ function createResolutionRuntime(
           const value = await resolveWorkflowValueReference({ kind: 'result', producer: reference.producer, path: reference.path }, {
             inputs, resolveResult: async () => await resultOf(record), resolveWorkspace: async () => { throw new WorkflowInputResolutionError('missing_reference'); },
           });
-          if (!sameStrictJsonValue(value, reference.equals)) break;
+          if (!sameStrictJsonValue(projectComparedResultValue(value), projectComparedResultValue(reference.equals))) break;
           count += 1;
         } catch (error) {
           if (error instanceof WorkflowInputResolutionError && (error.code === 'missing_reference' || error.code === 'invalid_reference_scope')) break;

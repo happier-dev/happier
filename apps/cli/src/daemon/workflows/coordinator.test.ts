@@ -1812,6 +1812,56 @@ describe('workflow coordinator', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
   });
 
+  it.each([
+    ['stop', 'halt'],
+    [{ decision: 'stop', reason: 'The tests fail.' }, 'halt'],
+    ['continue', 'go-on'],
+    [{ decision: 'continue', reason: 'All green.' }, 'go-on'],
+  ] as const)('takes the branch the Agent decided on, with or without a reason (%j)', async (answer, expected) => {
+    const ran: string[] = [];
+    const inputs: unknown[] = [];
+    const producer = { blockId: 'judge', scope: { kind: 'current' as const } };
+    const workflow = definition([
+      { ...freshStep('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      { kind: 'if', id: 'choice', when: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer, path: [] }, right: { kind: 'literal', value: 'stop' } },
+        then: [freshStep('halt')], otherwise: [freshStep('go-on')] },
+      { ...freshStep('not-stopped'), onlyWhen: { kind: 'compare', operator: 'neq',
+        left: { kind: 'result', producer, path: [] }, right: { kind: 'literal', value: 'stop' } } },
+      { ...freshStep('reader'), input: [{ kind: 'result', producer, path: [] }] },
+    ]);
+    await expect(createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ step: current, input }) => {
+        ran.push(current.id);
+        if (current.id === 'reader') inputs.push(...input.values);
+        return current.id === 'judge' ? { kind: 'completed', resultEncoding: 'typed', result: answer } : { kind: 'completed', result: 'done' };
+      },
+    }).run({ runId: 'decided-branch', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(ran).toEqual(['judge', expected, ...(expected === 'halt' ? [] : ['not-stopped']), 'reader']);
+    // A later step still reads the whole answer, with its reason.
+    expect(inputs).toEqual([answer]);
+  });
+
+  it('counts the same decision in a row whatever reason comes with it', async () => {
+    const counts: unknown[] = [];
+    const workflow = definition([{ kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } }, body: [
+      { ...freshStep('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      { ...freshStep('reader'), input: [
+        { kind: 'loop_trailing_count', producer: { blockId: 'judge', scope: { kind: 'current' } }, path: [], equals: 'continue' }] },
+    ] }]);
+    await expect(createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ step: current, iteration, input }) => {
+        if (current.id === 'reader') counts.push(...input.values);
+        return current.id === 'judge'
+          ? { kind: 'completed', resultEncoding: 'typed', result: { decision: 'continue', reason: `Round ${iteration?.index}` } }
+          : { kind: 'completed', result: 'done' };
+      },
+    }).run({ runId: 'decided-count', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(counts).toEqual([1, 2, 3]);
+  });
+
   it('binds outer lexical references inside an If to the same exact producer for data, workspace and conversation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const selected: string[] = [];

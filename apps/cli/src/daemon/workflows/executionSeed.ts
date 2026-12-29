@@ -212,6 +212,13 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
         || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
           compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();
+      if (!overridden && position === 'before' && old.block.kind === 'workflow') {
+        // A reused call keeps its answer only while the Workflow it called does the same work and returns the same part.
+        const { workflowRef } = old.block;
+        const [called, current] = [source.frozenChildren[workflowRef], params.frozenChildren[workflowRef]].map(child =>
+          child && { blocks: child.blocks, alwaysAtEnd: child.alwaysAtEnd, finalOutput: child.finalOutput });
+        if (!sameAuthoredValue(called, current)) return invalidCut();
+      }
       if (!overridden && position === 'before' && usesStepSelection(old.block)) {
         const choice = readWorkflowEngineChoiceV1(old.definition.defaults, old.block.execution);
         const binding = choice && !('roleId' in choice) ? choice.kind : undefined;

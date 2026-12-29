@@ -465,6 +465,36 @@ describe('occurrence-seeded workflow execution', () => {
     expect(refusedTarget.store.list()).toEqual([]);
   });
 
+  it.each([
+    ['unchanged', (child: WorkflowDefinitionV1) => child, true],
+    ['returning another step', (child: WorkflowDefinitionV1) => ({ ...child,
+      finalOutput: { ...previous, producer: { ...previous.producer, blockId: 'second' } } }), false],
+    ['returning nothing', ({ finalOutput: _finalOutput, ...child }: WorkflowDefinitionV1) => child, false],
+    ['with one more step', (child: WorkflowDefinitionV1) => ({ ...child, blocks: [...child.blocks, step('third')] }), false],
+  ] as const)('reuses the answer of a called Workflow only while it is %s', async (_name, edit, reusable) => {
+    const childRef = 'builtin:seed-output-child';
+    const child: WorkflowDefinitionV1 = { ...definition([step('first'), step('second')]), finalOutput: previous };
+    const workflow = definition([{ kind: 'workflow', id: 'call', workflowRef: childRef, input: {} },
+      step('after', [{ ...previous, producer: { ...previous.producer, blockId: 'call' } }])]);
+    const source = await sourceFacts(workflow, {}, { [childRef]: child });
+    const executionSeed = { kind: 'replay', fromOccurrencePath: { blockId: 'after', scope: [] }, source: { ...source,
+      sourceAttemptId: source.facts.find(row => row.progress.invocationPath.blockId === 'after')!.index.id } } satisfies WorkflowRunExecutionSeedV1;
+    const calls: unknown[] = [];
+    const replay = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const outcome = await replay.run({ runId: targetRunId, definition: workflow, inputs: {}, frozenChildren: { [childRef]: edit(child) }, executionSeed });
+    if (reusable) {
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(calls).toEqual([['after', ['first']]]);
+    } else {
+      expect(outcome).toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+      expect(calls).toEqual([]);
+    }
+  });
+
   it('compares the Role a child Workflow input selects for a reused child step', async () => {
     const childRef = 'builtin:seed-role-child';
     const reviewer = { roleId: 'local-reviewer', name: 'Local Reviewer', instructions: 'Check unit tests carefully.',

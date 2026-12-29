@@ -33,6 +33,11 @@ export function parseDecisionResult(value: unknown): ParsedDecisionResult | null
   return { decision: parsed.data.decision, reason };
 }
 
+/** A decision is compared by its chosen word. The reason that may come with it never changes the outcome. */
+export function projectComparedResultValue(value: JsonValue): JsonValue {
+  return parseDecisionResult(value)?.decision ?? value;
+}
+
 export type ExecutionRunProfileResultContract =
   | ExecutionRunResultContractV1
   | Readonly<{ kind: 'json'; schema: PluginJsonSchemaV2 }>;
