@@ -246,16 +246,18 @@ it('connects a database on the chosen Machine without a checkout, named after it
     } as never;
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
         storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage }, secrets } });
-    const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
+    const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { serverIdentityId: 'home', machineId: 'laptop', installationId: 'installation' },
         agentCaller: false, authority: 'present_user' as const };
     try {
         new DatabaseSync(file).close();
-        const scope = { kind: 'machine', serverId: 'home', accountId: 'alice' } as const;
+        const scope = { kind: 'machine', serverId: 'my-local-profile', accountId: 'alice' } as const;
         const connect = (accountId: string) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
             { scope: { ...scope, accountId }, savedSecretRef: 'shop-login' }, invocation);
         const connected = DatabaseDescriptorV1Schema.parse(await connect('alice'));
         expect(connected).toMatchObject({ label: 'sqlite', engine: 'sqlite',
             placement: { serverId: 'home', accountId: 'alice', machineId: 'laptop', installationId: 'installation' } });
+        if (connected.target.kind !== 'connection') throw new Error('Expected a saved connection');
+        expect((await collection.get(connected.target.connectionId))?.value.originScope).toEqual({ ...scope, serverId: 'home' });
         // Reopening reads the stored connection, on that Machine only.
         const reopen = (machineId: string, databaseEngines: DatabaseEnginesServiceV1 | undefined = computerOwnerEngines) => resolveConnection(connected.target, 'read', {
             ...invocation, chosenMachine: { machineId, installationId: 'installation' }, databaseEngines,
@@ -317,7 +319,7 @@ describe('a connection that is already shared with a Team', () => {
                 },
                 status: unexpected, get: unexpected, set: unexpected, delete: unexpected,
             } } });
-        const invocation = { requesterAccount: { accountId: 'olivia' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
+        const invocation = { requesterAccount: { accountId: 'olivia' }, chosenMachine: { machineId: 'laptop', installationId: 'installation', serverIdentityId: 'home' },
             agentCaller: false, authority: 'present_user' as const };
         const connect = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
             { scope: { kind: 'machine', serverId: 'home', accountId: 'olivia' }, savedSecretRef: ownerLogin }, invocation);

@@ -173,7 +173,7 @@ describe('target action invocation registry', () => {
                     authenticatedLocalRootCustody: { serverIdentityId: 'home', accountId: 'alice',
                         machineId: 'local-machine', installationId: 'local-installation' } },
             })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
-                account: { accountId: 'alice' }, machine: { machineId: 'local-machine', installationId: 'local-installation' },
+                account: { accountId: 'alice' }, machine: { machineId: 'local-machine', installationId: 'local-installation', serverIdentityId: 'home' },
             }) } });
         } finally { registry.dispose(); }
     });

@@ -1311,7 +1311,9 @@ export async function executeContributedAction(params: Readonly<{
           ...(presentUserArtifactUpdate ? { presentUserArtifactUpdate: true as const } : {}) } } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
-            installationId: params.approvalReplayInstallationId } }
+            installationId: params.approvalReplayInstallationId,
+            ...(beforeApprovalReplayPlacement.placement.serverIdentityId
+              ? { serverIdentityId: beforeApprovalReplayPlacement.placement.serverIdentityId } : {}) } }
         : {}),
       ...resolvePluginInvocationSecretCustody(params.approvalContext, requesterAuthorization),
       ...(accountUseRefusal ? { accountUseRefusal } : {}),

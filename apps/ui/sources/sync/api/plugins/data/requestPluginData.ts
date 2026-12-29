@@ -195,7 +195,7 @@ async function finishHere(person: Person, work: RequestPluginWorkV1, result: Jso
 
 /** For a computer without the person's encryption key: what its plugin work needs of their saved data, for this one request. */
 export async function readRequestPluginData(person: Person, work: RequestPluginWorkV1 | null,
-    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
+    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
         /** `sendable`: `maySendSavedSecretToComputerV1`. */
         confirmedHttpRequestHeaders?: ReadonlyMap<string, number | null>;
         admitCollectionQuery?(answer: AnswerCollectionQuery): void;

@@ -24,7 +24,7 @@ import {
 import { DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
 import {
-    admitConnection, connectionActionContext, connectionOriginMachine, connectionPlacement, databaseConnectionId, databaseConnections,
+    admitConnection, connectionActionContext, connectionOriginMachine, connectionScopeForSave, connectionPlacement, databaseConnectionId, databaseConnections,
     listCheckoutDatabaseConnections, originPlacement, ownedConnection, readConnectionSavedSecretAction,
 } from './connectionRecords.js';
 import { isPresentReadOnlySetup, ownedPreparedReadOnlyConnection } from './connectionReadOnlyShare.js';
@@ -71,7 +71,7 @@ const inputSchema = defineProtocolObject({
     resourceId: text.optional(),
     /** The request's own input; the Action it belongs to parses it. */
     input: defineProtocolJsonValue(),
-    computer: defineProtocolObject({ machineId: text, installationId: text }, drop),
+    computer: defineProtocolObject({ machineId: text, installationId: text, serverIdentityId: text.optional() }, drop),
     agentCaller: flag.optional(),
     authority: defineProtocolUnion([defineProtocolLiteral('present_user'), defineProtocolLiteral('account_automation')]).optional(),
 }, drop);
@@ -143,7 +143,8 @@ async function nameRequestData({ actionId, resourceId, input, computer, agentCal
     if (actionId === targetsConnect) {
         const connect = DatabaseTargetsConnectInputV1Schema.safeParse(input);
         if (!connect.success) return nothing;
-        const { scope, savedSecretRef, target } = connect.data;
+        const { savedSecretRef, target } = connect.data;
+        const scope = connectionScopeForSave(connect.data.scope, computer.serverIdentityId);
         const originMachine = connectionOriginMachine(scope, computer);
         const rowId = databaseConnectionId(scope, savedSecretRef, target, originMachine);
         return { rows: [{ collectionId: databaseConnections.id, rowId }],

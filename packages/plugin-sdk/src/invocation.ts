@@ -139,7 +139,7 @@ export interface PluginInvocationContext {
     /** Authenticated host requester, independent of Action operands. */
     readonly requesterAccount?: Readonly<{ accountId: string }>;
     /** Exact executing Machine and installation captured by the host. */
-    readonly chosenMachine?: Readonly<{ machineId: string; installationId: string }>;
+    readonly chosenMachine?: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>;
     /** Canonical executor caller facts; these do not classify Automation policy. */
     readonly agentCaller?: boolean;
     readonly authority?: ActionRequiredAuthority;

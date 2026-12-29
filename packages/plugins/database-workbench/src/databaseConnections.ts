@@ -13,7 +13,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { databaseEngineCapabilities, databaseEngineMayWrite } from './capabilities.js';
 import {
-    admitConnection, connectionAdministration, connectionOriginMachine, DatabaseConnectionRefV1Schema, databaseConnectionId,
+    admitConnection, connectionAdministration, connectionOriginMachine, connectionScopeForSave, DatabaseConnectionRefV1Schema, databaseConnectionId,
     originPlacement, ownedConnection, projectConnectionDescriptor, requireDatabaseConnectionCollection, sharedTeamIds,
     type ConnectionOrigin, type ConnectionResolution, type DatabaseConnectionRefV1, type DatabaseConnectionV1,
 } from './connectionRecords.js';
@@ -37,15 +37,16 @@ const closed = { policy: 'closed' } as const;
 export async function connectDatabasePrivately(input: Readonly<{
     scope: ConnectionOrigin; savedSecretRef: string; label?: string; agentAccess?: DatabaseAgentAccessV1; target?: DatabaseManagedDeploymentTargetV1;
 }>, context: PluginInvocationContext): Promise<DatabaseConnectionV1> {
-    const { scope, target } = input;
+    const { target } = input;
     const ownerAccountId = context.requesterAccount?.accountId;
     const host = context.chosenMachine;
-    if (scope.kind === 'environment' || !ownerAccountId || scope.accountId !== ownerAccountId) {
+    if (input.scope.kind === 'environment' || !ownerAccountId || input.scope.accountId !== ownerAccountId) {
         throw new PluginError({
             code: 'database_target_unavailable',
             message: 'Happier couldn’t verify the Account for this connection. Reopen the page from its Account and try again.',
         });
     }
+    const scope = connectionScopeForSave(input.scope, host?.serverIdentityId);
     const originMachine = connectionOriginMachine(scope, host);
     const placement = originPlacement(scope, originMachine);
     if (!host || placement?.installationId !== host.installationId || placement.machineId !== host.machineId) {

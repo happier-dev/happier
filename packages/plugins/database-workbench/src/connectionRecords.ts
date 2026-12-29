@@ -76,6 +76,11 @@ export type ConnectionOrigin = NonNullable<DatabaseConnectionV1['originScope']>;
 
 type OriginMachine = NonNullable<DatabaseConnectionV1['originMachine']>;
 
+/** A caller may know its Home by a local name; a saved connection carries the Home's own identity. */
+export function connectionScopeForSave(scope: ConnectionOrigin, serverIdentityId: string | undefined): ConnectionOrigin {
+    return scope.kind === 'machine' && serverIdentityId ? { ...scope, serverId: serverIdentityId } : scope;
+}
+
 /** Where a connection runs: its checkout's Machine, or the Machine it was made on. */
 export function originPlacement(scope: ConnectionOrigin | undefined, originMachine: OriginMachine | undefined): Omit<DatabaseDescriptorV1['placement'], 'accountId'> | undefined {
     if (scope?.kind === 'machine') return originMachine && { serverId: scope.serverId, ...originMachine };

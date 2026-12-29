@@ -1001,6 +1001,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         : undefined;
                     const chosenMachine = savedHealthCheck?.observer ?? admittedContext?.machineAdmission
                         ?? localCustody ?? invocation.approvalReplayMachine ?? scopedSessionMachine;
+                    const serverIdentityId = invocation.externalActionContext?.serverIdentityId ?? localCustody?.serverIdentityId
+                        ?? admittedContext?.serverIdentityId ?? invocation.approvalReplayMachine?.serverIdentityId;
                     const context: PluginInvocationContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
@@ -1012,7 +1014,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ...projectWorkflowTriggerEventInvocationBinding(admittedContext, seed.caller),
                         ...(seed.admittedRequesterAccountId ? { requesterAccount: Object.freeze({ accountId: seed.admittedRequesterAccountId }) } : {}),
                         ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
-                            installationId: chosenMachine.installationId }) } : {}),
+                            installationId: chosenMachine.installationId, ...(serverIdentityId ? { serverIdentityId } : {}) }) } : {}),
                         ...(admittedContext ? { agentCaller: isAgentCaller(admittedContext),
                             ...(admittedContext.authority ? { authority: admittedContext.authority } : {}),
                         } : {}),

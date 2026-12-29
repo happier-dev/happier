@@ -35,6 +35,7 @@ import { createHostTargetCatalogueClient } from './ui/surface/hostClient.js';
 type ConnectionSharing = ReturnType<typeof createWorkbenchAccountCollectionFixture<typeof databaseConnections>>['collection']['sharing'];
 
 const computer = { machineId: 'theirs', installationId: 'installation' };
+const admittedComputer = { ...computer, serverIdentityId: 'home' };
 const present = { agentCaller: false, authority: 'present_user' } as const;
 const scope = { kind: 'machine', serverId: 'home', accountId: 'nora' } as const;
 type Request = Readonly<{ actionId?: string; resourceId?: string; input: JsonValue; agentCaller?: boolean; authority?: 'present_user' | 'account_automation' }>;
@@ -68,7 +69,7 @@ function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines, 
         },
     };
     const name = (request: Request) => databaseRequestDataActions['request-data'].run(
-        databaseRequestDataActions['request-data'].inputSchema.parse({ computer, ...present, ...request }),
+        databaseRequestDataActions['request-data'].inputSchema.parse({ computer: admittedComputer, ...present, ...request }),
         // The App's Account runtime: only the parts this Action can reach.
         { accountScope: { serverId: 'home', accountId: 'nora' }, invokedAtMs: 1, signal: new AbortController().signal,
             services: { storage: { account } } } as unknown as PluginAccountActionContext);
@@ -107,7 +108,7 @@ function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines, 
             secrets: { readSavedSecret: async ref => named.secrets?.includes(ref) ? logins.get(ref)! : await refuse(),
                 saveShared: refuse, status: refuse, get: refuse, set: refuse, delete: refuse } } });
         try {
-            return await kit.invokeAction(actionId, input, { requesterAccount: { accountId: 'nora' }, chosenMachine: computer, ...present, ...caller });
+            return await kit.invokeAction(actionId, input, { requesterAccount: { accountId: 'nora' }, chosenMachine: admittedComputer, ...present, ...caller });
         } finally {
             await kit.dispose();
         }
@@ -147,11 +148,13 @@ describe('an encrypted person on somebody else’s computer', () => {
         seeded.close();
         logins.set('shop-login', `sqlite:${file}`);
 
-        const connected = DatabaseDescriptorV1Schema.parse(await onComputer('targets/connect', { scope, savedSecretRef: 'shop-login', label: 'Shop' }));
+        const connected = DatabaseDescriptorV1Schema.parse(await onComputer('targets/connect', { scope: { ...scope, serverId: 'profile-id' }, savedSecretRef: 'shop-login', label: 'Shop' }));
         const { target } = connected;
         if (target.kind !== 'connection') throw new Error('Expected a saved connection');
-        expect(connected).toMatchObject({ label: 'Shop', placement: computer });
+        expect(connected).toMatchObject({ label: 'Shop', placement: { serverId: 'home', machineId: computer.machineId, installationId: computer.installationId } });
         expect((await connections.get(target.connectionId))?.value.label).toBe('Shop');
+        const retry = DatabaseDescriptorV1Schema.parse(await onComputer('targets/connect', { scope, savedSecretRef: 'shop-login', label: 'Shop' }));
+        expect(retry.target).toEqual(target);
 
         // The catalogue is the App's own answer; this person's Environments can't be listed from there.
         const listed = DatabaseTargetsListResultV1Schema.parse(await onComputer('targets/list', { scope: { kind: 'catalog' } }));

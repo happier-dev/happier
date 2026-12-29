@@ -576,7 +576,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             names.mockClear();
             names.mockReturnValue({ rows: [kept] });
             expect(await approve('run')).toMatchObject({ ok: true });
-            expect(names.mock.calls).toEqual([[{ actionId: 'run', input: null, computer: { machineId, installationId }, agentCaller: true, authority: 'account_automation' }]]);
+            expect(names.mock.calls).toEqual([[{ actionId: 'run', input: null, computer: { machineId, installationId, serverIdentityId }, agentCaller: true, authority: 'account_automation' }]]);
             expect(rows.get('kept')?.value.title).toBe('Changed by the Agent');
             names.mockReturnValue({ result: { titles: ['Saved'] } });
             expect(await approve('list')).toMatchObject({ ok: true });
@@ -679,7 +679,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 names.mockClear();
                 names.mockReturnValue({ result: { titles: [] } });
                 expect(await invoke('acme.tasks/actions/list', null, undefined, { surface, authority: 'present_user', caller: { kind: 'host' } })).toMatchObject({ ok: true });
-                expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId }, agentCaller, authority: 'present_user' }]]);
+                expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId, serverIdentityId }, agentCaller, authority: 'present_user' }]]);
             });
     });
 

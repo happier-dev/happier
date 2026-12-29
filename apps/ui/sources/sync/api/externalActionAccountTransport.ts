@@ -1950,7 +1950,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 && (httpHeaderRevisions ? confirmedHttpRequestHeaders : recipientTransport || params.accountMode === 'plain')) {
                 const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
-                    { computer: { machineId: binding.target.machineId, installationId: custody.installationId }, projectRows, signal: params.signal,
+                    { computer: { machineId: binding.target.machineId, installationId: custody.installationId, serverIdentityId: account.serverIdentityId },
+                        projectRows, signal: params.signal,
                         ...(params.approvedAction ? { approvedAsk: true } : {}),
                         caller: { ...context, ...params.approvedAction?.askedBy, actionsSettings: settings, signal: params.signal,
                             presentUserConfirmation },
