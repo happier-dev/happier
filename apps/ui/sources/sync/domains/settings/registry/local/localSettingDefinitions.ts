@@ -292,7 +292,6 @@ const localSettingInputs = {
         default: true,
         description: 'Enable app icon badges on this device',
         storageScope: 'local',
-        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
     },
     activityBadgeShowUnread: {
         schema: z.boolean(),
@@ -341,7 +340,6 @@ const localSettingInputs = {
         default: true,
         description: 'Enable local notifications on this device',
         storageScope: 'local',
-        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
     },
     localNotificationsShowReady: {
         schema: z.boolean(),
@@ -378,7 +376,6 @@ const localSettingInputs = {
         default: 'full',
         description: 'Foreground notification presentation on this device',
         storageScope: 'local',
-        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'device_user' },
     },
     ...ACTIVITY_SURFACE_LOCAL_SETTING_DEFINITIONS,
     ...LAYOUT_LOCAL_SETTING_DEFINITIONS,

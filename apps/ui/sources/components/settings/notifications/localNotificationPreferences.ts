@@ -1,4 +1,5 @@
 import type { SettingStorageBinding } from '@/components/settings/catalog/settingDeclarations';
+import { readAttentionDeviceLocalNotificationsEnabled } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 
 type DeviceOverrides = LocalSettings['attentionDeviceOverridesV1'];
@@ -22,8 +23,7 @@ export type LocalNotificationPreferenceId =
 
 /** Notifications on this device are off as a whole (either switch); the per-event rows then read as disabled. */
 export function areLocalNotificationsOff(local: Pick<LocalSettings, 'attentionDeviceOverridesV1'>): boolean {
-    const overrides = local.attentionDeviceOverridesV1;
-    return overrides.enabled === false || overrides.localNotifications.enabled === false;
+    return !readAttentionDeviceLocalNotificationsEnabled(local.attentionDeviceOverridesV1);
 }
 
 const EVENT_BY_PREFERENCE: Readonly<Partial<Record<LocalNotificationPreferenceId, LocalNotificationEvent>>> = {
