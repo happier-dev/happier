@@ -938,6 +938,7 @@ export function WorkflowRunComposer(
               onChangeValue={changeValue}
               pending={locked}
               machineId={props.machineId ?? null}
+              directory={props.directory ?? undefined}
               serverId={props.serverId ?? null}
               prefix={prefix}
               optionsConsumer={props.optionsConsumer}
@@ -986,6 +987,7 @@ export function WorkflowRunComposer(
                     onChangeValue={changeValue}
                     pending={locked}
                     machineId={props.machineId ?? null}
+                    directory={props.directory ?? undefined}
                     serverId={props.serverId ?? null}
                     prefix={prefix}
                     optionsConsumer={props.optionsConsumer}
@@ -1577,6 +1579,7 @@ export function WorkflowRunInputs(
     onChangeValue: (name: string, value: JsonValue | undefined) => void;
     pending: boolean;
     machineId: string | null;
+    directory?: string;
     serverId: string | null;
     prefix: string;
     /** The fields stand on their surface's own text edge. */
@@ -1608,7 +1611,7 @@ export function WorkflowRunInputs(
     : fields.find((field) => isParticipantInput(field.definition) && (field.definition.required || fields.length === 1)
       && field.value === undefined && !field.filledByOriginSession)?.definition;
   const pick = props.pickAgentParticipant ?? participantPicker.pick;
-  const pickAgentParticipant: NonNullable<WorkflowRunComposerProps['pickAgentParticipant']> = (request) => pick({ ...request,
+  const pickAgentParticipant: NonNullable<WorkflowRunComposerProps['pickAgentParticipant']> = (request) => pick({ ...request, directory: props.directory,
     needsNewAgent: fields.some((field) => field.needsNewAgent && field.definition.name === request.field) });
   const requests = fields.map(({ definition }) => ({
     field: workflowInputToFieldHint(definition, resolveWorkflowInputCopy),
@@ -1689,6 +1692,7 @@ export function WorkflowRunInputs(
                     accountLifetime={participantLifetime}
                     multiple={hint.widget === 'multiselect'}
                     machineId={props.machineId}
+                    directory={props.directory}
                     needsNewAgent={field.needsNewAgent}
                     onResolve={(choice) => {
                       if (choice !== null) props.onChangeValue(definition.name, readWorkflowSelection(choice));

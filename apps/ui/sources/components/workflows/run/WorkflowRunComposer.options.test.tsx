@@ -401,6 +401,76 @@ describe('Workflow inputs through real Action option resolution', () => {
         await screen.unmount();
     });
 
+    it('admits both new agents for a grouped Review check using the Project folder', async () => {
+        const { buildImplementReviewFindingsWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/implementReviewFindings');
+        const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
+        const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { WorkflowAccountLifetimeProvider } = await import('@/components/workflows/workflowAccountScope');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { act } = await import('react-test-renderer');
+        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+        const machine = createMachineFixture({ id: 'input-relay', storageMode: 'plain', activeAt: Date.now() });
+        const { serverId } = await connectHome(machine);
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
+        const lifetime = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+        await waitForHomeGovernance(() => expect(lifetime.getCurrent().binding?.isCurrent()).toBe(true));
+        rpc.machine.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            agentsById: { codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                title: 'Codex', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+        }) });
+        const project = { machineId: machine.id, directory: '/review/project' };
+        const definition = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['alpha'], ['beta']], checkFix: true });
+        const start = vi.fn<React.ComponentProps<typeof WorkflowRunComposer>['onRun']>();
+        function Host() {
+            const [values, setValues] = React.useState<Record<string, JsonValue | undefined>>({});
+            return <WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
+                <WorkflowRunComposer definition={definition} inputs={definition.inputs} values={values} onChangeValues={setValues}
+                    onRun={start} onCancel={() => {}} serverId={serverId} {...project} />
+            </WorkflowAccountLifetimeProvider>;
+        }
+        const screen = await renderScreen(<Host />);
+        try {
+            for (const field of ['implementer', 'checker']) {
+                await screen.pressByTestIdAsync(`workflow-run-inputs-${field}-chip`);
+                await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent'), screen.getTextContent()).not.toBeNull());
+                await screen.pressByTestIdAsync('contextual-start-add-agent');
+                await screen.pressByTestIdAsync('server-start-draft-control-agentTarget');
+                await act(async () => {
+                    await loadDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId,
+                        accountLifetime: lifetime.getCurrent().binding, sections: ['agentsById'], reuseFreshReady: false });
+                });
+                const picker = screen.findAllByType(AgentInputChipPickerPopover).find(node => node.props.open);
+                expect(picker?.props.options[0]?.id, screen.getTextContent()).toBeDefined();
+                await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${picker!.props.options[0].id}`);
+                await screen.pressByTestIdAsync('participant-recipe.use');
+            }
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(start).toHaveBeenCalledOnce();
+            const submitted = start.mock.calls[0]?.[0];
+            if (!submitted) throw new Error('Missing submitted participant inputs');
+            const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+                context: { source: { kind: 'inline' }, inputs: submitted, machineId: project.machineId,
+                    executionTarget: { kind: 'session' }, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+                effects: { resolveTargetAvailability: async () => true, readActionContract: async actionId =>
+                    freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+            });
+            if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+            for (const blockId of ['fix', 'check']) {
+                expect(accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId)?.participantBindings?.selections)
+                    .toMatchObject([{ participant: { kind: 'model', launch: { executionTarget: { machineId: project.machineId },
+                        directory: { kind: 'path', path: project.directory } } } }]);
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens required Inputs with the current Home credentials', async () => {
         const { composer, homeFixtureId } = await mount();
         const token = createAccountTokenForTests('account-a', { currentAccount: true });

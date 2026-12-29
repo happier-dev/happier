@@ -61,14 +61,14 @@ export function useContextualStartParticipantSource(input: ContextualStartCompos
     const discovery = useExecutableParticipantDiscovery({ ...input, readinessSessionId,
         onReadinessSessionChange: setReadinessSessionId });
     const { launchMachines } = discovery;
-    const { accountLifetime, consumerSessionId, preferredMachineId } = input;
+    const { accountLifetime, consumerSessionId, preferredMachineId, preferredDirectory } = input;
     const { scope } = accountLifetime;
     const placement = React.useCallback(() => {
-        const place = resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId });
+        const place = resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory });
         return place && { executionTarget: { serverId: scope.serverId, machineId: place.machineId }, directory: place.directory
             ? { kind: 'path' as const, path: place.directory } : { kind: 'managed' as const } };
-    }, [consumerSessionId, launchMachines, preferredMachineId, scope]);
-    const place = input.enabled ? resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId }) : null;
+    }, [consumerSessionId, launchMachines, preferredDirectory, preferredMachineId, scope]);
+    const place = input.enabled ? resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory }) : null;
     const sources = useParticipantStartAsSources(accountLifetime, place?.machineId ?? null,
         input.enabled && input.startAs !== undefined);
     return useContextualStartParticipantSourceFromDiscovery({ ...input,

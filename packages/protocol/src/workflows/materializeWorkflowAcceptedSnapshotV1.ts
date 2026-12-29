@@ -984,7 +984,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1 }> => {
     const profile = profileId === undefined ? undefined : await readPreset(profileId);
     if (profileId !== undefined && !profile) return unavailable(blockId, { code: 'target_unavailable', reason: 'profile_unavailable' });
-    if (profile && !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
     const captured = profile && target.kind === 'session' ? capturePresetSecretBindingsV1({
       requirements: profile.envVarRequirements, bindings: profile.secretBindings, overlay: secretReferenceOverlay,
       savedStorage: profile.defaultPersistenceModeByTargetKey,
@@ -1004,6 +1003,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
     const kindRefusal = role && readRoleStartKindRefusalV1(role, target.kind === 'session' ? 'session' : 'background_run');
     if (kindRefusal) return { ok: false, error: { ...kindRefusal, blockId } };
+    if (profile && !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
     return { ok: true, profile, role, admittedPresetSecretBindingsV1: captured?.admitted };
   };
   /** Completes a Session start Action with the Preset its own input names, as a direct start does. */

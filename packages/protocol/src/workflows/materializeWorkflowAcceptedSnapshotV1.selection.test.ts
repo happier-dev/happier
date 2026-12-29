@@ -86,6 +86,37 @@ describe('accepted Workflow selection bindings', () => {
     ]);
   });
 
+  it('reports the Work Preset’s Session Role when it is chosen for the detached checker', async () => {
+    const definition = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['alpha'], ['beta']], checkFix: true });
+    const placement = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' } };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const choice = (presetId: string) => {
+      const preset = readBuiltInSessionPreset(presetId)!;
+      return { kind: 'agent', choice: { kind: 'preset', presetId, presetName: preset.name },
+        placement, presetEngineFallback: { agentTargetKey } };
+    };
+    const code = choice(DEFAULT_SESSION_PRESET_ID);
+    const work = choice('builtin:work');
+    const effects = {
+      resolveTargetAvailability: available,
+      readLaunchProfile: async (id: string) => readBuiltInSessionPreset(id) ?? null,
+      readRoleSelection: async () => ({ defaultEngine: { agentTargetKey } }),
+      readActionContract: async (actionId: string) =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    };
+    expect(await materialize({ definition, context: { ...context, inputs: { implementer: code, checker: work } }, effects }))
+      .toEqual({ ok: false, error: { code: 'role_runs_as_mismatch', roleId: 'assistant', blockId: 'check' } });
+    const admitted = await materialize({ definition, context: { ...context, inputs: { implementer: work, checker: code } }, effects });
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+    for (const [blockId, preset] of [['fix', work], ['check', code]] as const) {
+      expect(admitted.snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId)?.participantBindings?.selections)
+        .toMatchObject([{ participant: { kind: 'model', launch: {
+          profileId: preset.choice.presetId, executionTarget: { machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
+        } } }]);
+    }
+    expect(StoredContentEnvelopeV1Schema.safeParse({ t: 'plain', v: admitted.snapshot }).error?.issues).toBeUndefined();
+  });
+
   it('instructs the checker to reopen a resolved problem with a concrete reason when it still exists', () => {
     const graph = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['one']], checkFix: true });
     const check = walkWorkflowBlocks(graph.blocks).find(block => block.id === 'check');

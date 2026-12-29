@@ -20,6 +20,8 @@ export type ExecutableParticipantPickerInput = Readonly<{
   multiple: boolean;
   /** The invoking Run's machine, rather than its plugin projection relay. */
   machineId?: string | null;
+  /** The invoking Run’s folder on that machine. */
+  directory?: string;
   selected?: ExecutableParticipantChoice;
   /** The step works in a folder of its own: existing Sessions and Bots aren't offered, and a new agent may change files. */
   needsNewAgent?: boolean;
@@ -58,7 +60,7 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
     setChosen(current => current.map(entry => sameParticipant(entry, previous) ? next : entry));
   }, [multiple, onResolve]);
   const source = useContextualStartParticipantSource({ accountLifetime, enabled: true,
-    preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
+    preferredMachineId: props.machineId, preferredDirectory: props.directory, sessionsContext: t('workflows.start.participantSession'),
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
     showWhere: false, onProject: noChange, newAgentChangesFiles: props.needsNewAgent });
   const model = useContextualStartComposer({ ...source, question: undefined },

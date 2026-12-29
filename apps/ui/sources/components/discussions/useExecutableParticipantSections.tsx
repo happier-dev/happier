@@ -99,8 +99,9 @@ export function resolveNewParticipantPlace(input: Readonly<{
   launchMachines: readonly Machine[];
   consumerSessionId?: string | null;
   preferredMachineId?: string | null;
+  preferredDirectory?: string;
 }>): NewParticipantPlace | null {
-  const { scope, launchMachines, consumerSessionId, preferredMachineId } = input;
+  const { scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory } = input;
   const { serverId } = scope;
   const session = consumerSessionId
     ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
@@ -112,10 +113,12 @@ export function resolveNewParticipantPlace(input: Readonly<{
   const machine = launchMachines.find(candidate => candidate.id === machineId);
   if (!machineId || !machine) return null;
   const readiness = resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope });
+  const directory = (machineId === preferredMachineId ? preferredDirectory : undefined)
+    ?? (metadata?.machineId === machineId ? metadata.path : undefined);
   return { machineId, ready: readiness.status === 'ready' || readiness.status === 'unknown',
     ...(readiness.status === 'roleInactive'
       ? { unavailableReason: describeMachineStartUnavailable(readiness, getMachineSentenceName(machine)) } : {}),
-    ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
+    ...(directory ? { directory } : {}) };
 }
 
 /** The Agent the consumer Session already runs on this Machine; the person can still pick another. */
@@ -148,6 +151,7 @@ type ExecutableParticipantSectionsInput = Readonly<{
     /** An added agent is there to change files: its recipe starts as any new Session does, not Read only. */
     newAgentChangesFiles?: boolean;
     preferredMachineId?: string | null;
+    preferredDirectory?: string;
     /** Where the host already runs its new agents (a Review's Machine and folder); it wins over every guess. */
     place?: Omit<NewParticipantPlace, 'ready'> | null;
     /** The Session this choice is for: an added agent starts on its Machine and folder. */
@@ -458,20 +462,21 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   // Add an agent (lab dpRev `add`) opens its recipe where a new participant starts.
   const consumerSessionId = input.consumerSessionId ?? null;
   const preferredMachineId = input.preferredMachineId ?? null;
+  const preferredDirectory = input.preferredDirectory;
   const seedProfileId = input.seedProfileId ?? null;
   const hostMachineId = input.place?.machineId ?? null;
   const hostDirectory = input.place?.directory;
   const newAgentChangesFiles = input.newAgentChangesFiles === true;
   const addAgent = React.useMemo(() => launchMachines.length === 0 ? null : () => {
     const place = hostMachineId ? { machineId: hostMachineId, directory: hostDirectory }
-      : resolveNewParticipantPlace({ scope: input.accountLifetime.scope, launchMachines, consumerSessionId, preferredMachineId });
+      : resolveNewParticipantPlace({ scope: input.accountLifetime.scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory });
     if (!place) return;
     const { machineId, directory } = place;
     const agentTarget = readConsumerSessionAgentTarget(serverId, consumerSessionId, machineId);
     setRecipe({ seed: { ...(newAgentChangesFiles ? {} : { permissionMode: 'read-only' as const }), ...(directory ? { directory } : {}), ...(agentTarget ? { agentTarget } : {}),
       ...(seedProfileId ? { profileId: seedProfileId } : {}) },
       target: { serverId, machineId }, onChoose });
-  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, newAgentChangesFiles, onChoose, preferredMachineId, seedProfileId, serverId]);
+  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, newAgentChangesFiles, onChoose, preferredDirectory, preferredMachineId, seedProfileId, serverId]);
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
     seed={recipe.seed} target={recipe.target} accountLifetime={input.accountLifetime}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}

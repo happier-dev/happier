@@ -46,7 +46,7 @@ afterEach(async () => { await homes.reset(); });
 const detailPath = '/v1/reviews/get';
 
 async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean, bundledRead?: Promise<void>,
-    comparisonCapture?: ReviewRoundComparisonCaptureV1,
+    comparisonCapture?: ReviewRoundComparisonCaptureV1, sourceSessionId?: string,
 ) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
@@ -64,6 +64,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     homes.answer(serverId, `POST ${detailPath}`, { respondAfter: bundledRead, body: {
         ...(bundledRead ? { contentArtifact } : {}),
         review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            ...(sourceSessionId ? { sourceSessionId, sourceSessionSeq: 4 } : {}),
             state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
             counts: { total: 0, needsDecision: 0 } },
         human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [],
@@ -192,19 +193,22 @@ it('renders an idle Review page without opening the workflow composer', async ()
 });
 
 it.each([
-    { scenario: 'one accepted finding', twoFolders: false, fullStorage: false },
-    { scenario: 'accepted findings in two folders', twoFolders: true, fullStorage: false },
-    { scenario: 'one accepted finding when storage is full', twoFolders: false, fullStorage: true },
-])('offers implementation for $scenario on a saved Review', async ({ scenario, twoFolders, fullStorage }) => {
+    { scenario: 'one accepted finding', twoFolders: false, fullStorage: false, session: false },
+    { scenario: 'accepted findings in two folders', twoFolders: true, fullStorage: false, session: false },
+    { scenario: 'an accepted finding from a Session Review', twoFolders: false, fullStorage: false, session: true },
+    { scenario: 'one accepted finding when storage is full', twoFolders: false, fullStorage: true, session: false },
+])('offers implementation for $scenario on a saved Review', async ({ scenario, twoFolders, fullStorage, session }) => {
     const id = 'implement-review';
-    const home = await addReviewHome(id, scenario.replaceAll(' ', '-'), 'Implement findings', true, Promise.resolve(), {
-        target: { kind: 'machine', machineId: 'machine' },
-        input: { cwd: '/repo', comparisonId: 'c'.repeat(64), source: { kind: 'commit', commit: 'a'.repeat(40) } },
-    });
+    const home = await addReviewHome(id, scenario.toLowerCase().replaceAll(' ', '-'), 'Implement findings', true, Promise.resolve(),
+        session ? undefined : {
+            target: { kind: 'machine', machineId: 'machine' },
+            input: { cwd: '/repo', comparisonId: 'c'.repeat(64), source: { kind: 'commit', commit: 'a'.repeat(40) } },
+        }, session ? 'reviewed-session' : undefined);
+    const workspace = session ? { machineId: 'session-machine', path: '/session/checkout' } : { machineId: 'machine', path: '/repo' };
     homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
     const root = buildReviewCommentFixture({
         id: 'implementation-root', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64),
-        workspace: { machineId: 'machine', path: '/repo' },
+        workspace,
         finding: { id: 'root-finding', title: 'Fix the source', summary: 'A source bug', severity: 'high',
             category: 'correctness', filePath: 'src/bug.ts' },
     });
@@ -268,7 +272,7 @@ it.each([
 
         if (twoFolders) {
             await vi.waitFor(() => expect(screen.findHostByTestId('review-implement:per-folder')).not.toBeNull());
-            return;
+            await screen.pressByTestIdAsync('review-implement:per-folder');
         }
 
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-implement:check-fix')).not.toBeNull());
@@ -276,9 +280,15 @@ it.each([
         await act(async () => screen.pressByTestId('transcript-send-to-session-option-new-session'));
         await vi.waitFor(() => {
             if (fullStorage) expect(rejectedWrite).toBe(true);
-            expect(screen.findAllByType(WorkflowRunComposer)[0]?.props.definition).toMatchObject({
-                inputs: expect.arrayContaining([expect.objectContaining({ name: 'checker' })]),
-                blocks: [{ repetition: { items: { value: [{ commentIds: [root.id], first: true }] } } }],
+            expect(screen.findAllByType(WorkflowRunComposer)[0]?.props).toMatchObject({
+                machineId: workspace.machineId, directory: workspace.path,
+                definition: {
+                    inputs: expect.arrayContaining([expect.objectContaining({ name: 'checker' })]),
+                    blocks: [{ repetition: { items: { value: [
+                        { commentIds: [root.id], first: true },
+                        ...(twoFolders ? [{ commentIds: [other.id], first: false }] : []),
+                    ] } } }],
+                },
             });
         });
     } finally {
