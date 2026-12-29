@@ -469,6 +469,23 @@ type DetailsDraft = StorePublishDraft & { gallery: StoreListingGallery };
 type GalleryEdit = (gallery: StoreListingGallery) => StoreListingGallery;
 type DetailsEdits = Partial<Omit<DetailsDraft, 'gallery'>> & { gallery?: readonly GalleryEdit[] };
 
+function listingGallery(listing: MyListing): StoreListingGallery {
+  return { cover: listing.cover, items: listing.galleryKeys.map(key => ({ key })) };
+}
+
+function applyGalleryEdits(gallery: StoreListingGallery, edits?: readonly GalleryEdit[]): StoreListingGallery {
+  return edits?.reduce((current, change) => change(current), gallery) ?? gallery;
+}
+
+function galleryPatchOf(listing: MyListing, gallery: StoreListingGallery) {
+  const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(gallery);
+  return {
+    ...(galleryKeys.join('\n') !== listing.galleryKeys.join('\n') ? { galleryKeys } : {}),
+    ...(gallery.cover !== listing.cover && cover !== listing.cover ? { cover } : {}),
+    ...(galleryMedia ? { galleryMedia } : {}),
+  };
+}
+
 function draftOf(listing: MyListing): DetailsDraft {
   return {
     title: listing.title,
@@ -476,7 +493,7 @@ function draftOf(listing: MyListing): DetailsDraft {
     description: listing.markdownDescription,
     tags: listing.tags.join(', '),
     category: listing.category ?? '',
-    gallery: { cover: listing.cover, items: listing.galleryKeys.map(key => ({ key })) },
+    gallery: listingGallery(listing),
     ...readStorePublishLicence(listing.license),
     byline: listing.publisherByline,
   };
@@ -505,14 +522,7 @@ function patchOf(
   }
   const category = draft.category === baseline.category ? listing.category : draft.category?.trim() || null;
   if (category !== listing.category) patch.category = category;
-  const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(draft.gallery);
-  if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n')) {
-    patch.galleryKeys = galleryKeys;
-  }
-  if (draft.gallery.cover !== listing.cover && cover !== listing.cover) {
-    patch.cover = cover;
-  }
-  if (galleryMedia) patch.galleryMedia = galleryMedia;
+  Object.assign(patch, galleryPatchOf(listing, draft.gallery));
   const license = storePublishLicenceName(draft);
   if (license !== listing.license) patch.license = license;
   const byline = draft.byline === baseline.byline ? listing.publisherByline : draft.byline.trim();
@@ -666,7 +676,7 @@ function ListingDetail(
   const [edits, setEdits] = React.useState<DetailsEdits>({});
   // Apply the person’s gallery edits to the latest listing after a refresh.
   const gallery = React.useMemo(
-    () => edits.gallery?.reduce((current, change) => change(current), baseline.gallery) ?? baseline.gallery,
+    () => applyGalleryEdits(baseline.gallery, edits.gallery),
     [baseline.gallery, edits.gallery],
   );
   const draft = { ...baseline, ...edits, gallery };
@@ -743,35 +753,50 @@ function ListingDetail(
   const saveDetails = async () => {
     if (!patch) return;
     setSave({ kind: 'saving' });
-    const result = await updateCommunityListingMetadata(
-      destination,
-      listing.slug,
-      patch,
-    );
-    if (!result.ok) {
-      setSave({ kind: 'failed', failure: result });
-      return;
+    let submitted = patch;
+    let refreshed: MyListing | undefined;
+    if (patch.galleryKeys !== undefined) {
+      const result = await readMyCommunityListings(destination, { slug: listing.slug, includeGallery: true });
+      if (!result.ok) {
+        setSave({ kind: 'failed', failure: result });
+        return;
+      }
+      refreshed = result.value.listings.find(row => row.slug === listing.slug);
+      if (!refreshed) {
+        setSave({ kind: 'failed', failure: { ok: false, code: 'not_found' } });
+        return;
+      }
+      const { galleryKeys: _keys, galleryMedia: _media, cover: _cover, ...metadata } = patch;
+      const updatedGallery = applyGalleryEdits(listingGallery(refreshed), edits.gallery);
+      submitted = { ...metadata, ...galleryPatchOf(refreshed, updatedGallery) };
     }
-    onChange((held) => ({
-      ...held,
-      ...(patch.title === undefined ? {} : { title: patch.title }),
-      ...(patch.summary === undefined ? {} : { summary: patch.summary }),
-      ...(patch.markdownDescription === undefined
-        ? {}
-        : { markdownDescription: patch.markdownDescription }),
-      ...(patch.tags === undefined ? {} : { tags: patch.tags }),
-      ...(patch.category === undefined ? {} : { category: patch.category }),
-      ...(patch.cover === undefined ? {} : { cover: patch.cover }),
-      ...(patch.galleryKeys === undefined ? {} : { galleryKeys: patch.galleryKeys }),
-      ...(held.status !== 'restricted' || patch.galleryKeys === undefined ? {} : {
-        restrictedGallery: [...(held.restrictedGallery ?? []), ...(patch.galleryMedia ?? [])]
-          .filter(media => patch.galleryKeys?.includes(media.key)),
-      }),
-      ...(patch.license === undefined ? {} : { license: patch.license }),
-      ...(patch.publisherByline === undefined
-        ? {}
-        : { publisherByline: patch.publisherByline }),
-    }));
+    if (Object.keys(submitted).length > 0) {
+      const result = await updateCommunityListingMetadata(destination, listing.slug, submitted);
+      if (!result.ok) {
+        setSave({ kind: 'failed', failure: result });
+        return;
+      }
+    }
+    onChange(held => {
+      const gallerySource = refreshed ?? held;
+      const galleryKeys = submitted.galleryKeys ?? gallerySource.galleryKeys;
+      return {
+        ...held,
+        ...(submitted.title === undefined ? {} : { title: submitted.title }),
+        ...(submitted.summary === undefined ? {} : { summary: submitted.summary }),
+        ...(submitted.markdownDescription === undefined ? {} : { markdownDescription: submitted.markdownDescription }),
+        ...(submitted.tags === undefined ? {} : { tags: submitted.tags }),
+        ...(submitted.category === undefined ? {} : { category: submitted.category }),
+        cover: submitted.cover === undefined ? gallerySource.cover : submitted.cover,
+        galleryKeys,
+        ...(held.status === 'restricted' && (refreshed || submitted.galleryKeys !== undefined) ? {
+          restrictedGallery: [...(gallerySource.restrictedGallery ?? []), ...(submitted.galleryMedia ?? [])]
+            .filter(media => galleryKeys.includes(media.key)),
+        } : {}),
+        ...(submitted.license === undefined ? {} : { license: submitted.license }),
+        ...(submitted.publisherByline === undefined ? {} : { publisherByline: submitted.publisherByline }),
+      };
+    });
     setEdits({});
     setEdit(null);
     setSave({ kind: 'saved' });

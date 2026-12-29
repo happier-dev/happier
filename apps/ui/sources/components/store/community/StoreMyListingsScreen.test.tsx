@@ -687,7 +687,14 @@ describe('Store → My listings', () => {
     }
   });
 
-  it.each(['cover', 'remove'] as const)('keeps a second editor’s added picture after a %s edit and New version refresh', async edit => {
+  it.each([
+    { edit: 'cover', refresh: true, failRead: false },
+    { edit: 'remove', refresh: true, failRead: false },
+    { edit: 'add', refresh: false, failRead: false },
+    { edit: 'remove', refresh: false, failRead: false },
+    { edit: 'reorder', refresh: false, failRead: false },
+    { edit: 'remove', refresh: false, failRead: true },
+  ] as const)('keeps a second editor’s picture when saving $edit (version refresh $refresh, failed read $failRead)', async ({ edit, refresh, failRead }) => {
     const { DESIGN_SYSTEM_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
     const { createValidPluginBrandPngFixture } = await import('@/dev/testkit/fixtures/pluginImageFixtures');
     const { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } =
@@ -708,10 +715,11 @@ describe('Store → My listings', () => {
       const firstImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=', 'base64');
       const secondImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
       const thirdImage = Buffer.from(createValidPluginBrandPngFixture());
+      const addedImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOwyJgBAAIUATmAQ8BqAAAAAElFTkSuQmCC', 'base64');
       const mediaOf = (bytes: Buffer) => ({
         key: createHash('sha256').update(bytes).digest('hex'), mediaType: 'image/png', contentBase64: bytes.toString('base64'),
       });
-      const [first, second, third] = [mediaOf(firstImage), mediaOf(secondImage), mediaOf(thirdImage)];
+      const [first, second, third, added] = [mediaOf(firstImage), mediaOf(secondImage), mediaOf(thirdImage), mediaOf(addedImage)];
       const sourceBody = (designMarkdown: string) => JSON.stringify({
         v: 1, kind, designMarkdown, tokenModes: [], provenance: [], specimens: [], assets: [],
       });
@@ -727,7 +735,11 @@ describe('Store → My listings', () => {
               contentBase64: Buffer.from(sourceBody('The old neutrals.')).toString('base64') } },
         });
         expect(created.statusCode, created.body).toBe(201);
+        let unavailable = false;
         const index = async (request: ServedHomeRequest): Promise<Response> => {
+          if (unavailable && request.method === 'GET' && request.path === '/v1/community-index/mine') {
+            return Response.json({ error: 'not_found' }, { status: 404 });
+          }
           expect(request.headers.get('authorization')).toBeTruthy();
           const url = request.url.pathname + request.url.search;
           const response = await app.inject(request.method === 'GET' ? { method: 'GET', url, headers }
@@ -735,7 +747,7 @@ describe('Store → My listings', () => {
               headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(request.body) });
           return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
         };
-        const { screen: tabA, writes } = await open('warm-paper', false, undefined, LISTINGS, index,
+        const { screen: tabA, reads, writes } = await open('warm-paper', false, undefined, LISTINGS, index,
           (requestPath, init) => artifactBoundary.handle(requestPath, init));
         try {
           const source = {
@@ -751,15 +763,23 @@ describe('Store → My listings', () => {
           });
           await vi.waitFor(() => {
             expect(galleryOrder(tabA)).toEqual([first.key, second.key]);
-            expect(tabA.findByTestId('store.mine.publishVersion')).not.toBeNull();
+            if (refresh) expect(tabA.findByTestId('store.mine.publishVersion')).not.toBeNull();
           }, { timeout: 5000 });
           await tabA.pressByTestIdAsync('store.mine.details.edit.gallery');
           if (edit === 'cover') {
             await tabA.pressByTestIdAsync(`store.gallery.tile.${second.key}`);
-          } else {
+          } else if (edit === 'remove') {
             await chooseGalleryImageAction(tabA, first.key, 'remove');
+          } else if (edit === 'reorder') {
+            await chooseGalleryImageAction(tabA, second.key, 'move-earlier');
+          } else {
+            pickGalleryImages.mockResolvedValueOnce([
+              { kind: 'web', file: new File([new Uint8Array(addedImage)], 'added.png', { type: 'image/png' }) },
+            ]);
+            await tabA.pressByTestIdAsync('store.gallery.add');
+            await vi.waitFor(() => expect(galleryOrder(tabA)).toEqual([first.key, second.key, added.key]));
           }
-          expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+          if (refresh) expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
 
           const tabB = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
           try {
@@ -778,32 +798,57 @@ describe('Store → My listings', () => {
           const assetPath = `${path}/assets/${third.key}`;
           expect((await app.inject(assetPath)).rawPayload).toEqual(thirdImage);
 
-          const alert = vi.mocked(Modal.alert);
-          alert.mockClear();
-          await tabA.pressByTestIdAsync('store.mine.publishVersion');
-          await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary') ?? alert.mock.lastCall).toBeTruthy(), { timeout: 5000 });
-          expect(alert.mock.lastCall?.[1]).toBeUndefined();
-          await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary')?.props.disabled).toBe(false), { timeout: 5000 });
-          await tabA.pressByTestIdAsync('store.publish.primary');
-          await vi.waitFor(() => expect(tabA.findByTestId('store.mine.version.7.current')).not.toBeNull(), { timeout: 5000 });
-          await act(async () => Modal.hideAll());
-          expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+          if (refresh) {
+            const alert = vi.mocked(Modal.alert);
+            alert.mockClear();
+            await tabA.pressByTestIdAsync('store.mine.publishVersion');
+            await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary') ?? alert.mock.lastCall).toBeTruthy(), { timeout: 5000 });
+            expect(alert.mock.lastCall?.[1]).toBeUndefined();
+            await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary')?.props.disabled).toBe(false), { timeout: 5000 });
+            await tabA.pressByTestIdAsync('store.publish.primary');
+            await vi.waitFor(() => expect(tabA.findByTestId('store.mine.version.7.current')).not.toBeNull(), { timeout: 5000 });
+            await act(async () => Modal.hideAll());
+            expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+          }
+          const readsBeforeSave = reads();
+          if (failRead) {
+            const writesBeforeSave = writes.length;
+            unavailable = true;
+            await tabA.pressByTestIdAsync('store.mine.details.save');
+            await vi.waitFor(() => expect(tabA.findByTestId('store.mine.details.failure')
+              ?? tabA.findByTestId('store.mine.details.saved')).not.toBeNull());
+            expect(tabA.findByTestId('store.mine.details.failure')).not.toBeNull();
+            expect(writes).toHaveLength(writesBeforeSave);
+            expect(galleryOrder(tabA)).toEqual([second.key]);
+            expect(tabA.findByTestId('store.mine.details.save')?.props.disabled).toBe(false);
+            unavailable = false;
+          }
           await tabA.pressByTestIdAsync('store.mine.details.save');
           await vi.waitFor(() => expect(tabA.findByTestId('store.mine.details.saved')).not.toBeNull());
 
           const read = await app.inject({ url: '/v1/community-index/mine?slug=warm-paper', headers });
           expect(read.statusCode, read.body).toBe(200);
           const saved = read.json<{ listings: { cover: string; galleryKeys: string[] }[] }>().listings[0]!;
-          const expectedKeys = edit === 'cover' ? [first.key, second.key, third.key] : [second.key, third.key];
-          expect(saved.cover).toEqual(second.key);
-          expect.soft(writes.at(-1)?.body, 'First editor’s patch after publishing version 7').toEqual({
-            cover: second.key,
-            ...(edit === 'remove' ? { galleryKeys: expectedKeys } : {}),
+          const expectedKeys = {
+            cover: [first.key, second.key, third.key],
+            remove: [second.key, third.key],
+            reorder: [second.key, first.key, third.key],
+            add: [first.key, second.key, third.key, added.key],
+          }[edit];
+          const changedCover = edit === 'cover' || edit === 'remove';
+          expect(saved.cover).toEqual(changedCover ? second.key : first.key);
+          expect.soft(writes.at(-1)?.body, 'First editor’s patch').toEqual({
+            ...(changedCover ? { cover: second.key } : {}),
+            ...(edit === 'cover' ? {} : { galleryKeys: expectedKeys }),
+            ...(edit === 'add' ? { galleryMedia: [added] } : {}),
           });
           expect.soft(saved.galleryKeys, 'Stored picture membership after both saves').toEqual(expectedKeys);
+          expect.soft(galleryOrder(tabA), 'The saving editor shows the merged gallery').toEqual(expectedKeys);
+          expect.soft(reads() - readsBeforeSave, 'Reads during save').toBe(edit === 'cover' ? 0 : failRead ? 2 : 1);
+          if (edit === 'add') expect((await app.inject(`${path}/assets/${added.key}`)).rawPayload).toEqual(addedImage);
           expect.soft((await app.inject(`${path}/assets/${first.key}`)).statusCode).toBe(edit === 'remove' ? 404 : 200);
           const storedAsset = await app.inject(assetPath);
-          expect.soft(storedAsset.statusCode, 'Third picture was readable before saving the cover').toBe(200);
+          expect.soft(storedAsset.statusCode, 'The second editor’s picture remains readable').toBe(200);
           expect.soft(storedAsset.rawPayload).toEqual(thirdImage);
         } finally {
           await tabA.unmount();
@@ -913,7 +958,12 @@ describe('Store → My listings', () => {
           await vi.waitFor(() => expect(reopened.findByTestId('store.mine.details.saved')).not.toBeNull());
           expect(galleryOrder(reopened)).toEqual([second]);
           expect((await app.inject(secondPath)).statusCode).toBe(404);
-          expect(collections).toEqual([['warm-paper'], ['warm-paper']]);
+          expect(collections).toEqual([
+            ['warm-paper'], // First open
+            ['warm-paper'], // Read before saving the new gallery
+            ['warm-paper'], // Reopen after restriction
+            ['warm-paper'], // Read before saving the removal
+          ]);
         } finally {
           await reopened.unmount();
           await disposeServedHome();
