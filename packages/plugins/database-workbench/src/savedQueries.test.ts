@@ -310,6 +310,72 @@ describe('saved database query read Action', () => {
         }
     });
 
+    it('keeps an identical Verified executable after a stale save and retires it after a real edit', async () => {
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+        });
+        const owner = { requesterAccount: { accountId: 'owner' } };
+        const definition = { label: 'Sales', connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' }, parameters: [] };
+        const first = { ownerAccountId: 'owner', rowId: 'sales:1', revision: 1 };
+        const verified = { ...first, rowId: 'sales:2', revision: 2 };
+        await storeRevision(collection, { ...definition, ...first, queryId: 'sales', sql: 'SELECT 1', visibility: 'private' });
+        await storeRevision(collection, { ...definition, ...verified, queryId: 'sales', sql: 'SELECT 2', visibility: 'private',
+            certification: { revision: 2, certifierAccountId: 'owner', certifiedAtMs: 1200 } });
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection),
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const save = async (previous: typeof first, sql: string, label: string) => SavedDatabaseQueryReadResultV1Schema.parse(
+            await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { ...definition, previous, sql, label }, owner));
+        const superseded = async (rowId: string) => (await collection.get(rowId))?.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1];
+        try {
+            const renamed = await save(verified, 'SELECT 2', 'Regional sales');
+            expect(renamed).toMatchObject({ ...verified, label: 'Regional sales', status: 'verified' });
+            const draft = await save(first, 'SELECT 2', 'Sales draft');
+            expect(draft).toMatchObject({ revision: 3, status: 'draft', contentDigest: renamed.contentDigest });
+            expect.soft(await superseded(verified.rowId)).toBeUndefined();
+
+            const next = await save({ ...first, rowId: draft.rowId, revision: draft.revision }, 'SELECT 3', draft.label);
+            expect(next).toMatchObject({ revision: 4, status: 'draft' });
+            expect(await superseded(verified.rowId)).toBe(true);
+            expect(await superseded(draft.rowId)).toBe(true);
+            expect(await superseded(first.rowId)).toBeUndefined();
+        } finally { await kit.dispose(); }
+    });
+
+    it('reads one Collection page for a save whether it supersedes 2 or 20 equal labels', async () => {
+        const reads = [];
+        for (const count of [2, 20]) {
+            const { collection } = createWorkbenchAccountCollectionFixture({
+                definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+            });
+            const definition = { label: 'Sales', connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' }, parameters: [] };
+            for (let revision = 1; revision <= count; revision++) {
+                await storeRevision(collection, { ...definition, label: `Sales ${revision}`, ownerAccountId: 'owner',
+                    queryId: 'sales', rowId: `sales:${revision}`, revision, sql: 'SELECT 1', visibility: 'private' });
+            }
+            const scope = { ...collection, get: vi.fn(collection.get), query: vi.fn(collection.query) };
+            const account: PluginAccountStorageScope = {
+                get kv(): never { throw new Error('Saved queries must not read account KV'); },
+                collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, scope),
+            };
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+                services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+            try {
+                await expect(kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                    ...definition, previous: { ownerAccountId: 'owner', rowId: `sales:${count}`, revision: count }, sql: 'SELECT 2',
+                }, { requesterAccount: { accountId: 'owner' } })).resolves.toMatchObject({ revision: count + 1, status: 'draft' });
+                reads.push({ point: scope.get.mock.calls.length, pages: scope.query.mock.calls.length });
+                await expect(collection.get('sales:1')).resolves.toMatchObject({
+                    value: { [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+                });
+            } finally { await kit.dispose(); }
+        }
+        expect(reads).toEqual([{ point: 1, pages: 1 }, { point: 1, pages: 1 }]);
+    });
+
     it.each([99, 100])('settles an executable edit atomically after %s retained label revisions', async count => {
         const { collection } = createWorkbenchAccountCollectionFixture({
             definition: savedDatabaseQueries, pluginId: plugin.manifest.id,

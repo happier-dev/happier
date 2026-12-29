@@ -231,6 +231,7 @@ async function latestQueryRevision(
     { collection, accountId, row, revision }: Awaited<ReturnType<typeof readRevisionForRequester>>,
     signal: AbortSignal,
     status?: 'verified',
+    ownedRows?: Map<string, QueryRow>,
 ): Promise<{ row: QueryRow; revision: AssembledRevision }> {
     const { ownerAccountId, queryId } = revision.value;
     const shared = ownerAccountId !== accountId;
@@ -243,6 +244,7 @@ async function latestQueryRevision(
             ? await collection.sharing.sharedWithMe({ query }, options)
             : await collection.query(query, options);
         for (const row of page.rows) {
+            ownedRows?.set(row.rowId, row);
             if (row.value.body.queryId !== queryId || row.value.body.revision <= selected.revision.value.revision) continue;
             const candidate = 'ownerAccountId' in row
                 ? assembleRevision(row, row.ownerAccountId, sharedQueryAccess(row))
@@ -353,7 +355,10 @@ export const saveSavedDatabaseQueryAction = {
                 });
             saved = { ...earlier.revision, value: renamed };
         } else {
-            const latest = earlier && await latestQueryRevision({ collection, accountId: ownerAccountId, ...earlier }, context.signal);
+            const ownedRows = new Map<string, QueryRow>();
+            const latest = earlier && await latestQueryRevision(
+                { collection, accountId: ownerAccountId, ...earlier }, context.signal, undefined, ownedRows,
+            );
             // An App has no Node crypto; this save, at this moment, is what makes the id its own.
             const queryId = latest?.revision.value.queryId
                 ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...definition }));
@@ -363,12 +368,15 @@ export const saveSavedDatabaseQueryAction = {
             const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
             saved = { value, contentDigest, status: 'draft', access: 'owner' };
             if (latest) {
-                // Schedules can still pin the executable under any of its earlier labels.
-                const replaced = [latest.row];
-                for (let revision = latest.revision.value.revision - 1; revision > 0; revision--) {
-                    const predecessor = await collection.get(`${queryId}:${revision}`, { signal: context.signal });
-                    if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== latest.revision.contentDigest) break;
-                    if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
+                const replaced: QueryRow[] = [];
+                if (latest.revision.contentDigest !== contentDigest) {
+                    // Schedules can still pin the executable under any of its earlier labels.
+                    replaced.push(latest.row);
+                    for (let revision = latest.revision.value.revision - 1; revision > 0; revision--) {
+                        const predecessor = ownedRows.get(`${queryId}:${revision}`);
+                        if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== latest.revision.contentDigest) break;
+                        if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
+                    }
                 }
                 const operations: PluginCollectionMutation<QueryRow['value']>[] = replaced.map(previousRow => ({
                     kind: 'put', expectedRevision: previousRow.revision,
