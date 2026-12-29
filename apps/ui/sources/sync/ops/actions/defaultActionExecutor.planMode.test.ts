@@ -1987,7 +1987,10 @@ describe('default Action executor mode and catalog contracts', () => {
         accountEncryptionMode: 'plain', actionId, requestId: authorized.envelope.requestId,
         target: authorized.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(authorized.envelope) } } };
     } });
-    const definition = actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), { surface, includeOutputSchema: false });
+    // The App resolves the spoken name first, then asks the daemon for its native send schema.
+    const definition = actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
+      surface: surface === 'voice' ? 'ui' : surface, includeOutputSchema: false,
+    });
     function withoutAdvertisedReviewMember(value: unknown): unknown {
       if (Array.isArray(value)) return value.map(withoutAdvertisedReviewMember);
       if (value === null || typeof value !== 'object') return value;
@@ -2296,7 +2299,7 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(drafts.readSessionMessagingDraftMutationAttempt({ scope: composerScope, sessionId: 'origin-session' })).toBeNull();
       return;
     }
-    expect(result, JSON.stringify(homes.requestsFor('/v1/actions/session.message.send').map(request => request.path))).toMatchObject({ ok: true, result: outcome });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: outcome });
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1);
     expect(homes.requestsFor('/v2/sessions/ask-session/pending')).toHaveLength(0);
     if (triage) expect(homes.requestsFor('/v1/actions/action.spec.get')).toHaveLength(1);
