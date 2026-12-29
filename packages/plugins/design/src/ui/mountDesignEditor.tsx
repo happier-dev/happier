@@ -411,6 +411,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let draftTitle: { value: string } | undefined;
   let projectKey = 'artifactId' in opened ? opened.projectKey : undefined;
   let copyingToRepo: 'editing' | 'saving' | undefined;
+  let copyToRepoError: string | undefined;
   let copyCheckout: CopyRepoCheckout | undefined;
   let copyingToHome = false;
   let displayBasis: DesignWorkV1 | undefined;
@@ -1737,6 +1738,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const checkout = input.copyToRepo.checkout ?? await input.copyToRepo.chooseCheckout();
     if (!checkout || !root || input.signal.aborted) return;
     copyCheckout = checkout;
+    copyToRepoError = undefined;
     copyingToRepo = 'editing';
     render();
   }
@@ -1744,6 +1746,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function copyArtifactToRepo(target: DesignRepoRef) {
     if (!input.copyToRepo || !artifact || copyingToRepo !== 'editing') return;
     copyingToRepo = 'saving';
+    copyToRepoError = undefined;
     render();
     try {
       const saved = await savedWork({ leaveRetryVisible: true });
@@ -1758,6 +1761,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const copied = DesignRepoRefSchema.parse(isRecord(result) ? result.ref : undefined);
         copyingToRepo = undefined;
         await input.copyToRepo.onCopied(copied);
+      }
+    } catch (error) {
+      if (copyingToRepo !== 'saving') throw error;
+      if (root && !input.signal.aborted) {
+        copyToRepoError = await failureText(error, say('plugins.design.ui.theEditCouldNotBe', 'The edit could not be saved to the checkout.'),
+          input.presentFailure, input.signal);
       }
     } finally {
       if (copyingToRepo === 'saving') copyingToRepo = 'editing';
@@ -2949,6 +2958,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             checkout={copyCheckout}
             title={draftTitle?.value ?? title}
             pending={copyingToRepo === 'saving'}
+            error={copyToRepoError}
             onCancel={() => { copyingToRepo = undefined; render(); }}
             onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
           /> } : storeUpdate)}

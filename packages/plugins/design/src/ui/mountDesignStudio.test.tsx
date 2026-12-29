@@ -2798,6 +2798,39 @@ it.each(['its Project', 'Design Home', 'its Project after a failed save'] as con
   expect(repoHeadline(studio.root).textContent).toBe('Repository copy');
 });
 
+it('shows a stopped copy in the repository form and keeps the folder name', async () => {
+  const checkout = { serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/private/worktree' };
+  const completion = Promise.withResolvers<JsonValue>();
+  const studio = await mountStudio({
+    subPath: 'work/scratch',
+    launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout } },
+    presentActionFailure: async failure => {
+      const reason = failure.errorCode === 'cancelled' ? 'The request was cancelled.' : 'Request failed.';
+      return { reason, nextStep: null, technicalDetails: [] };
+    },
+    async workAction(id) {
+      if (id === DESIGN_ACTION_IDS.copyToRepo) return completion.promise;
+      if (id === 'projects.list') return { v: 1, items: [], coverage: 'complete', truncated: false };
+      throw new Error(id);
+    },
+  });
+  await act(async () => studio.root.querySelector<HTMLButtonElement>('[aria-label*="rename or link to a Project"]')!.click());
+  await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    .find(candidate => candidate.textContent?.includes('Save a copy to a repository'))!.click());
+  const form = studio.root.querySelector<HTMLFormElement>('form[aria-label="Save a copy to a repository"]')!;
+  const folder = form.querySelector<HTMLInputElement>('input[name="folder"]')!;
+  folder.value = 'new-pricing';
+  await act(async () => button(form, 'Save copy').click());
+  expect(button(form, 'Saving…').disabled).toBe(true);
+  await act(async () => completion.reject(new PluginError({ code: 'cancelled',
+    failureCause: { phase: 'dispatch', errorClass: 'AbortError', errorCode: null, httpStatus: null },
+  })));
+  expect(folder.value).toBe('new-pricing');
+  expect(button(form, 'Save copy').disabled).toBe(false);
+  expect(form.querySelector('[role="alert"]')?.textContent).toBe('The request was cancelled.');
+  expect(studio.replacePageLocation).not.toHaveBeenCalled();
+});
+
 it.each(['retained', 'expired', 'latest'] as const)('copies the revision shown in Refine when its version is %s', async availability => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-refine-copy-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));

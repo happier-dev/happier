@@ -222,10 +222,11 @@ export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'mac
 /** The folder a design's name suggests; the person can type another. */
 const repoFolderName = (title: string) => title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '');
 
-export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: Readonly<{
+export function CopyToRepoForm({ checkout, title, pending, error, onCancel, onCopy }: Readonly<{
   checkout: CopyRepoCheckout;
   title: string;
   pending: boolean;
+  error?: string | undefined;
   onCancel(): void;
   onCopy(target: DesignRepoRef): void;
 }>) {
@@ -248,6 +249,7 @@ export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: R
       <p>{sayNodes('plugins.design.ui.theCopyIsSavedUnder', 'The copy is saved under {folder}.', { folder: <code>{DESIGN_REPO_DIRECTORY}/</code> })}</p>
       <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus defaultValue={repoFolderName(title)} disabled={pending}
         onChange={event => event.currentTarget.setCustomValidity('')} />
+      {error ? <p role="alert">{error}</p> : null}
     </div>
     <div className="dce-repo-notice-actions">
       <button className="dce-btn ghost" type="button" disabled={pending} onClick={onCancel}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
