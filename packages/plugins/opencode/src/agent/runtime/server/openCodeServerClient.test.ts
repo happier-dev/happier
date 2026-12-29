@@ -665,12 +665,12 @@ describe('createOpenCodeServerClient', () => {
       status: 200,
       statusText: 'OK',
       headers: {
-        'content-type': input.pathAndQuery === '/provider'
+        'content-type': !input.pathAndQuery.startsWith('/event?')
           ? 'application/json'
           : 'text/event-stream',
       },
-      body: input.pathAndQuery === '/provider'
-        ? new Response(JSON.stringify({ all: [], connected: [] })).body
+      body: !input.pathAndQuery.startsWith('/event?')
+        ? new Response(JSON.stringify({ providers: [{ id: 'local', models: { example: { id: 'example' } } }] })).body
         : new ReadableStream<Uint8Array>({
         start(streamController) {
           streamController.enqueue(encoder.encode(
@@ -693,14 +693,14 @@ describe('createOpenCodeServerClient', () => {
       dialect: 'v1',
     });
 
-    await client.providersList();
+    expect(await client.providersList()).toEqual([expect.objectContaining({ id: 'local' })]);
     await client.subscribeGlobalEvents({
       signal: controller.signal,
       onEvent: () => controller.abort(),
     });
 
     expect(request.mock.calls.map(([input]) => input.pathAndQuery)).toEqual([
-      '/provider',
+      '/config/providers?directory=%2Ftmp%2Fopencode-project',
       '/event?directory=%2Ftmp%2Fopencode-project',
     ]);
     expect(request.mock.calls[0]?.[0].headers).not.toHaveProperty('authorization');

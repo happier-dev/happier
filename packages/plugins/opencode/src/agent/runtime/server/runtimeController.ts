@@ -2371,7 +2371,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
   };
 
-  const handleProviderEvent = async (event: unknown): Promise<void> => {
+  const handleProviderEvent = async (event: unknown, initialConnection = false): Promise<void> => {
     const { type, properties, directory: eventDirectory, sessionId: eventSessionId } = readProviderEvent(event);
     if (!type || (eventDirectory && eventDirectory !== params.directory)) return;
 
@@ -2531,7 +2531,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (type === 'server.connected') {
       markServerConnected();
       if (pendingPromptAcceptance?.kind === 'awaiting_response') await pendingPromptAcceptance.observe();
-      await refreshModelCatalog();
+      // The first V1 stream follows openSession's inventory read. Reconnects
+      // still refresh since a provider update could have fallen in the gap.
+      if (dialect !== 'v1' || !initialConnection || modelCatalog.models === null) await refreshModelCatalog();
       await refreshModeCatalog();
       await refreshNativeSelection();
       await refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));

@@ -62,6 +62,7 @@ const V1_ABORT_ERROR = { name: 'MessageAbortedError', data: { message: 'Aborted'
 const apiError = (message: string, statusCode: number) => ({ name: 'APIError', data: { message, statusCode, isRetryable: false, responseBody: JSON.stringify({ error: { message } }) } });
 
 export type OpenCodeVendor = SimulatedVendor & {
+  readonly inventoryRequests: readonly string[];
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(untilNextAssistant: Promise<void>): void;
   holdV2CancellationReportRequests(): ReadonlySet<string>;
@@ -110,6 +111,7 @@ export const withOpenCodeEngine = (
   const version = startup?.shape === 'release' ? '2.6.0' : V2_VERSION;
   const baseUrl = 'http://127.0.0.1:4096';
   const prompts: VendorPrompt[] = [];
+  const inventoryRequests: string[] = [];
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
   const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
@@ -539,7 +541,12 @@ export const withOpenCodeEngine = (
         pending(action === 'reply' ? read<{ answers: string[][] }>().answers : null);
         return answer(true);
       }
-      if (path === '/provider') return answer(CATALOG);
+      if (path === '/provider' || path === '/config/providers') {
+        inventoryRequests.push(path);
+        if (path === '/provider') return answer(CATALOG);
+        const providers = CATALOG.all.filter(row => CATALOG.connected.includes(row.id));
+        return answer({ providers, default: { [MODEL.providerID]: MODEL.modelID } });
+      }
       if (path === '/agent') return answer([{ name: 'build', mode: 'primary' }]);
       if (path === '/global/config') return answer({});
       return answer([]);
@@ -659,7 +666,7 @@ export const withOpenCodeEngine = (
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec: engineExec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
     ...(v1Mode?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
-      prompts, steers, get stops() { return stops; }, get running() { return running; },
+      prompts, steers, inventoryRequests, get stops() { return stops; }, get running() { return running; },
       async exitDuringAnswer(order) {
         const exit = managedExits.get(readTurn().server);
         if (!exit) throw new Error('Expected a supervised OpenCode server');

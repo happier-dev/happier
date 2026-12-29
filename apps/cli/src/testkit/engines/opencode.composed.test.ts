@@ -58,6 +58,25 @@ describe.each([
   }));
 });
 
+it.each([['Session', openSession], ['Run', startRun]] as const)(
+  'uses the configured OpenCode 1 inventory for the first %s answer',
+  (surface, start) => withOpenCodeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      expect(engine.vendor.prompts[0]?.model).toBe(engine.model);
+      await engine.vendor.say('Ready to answer.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      expect(conversation.shown()).toContain('Ready to answer.');
+      expect(engine.vendor.inventoryRequests).toHaveLength(surface === 'Session' ? 4 : 2);
+      expect(new Set(engine.vendor.inventoryRequests)).toEqual(new Set(['/config/providers']));
+    } finally {
+      await conversation.dispose();
+    }
+  }),
+);
+
 it('settles an OpenCode V2 output limit with the partial result and accepts the next Run input', () => withOpenCodeV2Engine(async engine => {
   const run = await startRun(engine, 'First prompt');
   try {

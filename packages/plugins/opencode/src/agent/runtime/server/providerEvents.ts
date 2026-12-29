@@ -11,7 +11,7 @@ export function attachOpenCodeProviderEventSubscriptionIfNeeded(params: Readonly
   client: OpenCodeServerClient;
   ctx: OpenCodeRuntimeContext;
   state: OpenCodeServerRuntimeState;
-  handleProviderEvent: (event: unknown) => Promise<void>;
+  handleProviderEvent: (event: unknown, initialConnection: boolean) => Promise<void>;
   handleProviderObservation: (event: unknown) => Promise<void>;
   onSubscriptionUnavailable?: (error: unknown) => void;
 }>): void {
@@ -56,9 +56,6 @@ export function attachOpenCodeProviderEventSubscriptionIfNeeded(params: Readonly
             ? event.type
             : '';
         if (delivery.provenance === 'connection-boundary' && eventType !== 'server.connected') return;
-        const handler = delivery.provenance === 'untrusted-observation'
-          ? params.handleProviderObservation
-          : params.handleProviderEvent;
         const nativeOutputMayStart = !params.state.turnInFlight
           && (eventType === 'message.part.delta' || eventType.startsWith('session.next.text.')
             || eventType.startsWith('session.next.reasoning.'));
@@ -67,7 +64,10 @@ export function attachOpenCodeProviderEventSubscriptionIfNeeded(params: Readonly
           && readStatusType(busy.properties.status) === 'busy';
         const orderedPromptEvent = delivery.provenance !== 'untrusted-observation'
           && (eventType === 'session.inbox.delivered' || providerIsStartingWork || nativeOutputMayStart);
-        const work = handler(event).catch((error: unknown) => {
+        const work = (delivery.provenance === 'untrusted-observation'
+          ? params.handleProviderObservation(event)
+          : params.handleProviderEvent(event, attempt === 0 && delivery.connectionGeneration === 1)
+        ).catch((error: unknown) => {
           params.ctx.logger.debug('[OpenCodeServer] failed to handle provider event (non-fatal)', { error });
         });
         // Prompt and catalog observations must settle in stream order, but a human decision
