@@ -77,14 +77,15 @@ export function AgentCloudEnvironmentFields({ discovery, ...rest }: EnvironmentF
     // One saved-ID field: one Environment choice (the default when the Agent has one, its saved environments, an ID).
     if (environment.options && environment.selection.kind === 'savedId' && !environment.selection.choices && environment.fields.length === 1 && field
         && (environment.supportsDefault || props.savedEnvironments)) {
-        return <SavedEnvironmentChoice {...props} field={field} />;
+        return <SavedEnvironmentChoice {...props} field={field} hostedByHome={discovery !== undefined && discovery.machineId === undefined} />;
     }
     return <DeclaredEnvironmentFields {...props} />;
 }
 
 const DEFAULT_ENVIRONMENT = 'default';
 
-function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, agentName, savedEnvironments, repository, field }: EnvironmentFieldsProps & Readonly<{
+function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, agentName, savedEnvironments, repository, field, hostedByHome }: EnvironmentFieldsProps & Readonly<{
+    hostedByHome: boolean;
     field: AgentUiCloudDeclarationV1['environment']['fields'][number];
 }>) {
     const { theme } = useUnistyles();
@@ -121,12 +122,11 @@ function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, 
                 ...(facts ? { description: facts } : {}) };
         }),
     ];
+    const unavailableMessage = t('newSession.cloudWhere.savedEnvironmentsUnavailable', { agent });
     const listIssue = listUnavailable
-        ? resolveActionExecutionFailureMessage(
-            savedEnvironments.failure,
-            t('newSession.cloudWhere.savedEnvironmentsUnavailable', { agent }),
-            { safeToRetry: true },
-        )
+        ? hostedByHome && savedEnvironments.failure?.errorCode === 'target_unavailable'
+            ? unavailableMessage
+            : resolveActionExecutionFailureMessage(savedEnvironments.failure, unavailableMessage, { safeToRetry: true })
         : undefined;
     return (
         <View style={styles.stack}>

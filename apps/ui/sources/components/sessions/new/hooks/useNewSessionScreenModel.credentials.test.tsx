@@ -697,6 +697,7 @@ describe('New Session selected credential launch gate', () => {
                     await field.pressByTestIdAsync(`new-session-cloud-environment:saved:${savedEnvironment.id}`);
                 } else {
                     await vi.waitFor(() => expect(field.findByTestId('new-session-cursor-cloud-environment-id')).toBeTruthy());
+                    expect(field.getTextContent()).not.toContain(t('pluginRuntime.machineTargetUnavailable'));
                     await act(async () => field.changeTextByTestId('new-session-cursor-cloud-environment-id', 'env_manual'));
                     expect(requests).toEqual([]);
                 }
