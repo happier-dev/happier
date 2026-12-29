@@ -324,12 +324,14 @@ describe('Iroh native lifecycle adapter', () => {
     }
   });
 
-  it('reports a transient status failure and continues observing the same owned lease', async () => {
+  it('publishes ready again after a status read fails on the same path', async () => {
     vi.useFakeTimers();
     try {
+      const ready = { active: true, connectionActive: true, observedPath: 'direct' };
       const getTunnelStatus = vi.fn()
+        .mockResolvedValueOnce(ready)
         .mockRejectedValueOnce(Object.assign(new Error('status read failed'), { code: 'unknown' }))
-        .mockResolvedValueOnce({ active: true, connectionActive: true, observedPath: 'direct' });
+        .mockResolvedValue(ready);
       const native = nativeHarness({ getTunnelStatus });
       const adapter = createIrohNativeAdapter(native, { statusPollIntervalMs: 100 });
       const lease = await adapter.ensureHomeTunnel({
@@ -341,15 +343,18 @@ describe('Iroh native lifecycle adapter', () => {
       adapter.subscribeEvents(lease.leaseId, (event) => events.push(event));
 
       // Subscription reads once immediately, then uses the existing cadence.
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(300);
       expect(events).toEqual([
+        expect.objectContaining({ type: 'ready', tunnelHandle: 'l1', status: 'ready', observedPath: 'direct' }),
         expect.objectContaining({ type: 'error', tunnelHandle: 'l1', status: 'error', errorCode: 'unknown' }),
         expect.objectContaining({ type: 'ready', tunnelHandle: 'l1', status: 'ready', observedPath: 'direct' }),
       ]);
 
+      expect(native.ensureHomeTunnel).toHaveBeenCalledTimes(1);
+      expect(native.releaseHomeTunnel).not.toHaveBeenCalled();
       await adapter.releaseHomeTunnel(lease.leaseId);
       await vi.advanceTimersByTimeAsync(300);
-      expect(getTunnelStatus).toHaveBeenCalledTimes(2);
+      expect(getTunnelStatus).toHaveBeenCalledTimes(4);
       expect(native.releaseHomeTunnel).toHaveBeenCalledWith('l1');
     } finally {
       vi.useRealTimers();

@@ -166,6 +166,8 @@ export function createIrohNativeAdapter(native?: NativeLifecycleModule, options:
     } catch (error) {
       if (pollers.get(leaseId) !== poller) return;
       const normalized = normalizeIrohNativeError(error, 'unknown');
+      // The next successful observation must publish the recovery.
+      poller.lastStatus = null;
       emit(leaseId, {
         type: 'error', tunnelHandle: leaseId, status: 'error',
         errorCode: normalized.code, atMs: Date.now(),
