@@ -377,6 +377,7 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
     const decision = resolveReachV1(rules, context);
     expect(decision).toMatchObject({ enabled: false, decidedBy: { ruleId: 'except-gemini', agentQualified: true } });
     let pendingDecision: Promise<void> | undefined;
+    let pendingUndo: ReturnType<ReturnType<typeof useCapabilityEnableApproval>['undoSession']> | undefined;
     const mount = async (current: ApprovalRequest) => {
         let latest!: ReturnType<typeof useCapabilityEnableApproval>;
         function Card() {
@@ -390,11 +391,12 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
                     blocking: null, decisionError: null, deciding: latest.state?.status === 'deciding',
                     settled: describeCapabilityEnableSettled({ approvalStatus: current.status, snapshot: latest.state, itemTitle: 'Linear',
                         agentName: 'Gemini', placeName: 'happier', timing: null, undoAlways: () => latest.undoAlways?.(),
-                        undoSession: latest.undoSession, retryAlways: () => latest.retryAlways?.() }) } });
+                        undoSession: () => { pendingUndo = latest.undoSession(); return pendingUndo; }, retryAlways: () => latest.retryAlways?.() }) } });
         }
         const screen = await renderScreen(React.createElement(Card));
         return { getCurrent: () => latest, text: screen.getTextContent, unmount: async () => { await act(async () => screen.tree.unmount()); },
             chooseAlways: () => screen.pressByTestId('capability-enable-always'),
+            pressSessionUndo: () => screen.pressByTestId('capability-enable-undo-session'),
             hasSessionUndo: () => screen.findByTestId('capability-enable-undo-session') !== null };
     };
     let hook = await mount(approval);
@@ -454,7 +456,7 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
             hook = await mount(settled);
             await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
             expect(hook.getCurrent().state).toMatchObject({ status: 'always_failed', approved: true });
-            expect(hook.getCurrent().state?.errorCode).toBe('conflict');
+            expect(hook.getCurrent().state?.failure).toBe('conflict');
             expect(hook.text()).toContain('capabilities.session.ask.alwaysFailed');
             refuseRules = false;
             await act(async () => { await hook.getCurrent().retryAlways?.(); });
@@ -501,7 +503,9 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
             const refusal = createDeferred<void>();
             refuseUndo = refusal;
             const version = row.metadataVersion;
-            const undo = hook.getCurrent().undoSession();
+            await act(async () => { hook.pressSessionUndo(); });
+            const undo = pendingUndo;
+            expect(undo).toBeDefined();
             try {
                 await undoReachedHome.promise;
                 await act(async () => { expect(await mirror.getCurrent().undoSession()).toMatchObject({ ok: false }); });
@@ -512,6 +516,11 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
             }
             expect(row.metadataVersion).toBe(version);
             expect(mirror.hasSessionUndo()).toBe(true);
+            const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            const { t } = await import('@/text');
+            const refusalMessage = resolveActionExecutionFailureMessage(await undo, t('common.requestFailed'), { closedCodesOnly: true });
+            expect(hook.text()).toContain(refusalMessage);
+            expect(mirror.text()).toContain(refusalMessage);
         }
         await act(async () => { expect(await hook.getCurrent().undoSession()).toMatchObject({ ok: true, result: { ok: true, state: 'inherit' } }); });
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected Plain Session owner metadata after Undo');
@@ -527,6 +536,7 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
             const version = row.metadataVersion;
             expect(hook.hasSessionUndo()).toBe(false);
             expect(mirror.hasSessionUndo()).toBe(false);
+            expect(hook.text()).not.toContain('common.requestFailed');
             expect(mirror.text()).toContain('capabilities.session.ask.undone');
             await hook.unmount();
             await mirror.unmount();

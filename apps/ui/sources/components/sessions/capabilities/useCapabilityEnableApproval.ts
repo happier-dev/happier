@@ -24,7 +24,7 @@ type SharedController = Readonly<{ controller: CapabilityEnableApprovalControlle
     execute: ReturnType<typeof createRequestOwnedActionExecution> }>;
 type MountedView = React.RefObject<{ current: SharedLatest; source: ReachRulesSource; scope: ServerAccountScope | null }>;
 type Receipt = Readonly<{ snapshot: CapabilityEnableApprovalSnapshot; undoChange: ReturnType<SharedController['rules']['getUndoChange']> }>;
-const idle: CapabilityEnableApprovalSnapshot = { status: 'idle', approved: false, errorCode: null, alwaysWrite: null };
+const idle: CapabilityEnableApprovalSnapshot = { status: 'idle', approved: false, failure: null, alwaysWrite: null };
 /**
  * One decision per approval: the attention tray and the transcript row both draw this request, and the tray's
  * copy leaves as soon as the approval settles. Both share the controller, so the settled line, a pending

@@ -11,6 +11,7 @@ import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLay
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import type { CapabilityEnableApprovalSnapshot } from './capabilityEnableApprovalModel';
 
@@ -102,17 +103,20 @@ export function describeCapabilityEnableSettled(
         meta: t('capabilities.session.ask.undone'),
         action: null,
       };
-    case 'session_allowed':
+    case 'session_allowed': {
+      const failure = input.snapshot?.failure;
+      const rejectionMessage = failure ? resolveActionExecutionFailureMessage(failure, t('common.requestFailed'), { closedCodesOnly: true }) ?? t('common.requestFailed') : null;
       return {
-        tone: 'allowed',
+        tone: failure ? 'save_failed' : 'allowed',
         text: allowed,
-        meta: input.timing,
+        meta: rejectionMessage ?? input.timing,
         action: {
           label: t('capabilities.session.ask.undo'),
           run: input.undoSession,
           testID: 'capability-enable-undo-session',
         },
       };
+    }
     case 'rejected':
       return {
         tone: 'declined',
