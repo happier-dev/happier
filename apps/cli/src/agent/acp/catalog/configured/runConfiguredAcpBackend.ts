@@ -62,7 +62,7 @@ export async function runConfiguredAcpBackend(
         title: backend.title,
       }));
     },
-    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, providerInputConsumer }) =>
+    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, providerInputConsumer, onProviderTurnCompleted }) =>
       createConfiguredAcpRuntime({
         backend,
         loggerLabel: `${backend.title}ACP`,
@@ -80,6 +80,7 @@ export async function runConfiguredAcpBackend(
           machineId,
         },
         providerInputConsumer,
+        onProviderTurnCompleted,
       }),
     onAttachMetadataSnapshotMissing: (error) => {
       logger.debug(

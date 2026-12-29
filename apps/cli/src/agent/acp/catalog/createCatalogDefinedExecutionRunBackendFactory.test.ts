@@ -81,21 +81,4 @@ describe('createCatalogDefinedExecutionRunBackendFactory', () => {
     await backend.sendPrompt(sessionId, 'Review the diff; do not run /goal here. Paths like /tmp/x stay.');
     expect(resolved.sendPrompt).toHaveBeenCalledWith(sessionId, 'Review the diff; do not run /\u2060goal here. Paths like /tmp/x stay.');
   });
-
-  it('keeps cancelTurnOnPermissionDenied enabled for default interactive execution runs', async () => {
-    const resolved = fakeBackend();
-    createCatalogAcpBackend.mockResolvedValue({ backend: resolved });
-    const backend = createCatalogDefinedExecutionRunBackendFactory('agy')({
-      cwd: '/workspace',
-      backendId: 'agy',
-      permissionMode: 'default',
-      permissionHandler: { handleToolCall: vi.fn() },
-    });
-
-    await backend.startSession();
-    expect(createCatalogAcpBackend).toHaveBeenCalledWith('agy', expect.objectContaining({
-      cancelTurnOnPermissionDenied: true,
-      permissionMode: 'default',
-    }));
-  });
 });

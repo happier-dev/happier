@@ -7,6 +7,9 @@ import { AGY_APP_DATA_DIR } from './agyAcpLaunch';
 
 export type AgyExecutionRunToolRestriction = 'read_only' | 'no_tools';
 
+// `agy` evaluates `permissions.*` against its six permission actions (`read_file`, `write_file`,
+// `command`, `mcp`, `read_url`, `execute_url`) rather than individual tool names: `write_file(*)`
+// denies both `write_file` and `edit_file` (verified against live `agy 1.6.4`).
 const READ_ONLY_DENY_RULES = ['write_file(*)'] as const;
 const READ_ONLY_ASK_RULES = ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)'] as const;
 const NO_TOOLS_DENY_RULES = [
@@ -114,7 +117,12 @@ export async function createAgyRestrictedSettingsOverlay(params: Readonly<{
   try {
     await writeFile(join(overlayDir, 'settings.json'), JSON.stringify(overlaid, null, 2), { mode: 0o600 });
   } catch (error) {
-    await rm(overlayDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    await rm(overlayDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch((cleanupError) => {
+      logger.warnFile('[agy] Failed to remove restricted settings overlay directory after write failure', {
+        overlayDir,
+        error: cleanupError,
+      });
+    });
     throw error;
   }
 
@@ -122,7 +130,12 @@ export async function createAgyRestrictedSettingsOverlay(params: Readonly<{
     cliDirName,
     overlayDir,
     cleanup: async () => {
-      await rm(overlayDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+      await rm(overlayDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch((cleanupError) => {
+        logger.warnFile('[agy] Failed to remove restricted settings overlay directory', {
+          overlayDir,
+          error: cleanupError,
+        });
+      });
     },
   };
 }

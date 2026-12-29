@@ -1,8 +1,10 @@
 import { chmod, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AcpBackendCapabilitiesV1Schema } from '@happier-dev/protocol';
 
 import { createConfiguredAcpBackend } from '@/agent/acp/catalog/configured/createConfiguredAcpBackend';
+import type { ResolvedConfiguredAcpBackend } from '@/agent/acp/catalog/configured/resolveConfiguredAcpBackendFromAccountSettings';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { prepareClaudeSubprocessEnv } from '@/backends/claude/spawn/buildClaudeSubprocessEnv';
 import { createCodexAcpBackend } from '@/backends/codex/acp/backend';
@@ -87,18 +89,19 @@ describe('non-catalog backend unsetEnv propagation', () => {
       // 1. Configured ACP backend
       const configuredOut = join(dir, 'configured.json');
       const configuredScript = await writeEnvRecorderAcpScript(dir, 'configured-acp', configuredOut);
+      const configuredBackendDef: ResolvedConfiguredAcpBackend = {
+        backendId: 'review-bot',
+        name: 'review-bot',
+        title: 'Review Bot',
+        command: configuredScript,
+        args: [],
+        env: {},
+        transportProfile: 'generic',
+        capabilities: AcpBackendCapabilitiesV1Schema.parse({}),
+      };
       const configuredBackend = createConfiguredAcpBackend({
         cwd: dir,
-        backend: {
-          backendId: 'review-bot',
-          name: 'review-bot',
-          title: 'Review Bot',
-          command: configuredScript,
-          args: [],
-          env: {},
-          transportProfile: { kind: 'stdio' },
-          capabilities: {},
-        } as any,
+        backend: configuredBackendDef,
         launchEnv: { CHILD_OVERRIDE: 'configured-child' },
         unsetEnv: ['PARENT_CS_SECRET'],
       });

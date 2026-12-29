@@ -1439,13 +1439,14 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     expect(runtime.isTurnInFlight()).toBe(false);
   });
 
-  it('releases host ownership in flushTurn without closing a still-active adopted provider turn', async () => {
+  it('releases host ownership in flushTurn without closing a still-active adopted provider turn, then notifies once on final completion', async () => {
     let providerTurnActive = false;
     const base = createFakeAcpRuntimeBackend();
     const backend = {
       ...base,
       hasActiveProviderTurn: () => providerTurnActive,
     };
+    const completedReady: Array<string | null> = [];
     const runtime = createAcpRuntime({
       provider: 'agy',
       directory: '/tmp',
@@ -1455,6 +1456,106 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
       mcpServers: {},
       permissionHandler: createApprovedPermissionHandler(),
       onThinkingChange: () => {},
+      onProviderTurnCompleted: ({ assistantText }) => {
+        completedReady.push(assistantText);
+      },
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'partial in-flight output', fullTextScope: 'segment' });
+    runtime.beginTurn();
+    await expect(runtime.flushTurn()).resolves.toEqual({
+      assistantText: null,
+      releasedToProviderTurn: true,
+    });
+
+    expect(runtime.isTurnInFlight()).toBe(true);
+    expect(completedReady).toEqual([]);
+
+    backend.emit({ type: 'model-output', fullText: 'partial in-flight output + final answer', fullTextScope: 'segment' });
+    providerTurnActive = false;
+    backend.emit({ type: 'status', status: 'idle' });
+    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+    await expect.poll(() => completedReady).toEqual(['partial in-flight output + final answer']);
+  });
+
+  it('propagates deferred Ready notification to a queued provider continuation that starts while the released turn is flushing', async () => {
+    let providerTurnActive = false;
+    const firstCommitStarted = createDeferred<void>();
+    const firstCommit = createDeferred<void>();
+    const base = createFakeAcpRuntimeBackend();
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+    };
+    const completedReady: Array<string | null> = [];
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessageCommitted: async (_provider, body) => {
+          if (body.type === 'message' && body.message === 'first continuation') {
+            firstCommitStarted.resolve();
+            await firstCommit.promise;
+          }
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      onProviderTurnCompleted: ({ assistantText }) => {
+        completedReady.push(assistantText);
+      },
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'first continuation', fullTextScope: 'segment' });
+    runtime.beginTurn();
+    await expect(runtime.flushTurn()).resolves.toEqual({
+      assistantText: null,
+      releasedToProviderTurn: true,
+    });
+
+    // T1 finishes and enters async transcript flush; T2 starts before T1's commit completes.
+    backend.emit({ type: 'status', status: 'idle' });
+    await firstCommitStarted.promise;
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'second continuation', fullTextScope: 'segment' });
+    providerTurnActive = false;
+    backend.emit({ type: 'status', status: 'idle' });
+    firstCommit.resolve();
+
+    await expect.poll(() => completedReady).toEqual(['second continuation']);
+  });
+
+  it('does not double-notify onProviderTurnCompleted if a released adopted turn is re-adopted and settled by the host', async () => {
+    let providerTurnActive = false;
+    const base = createFakeAcpRuntimeBackend();
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+    };
+    const completedReady: Array<string | null> = [];
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      onProviderTurnCompleted: ({ assistantText }) => {
+        completedReady.push(assistantText);
+      },
       ensureBackend: async () => backend,
     });
 
@@ -1462,12 +1563,19 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     providerTurnActive = true;
     backend.emit({ type: 'status', status: 'running' });
     runtime.beginTurn();
-    await runtime.flushTurn();
-
+    await expect(runtime.flushTurn()).resolves.toEqual({
+      assistantText: null,
+      releasedToProviderTurn: true,
+    });
     expect(runtime.isTurnInFlight()).toBe(true);
+
+    // Re-adopted by a second host turn which then settles after the provider turn ends.
+    runtime.beginTurn();
+    backend.emit({ type: 'model-output', fullText: 'settled by host', fullTextScope: 'segment' });
     providerTurnActive = false;
-    backend.emit({ type: 'status', status: 'idle' });
-    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+    await expect(runtime.flushTurn()).resolves.toEqual({ assistantText: 'settled by host' });
+    expect(runtime.isTurnInFlight()).toBe(false);
+    expect(completedReady).toEqual([]);
   });
 
   it('retires and rebinds a fresh turn when a steer is rejected after an adopted provider turn fails with status:error', async () => {

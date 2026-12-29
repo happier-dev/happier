@@ -696,6 +696,8 @@ export function createAcpRuntime(params: {
     turnInFlight: boolean;
     /** True when a host prompt adopted an already-running provider-initiated turn. */
     adoptedProviderTurn: boolean;
+    /** True when flushTurn released a still-live adopted turn back to provider settlement. */
+    notifyOnProviderTurnCompletion: boolean;
     currentTurnId: string | null;
     responseCompletion: Promise<AcpTurnOutcome | void> | null;
     settlement: Promise<void> | null;
@@ -718,6 +720,7 @@ export function createAcpRuntime(params: {
     pendingTurnOutcome: null,
     turnInFlight: false,
     adoptedProviderTurn: false,
+    notifyOnProviderTurnCompletion: false,
     currentTurnId: null,
     responseCompletion: null,
     settlement: null,
@@ -1699,7 +1702,17 @@ export function createAcpRuntime(params: {
       }
 
       if (
-        params.promptTurnOwner === 'provider'
+        turn.notifyOnProviderTurnCompletion
+        && nextTurnState.currentTurnId !== null
+        && !nextTurnState.turnInFlight
+        && !nextTurnState.adoptedProviderTurn
+        && !nextTurnState.turnAborted
+      ) {
+        // A queued provider continuation started before this turn finished flushing;
+        // propagate completion notification onto that successor so Ready fires once the chain settles.
+        nextTurnState.notifyOnProviderTurnCompletion = true;
+      } else if (
+        (params.promptTurnOwner === 'provider' || turn.notifyOnProviderTurnCompletion)
         && terminalTurn.providerTurnId
         && turnState === nextTurnState
         && turnState.currentTurnId === null
@@ -1717,8 +1730,9 @@ export function createAcpRuntime(params: {
     if (isLiveAdoptedProviderTurn(turn)) {
       turn.turnInFlight = false;
       turn.adoptedProviderTurn = false;
+      turn.notifyOnProviderTurnCompletion = true;
       hostCallerTurn = null;
-      return { assistantText: turn.modelOutputState.turnText || null };
+      return { assistantText: null, releasedToProviderTurn: true };
     }
     hostCallerTurn = null;
     await flushCapturedTurn(turn);
@@ -2687,6 +2701,7 @@ export function createAcpRuntime(params: {
     if (adoptingTurn) {
       turnState.adoptedProviderTurn = true;
     }
+    turnState.notifyOnProviderTurnCompletion = false;
     turnState.turnInFlight = true;
     hostCallerTurn = turnState;
     publishInFlightSteerCapabilities(true);
@@ -2912,6 +2927,7 @@ export function createAcpRuntime(params: {
       } else {
         turnState.adoptedProviderTurn = true;
       }
+      turnState.notifyOnProviderTurnCompletion = false;
       turnState.turnInFlight = true;
       hostCallerTurn = turnState;
       publishInFlightSteerCapabilities(true);

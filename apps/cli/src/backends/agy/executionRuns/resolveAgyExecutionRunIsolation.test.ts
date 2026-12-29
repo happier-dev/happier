@@ -166,6 +166,7 @@ describe.skipIf(process.platform === 'win32')('agy execution-run connected-servi
       vi.stubEnv('GEMINI_HOME', parentProfile);
       vi.stubEnv('HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON', PARENT_SELECTIONS);
       vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['GEMINI_HOME']));
+      vi.stubEnv('HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT', parentProfile);
 
       const backend = createExecutionRunBackend({
         cwd: dir,
@@ -198,7 +199,7 @@ describe.skipIf(process.platform === 'win32')('agy execution-run connected-servi
         geminiHome: parentProfile,
         selections: PARENT_SELECTIONS,
         materializedKeys: JSON.stringify(['GEMINI_HOME']),
-        targetRoot: null,
+        targetRoot: parentProfile,
         fileTokenStorage: '1',
       }]);
       expect(await readdir(join(parentProfile, 'antigravity-cli', 'conversations'))).toEqual([]);

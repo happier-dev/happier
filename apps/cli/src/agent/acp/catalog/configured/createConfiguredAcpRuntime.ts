@@ -25,6 +25,7 @@ type CreateConfiguredAcpRuntimeParams = Readonly<{
   onSessionIdChange?: (nextSessionId: string | null) => void;
   memoryRecallGuidance?: Parameters<typeof createAcpRuntime>[0]['memoryRecallGuidance'];
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
+  onProviderTurnCompleted?: Parameters<typeof createAcpRuntime>[0]['onProviderTurnCompleted'];
 }>;
 
 export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimeParams) {
@@ -41,6 +42,7 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
     mcpServers: params.mcpServers,
     permissionHandler: params.permissionHandler,
     onThinkingChange: params.onThinkingChange,
+    onProviderTurnCompleted: params.onProviderTurnCompleted,
     sessionIdentity: params.backend.capabilities.supportsLoadSession
       ? {
           kind: 'persist-bound',

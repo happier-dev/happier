@@ -6,6 +6,7 @@ import {
   type ConnectedServiceCredentialRevisionV1,
   type ConnectedServiceProfileId,
 } from '@happier-dev/protocol';
+import { normalizeEnvVarKeyForPlatform } from '@/runtime/isolation/effectiveProcessEnv';
 
 export const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
 export const HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY =
@@ -161,8 +162,6 @@ export function serializeConnectedServiceMaterializedEnvKeys(
     .filter(Boolean);
   return keys.length > 0 ? JSON.stringify(Array.from(new Set(keys)).sort()) : null;
 }
-
-import { normalizeEnvVarKeyForPlatform } from '@/runtime/isolation/effectiveProcessEnv';
 
 export function readConnectedServiceMaterializedEnvKeysFromEnv(
   env: Pick<NodeJS.ProcessEnv, string>,

@@ -63,4 +63,6 @@ export type ProviderPromptTurnOwner = 'host' | 'provider';
 /** Final output captured by the turn owner, independent of subsequent provider activity. */
 export type ProviderTurnCompletionResult = Readonly<{
   assistantText: string | null;
+  /** True when flushTurn released host ownership back to a still-live provider-initiated turn. */
+  releasedToProviderTurn?: boolean;
 }>;

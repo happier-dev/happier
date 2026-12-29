@@ -1,16 +1,9 @@
 import type { StopReason } from '@agentclientprotocol/sdk';
+import type { AgentTurnCompletedStopReason, AgentTurnOutcome } from '@/agent/core/AgentBackend';
 
-export type AcpTurnCompletedStopReason = Extract<
-  StopReason,
-  'end_turn' | 'max_tokens' | 'max_turn_requests'
->;
+export type AcpTurnCompletedStopReason = Extract<StopReason, AgentTurnCompletedStopReason>;
 
-export type AcpTurnOutcome =
-  | { kind: 'completed'; stopReason: AcpTurnCompletedStopReason }
-  | { kind: 'aborted'; stopReason: Extract<StopReason, 'cancelled'> }
-  | { kind: 'refused'; stopReason: Extract<StopReason, 'refusal'> }
-  | { kind: 'failed'; error: Error }
-  | { kind: 'timed_out'; capMs: number };
+export type AcpTurnOutcome = AgentTurnOutcome;
 
 /**
  * Decides whether a turn the provider answered continues with one more prompt to the same session;

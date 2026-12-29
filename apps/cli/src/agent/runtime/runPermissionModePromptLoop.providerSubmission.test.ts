@@ -379,4 +379,65 @@ describe('runPermissionModePromptLoop provider submission phase ownership', () =
     expect(runtime.sendPromptWithMeta).toHaveBeenCalledTimes(1);
     expect(blockPendingMessageDelivery).not.toHaveBeenCalled();
   });
+
+  it('does not emit sendReady when flushTurn releases a still-active provider turn', async () => {
+    const queue = createModeQueue();
+    queue.push(
+      { text: 'steered during active provider turn', localId: 'local-active-provider-turn' },
+      { permissionMode: 'default' },
+      { userMessageLocalId: 'local-active-provider-turn' },
+    );
+
+    const session = Object.assign(createApiSessionClientFixture({ metadata: createTestMetadata() }), {
+      sendAgentMessage: vi.fn(),
+      waitForPendingEligibilityUpdate: () => new Promise<void>(() => {}),
+    });
+    let shouldExit = false;
+    const sendReady = vi.fn();
+    const runtime = {
+      beginTurn: vi.fn(),
+      startOrLoad: vi.fn(async () => undefined),
+      sendPrompt: vi.fn(async () => undefined),
+      sendPromptWithMeta: vi.fn(async () => {
+        throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+          'provider_rejected_before_acceptance',
+          new Error('steer refused'),
+        );
+      }),
+      failTurn: vi.fn(async () => false),
+      flushTurn: vi.fn(async () => ({ assistantText: null, releasedToProviderTurn: true })),
+      reset: vi.fn(async () => undefined),
+      getSessionId: vi.fn(() => 'test-session'),
+    };
+
+    await runPermissionModePromptLoop({
+      providerName: 'Test ACP',
+      providerId: 'agy',
+      agentMessageType: 'agy',
+      explicitPermissionMode: 'default',
+      session,
+      messageQueue: queue,
+      permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Test]' }),
+      runtime,
+      createOverrideSynchronizer: () => ({
+        syncFromMetadata: () => {},
+        flushPendingAfterStart: async () => {},
+      }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => shouldExit,
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {
+        shouldExit = true;
+      },
+      setThinking: () => {},
+      sendReady,
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: (error) => String(error),
+    });
+
+    expect(runtime.flushTurn).toHaveBeenCalledTimes(1);
+    expect(sendReady).not.toHaveBeenCalled();
+  });
 });

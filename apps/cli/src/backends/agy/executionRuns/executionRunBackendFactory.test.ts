@@ -146,4 +146,101 @@ describe.skipIf(process.platform === 'win32')('agy executionRunBackendFactory', 
     await expect(noTools.handleToolCall('t1', 'read_file', { Path: '/tmp/a' })).resolves.toEqual({ decision: 'denied' });
     await expect(readOnly.handleToolCall('t2', 'write_file', { Path: '/tmp/a' })).resolves.toEqual({ decision: 'denied' });
   });
+
+  it('cancels the turn on permission denial in default mode but allows recovery in read_only mode over a real ACP subprocess', async () => {
+    await withTempDir('agy-exec-deny-behavior-', async (dir) => {
+      const home = join(dir, 'home');
+      await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+      const script = writeAcpTestAgentScript({
+        dir,
+        fileName: 'agy-deny-probe',
+        source: `#!${process.execPath}
+          let deferredPromptId = null;
+          let cancelCount = 0;
+          const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+          require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+            if (!line.trim()) return;
+            const msg = JSON.parse(line);
+            if (msg.method === 'initialize') {
+              send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' }, agentCapabilities: { loadSession: true } } });
+              return;
+            }
+            if (msg.method === 'session/new') {
+              send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'deny-sess' } });
+              return;
+            }
+            if (msg.method === 'session/cancel') {
+              cancelCount += 1;
+              return;
+            }
+            if (msg.method === 'session/prompt') {
+              deferredPromptId = msg.id;
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'deny-sess', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', status: 'pending', kind: 'execute', title: 'Bash', rawInput: { command: ['rm', '-rf', 'nope'] } } } });
+              send({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { sessionId: 'deny-sess', toolCall: { toolCallId: 'tc-1', kind: 'execute', title: 'Bash' }, options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }] } });
+              return;
+            }
+            if (!msg.method && msg.id === 'perm-1' && deferredPromptId !== null) {
+              const promptId = deferredPromptId;
+              deferredPromptId = null;
+              setTimeout(() => {
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'deny-sess', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ outcome: msg.result?.outcome ?? null, cancelCount }) } } } });
+                send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
+              }, 25);
+              return;
+            }
+            if (msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, result: {} });
+          });
+        `,
+      });
+      await chmod(script, 0o755);
+      vi.stubEnv('HAPPIER_AGY_PATH', script);
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('GEMINI_HOME', '');
+
+      // 1. Default mode: denying via interactivePermissionHandler cancels the turn.
+      const defaultBackend = createExecutionRunBackend({
+        cwd: dir,
+        runId: 'run_default_deny',
+        backendId: 'agy',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        permissionMode: 'default',
+        interactivePermissionHandler: { handleToolCall: async () => ({ decision: 'denied' }) },
+        start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
+      });
+      try {
+        const started = await defaultBackend.startSession();
+        await defaultBackend.sendPrompt(started.sessionId, 'try shell');
+        await expect(defaultBackend.waitForResponseComplete?.(1_000)).rejects.toMatchObject({ name: 'AbortError' });
+      } finally {
+        await defaultBackend.dispose();
+      }
+
+      // 2. read_only mode: denying does not cancel; agent receives denial and completes cleanly.
+      const readOnlyBackend = createExecutionRunBackend({
+        cwd: dir,
+        runId: 'run_ro_deny',
+        backendId: 'agy',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        permissionMode: 'read_only',
+        start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
+      });
+      let assistantText = '';
+      readOnlyBackend.onMessage((msg) => {
+        if (msg.type === 'model-output' && typeof msg.textDelta === 'string') {
+          assistantText += msg.textDelta;
+        }
+      });
+      try {
+        const started = await readOnlyBackend.startSession();
+        await readOnlyBackend.sendPrompt(started.sessionId, 'try shell');
+        await expect(readOnlyBackend.waitForResponseComplete?.(1_000)).resolves.toEqual({ kind: 'completed', stopReason: 'end_turn' });
+        expect(JSON.parse(assistantText)).toEqual({
+          outcome: { outcome: 'selected', optionId: 'deny' },
+          cancelCount: 0,
+        });
+      } finally {
+        await readOnlyBackend.dispose();
+      }
+    });
+  });
 });
