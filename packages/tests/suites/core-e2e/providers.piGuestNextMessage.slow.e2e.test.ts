@@ -87,7 +87,7 @@ it.each(['plain', 'e2ee'] as const)('uses the guest’s own Providers in a share
     }));
   }
   const owner = mode === 'e2ee' ? enrolledOwner : await fixture.createAccount('owner', { encryptionMode: mode });
-  const guest = await fixture.createAccount('guest', { encryptionMode: mode });
+  const guest = await fixture.createAccount('guest', mode === 'plain' ? { encryptionMode: mode } : undefined);
   const team = TeamSummaryV1Schema.parse(await settle(enrolledOwner.executeAsPerson('teams.create', {
     v: 1, name: 'Shared computer', initialOwnerAccountId: await fetchAccountId(fixture.server.baseUrl, enrolledOwner.auth.token),
     requestKey: randomUUID(),

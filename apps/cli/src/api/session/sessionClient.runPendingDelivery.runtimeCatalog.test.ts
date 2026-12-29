@@ -63,7 +63,11 @@ it('delivers Send now to a kept Run while earlier steering stays uncertain', asy
         recipient, sidechainId, isCurrent: () => true,
         foregroundState: () => pending === 'steer' ? 'active_steerable' : 'ready',
         getMetadataSnapshot: () => client.getMetadataSnapshot(),
-        consume: input => { received.push(input.localId); return true; },
+        consume: input => {
+            if (!input.localId) throw new Error('Expected an identified pending Run input');
+            received.push(input.localId);
+            return true;
+        },
     });
     try {
         await vi.waitFor(() => expect(Reflect.get(client, 'sessionSyncPendingInputServerContractResult')).toMatchObject({

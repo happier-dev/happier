@@ -41,7 +41,7 @@ it.each([
   const { request } = buildTrustedHostSessionInputAdmissionV1(null, undefined, 'read-only');
   expect(await delivery.deliver({ role: 'user', content: { type: 'text', text: 'Go on' }, localId,
     authorAccountId: null, inputAdmissionReceipt: null, pendingProviderAction: 'send',
-    meta: { [SESSION_INPUT_AUTHORITY_META_KEY]: { ...request, permission: { ...request.permission, admittedPermissionCeiling: 'read-only' } } } }))
+    meta: { [SESSION_INPUT_AUTHORITY_META_KEY]: { ...request, permission: { ...request.permission, admittedPermissionCeiling: 'read-only' } } } }, new AbortController().signal))
     .toEqual({ status: 'admitted' });
   const expected = sourceRef ? outside(sourceRef, 'read-only') : admitted('read-only');
   expect(contexts).toEqual([{ localId, causalPermissionAuthority: expected }]);

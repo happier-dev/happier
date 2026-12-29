@@ -134,7 +134,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   let recipientSessionIndex: number | undefined;
   let publishedSessionProjects = false;
   let projectSelectionSupported = true;
-  const fetchProjectFeatures = vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
+  const fetchProjectFeatures = vi.fn(async () => Response.json(FeaturesResponseSchema.parse({
     features: { sessions: { enabled: true, filteredListing: { enabled: true,
       ...(projectSelectionSupported ? { projectSelectorVersion: 1 } : {}) } } }, capabilities: {},
   })));

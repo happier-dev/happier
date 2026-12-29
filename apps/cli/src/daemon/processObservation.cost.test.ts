@@ -86,7 +86,7 @@ describe.skipIf(process.platform !== 'linux')('one process observation per ident
     vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
       if (typeof handler !== 'function') throw new Error('Expected interval callback');
       tick = async () => { await handler(); };
-      return 1 as unknown as NodeJS.Timeout;
+      return 1;
     });
     const version = (JSON.parse(readFileSync(join(projectPath(), 'package.json'), 'utf8')) as { version: string }).version;
     startDaemonHeartbeatLoop({

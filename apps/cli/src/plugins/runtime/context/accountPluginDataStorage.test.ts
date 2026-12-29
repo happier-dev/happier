@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -5,7 +6,6 @@ import { readRequestPluginCollectionQuery, retainApprovedAskPluginData, retainRe
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { databaseConnections } from '../../../../../../packages/plugins/database-workbench/src/connectionRecords.js';
 import { PLUGIN_MANIFEST as workbenchManifest } from '@happier-dev/plugins-database-workbench/manifest';
 import { PLUGIN_MANIFEST as telemetryManifest } from '../../../../../../packages/plugins/telemetry/src/manifest.js';
@@ -4499,7 +4499,7 @@ describe('bundled Collection queries in a guest Session', () => {
                 get: post,
                 post: async (url, body, config) => {
                     if (mode !== 'plain' || url !== guestHome + PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1
-                        || config.headers.Authorization !== `Bearer ${guestCredentials.token}`) {
+                        || !isRecord(config.headers) || config.headers.Authorization !== `Bearer ${guestCredentials.token}`) {
                         return await post();
                     }
                     const query = PluginCollectionQueryRequestV1Schema.parse(JSON.parse(body));
@@ -4625,9 +4625,9 @@ describe('bundled Collection queries in a guest Session', () => {
         const { account, bind, closeApp, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
             signal, 'plain', 'ends');
         const scan = (storage: typeof account) => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, {
-            signal, agentCaller: true, authority: 'account_automation', session: { id: 'guest-session' }, chosenMachine: machine,
-            accountScope: { serverId: 'guest-home', accountId }, services: { storage: { account: storage } },
-        } as PluginInvocationContext);
+            signal, accountScope: { serverId: 'guest-home', accountId },
+            services: { storage: { account: storage } },
+        });
         await expect(scan(account)).resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-approved-issue' } }] });
         closeApp();
         await expect(scan(bind())).resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-issue' } }] });
@@ -4639,7 +4639,7 @@ describe('bundled Collection queries in a guest Session', () => {
         const { account, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, signal, mode);
         const context = { signal, accountScope: { serverId: 'guest-home', accountId },
             services: { storage: { account } },
-        } as PluginInvocationContext;
+        } satisfies Parameters<typeof scanTelemetryExceptions>[1];
         await expect(scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, context))
             .resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-issue' } }] });
         expect(post).not.toHaveBeenCalled();

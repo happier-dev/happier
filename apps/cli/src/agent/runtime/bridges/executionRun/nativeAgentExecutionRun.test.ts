@@ -1252,7 +1252,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             const result = await delivery.delivery.deliver({
                 role: 'user', content: { type: 'text', text: 'Inspect this input' }, localId: 'pending-input',
                 authorAccountId: 'alice', inputAdmissionReceipt: null, pendingProviderAction: 'send',
-            });
+            }, new AbortController().signal);
             expect(result).toEqual({ status: 'admitted' });
             expect(authorizeProviderEffect).toHaveBeenCalledOnce();
             expect(requests[0]?.inputIds).toEqual(['pending-input']);
@@ -1290,10 +1290,10 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 pendingProviderAction: 'send' as const,
             };
             rejectNext = true;
-            await delivery.delivery.deliver(retryInput);
+            await delivery.delivery.deliver(retryInput, new AbortController().signal);
             expect(outcomes.at(-1)).toMatchObject({ kind: 'rejected_before_effect', localId: 'retry-input' });
             rejectNext = false;
-            expect(await delivery.delivery.deliver(retryInput)).toEqual({ status: 'admitted' });
+            expect(await delivery.delivery.deliver(retryInput, new AbortController().signal)).toEqual({ status: 'admitted' });
             expect(requests.at(-1)?.inputIds).toEqual(['retry-input']);
             expect(authorizeProviderEffect).toHaveBeenCalledTimes(3);
         } finally {
@@ -1489,21 +1489,21 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                         token, start: mentionStart, end: mentionStart + token.length }] } },
             };
             try {
-                expect((await delivery.delivery.deliver(firstInput)).status).toBe('rejected_before_effect');
+                expect((await delivery.delivery.deliver(firstInput, new AbortController().signal)).status).toBe('rejected_before_effect');
                 expect(preparedInputs).toEqual([]);
                 authorized = true;
                 const requestCountBeforePreparation = requests.length;
-                expect((await delivery.delivery.deliver(firstInput)).status).toBe('rejected_before_effect');
+                expect((await delivery.delivery.deliver(firstInput, new AbortController().signal)).status).toBe('rejected_before_effect');
                 expect(requests).toHaveLength(requestCountBeforePreparation);
                 publicationReady = true;
                 if (occurrence === 'create') {
                     const rejectedInput = { ...firstInput, localId: 'create-rejected' };
-                    await delivery.delivery.deliver(rejectedInput);
+                    await delivery.delivery.deliver(rejectedInput, new AbortController().signal);
                     // The canonical outcome event, not the command result, proves refusal.
                     expect(outcomes).toMatchObject([{ kind: 'rejected_before_effect', localId: rejectedInput.localId }]);
                     expect(requests.at(-1)?.input.text).toContain('<happier_session_run>');
                 }
-                expect(await delivery.delivery.deliver(firstInput)).toEqual({ status: 'admitted' });
+                expect(await delivery.delivery.deliver(firstInput, new AbortController().signal)).toEqual({ status: 'admitted' });
                 expect(requests.at(-1)?.input.text).toContain('<happier_session_run>');
                 expect(requests.at(-1)?.input.text).toContain('session-parent');
                 expect(requests.at(-1)?.input.text).toContain('Saved captured explanation');
@@ -1517,7 +1517,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 expect(requests.at(-1)?.input.text).toContain('discussion.read');
                 expect(requests.at(-1)?.input.text).not.toContain('discussion.post');
                 expect((await delivery.delivery.deliver({ ...firstInput, localId: `${occurrence}-second`,
-                    content: { type: 'text', text: 'Second input' }, meta: undefined })).status).toBe('admitted');
+                    content: { type: 'text', text: 'Second input' }, meta: undefined }, new AbortController().signal)).status).toBe('admitted');
                 expect(requests.at(-1)?.input.text).toContain('Second input');
                 expect(requests.at(-1)?.input.text).not.toContain('<happier_session_run>');
                 expect(requests.at(-1)?.input.text).not.toContain('Saved captured explanation');
@@ -1526,7 +1526,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                     preparationGate = new Promise<void>((resolve) => { finishPreparation = resolve; });
                     const preparationStarted = new Promise<void>((resolve) => { onPreparationStarted = resolve; });
                     const requestsBeforePreparation = requests.length;
-                    const preparing = delivery.delivery.deliver({ ...firstInput, localId: `${occurrence}-${invalidation}` });
+                    const preparing = delivery.delivery.deliver({ ...firstInput, localId: `${occurrence}-${invalidation}` }, new AbortController().signal);
                     await preparationStarted;
                     if (invalidation === 'cancelled') controller.cancelled = true;
                     if (invalidation === 'replaced') controller.runtimeId = 'replacement-runtime';

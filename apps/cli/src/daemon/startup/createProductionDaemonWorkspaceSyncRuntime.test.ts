@@ -486,11 +486,13 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
           contentPolicy: gitWorktreeSeed ? fixture.prepareInput.action.contentPolicy : contentPolicy, flushBeforeCommit: true } } });
     const envelope = { v: 1 as const, requestId: 'personal-sync-open',
       target: { kind: 'machine' as const, machineId: receiver.machineId }, input: StrictJsonValueSchema.parse(request) };
-    sourceCredentialPath = requesterSessionCredentialPath({
+    const expectedSourceCredentialPath = requesterSessionCredentialPath({
       happyHomeDir: join(fixture.sourcePath, '..', fixture.sourceRef.machineId),
       sessionId: deriveWorkspaceSyncRelationshipId(envelope.requestId),
       scope: 'workspace_sync_relationship', endpointRole: 'source', attribution: { serverId: fixture.serverId },
     });
+    if (!expectedSourceCredentialPath) throw new Error('Expected a Source credential path');
+    sourceCredentialPath = expectedSourceCredentialPath;
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-personal-project-root', binding: {
       accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: fixture.serverId,
       accountEncryptionMode: 'plain', actionId: 'projects.open', machineId: receiver.machineId,
@@ -571,13 +573,13 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       if (entry === 'source uncertain rollback') {
         expect(rollbackReplyLost).toBe(true);
         expect(result).toMatchObject({ kind: 'outcomeUnknown' });
-        await expect(access(sourceCredentialPath)).resolves.toBeUndefined();
+        await expect(access(expectedSourceCredentialPath)).resolves.toBeUndefined();
       } else {
         expect(result).toMatchObject({ kind: 'refused', code: 'engine_unavailable' });
         const graph = rows.find(row => row.key.kind === 'relationship-graph');
         expect(graph?.content).toMatchObject({ t: 'plain', v: { value: { relationships: [] } } });
         expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: envelope.requestId })).toBe(null);
-        await expect(access(sourceCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(expectedSourceCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
       }
       return;
     }
@@ -602,7 +604,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(snapshot.relationships).toEqual([expect.objectContaining({ enabled: true, mode: 'keep_both_in_sync' })]);
     if (entry === 'source') {
       await fixture.parent.stop();
-      await expect(access(sourceCredentialPath)).resolves.toBeUndefined();
+      await expect(access(expectedSourceCredentialPath)).resolves.toBeUndefined();
     }
   });
 

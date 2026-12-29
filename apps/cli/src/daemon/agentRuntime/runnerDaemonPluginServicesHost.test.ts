@@ -638,7 +638,7 @@ describe('runner daemon PluginServices host', () => {
         const turn = new AbortController();
         const encoder = new TextEncoder();
         const token = 'synthetic-requester-stream-token';
-        let upstreamSignal: AbortSignal | undefined;
+        let upstreamSignal: NonNullable<RequestInit['signal']> | undefined;
         let releaseUpstream: (() => void) | undefined;
         let readPending: (() => void) | undefined;
         const pending = new Promise<void>(resolve => { readPending = resolve; });

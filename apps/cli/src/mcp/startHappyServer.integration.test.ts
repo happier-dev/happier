@@ -440,7 +440,8 @@ describe('startHappyServer (MCP integration)', () => {
             _meta: createMcp2026RequestMetadataV1({ name: 'stateless-watch-fixture', version: '1' }, {}),
           },
         }),
-        signal: abort.signal,
+        // Node fetch accepts this platform signal despite the conflicting ambient event types.
+        signal: abort.signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
       }), 'watch response');
       expect(response.status).toBe(200);
       expect(response.headers.has('mcp-session-id')).toBe(false);

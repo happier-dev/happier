@@ -65,7 +65,7 @@ describe('requester native subscription hot apply', () => {
     beforeEach(() => { providerRequests = []; });
     it('refreshes and switches a Bot subscription across reconnect and refuses revoked requester recovery', async () => {
     // Plugin HTTP sends through undici: this is the provider's network edge.
-    const requesterFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const requesterFetch = async (input: ConstructorParameters<typeof Request>[0], init?: RequestInit) => {
       const request = new Request(input, init);
       if (request.url === CLAUDE_SUBSCRIPTION_OAUTH_PROFILE.tokenUrl) {
         providerRequests.push(await request.text());
@@ -75,7 +75,7 @@ describe('requester native subscription hot apply', () => {
       if (request.url === 'https://api.anthropic.com/api/oauth/profile') return new Response(null, { status: 404 });
       throw new Error(`Unexpected requester fetch: ${new URL(request.url).pathname}`);
     };
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(requesterFetch));
+    vi.stubGlobal('fetch', vi.fn(requesterFetch));
     vi.mocked(undici.fetch).mockImplementation(async (input, init) =>
       await requesterFetch(String(input), init as RequestInit) as unknown as undici.Response);
     const channel = await createRequesterCurrentnessSocketHarness();

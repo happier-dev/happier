@@ -350,7 +350,7 @@ describe('authenticated finite Project Action owner', () => {
             registerProjectFiniteRpcHandlers(currentRegistrar, { serverId: runtimeProfileId, machineId: 'machine',
                 runtime: async ingress => {
                     if (!ingress.callerInputAuthorization) return receiverRuntime;
-                    const { credentials: _credentials, ...signedRuntime } = receiverRuntime;
+                    const { credentials: _credentials, sessionCustody: _session, carriedProject: _carried, ...signedRuntime } = receiverRuntime;
                     return { ...signedRuntime, accountAuthorization: ingress.callerInputAuthorization };
                 },
                 createActionExecutor: createReceiverExecutor,
@@ -1758,7 +1758,7 @@ describe('authenticated finite Project Action owner', () => {
         expect(ExternalActionExecutionAuthorizationV1Schema.parse(carrier)).toEqual(authorization);
         const { credentials: _owner, ...ports } = h.runtime;
         let changed = false;
-        const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCustodyCurrent,
+        const runtime: ProjectFiniteActionRuntime = { ...ports, sessionCustody: undefined, carriedProject: undefined, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCustodyCurrent,
             // The script really starts after a lost connection, so its starts can be counted.
             ...(change === 'disconnect' ? { resolveHostHomeServerIdentityId: async () => 'stable-home', agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) } } : {}),
             nativeIo: { ...ports.nativeIo, async resolveTool(tool, request) {
@@ -1912,7 +1912,7 @@ describe('authenticated finite Project Action owner', () => {
                                 }
                                 const receiverIngress: RpcHandlerContext = { ...context, signal: context.signal,
                                     transportRequestId: context.actionRequestId ?? undefined, callerInputAuthorization: requester.authorization };
-                                const executor = await h.createReceiverExecutor({ ...runtime,
+                                const executor = await h.createReceiverExecutor({ ...runtime, credentials: undefined, sessionCustody: undefined, carriedProject: undefined,
                                     accountAuthorization: requester.authorization, isCurrent: requester.isCustodyCurrent }, receiverIngress);
                                 return executor.execute(receivedActionId, receivedInput, context);
                             } }),
@@ -2149,7 +2149,7 @@ describe('authenticated finite Project Action owner', () => {
             installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         const { credentials: _owner, ...ports } = h.runtime;
-        const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent };
+        const runtime: ProjectFiniteActionRuntime = { ...ports, sessionCustody: undefined, carriedProject: undefined, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent };
         const ingress: RpcHandlerContext = { ...h.context, callerInputAuthorization: carrier,
             callerInputConstraints: { models: null, permissionModes: null },
             machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'bob' } };
@@ -2961,7 +2961,7 @@ describe('authenticated finite Project Action owner', () => {
                 isCurrent: admitted.isCurrent });
             if (!carrier) throw new Error('Requester HTTP custody not admitted');
             const { credentials: _credentials, ...runtime } = h.runtime;
-            const execute = createFiniteActionWithCapturedRequester({ ...runtime, accountAuthorization: carrier },
+            const execute = createFiniteActionWithCapturedRequester({ ...runtime, sessionCustody: undefined, carriedProject: undefined, accountAuthorization: carrier },
                 { ...h.context, transportRequestId: envelope.requestId, originalActionEnvelope: envelope, callerInputAuthorization: carrier });
             const accepted = await execute({ actionId: 'projects.prepare', input,
                 context: { serverId: h.address.serverId, authority: 'present_user', surface: 'ui',

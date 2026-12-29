@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import '@/testkit/http/vendorNetworkGuard';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
@@ -435,7 +436,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         expect(reread).toEqual({ ok: true, data: result });
         expect(relay.calls).toBe(1);
 
-        if (!reread.ok) throw new Error('Expected the guest to reopen the completed Run');
+        if (!isRecord(reread) || reread.ok !== true) throw new Error('Expected the guest to reopen the completed Run');
         const reopenedRunId = ExecutionRunGetResponseSchema.parse(reread.data).run.runId;
         await expect(daemon.executionRunEnsure!(SESSION, { runId: reopenedRunId, resume: true },
           admit(EXECUTION_RUN_ENSURE_ACTION_ID_V1, 'resume-1'))).resolves.toMatchObject({ ok: true });

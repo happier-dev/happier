@@ -1116,7 +1116,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             requestBytes: Buffer.byteLength(JSON.stringify({ operation: "summaries", request, pageByteLimit: 4_000_000 })) }));
         try {
             const result = await summarizeWorkflowRuns({ accountId: ownerId, ...request, pageByteLimit: 4_000_000 });
-            expect("summaries" in result ? result.summaries.length : result.automationSummaries.length).toBe(ids.length);
+            if ("summaries" in result) expect(result.summaries).toHaveLength(ids.length);
+            else if ("automationSummaries" in result) expect(result.automationSummaries).toHaveLength(ids.length);
+            else throw new Error("Expected an automation or source summary page");
         } catch (error) {
             console.info("WORKFLOW_SUMMARY_BIND_FAILURE", { kind,
                 code: error !== null && typeof error === "object" && "code" in error ? error.code : null });

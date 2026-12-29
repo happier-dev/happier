@@ -84,7 +84,7 @@ it.each([
     } });
     const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: home } },
-      definition: { mcp: { policy: 'pass_through' }, sessionUpdates: { projectTerminalEvidence: projectKimiTerminalEvidence } },
+      definition: { mcp: { policy: 'pass_through' }, sessionUpdates: { project: () => null, projectTerminalEvidence: projectKimiTerminalEvidence } },
       providerTurnSource: createKimiWireSource(),
     }, {
       pluginId: 'happier.agent.kimi', agentId: 'kimi', signal: new AbortController().signal, isCurrent: () => true,
@@ -846,6 +846,7 @@ it('delivers the next input after stopping a prompt that must reload its native 
       delivery: { kind: 'newTurn', turnId: 'held' } });
     await expect.poll(() => events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('held-input'))).toBe(true);
     await runtime.requestExtension('test/hold-load', {});
+    if (!runtime.cancel) throw new Error('Expected the ACP runtime to support cancellation');
     const stopping = runtime.cancel({ turnId: 'held', reason: 'user' });
     let successor: ReturnType<typeof runtime.send> | undefined;
     try {

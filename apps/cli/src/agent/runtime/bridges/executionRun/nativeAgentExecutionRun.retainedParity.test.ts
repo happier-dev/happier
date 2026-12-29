@@ -376,7 +376,7 @@ describe('native Session Run parity', () => {
                 requester: { serverId: 'home', accountId: 'bob' }, persona: { serverId: 'home', sessionId: 'session-parent' }, origin: null });
             await expect(delivery.delivery.deliver({ role: 'user', content: { type: 'text', text: 'Bob request' },
                 localId: 'bob-input', authorAccountId: 'bob', inputAdmissionReceipt: null, pendingProviderAction: null,
-                actionRequestAttributionV1: attribution })).resolves.toEqual({ status: 'admitted' });
+                actionRequestAttributionV1: attribution }, new AbortController().signal)).resolves.toEqual({ status: 'admitted' });
             expect(readWitness?.()?.actionRequestAttributionV1).toEqual(attribution);
             expect(host.readActiveTurnAdmissionWitness?.()?.actionRequestAttributionV1).toEqual(attribution);
             expect(boundary.inputs[0]).not.toHaveProperty('actionRequestAttributionV1');
@@ -479,7 +479,7 @@ describe('native Session Run parity', () => {
             expect(await delivery.delivery.deliver({ role: 'user', content: { type: 'text', text },
                 localId: 'framed', authorAccountId: 'owner', inputAdmissionReceipt: null, pendingProviderAction: action,
                 meta: { happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'action' } },
-            })).toEqual({ status: 'admitted' });
+            }, new AbortController().signal)).toEqual({ status: 'admitted' });
             const rendered = boundary.inputs.at(-1)!.input.text;
             const frame = rendered.match(/<happier_session_message v="1">\n([\s\S]*?)\n<\/happier_session_message>/)?.[1];
             expect(frame).toBeDefined();

@@ -182,7 +182,7 @@ describe('createCliActionDeps workflow boundary', () => {
   it('carries the Home Workflow switch refusal through CLI start and history', async () => {
     const serverUrl = 'https://workflows-off.test';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
-    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async url => {
+    const fetchImpl = vi.fn(async (url: unknown) => {
       expect(String(url)).toBe(`${serverUrl}/v1/features/authenticated`);
       return Response.json(FeaturesResponseSchema.parse({
         features: { automations: { enabled: true }, workflows: { enabled: false } },
