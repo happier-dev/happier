@@ -952,7 +952,7 @@ it('finds the native run when a managed run has the same PR number and SHA', asy
     { uid: 'dpl_native', target: 'preview', url: 'native.vercel.app', meta },
   ], pagination: { count: 2, next: null, prev: null } } }]);
   expect(await provider.findVercelPreviewDeployment({
-    providerIdentity: { ...identity, providerEnvironment: 'preview' },
+    providerIdentity: { ...identity, providerEnvironment: 'preview' }, repository,
     pullRequestNumber: 42, headSha: source.sha, headBranch: 'topic/pr-one',
   }, h.context)).toMatchObject({ kind: 'matched', providerDeploymentId: 'dpl_native' });
 });

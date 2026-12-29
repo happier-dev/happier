@@ -401,8 +401,8 @@ describe('ActionOperationDetailModal', () => {
                 const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(PROJECT_STARTER_CREATE_ACTION_ID_V1);
                 homes.answer(ownHome, authorizationPath, { select: body => {
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                    expect(envelope.target).toEqual({ kind: 'machine', machineId });
-                    expect(envelope.input).toMatchObject({ machineId, resumeOperationId: operationId });
+                    expect(envelope).toMatchObject({ target: { kind: 'machine', machineId },
+                        input: { machineId, resumeOperationId: operationId } });
                     return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId } };
                 } });
                 await screen.pressByTestIdAsync('newApp.retry');

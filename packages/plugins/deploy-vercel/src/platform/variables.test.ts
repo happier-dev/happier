@@ -450,7 +450,7 @@ it.each(['POST', 'PATCH'] as const)('rediscovers the preview variable after a lo
     if (request.method === 'GET') return {
       status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs: saved ? [saved] : [] })),
     };
-    mutations.push(request.method);
+    mutations.push(request.method ?? 'GET');
     const write = JSON.parse(new TextDecoder().decode(request.body));
     saved = { ...base, ...write, comment: write.comment, updatedAt: 2 };
     if (request.method === lostMethod && !lost) {

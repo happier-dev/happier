@@ -712,8 +712,9 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     async prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
       accountId: string | null | undefined) {
       const scope = await resolveObservedScope(context);
-      if (!scope || scope.accountId !== accountId || request.machineId !== scope.machineId
-        || !await isServerProfileHomeIdentity(deps.custodyBinding?.serverId ?? deps.serverId, request.serverId)) return null;
+      const serverId = deps.custodyBinding?.serverId ?? deps.serverId;
+      if (!scope || !serverId || scope.accountId !== accountId || request.machineId !== scope.machineId
+        || !await isServerProfileHomeIdentity(serverId, request.serverId)) return null;
       const input = store.readStarterReceiptRetry(scope, request);
       if (!input) return null;
       const children = getActionSpec(PROJECT_STARTER_CREATE_ACTION_ID_V1).hostReviewedChildren;
