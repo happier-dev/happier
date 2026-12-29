@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { JsonObject, JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { captureWorkflowReviewV1, readReviewReplayOperand, type ReviewCapturedRequest } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -15,6 +15,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { mergeChromeConfig } from '@/modal/components/customModalChrome';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import type { WorkflowRunComposerModalProps } from '@/components/workflows/run/useWorkflowRunComposerModal';
 import type { TryItTester } from '../tryIt/tryItReport';
 
 const actions = vi.hoisted(() => ({ calls: [] as { actionId: string; input: Record<string, unknown>; project?: unknown }[],
@@ -190,15 +191,28 @@ async function tryThem(screen: Screen) {
   await screen.pressByTestIdAsync('review-test:try');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
 }
-/** A value is still to be given: the start form asks for it in the modal host, and the person closes it unanswered. */
-async function saveUntried(screen: Screen) {
-  const before = starts().length;
+/** A value is still to be given: the start form asks for it in the modal host. The person closes it unanswered, or starts. */
+async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record<string, JsonValue>>, then?: 'refused') {
   const form = vi.spyOn(Modal, 'show').mockReturnValue('start-form');
   await screen.pressByTestIdAsync('review-test:try');
   await vi.waitFor(() => expect(form).toHaveBeenCalled());
-  expect(starts()).toHaveLength(before);
-  await act(async () => { (form.mock.calls[0]![0] as { onRequestClose: () => void }).onRequestClose(); });
+  const shown = form.mock.calls[0]![0] as unknown as { onRequestClose: () => void; props: Pick<WorkflowRunComposerModalProps, 'onRun'> };
+  await act(async () => { if (answer === 'close') shown.onRequestClose(); else shown.props.onRun(answer); });
+  if (then === 'refused') {
+    // The form stays open and says why; the person closes it.
+    await vi.waitFor(() => expect(starts()).not.toEqual([]));
+    await act(async () => {});
+    await act(async () => { shown.onRequestClose(); });
+  }
   form.mockRestore();
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
+}
+/** The steps stop where the tester got past, and the person keeps the test all the same. */
+async function saveTriedAnyway(screen: Screen, title: string) {
+  stands[title] = { state: 'failed', at: 'open_page', code: 'workflow_not_set_up' };
+  const before = starts().length;
+  await answerStartForm(screen, {});
+  expect(starts()).toHaveLength(before + 1);
   await screen.pressByTestIdAsync('review-test:save-anyway');
 }
 const typeInto = (screen: Screen, testID: string, value: string) => act(async () => { screen.findHostByTestId(testID)!.props.onChangeText(value); });
@@ -249,7 +263,7 @@ it('does not save while a step is undecided, says so, and then saves what the pe
   expect(starts()).toEqual([]);
 
   await screen.pressByTestIdAsync('review-test:decide:sign-in-1:secret');
-  await saveUntried(screen);
+  await saveTriedAnyway(screen, 'Signing in');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   const definition = writes()[0]!.definition;
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
@@ -334,7 +348,7 @@ it('replays ordinary typed text, and asks for text the tester’s host kept back
   const keptBack = await openTyped(typed({}));
   expect(keptBack.getTextContent()).toContain('1 step needs your decision');
   await keptBack.pressByTestIdAsync('review-test:decide:save-2:secret');
-  await saveUntried(keptBack);
+  await saveTriedAnyway(keptBack, 'Saving a filter');
   await vi.waitFor(() => expect(keptBack.findHostByTestId('review-test:saved')).not.toBeNull());
   const definition = writes().at(-1)!.definition;
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
@@ -355,7 +369,7 @@ it('keeps the attempt on screen, not the latest one', async () => {
 
 it('keeps tests on the Home when the Review has no checkout', async () => {
   const { screen } = await open([TESTER], null, 'save');
-  await saveUntried(screen);
+  await saveTriedAnyway(screen, 'Saving a filter');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   const created = actions.calls.find(call => call.actionId === 'workflow.definition.create')!;
   await screen.pressByTestIdAsync('review-test:open:save');
@@ -371,7 +385,7 @@ it('saves a test of the Home under the identity its owner gives, and under the s
     return { ok: false, error: 'offline', errorCode: 'machine_unreachable' };
   };
   const { screen } = await open([TESTER], null, 'save');
-  await saveUntried(screen);
+  await saveTriedAnyway(screen, 'Saving a filter');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:problem')).not.toBeNull());
   await screen.pressByTestIdAsync('review-test:save-anyway');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
@@ -501,6 +515,45 @@ it('shows why the steps couldn’t be started, and tries again', async () => {
   await tryThem(screen);
   expect(screen.findHostByTestId('review-test:try-problem')).toBeNull();
   expect(screen.findHostByTestId('review-test:save')).not.toBeNull();
+  await screen.unmount();
+});
+
+it('keeps saving closed when the start form was closed and nothing ran', async () => {
+  const { screen } = await open([TESTER], CHECKOUT, 'sign-in');
+  await screen.pressByTestIdAsync('review-test:decide:sign-in-1:secret');
+  await answerStartForm(screen, 'close');
+  expect(starts()).toEqual([]);
+  expect(screen.findHostByTestId('review-test:try')).not.toBeNull();
+  expect(screen.findHostByTestId('review-test:save')).toBeNull();
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
+  await screen.unmount();
+});
+
+it('takes “Save anyway” away when a test that was tried is changed, until it is tried again', async () => {
+  stands['Saving a filter'] = { state: 'failed', at: 'Press Save filter', code: 'browser_check_not_met' };
+  const { screen } = await open([TESTER], CHECKOUT, 'save');
+  await tryThem(screen);
+  expect(screen.findHostByTestId('review-test:save-anyway')).not.toBeNull();
+  await screen.pressByTestIdAsync('review-test:change-address');
+  await typeInto(screen, 'review-test:address', 'http://localhost:4000');
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
+  await tryThem(screen);
+  expect(screen.findHostByTestId('review-test:save-anyway')).not.toBeNull();
+  await screen.unmount();
+});
+
+it.each(['at once', 'from the start form'] as const)('still lets a test be saved when its start is refused %s', async way => {
+  actions.answer = (actionId, input) => actionId === 'workflow.run.start' ? { ok: false, error: 'offline', errorCode: 'machine_unreachable' } : home(actionId, input);
+  const { screen } = await open([TESTER], CHECKOUT, way === 'at once' ? 'save' : 'sign-in');
+  if (way === 'at once') await tryThem(screen);
+  else {
+    await screen.pressByTestIdAsync('review-test:decide:sign-in-1:secret');
+    await answerStartForm(screen, {}, 'refused');
+  }
+  expect(starts()).toHaveLength(1);
+  expect(screen.findHostByTestId('review-test:save')).toBeNull();
+  await screen.pressByTestIdAsync('review-test:save-anyway');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   await screen.unmount();
 });
 
@@ -648,7 +701,7 @@ it('shows the exact text that goes into the file before it does, and takes it ou
   const { screen } = await open([{ ...TESTER, report: TYPED_REPORT }], CHECKOUT, 'rename');
   expect(screen.findHostByTestId('review-test:text:rename-1')?.props.children).toBe('AC/DC? 100%');
   const definition = async () => {
-    await saveUntried(screen);
+    await saveTriedAnyway(screen, 'Renaming keeps the filter’s results');
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     return JSON.stringify(writes()[0]!.definition);
   };

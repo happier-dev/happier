@@ -339,12 +339,10 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const unproven = pending.filter(draft => !isProven(draft, trials.of(draft.id)));
   const trying = trials.current !== null;
   const locked = saving || trying;
-  // Once pressed, trying is no longer owed: a start form closed without an answer leaves saving open too.
-  const [attempted, setAttempted] = React.useState(false);
+  const attempted = pending.every(draft => trials.attempted(draft.id));
   const triedAll = !trying && (trials.problem !== null || unproven.length > 0 && unproven.every(draft => trials.of(draft.id) !== null));
   const canTry = blocked === null && unproven.length > 0;
   const tryThem = useEventCallback((drafts: readonly TestDraft[]) => {
-    setAttempted(true);
     trials.start(drafts.map(draft => ({ id: draft.id, title: draft.name.trim() || tryItExpectationTitle(draft.expectation), ...testOf(draft) })));
   });
   const onTry = useEventCallback(() => { if (canTry) tryThem(unproven); });
@@ -388,7 +386,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     : <ModalCardFooterActions cancel={stop ? phone ? undefined : { ...stop, title: t('reviewTests.stop') }
       : { onPress: onClose, testID: 'review-test:cancel', disabled: saving, ...(canSave || !drafts ? {} : { title: t('common.close') }) }}
       status={status} statusTestID="review-test:status"
-      note={canSave && !attempted ? t('reviewTests.tryFirst') : null}
+      note={canSave && !attempted && !trying ? t('reviewTests.tryFirst') : null}
       // A phone sheet has no place for a second action but the line above its one button.
       noteAction={stop && phone ? { ...stop, label: t('reviewTests.stop') } : locked || blocked !== null || !attempted ? null : proven ? { label: t('reviewTests.tryAgain'), onPress: onTryAgain, testID: 'review-test:again' }
         : ready ? { label: t('reviewTests.saveAnyway'), onPress: onSave, testID: 'review-test:save-anyway' } : null}>
