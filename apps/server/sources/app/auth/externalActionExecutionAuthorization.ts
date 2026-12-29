@@ -6794,10 +6794,10 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
     const writer = ownWriter || verified.signedChildPurpose.sibling.memoryAttachment;
     const composerOptionsReader = isTargetRestrictedTokenBinding(verified.binding)
         && verified.binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId;
-    if (verified.target.kind !== 'session') return false;
+    if (verified.target.kind !== 'session' || verified.target.sessionId === null) return false;
+    const { sessionId } = verified.target;
     if (verified.binding.actionId === SESSION_MODEL_SET_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId
         && verified.binding.sessionDirectTeamModelNeedsGrant && proof.method.toUpperCase() === 'POST') {
-        const { sessionId } = verified.target;
         if (proof.path === `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`) {
             const grant = SessionSecretGrantRequestV1Schema.safeParse(proof.body);
             return grant.success && grant.data.sessionId === sessionId
@@ -6812,7 +6812,7 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
         }
     }
     if (!writer && !composerOptionsReader) return false;
-    const sessionPath = `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}`;
+    const sessionPath = `/v2/sessions/${encodeURIComponent(sessionId)}`;
     if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
         return isAccountEncryptionCurrentnessHttpRead(proof)
             || proof.path === sessionPath || proof.path === `${sessionPath}?accessProjectionVersion=1`;
