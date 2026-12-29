@@ -485,6 +485,47 @@ describe('session browser recording runtime', () => {
     });
 
     it.each(['Action failure', 'transport rejection'] as const)(
+        'reports an observed Simulator save failure once when Stop ends with %s',
+        async (failure) => {
+            const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+            const active = simulatorRecording();
+            const stop = createDeferred<{ ok: false; errorCode: 'rpc_unavailable'; error: 'rpc_unavailable' }>();
+            daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+            daemonMock.stop.mockImplementation(() => stop.promise);
+            const viewModel = simulatorViewModel();
+            const viewer = (recordingChangeSequence?: number) => (
+                <SessionSimulatorPreviewPane sessionId={active.browserSessionId} serverId="srv_recording"
+                    machineId="machine_1" viewModel={{
+                        ...viewModel, stream: { ...viewModel.stream, recordingChangeSequence },
+                    }} actions={{}} testID="phone" />
+            );
+            const screen = await renderScreen(viewer());
+            const running = () => screen.findByTestId('phone-preview-toolbar-recording-status-recording');
+            await waitForHomeGovernance(() => expect(running()).not.toBeNull());
+            await screen.pressByTestIdAsync('phone-preview-toolbar-recording-stop');
+            await waitForHomeGovernance(() => expect(daemonMock.stop).toHaveBeenCalledOnce());
+
+            daemonMock.listForView.mockResolvedValue({ ok: true, result: [failedSimulatorRecording(active)] });
+            await screen.update(viewer(2));
+            await waitForHomeGovernance(() => expect(running()).toBeNull());
+            expect(modalSpies.alert).not.toHaveBeenCalled();
+
+            await act(async () => {
+                if (failure === 'Action failure') {
+                    stop.resolve({ ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' });
+                } else {
+                    stop.reject(new Error('Connection interrupted'));
+                }
+            });
+            await waitForHomeGovernance(() => expect(modalSpies.alert).toHaveBeenCalledWith(
+                t('browserRecording.failure.notSavedTitle'), t('browserRecording.failure.notSavedBody'), expect.any(Array),
+            ));
+            await screen.update(viewer(3));
+            expect(modalSpies.alert).toHaveBeenCalledOnce();
+        },
+    );
+
+    it.each(['Action failure', 'transport rejection'] as const)(
         'reports a second Simulator Stop after an initial %s',
         async (firstFailure) => {
             const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');

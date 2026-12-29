@@ -145,10 +145,12 @@ export function useSessionBrowserRecordingRuntime(
     params: SessionBrowserRecordingRuntimeInput,
 ): SessionBrowserRecordingRuntime | null {
     const [state, setState] = React.useState(createBrowserRecordingState);
-    const [claimedSimulatorFailures] = React.useState(() => new Set<string>());
-    const claimSimulatorFailure = React.useCallback((recordingId: string) => {
+    const [claimedSimulatorFailures] = React.useState(() => new Map<
+        string, 'pending' | 'answered' | { reason: NonNullable<BrowserRecordingSessionV1['outcomeReason']> }
+    >());
+    const claimSimulatorFailure = React.useCallback((recordingId: string, claim: 'pending' | 'answered') => {
         if (claimedSimulatorFailures.has(recordingId)) return false;
-        claimedSimulatorFailures.add(recordingId);
+        claimedSimulatorFailures.set(recordingId, claim);
         return true;
     }, [claimedSimulatorFailures]);
     const previousActiveRecordings = React.useRef(state.activeRecordingIdByViewId);
@@ -157,12 +159,15 @@ export function useSessionBrowserRecordingRuntime(
         previousActiveRecordings.current = state.activeRecordingIdByViewId;
         for (const recordingId of Object.values(previous)) {
             const recording = state.sessionsById[recordingId];
-            if (recording?.targetKind === 'simulatorPreview' && recording.status === 'failed'
-                && recording.outcomeReason && claimSimulatorFailure(recordingId)) {
-                presentRecordingStopOutcome({ status: 'failed', reason: recording.outcomeReason });
+            if (recording?.targetKind !== 'simulatorPreview' || recording.status !== 'failed' || !recording.outcomeReason) continue;
+            const reason = recording.outcomeReason;
+            if (claimedSimulatorFailures.get(recordingId) === 'pending') {
+                claimedSimulatorFailures.set(recordingId, { reason });
+            } else if (claimSimulatorFailure(recordingId, 'answered')) {
+                presentRecordingStopOutcome({ status: 'failed', reason });
             }
         }
-    }, [claimSimulatorFailure, state]);
+    }, [claimSimulatorFailure, claimedSimulatorFailures, state]);
     const [startInFlightByViewIdRef] = React.useState(() => ({ current: new Set<string>() }));
     const presented = useLayoutPresentationActive();
     const requestScope = React.useRef<AbortController | null>(null);
@@ -328,17 +333,27 @@ export function useSessionBrowserRecordingRuntime(
         if (!signal || signal.aborted) return;
         // A Stop in flight owns this viewer's answer, including where the clip was saved.
         const simulator = recording.targetKind === 'simulatorPreview';
-        const ownsAnswer = !simulator || claimSimulatorFailure(recording.recordingId);
-        let actionSucceeded = false;
+        const ownsAnswer = !simulator || claimSimulatorFailure(recording.recordingId, 'pending');
+        let answered = false;
+        const reportStopFailure = (failure: unknown) => {
+            if (!ownsAnswer) return;
+            const observed = claimedSimulatorFailures.get(recording.recordingId);
+            if (typeof observed === 'object') {
+                answered = true;
+                presentRecordingStopOutcome({ status: 'failed', reason: observed.reason });
+            } else {
+                presentBrowserRecordingActionFailure('stop', failure);
+            }
+        };
         try {
             const result = await execute('browser.recording.stop', {
                 recordingId: recording.recordingId,
                 navigationGenerationEnd: recording.navigationGenerationEnd ?? recording.navigationGenerationStart,
             }, { signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId } });
-            actionSucceeded = result.ok;
+            answered = result.ok;
             if (signal.aborted || !isCurrent()) return;
             if (!result.ok) {
-                if (ownsAnswer) presentBrowserRecordingActionFailure('stop', result);
+                reportStopFailure(result);
                 return;
             }
             const parsed = DaemonBrowserRecordingStopResultV1Schema.safeParse(result.result);
@@ -348,9 +363,12 @@ export function useSessionBrowserRecordingRuntime(
             }
             if (ownsAnswer) presentRecordingStopOutcome(parsed.success ? parsed.data : null);
         } catch (error) {
-            if (ownsAnswer && !signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('stop', error);
+            if (!signal.aborted && isCurrent()) reportStopFailure(error);
         } finally {
-            if (simulator && ownsAnswer && !actionSucceeded) claimedSimulatorFailures.delete(recording.recordingId);
+            if (simulator && ownsAnswer) {
+                if (answered) claimedSimulatorFailures.set(recording.recordingId, 'answered');
+                else claimedSimulatorFailures.delete(recording.recordingId);
+            }
         }
     }, [claimSimulatorFailure, claimedSimulatorFailures, enabled, execute, isCurrent, machineId, sessionId]);
 
