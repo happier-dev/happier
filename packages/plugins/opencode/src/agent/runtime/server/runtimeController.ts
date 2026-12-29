@@ -466,10 +466,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     publishMessage(event);
   };
   const retryProgress = createOpenCodeRetryProgress({ state, scope: params.scope, publish: publishRuntimeEvent });
-  const publishToolPart = (part: OpenCodeToolPart): void | Promise<void> => {
+  const publishToolPart = (part: OpenCodeToolPart, awaitingApproval = false): void | Promise<void> => {
     return publishOpenCodeToolPartRuntimeEvents({
       part, state, scope: params.scope,
-      publishRuntimeEvent,
+      publishRuntimeEvent, awaitingApproval,
       mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
       ...(part.nativeChildLaunch && part.sessionID !== state.providerSessionId ? { sidechainId: part.sessionID } : {}),
     });
@@ -732,8 +732,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     retirePendingQuestions();
     state.currentTurnObservedMessageIds.clear();
     state.currentTurnObservedToolCallKeys.clear();
-    for (const keys of [state.currentTurnPublishedToolCallKeys, state.currentTurnPublishedToolResultKeys]) {
-      for (const key of keys) if (!nativeToolParts.get(key)?.nativeChildLaunch) keys.delete(key);
+    for (const keys of [state.publishedToolCalls, state.currentTurnPublishedToolResultKeys]) {
+      for (const key of keys.keys()) if (!nativeToolParts.get(key)?.nativeChildLaunch) keys.delete(key);
     }
     state.currentTurnProviderUserMessageId = null;
     state.currentTurnProviderUserMessageIds.clear();
@@ -2035,6 +2035,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             origin: { sessionId: childRequestSessionId, ...(subagentLabel ? { subagentLabel } : {}) },
           },
         } : request;
+        if (!isChildRequest && ownCall?.nativeChildLaunch) await publishToolPart(ownCall, true);
         const decision = await params.ctx.sessions.current.permissions.requestDecision(
           approvalRequest,
           {
@@ -2109,7 +2110,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     childTranscriptText.clear();
     childToolEventKeys.clear();
     nativeToolParts.clear();
-    state.currentTurnPublishedToolCallKeys.clear();
+    state.publishedToolCalls.clear();
     state.currentTurnPublishedToolResultKeys.clear();
   };
 
@@ -2174,7 +2175,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         // Pending tool parts precede the input and title of the permanent transcript call.
         if (tool.state.status === 'pending') return;
         if (dialect === 'v2' && tool.nativeChildLaunch) {
-          if (!state.currentTurnPublishedToolCallKeys.has(readOpenCodeToolCallKey(tool))) {
+          if (!state.publishedToolCalls.has(readOpenCodeToolCallKey(tool))) {
             childTranscriptText.flush(childSessionId, { kind: 'tool' });
           }
           await recordNativeChildLaunch(tool);
@@ -2338,7 +2339,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const isAcknowledgement = isOpenCodeBackgroundLaunchAcknowledgement(part);
         // Only the last turn can hold a foreground call that its process left unanswered.
         if (nativeToolParts.has(key) || (!isAcknowledgement && index < lastTurnStart)) continue;
-        state.currentTurnPublishedToolCallKeys.add(key);
+        state.publishedToolCalls.set(key, childSessionId);
         if (!isAcknowledgement && isTerminalOpenCodeToolPartStatus(part.state.status)) {
           nativeToolParts.set(key, part);
           await publishToolPart(part);

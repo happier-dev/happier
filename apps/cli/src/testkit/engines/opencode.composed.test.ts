@@ -19,6 +19,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
 import { withOpenCodeEngine } from './opencode';
+import helperApproval from './recordings/opencode-helper-approval.conversation.json';
 import v1Retry from './recordings/opencode-v1-retry.json';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
 import type { SimulatedEngine } from './types';
@@ -1093,6 +1094,81 @@ describe.each([
         expect(readVisible()).toEqual([text, decision]);
         expect(readVisible(true)).toEqual([text, decision]);
       });
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+});
+
+describe.each([
+  { name: 'OpenCode 1.19.6', run: withOpenCodeEngine, capture: helperApproval.oc1, callId: 'toolu_66t9315r9s',
+    parentReply: /The child was asked/ },
+  { name: 'OpenCode 2.6.7', run: withOpenCodeV2Engine, capture: helperApproval.oc2, callId: 'toolu_kzogulscph',
+    parentReply: /The child was asked/ },
+])('$name recorded helper approval', ({ run, capture, callId, parentReply }) => {
+  it('keeps the approved helper at its call between the introduction and the parent replies on reload', () => run(async engine => {
+    const conversation = await openSession(engine, capture.input);
+    const persisted = () => conversation.readAppTranscriptSources().rows.filter(row => row.seq !== undefined);
+    const read = (rows: ReturnType<typeof persisted>, state = createReducer(), base?: OrderedTranscript) => {
+      const update = reducer(state, rows, null, [], { mainHistoryStartLoaded: true });
+      const transcript = applyReducedMessages(base ?? { messageIdsOldestFirst: [], messagesById: {} }, update.messages, update.removedRootMessageIds);
+      const root = transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+      const helper = root.filter(row => row.kind === 'tool-call').find(row => row.tool.id === callId);
+      const sidechainId = helper && resolveToolTranscriptSidechainId({ tool: helper.tool, normalizedToolName: helper.tool.name });
+      const helperText = sidechainId
+        ? projectSidechainMessages(state, sidechainId).flatMap(row => row.kind === 'agent-text' ? [row.text] : [])
+        : [];
+      return { transcript, root, helper, helperText };
+    };
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!(capture.steps[0]!.frames);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      const [requestId] = Object.keys(conversation.pendingAsks);
+      expect(requestId).toBeDefined();
+      const findRecordedCall = (rows: ReturnType<typeof persisted>) => rows.find(row => row.role === 'agent'
+        && row.content.some(part => part.type === 'tool-call' && part.id === callId && !part.permission));
+      const offeredRows = await vi.waitFor(() => {
+        const rows = persisted();
+        expect(read(rows).helper?.tool.permission?.status).toBe('pending');
+        expect(findRecordedCall(rows), 'the pending permission already has a committed native call').toBeDefined();
+        return rows;
+      });
+      const liveState = createReducer();
+      const offered = read(offeredRows, liveState);
+      const callSequence = findRecordedCall(offeredRows)!.seq;
+      expect(offered.helper?.seq).toBe(callSequence);
+      await conversation.answer('approved');
+      await engine.vendor.replay!(capture.steps[1]!.frames);
+      await vi.waitFor(() => {
+        expect(read(persisted()).root.some(row => row.kind === 'agent-text' && parentReply.test(row.text))).toBe(true);
+        expect(read(persisted()).helperText.join(' ')).toContain('WALNUT');
+      });
+
+      const rows = persisted();
+      const toolRows = rows.flatMap(row => row.role === 'agent'
+        ? row.content.flatMap(part => part.type === 'tool-call' ? [{ ...part, seq: row.seq }] : [])
+        : []);
+      const offers = toolRows.filter(part => part.id === requestId && part.permission);
+      expect(offers.map(part => [part.permission?.status, part.permission?.toolCallId ?? part.id])).toEqual([
+        ['pending', callId], ['approved', callId],
+      ]);
+      const calls = toolRows.filter(part => part.id === callId && !part.permission);
+      expect(calls).toMatchObject([{ seq: callSequence, input: { sidechainId: expect.any(String) } }]);
+      const fresh = read(rows);
+      const before = fresh.root.find(row => row.kind === 'agent-text' && /I ask a child/.test(row.text));
+      const after = fresh.root.filter(row => row.kind === 'agent-text' && parentReply.test(row.text));
+      expect(before).toBeDefined();
+      expect(fresh.root.filter(row => row.kind === 'tool-call' && row.tool.id === callId)).toHaveLength(1);
+      expect(fresh.helper?.tool.state).toBe('completed');
+      expect.soft(fresh.helper?.seq).toBe(callSequence);
+      const seen = new Map(offeredRows.map(row => [row.id, JSON.stringify(row)]));
+      const live = read(rows.filter(row => seen.get(row.id) !== JSON.stringify(row)), liveState, offered.transcript);
+      expect.soft(live.helper?.seq).toBe(callSequence);
+      expect.soft(live.helper?.tool.state).toBe('completed');
+      expect.soft(fresh.root.indexOf(fresh.helper!)).toBeGreaterThan(fresh.root.indexOf(before!));
+      for (const reply of after) expect.soft(fresh.root.indexOf(fresh.helper!)).toBeLessThan(fresh.root.indexOf(reply));
+      expect(fresh.root.some(row => row.kind === 'agent-text' && row.text.includes('The child says WALNUT.'))).toBe(false);
     } finally {
       await conversation.dispose();
     }

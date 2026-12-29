@@ -12,6 +12,8 @@ import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/s
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
+import childPermission from './recordings/claude-child-permission.conversation.json';
+import { applyReducedMessages } from '@happier-dev/session-core/transcript/orderedMessages';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -1289,3 +1291,43 @@ it.each(['claude-opus-5-5', 'default'])('resumes through the SDK with model %s a
       await session.dispose();
     }
   }));
+
+it('reopens the recorded Claude helper at its call with the command in the helper scope', () => withClaudeEngine(async engine => {
+  const conversation = await openSession(engine, childPermission.input);
+  const callId = 'recorded-6';
+  const commandId = 'recorded-14';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(childPermission.steps[0]!.frames);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answer('approved');
+    await engine.vendor.replay!(childPermission.steps[1]!.frames);
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const stored = rows.filter(row => row.seq !== undefined);
+    const calls = stored.flatMap(row => row.role === 'agent' ? row.content.flatMap(part =>
+      part.type === 'tool-call' ? [{ id: part.id, seq: row.seq, scope: row.sidechainId }] : []) : []);
+    const call = calls.find(row => row.id === callId);
+    expect(call?.seq).toBeDefined();
+    expect(calls.some(row => row.id.endsWith(commandId) && row.scope === callId)).toBe(true);
+    for (const withAgentState of [agentState, null]) {
+      const state = createReducer();
+      const update = reducer(state, stored, withAgentState, [], { mainHistoryStartLoaded: true });
+      const transcript = applyReducedMessages({ messageIdsOldestFirst: [], messagesById: {} }, update.messages, update.removedRootMessageIds);
+      const root = transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+      const helper = root.filter(row => row.kind === 'tool-call').find(row => row.tool.id === callId);
+      const reply = root.find(row => row.kind === 'agent-text' && row.text.includes('The child agent ran the command successfully'));
+      expect(helper?.tool.state).toBe('completed');
+      expect(helper?.seq).toBe(call?.seq);
+      expect(reply).toBeDefined();
+      expect(root.indexOf(helper!)).toBeLessThan(root.indexOf(reply!));
+      expect(root.some(row => row.kind === 'tool-call' && row.tool.id?.endsWith(commandId))).toBe(false);
+      const command = projectSidechainMessages(state, callId).find(row =>
+        row.kind === 'tool-call' && row.tool.id?.endsWith(commandId));
+      expect(command).toMatchObject({ tool: { name: 'Bash', state: 'completed' } });
+    }
+  } finally {
+    await conversation.dispose();
+  }
+}));

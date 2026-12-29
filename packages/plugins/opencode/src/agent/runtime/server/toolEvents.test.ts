@@ -178,11 +178,11 @@ describe('OpenCode tool-event identity publication', () => {
     const f = await fixture(); const resume = f.defer();
     const pending = publishOpenCodeToolPartRuntimeEvents(f.args);
     f.args.state.activeTurnId = 'turn-2';
-    f.args.state.currentTurnPublishedToolCallKeys.clear();
-    f.args.state.currentTurnPublishedToolCallKeys.add('new-turn-call');
+    f.args.state.publishedToolCalls.clear();
+    f.args.state.publishedToolCalls.set('new-turn-call', undefined);
     resume(); await pending;
     expect(f.events).toEqual([]);
-    expect([...f.args.state.currentTurnPublishedToolCallKeys]).toEqual(['new-turn-call']);
+    expect([...f.args.state.publishedToolCalls.keys()]).toEqual(['new-turn-call']);
     expect(f.args.state.currentTurnPublishedToolResultKeys.size).toBe(0);
   });
 

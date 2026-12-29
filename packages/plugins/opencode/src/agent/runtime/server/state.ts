@@ -14,7 +14,8 @@ export type OpenCodeServerRuntimeState = {
   promptConfig: Readonly<Record<string, unknown>> | null;
   currentTurnObservedMessageIds: Set<string>;
   currentTurnObservedToolCallKeys: Set<string>;
-  currentTurnPublishedToolCallKeys: Set<string>;
+  /** A published call key maps to the native child session ID already written to that call, if available. */
+  publishedToolCalls: Map<string, string | undefined>;
   currentTurnPublishedToolResultKeys: Set<string>;
   publishedLaunchAcknowledgementKeys: Set<string>;
   currentTurnProviderUserMessageId: string | null;
@@ -40,7 +41,7 @@ export function createOpenCodeServerRuntimeState(): OpenCodeServerRuntimeState {
     promptConfig: null,
     currentTurnObservedMessageIds: new Set<string>(),
     currentTurnObservedToolCallKeys: new Set<string>(),
-    currentTurnPublishedToolCallKeys: new Set<string>(),
+    publishedToolCalls: new Map<string, string | undefined>(),
     currentTurnPublishedToolResultKeys: new Set<string>(),
     publishedLaunchAcknowledgementKeys: new Set<string>(),
     currentTurnProviderUserMessageId: null,
