@@ -128,7 +128,7 @@ const NO_INLINE_INVOCATIONS: readonly WorkflowInvocationDetailV1[] = Object.free
 /** Discussion round facts use the Run page's scoped invocation store and its Account-change wake. */
 export function useWorkflowInlineRunInvocations(params: Readonly<{
     runIds: readonly string[];
-    accountLifetime: ServerAccountScopeLifetime;
+    accountLifetime: ServerAccountScopeLifetime | null;
     enabled: boolean;
 }>) {
     const { accountLifetime } = params;
@@ -137,9 +137,10 @@ export function useWorkflowInlineRunInvocations(params: Readonly<{
         previousIds.current = params.runIds;
     }
     const runIds = previousIds.current;
+    const scope = accountLifetime?.scope;
     const storeKeys = React.useMemo(
-        () => runIds.map(id => workflowRunStoreKey(id, accountLifetime.scope)),
-        [accountLifetime.scope, runIds],
+        () => scope ? runIds.map(id => workflowRunStoreKey(id, scope)) : [],
+        [scope, runIds],
     );
     const invocationSubscriptionScope = React.useMemo(
         () => storeKeys.length === 0 ? undefined : ({ workflowRunInvocationsByRunId: storeKeys }),
@@ -152,7 +153,7 @@ export function useWorkflowInlineRunInvocations(params: Readonly<{
     const [errors, setErrors] = React.useState<Readonly<Record<string, WorkflowProblemPresentation>>>({});
     const requestRef = React.useRef<((ids: readonly string[]) => void) | null>(null);
     React.useEffect(() => {
-        if (!params.enabled || runIds.length === 0) return;
+        if (!params.enabled || !accountLifetime || runIds.length === 0) return;
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         const load = async (runId: string) => {

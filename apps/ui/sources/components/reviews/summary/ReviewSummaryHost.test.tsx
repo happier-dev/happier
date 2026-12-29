@@ -8,6 +8,10 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { t } from '@/text';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { ReviewSummaryHost } from './ReviewSummaryHost';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -80,20 +84,54 @@ it('says that the app is being tried while only testers run', async () => {
     } finally { await screen.unmount(); }
 });
 
-it('says that the Agent isn’t signed in, and where to sign in, instead of asking for a Provider key', async () => {
+it.each(['execution', 'workflow', 'shared', 'old-round'] as const)('uses the failed reviewer’s computer for %s sign-in recovery when it is available', async placement => {
     const reviewId = 'signed-out-review';
-    const serverId = await homes.addHome({ serverUrl: 'https://signed-out-review.example', name: 'Signed out', accountId: 'alice', active: true, serverIdentityId: 'srv_signedOut' });
+    const runId = 'workflow-run';
+    const reviewerId = 'step-1-reviewer-1';
+    const otherReviewerId = 'step-1-reviewer-2';
+    const accountId = placement === 'shared' ? 'bob' : 'alice';
+    const serverId = await homes.addHome({ serverUrl: 'https://signed-out-review.example', name: 'Signed out', accountId, active: true, serverIdentityId: 'srv_signedOut' });
     homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture({
-        id: reviewId, title: 'Signed out', isDecrypted: true, ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
+        id: reviewId, title: 'Signed out', isDecrypted: true, ownerAccountId: 'alice', access: placement === 'shared' ? 'view' : 'owner', storageMode: 'plain',
         header: { kind: 'review.v1', v: 1, reviewId, title: 'Signed out' },
         body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'failed', startedAt: 1, finishedAt: 2,
-            reviewerIds: ['step-1-reviewer-1'], tryItReviewerIds: ['step-1-reviewer-1'], reviewerAgentIds: { 'step-1-reviewer-1': 'happier.agent.codex/codex' },
-            runs: [{ kind: 'execution', runId: 'tester-run', machineId: 'machine-1' }],
-            reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed', runId: 'tester-run',
+            reviewerIds: [reviewerId, otherReviewerId], tryItReviewerIds: [reviewerId, otherReviewerId],
+            reviewerAgentIds: { [reviewerId]: 'happier.agent.codex/codex' },
+            runs: placement === 'execution' ? [{ kind: 'execution', runId: 'tester-run', machineId: 'tester-machine' }] : [{ kind: 'workflow', runId }],
+            reviewerOutcomes: [{ reviewerId, outcome: 'failed', ...(placement === 'execution' ? { runId: 'tester-run' } : {}),
                 reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required',
                     runtimeIssue: { source: 'auth_error', code: 'provider_endpoint_auth_required' } } }] }] }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     }, 'alice')) });
+    const workflowRoute = '/v3/automations/runs/workflow-storage';
+    if (placement === 'shared') {
+        homes.answer(serverId, `POST ${workflowRoute}`, { status: 404, body: { error: 'run_not_found' } });
+    } else if (placement !== 'execution') {
+        const keyCensus = { runId, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain',
+            dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+        const invocations = [otherReviewerId, reviewerId].map((id, position) => createWorkflowInvocationIndexFixture({
+            runId, id, lifecycle: 'completed', sequence: String(position), memberOrdinal: String(position), contentRevision: '1',
+        }));
+        const progressEnvelopesByInvocationId = Object.fromEntries(invocations.map(index => {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: index.id, scope: [] },
+                logicalInvocationRecordId: index.id, attempt: index.attempt,
+                execution: { kind: 'session_ready', sessionId: `${index.id}-session` },
+                workspace: { descriptor: { machineId: index.id === reviewerId ? 'tester-machine' : 'other-machine',
+                    directory: '/repo', checkoutRootPath: '/repo' } },
+                result: { reviewRound: { reviewId, roundOrdinal: placement === 'old-round' ? 2 : 1 },
+                    reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: index.id, outcome: 'failed',
+                        errorCode: index.id === reviewerId ? 'provider_endpoint_auth_required' : 'agent_unavailable' }] },
+            });
+            return [index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', progress, binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice',
+                    runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                    memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+            }))];
+        }));
+        homes.answer(serverId, `POST ${workflowRoute}`, { body: { invocations, parentRevision: 1, keyCensus, progressEnvelopesByInvocationId } });
+    }
     homes.answer(serverId, 'POST /v1/reviews/get', { select: () => ({ body: {
         review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
             state: 'failed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
@@ -102,13 +140,27 @@ it('says that the Agent isn’t signed in, and where to sign in, instead of aski
             needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
     } }) });
-    const screen = await renderScreen(<ReviewSummaryHost reviewId={reviewId} scope={{ serverId, accountId: 'alice' }}
-        workflowFailureCode="provider_endpoint_auth_required" />);
+    const push = vi.fn();
+    const screen = await renderScreen(<DestinationInstanceContext.Provider value={{
+        tabId: 'review-tab', ref: { kind: 'review', params: { id: reviewId, serverId } },
+        pathname: `/reviews/${reviewId}`, focused: true, visible: true, isFocused: () => true,
+        navigation: { push, replace: vi.fn(), back: vi.fn() },
+    }}>
+        <ReviewSummaryHost reviewId={reviewId} scope={{ serverId, accountId }} workflowFailureCode="provider_endpoint_auth_required" />
+    </DestinationInstanceContext.Provider>);
     try {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.agentAuthRequired.title', { agent: 'Codex' })));
         expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed'));
         expect(screen.getTextContent()).not.toContain('Saved Secret');
-        expect(screen.findByTestId('review-summary:sign-in')).not.toBeNull();
+        if (placement === 'execution' || placement === 'workflow') {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('review-summary:sign-in')).not.toBeNull());
+            await screen.pressByTestIdAsync('review-summary:sign-in');
+            expect(push).toHaveBeenCalledWith(expect.stringContaining('machineId=tester-machine&serverIdentityId=srv_signedOut'));
+        } else {
+            await waitForHomeGovernance(() => expect(homes.requestsFor(workflowRoute)).not.toHaveLength(0));
+            await flushHookEffects();
+            expect(screen.findByTestId('review-summary:sign-in')).toBeNull();
+        }
     } finally { await screen.unmount(); }
 });
 

@@ -7,7 +7,8 @@ import { useReviewDetail } from '../useReviewDetail';
 import { ReviewReadFailure } from '../ReviewReadFailure';
 import { projectReviewGlance } from '../detail/reviewGlance';
 import { ReviewerSignInLink } from '../ReviewerSignInLink';
-import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundCrew, reviewRoundFailureReason, reviewRoundSignInRoute } from '../reviewRoundReviewers';
+import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundCrew, reviewRoundFailureReason } from '../reviewRoundReviewers';
+import { useReviewRoundSignInRoutes } from '../useReviewRoundSignInRoutes';
 import { ReviewSummary, type ReviewSummaryProps } from './ReviewSummary';
 
 /** One opened embedded Review; metadata and comments keep their existing Account-bound readers. */
@@ -32,7 +33,7 @@ export function ReviewSummaryHost(props: Readonly<{
     useReviewDetail(props.reviewId, { scope: props.scope, enabled: told !== null, includeRecord: true });
     const round = told?.record?.rounds.find(item => item.ordinal === told.review.currentRoundOrdinal);
     const reviewers = round?.state === 'failed' ? projectReviewRoundReviewers(round, undefined, reviewRosterOf(told?.record?.rounds ?? [])) : undefined;
-    const signInRoute = round && reviewers ? reviewRoundSignInRoute(reviewers, round.runs, detail.scope?.serverId) : null;
+    const signInRoute = useReviewRoundSignInRoutes(props.reviewId, round, reviewers, detail.lifetime).values().next().value;
     const readingRecord = told !== null && told.record === undefined && !detail.error;
     const metadataGlance = readingRecord ? null : projectReviewGlance(undefined, detail.data?.review ?? null,
         { ...(round ? { crew: reviewRoundCrew(round) } : {}), failureReason: reviewRoundFailureReason(reviewers), needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,

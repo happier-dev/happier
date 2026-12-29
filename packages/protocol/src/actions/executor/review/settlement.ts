@@ -6,6 +6,19 @@ import type { ReviewReviewerOutcomeV1 } from '../../../reviews/reviewPublication
 import { ReviewStartTerminalValueV1Schema } from '../../specs/executionRunCompletion.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { parseActionExecuteFailure } from '../../actionExecutionResult.js';
+import { REVIEW_START_ACTION_ID_V1 } from '../../actionIds.js';
+import type { WorkflowProgressEnvelopeV1 } from '../../../workflows/workflowProgressV1.js';
+
+/** The admitted leaf owns placement, including when a Session refused to start. */
+export function readWorkflowReviewExecutionPlacement(invocation: Pick<WorkflowProgressEnvelopeV1, 'execution' | 'workspace'>) {
+  const machineId = invocation.workspace?.descriptor?.machineId;
+  if (!machineId) return null;
+  const execution = invocation.execution;
+  const runIds = execution?.kind === 'detached_run' ? [execution.runId]
+    : execution?.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1
+      ? execution.awaitedRuns?.map(run => run.runId) ?? [] : [];
+  return { machineId, runIds };
+}
 
 /** Collect only retained Review receipts and ordinary collect_outcomes envelopes. */
 export function collectReviewRoundOutcomes(input: Readonly<{

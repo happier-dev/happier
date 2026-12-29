@@ -500,13 +500,8 @@ export function reviewRoundFailureReason(reviewers: readonly ReviewRoundReviewer
 
 /** Where a reviewer's Agent signs in on the computer that ran it; null when that isn't what stopped it. */
 export function reviewerSignInRoute(reviewer: ReviewRoundReviewer, runs: ReviewRound['runs'], serverId: string | null | undefined): string | null {
-  const run = reviewer.signInIssue && runs.find(item => item.runId === reviewer.runId);
+  const run = reviewer.signInIssue && runs.find(item => item.kind === 'execution' && item.runId === reviewer.runId);
   return run?.kind === 'execution' ? createSessionAgentSignInRoute(reviewer.signInIssue, run.machineId, serverId) : null;
-}
-
-/** The first of a round's reviewers that a sign-in stopped says where to sign in. */
-export function reviewRoundSignInRoute(reviewers: readonly ReviewRoundReviewer[], runs: ReviewRound['runs'], serverId: string | null | undefined): string | null {
-  return reviewers.map(reviewer => reviewerSignInRoute(reviewer, runs, serverId)).find(Boolean) ?? null;
 }
 
 /**

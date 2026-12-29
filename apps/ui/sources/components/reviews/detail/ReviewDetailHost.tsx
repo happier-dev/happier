@@ -69,7 +69,8 @@ import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resol
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
-  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundSignInRoute, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+import { useReviewRoundSignInRoutes } from '../useReviewRoundSignInRoutes';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
@@ -809,9 +810,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const retriedCrew = round ? reviewRoundCrew(round, unfinishedReviewers.map(reviewer => reviewer.reviewerId)) : 'reviewers';
   const stopTitle = t(REVIEW_CREW_WORDS.stop[round ? reviewRoundCrew(round) : 'reviewers']);
   const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
+  const signInRoutes = useReviewRoundSignInRoutes(artifact.id, round, selectedRoundProjection?.reviewers, binding);
   // The reason above names the first reviewer's cause, so its sign-in stands beside that reason.
-  const failedSignInRoute = round?.state === 'failed'
-    ? reviewRoundSignInRoute(selectedRoundProjection?.reviewers ?? [], round.runs, scope?.serverId) : null;
+  const failedSignInRoute = round?.state === 'failed' ? signInRoutes.values().next().value : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
@@ -1492,6 +1493,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
+        signInRoutes={signInRoutes}
         workflowRunId={detail.data?.review.workflowRunId ?? null}
         subjectKind={review?.subjectKind ?? null} onRetry={retryReviewers}
         onChangeEngine={round.ordinal === lastOrdinal ? newRound.changeEngine : null} /> : null}
@@ -1600,6 +1602,7 @@ export function ReviewRoundRuns(props: Readonly<{
   roster?: ReturnType<typeof reviewRosterOf>;
   /** Precomputed reviewer rows for this round when the host already projected them. */
   reviewers?: readonly ReviewRoundReviewer[];
+  signInRoutes?: ReadonlyMap<string, string>;
   /** Precomputed unfinished reviewers for this round when the host already projected them. */
   unfinishedReviewers?: readonly ReviewRetriedReviewer[];
   /** The original Workflow run, for older first rounds without a reference. */
@@ -1669,7 +1672,8 @@ export function ReviewRoundRuns(props: Readonly<{
         const changesEngine = reviewer.engineStopped === true && Boolean(props.onChangeEngine);
         const runAgain = !didntFinish ? null : changesEngine ? props.onChangeEngine : props.onRetry;
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
-        const signInRoute = reviewerSignInRoute(reviewer, props.round.runs, scope?.serverId);
+        const signInRoute = props.signInRoutes ? props.signInRoutes.get(reviewer.reviewerId)
+          : reviewerSignInRoute(reviewer, props.round.runs, scope?.serverId);
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}
           // The mark is the reviewer's, so it stands level with the name also when a reason runs over several lines.
           title={joinHappierFacts(reviewer.name, model)} icon={<ReviewerMark reviewer={reviewer} size={20} />} contentAlign="start"

@@ -1,6 +1,6 @@
 import type { ActionExecutorContext, WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
+import { collectReviewRoundOutcomes, readWorkflowReviewExecutionPlacement } from '@happier-dev/protocol/actions/executor/review/settlement';
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
@@ -58,15 +58,12 @@ export async function settleWorkflowReviewRound(input: Readonly<{
     const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId }];
     const nativeRuns = new Set<string>();
     for (const invocation of invocations) {
-      const execution = invocation.execution;
-      const machineId = invocation.workspace?.descriptor?.machineId;
-      if (!machineId || !execution) continue;
-      const actual = execution.kind === 'detached_run' ? [{ runId: execution.runId }]
-        : execution.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1 ? execution.awaitedRuns ?? [] : [];
-      for (const run of actual) {
-        if (nativeRuns.has(run.runId)) continue;
-        nativeRuns.add(run.runId);
-        runs.push({ kind: 'execution', runId: run.runId, machineId });
+      const placement = readWorkflowReviewExecutionPlacement(invocation);
+      if (!placement) continue;
+      for (const nativeRunId of placement.runIds) {
+        if (nativeRuns.has(nativeRunId)) continue;
+        nativeRuns.add(nativeRunId);
+        runs.push({ kind: 'execution', runId: nativeRunId, machineId: placement.machineId });
       }
     }
     const services = await input.resolveReviewServices?.(context);
