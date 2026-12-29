@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { markBackupVaultAttached, readBackupVaultLapsesInTx } from "@/app/backupVault/lifecycle";
 import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
+import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { db } from "@/storage/db";
 import { MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs } from "@/storage/globalLock";
 import { inReadSnapshot } from "@/storage/inTx";
@@ -87,6 +88,83 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
         await db.globalLock.deleteMany({ where: { key: "server.billing.daily-reconciliation" } });
         await db.account.deleteMany({ where: { id: { in: [account.id, owner.id] } } });
     }
+});
+
+it("reconciles an unreported Voice Pack refund once while the purchased minutes can be used", async ({ onTestFinished }) => {
+    const buyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const formerBuyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const lockKey = "server.billing.daily-reconciliation";
+    onTestFinished(async () => {
+        await db.globalLock.deleteMany({ where: { key: lockKey } });
+        await db.account.deleteMany({ where: { id: { in: [buyer.id, formerBuyer.id] } } });
+    });
+    const productId = "11111111-1111-4111-8111-111111111102";
+    const packEnv = { ...env, HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({
+        v: 1, packs: [{ minutes: 200, amountMinor: 1200, currency: "usd", polarProductId: productId }],
+    }) };
+    const paidOrder = (accountId: string, paidAt: string) => ({
+        id: randomUUID(), status: "paid", paid: true, product_id: productId,
+        created_at: paidAt, billing_reason: "purchase", net_amount: 1200, refunded_amount: 0,
+        metadata: { reference_id: accountId }, customer: { external_id: accountId },
+    });
+    const refunded = paidOrder(buyer.id, "2027-11-18T12:00:00Z");
+    const kept = paidOrder(buyer.id, "2027-11-18T12:00:00Z");
+    const expired = paidOrder(formerBuyer.id, "2026-12-01T12:00:00Z");
+    const orders = new Map([[buyer.id, [refunded, kept]], [formerBuyer.id, [expired]]]);
+    const orderReads: string[] = [];
+    const disputeReads: string[][] = [];
+    const fetchImpl: typeof fetch = async input => {
+        const url = new URL(String(input));
+        if (url.hostname !== "api.polar.sh") throw new Error("Unexpected billing host");
+        const ref = url.searchParams.get("metadata[reference_id]") ?? "";
+        const items = url.pathname === "/v1/orders/" ? orders.get(ref) ?? []
+            : url.pathname === "/v1/events/" ? (orders.get(url.searchParams.get("external_customer_id") ?? "") ?? []).map(order => ({
+                name: "order.paid", source: "system", timestamp: order.created_at, metadata: { order_id: order.id },
+            })) : [];
+        if (url.pathname === "/v1/orders/") orderReads.push(ref);
+        if (url.pathname === "/v1/disputes/") disputeReads.push(url.searchParams.getAll("order_id").sort());
+        return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+    };
+    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+    const balance = (id: string, at: Date) => inReadSnapshot(tx => readVoicePackBalanceInTx(tx, id, at));
+    const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
+        await reconcileBillingForRef(formerBuyer.id, { env: packEnv, polar });
+        expect(await balance(formerBuyer.id, new Date())).toMatchObject({ balance: 12_000 });
+
+        vi.setSystemTime(new Date("2027-11-19T12:00:00Z"));
+        await reconcileBillingForRef(buyer.id, { env: packEnv, polar });
+        expect(await balance(buyer.id, new Date())).toMatchObject({ balance: 24_000 });
+        expect(await db.account.findUniqueOrThrow({ where: { id: buyer.id } })).toMatchObject({ plan: null });
+
+        // A provider refund settles after the request window and its webhook never arrives.
+        refunded.status = "partially_refunded";
+        refunded.refunded_amount = 300;
+        expired.status = "refunded";
+        expired.refunded_amount = 1200;
+        const sweepDay = Date.parse("2027-12-07T00:00:00Z");
+        for (const dayStart of [sweepDay, sweepDay + DAY_MS]) {
+            vi.setSystemTime(dayStart + DAY_MS / 2);
+            orderReads.length = 0;
+            disputeReads.length = 0;
+            const worker = startBillingReconciliationWorker({ env, fetchImpl });
+            try {
+                await vi.waitFor(async () => {
+                    expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS);
+                }, { timeout: 10_000 });
+                expect.soft(await balance(buyer.id, new Date())).toMatchObject({ balance: 21_000 });
+                expect(await balance(formerBuyer.id, new Date())).toMatchObject({ balance: 0 });
+                expect.soft(await db.voicePackCreditEntry.findMany({
+                    where: { accountId: buyer.id, polarOrderId: refunded.id },
+                    orderBy: { createdAt: "asc" }, select: { seconds: true },
+                })).toEqual([{ seconds: 12_000 }, { seconds: -3_000 }]);
+                expect.soft(orderReads).toEqual([buyer.id]);
+                expect.soft(disputeReads).toEqual([[refunded.id, kept.id].sort()]);
+            } finally { await worker.stop(); }
+        }
+    } finally { vi.useRealTimers(); }
 });
 
 function deferredSignal() {

@@ -4,6 +4,7 @@ import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1"
 import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 import { readKnownAlwaysOnAddOnAccountIds, readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
+import { readAccountIdsWithUnexpiredVoicePackPurchases } from "@/app/plans/creditLedgerFacade";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
@@ -300,6 +301,11 @@ export async function* readDueAccountBillingIds(
             yield id;
         }
         for await (const id of readKnownAlwaysOnAddOnAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
+            if (visitedAccountIds.has(id)) continue;
+            visitedAccountIds.add(id);
+            yield id;
+        }
+        for await (const id of readAccountIdsWithUnexpiredVoicePackPurchases(now, BILLING_RECONCILE_PAGE_SIZE)) {
             if (visitedAccountIds.has(id)) continue;
             visitedAccountIds.add(id);
             yield id;
