@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 
 import {
   doesCliLauncherUseInstallation,
@@ -25,6 +26,7 @@ import {
   resolveInstalledDaemonServiceDefinitionPath,
 } from '@/daemon/service/discoverInstalledDaemonServiceEntries';
 import { resolveDaemonServiceLaunchdLabel, type DaemonServiceTargetMode } from '@/daemon/service/plan';
+import { readRunningLinuxUserServicePid } from '@/daemon/service/readBackgroundServiceHealth';
 import { isJavaScriptRuntimeExecutable } from '@/daemon/service/runtimeTarget';
 import { resolveDaemonServiceDiscoveryTargets } from '@/daemon/service/resolveDaemonServiceDiscoveryTargets';
 import { readSettings } from '@/persistence';
@@ -43,7 +45,8 @@ import { sanitizeServerIdForFilesystem } from '@/server/serverId';
  * them, otherwise moved onto the installed CLI at their next start (`service start`, R3-4).
  */
 export type ServiceDaemonRestartPlan = Readonly<
-  | { kind: 'restart'; channel: PublicReleaseRingId; targetMode: DaemonServiceTargetMode; instanceId: string }
+  | { kind: 'restart'; channel: PublicReleaseRingId; targetMode: DaemonServiceTargetMode; instanceId: string;
+    nativeLinuxService?: { uid: number; label: string; definitionPath: string } }
   | { kind: 'skip'; reason: 'not-running' | 'not-service-managed' | 'other-channel' }
   | { kind: 'unmanaged'; message: string }
 >;
@@ -54,6 +57,30 @@ function restartCommandFor(channel: PublicReleaseRingId): string {
   return `${resolveManagedCliToolNameForRing(channel)} service restart`;
 }
 
+function observeManagedLinuxServiceWithoutHomeOwner(
+  channel: PublicReleaseRingId,
+  processEnv: NodeJS.ProcessEnv,
+): Extract<ServiceDaemonRestartPlan, { kind: 'restart' }> | null {
+  if (process.platform !== 'linux') return null;
+  const runtime = resolveDaemonServiceCliRuntimeFromEnv({ channel, targetMode: 'default-following', processEnv });
+  if (runtime.platform !== 'linux' || runtime.uid === null || runtime.uid !== process.getuid?.()) return null;
+  const paths = resolveDaemonServicePaths(runtime);
+  const definition = { platform: runtime.platform, path: paths.installedPath };
+  if (!isInstalledDaemonServiceForHappierHome({
+    ...definition, expectedLabel: paths.label, happierHomeDir: runtime.happierHomeDir,
+  })) return null;
+
+  const installation = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', channel, processEnv });
+  const launcher = readInstalledDaemonServiceLauncher(definition);
+  if (!launcher || !doesCliLauncherUseInstallation({ launcher, installationRoots: [installation.installRoot] })) return null;
+
+  // The service can already run while waiting for the first sign-in. Its loaded native
+  // definition and running PID are the evidence that it should come back after the update.
+  const nativeLinuxService = { uid: runtime.uid, label: paths.serviceManagerName, definitionPath: paths.installedPath };
+  if (readRunningLinuxUserServicePid(nativeLinuxService) === null) return null;
+  return { kind: 'restart', channel, targetMode: runtime.targetMode, instanceId: runtime.instanceId, nativeLinuxService };
+}
+
 export function planServiceDaemonRestartAfterUpdate(params: Readonly<{
   channel: PublicReleaseRingId;
   ownerBeforeUpdate: DaemonOwnerEvaluation;
@@ -62,7 +89,7 @@ export function planServiceDaemonRestartAfterUpdate(params: Readonly<{
   const processEnv = params.processEnv ?? process.env;
   const ownership = params.ownerBeforeUpdate;
   if (ownership.kind === 'none') {
-    return { kind: 'skip', reason: 'not-running' };
+    return observeManagedLinuxServiceWithoutHomeOwner(params.channel, processEnv) ?? { kind: 'skip', reason: 'not-running' };
   }
   const { owner } = ownership;
   if (owner.serviceManaged !== true) {
@@ -116,8 +143,9 @@ export function buildPlannedServiceCommandEnv(
 /**
  * Restart the planned service daemon onto the CLI the channel's `current` names now, through the
  * CLI service owner run BY THAT CLI (`<current>/happier service restart`): only its own
- * ownership wait accepts its version as the owner, and that wait is the whole time budget. Then
- * the owner is re-read and must run `expectedVersion`. Throws when either is not proven — the
+ * ownership wait is the startup budget. Then prove the owner version, or prove the loaded
+ * systemd service runs the installed executable when it is still waiting for its first sign-in.
+ * Throws when the version is not proven — the
  * update transaction then restores the previous version and calls this again for it.
  */
 export async function restartServiceDaemonOntoInstalledCli(params: Readonly<{
@@ -147,6 +175,10 @@ export async function restartServiceDaemonOntoInstalledCli(params: Readonly<{
   }
 
   const ownership = await evaluateCurrentDaemonOwner();
+  if (ownership.kind === 'none' && params.plan.nativeLinuxService) {
+    const pid = readRunningLinuxUserServicePid(params.plan.nativeLinuxService);
+    if (pid !== null && realpathSync(`/proc/${pid}/exe`) === realpathSync(binaryPath)) return;
+  }
   const runningVersion = ownership.kind === 'none' ? null : ownership.owner.state.startedWithCliVersion ?? null;
   if (runningVersion !== params.expectedVersion) {
     throw new Error(`the background service runs ${runningVersion ?? 'no daemon'} instead of ${params.expectedVersion}`);
