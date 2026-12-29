@@ -99,8 +99,9 @@ import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-d
 
 import { readGithubPullRequestChecks } from "../../../../../packages/plugins/scm-github/src/triage/checks";
 import { githubChecksSourceInstanceId, projectGithubChecksEventObservation, projectGithubChecksSourceEvents } from "../../../../../packages/plugins/scm-github/src/observations/githubChecksSource";
-import { GITHUB_AUTOMATION_EVENT_CATALOG } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
+import { GITHUB_AUTOMATION_EVENT_CATALOG, GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
 import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
+import { normalizeGithubRepositoryEventForAutomation } from "../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization";
 import { buildTriageEntryRouteSegmentV1, TriageIssueTransitionV1Schema } from "@happier-dev/triage-protocol/v1";
 import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from "../../../../../packages/plugins/posthog/src/posthogContracts";
 import { buildPosthogEntryLocator } from "../../../../../packages/plugins/posthog/src/source/identity";
@@ -570,7 +571,7 @@ function releaseFacts(params: Readonly<{
                             supportedObservationTransports,
                             ...(supportsDurablePush ? {
                                 webhookContributionRef: {
-                                    pluginId: PLUGIN_ID,
+                                    pluginId: eventRef.pluginId,
                                     localId: "repository-events",
                                 },
                             } : {}),
@@ -1647,7 +1648,7 @@ describe("Automation Event admission", () => {
         }
     }
 
-    async function seedCurrentDurablePushDelivery() {
+    async function seedCurrentDurablePushDelivery(pluginId = PLUGIN_ID, sourceInstanceId = "repository-happier-example") {
         const now = new Date();
         await db.machine.update({
             where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
@@ -1670,10 +1671,10 @@ describe("Automation Event admission", () => {
             data: {
                 id: DURABLE_PUSH_ENDPOINT_ID,
                 accountId: ACCOUNT_ID,
-                pluginId: PLUGIN_ID,
+                pluginId,
                 webhookContributionId: "repository-events",
                 handlerActionId: "receive-repository-events",
-                sourceInstanceId: "repository-happier-example",
+                sourceInstanceId,
                 ensureIdempotencyKey: "automation-event-admission-endpoint-key",
                 ensureRequestFingerprint: "a".repeat(64),
                 setupKind: "accountEndpointV1",
@@ -1701,12 +1702,12 @@ describe("Automation Event admission", () => {
                 targetMachineId: MACHINE_ID,
                 targetMachineInstallationId: MACHINE_INSTALLATION_ID,
                 targetMaterializationId: MATERIALIZATION_ID,
-                targetPluginId: PLUGIN_ID,
+                targetPluginId: pluginId,
                 targetPluginVersion: PLUGIN_VERSION,
                 endpointRevision: endpoint.revision,
                 endpointWebhookContributionId: "repository-events",
                 endpointHandlerActionId: "receive-repository-events",
-                endpointSourceInstanceId: "repository-happier-example",
+                endpointSourceInstanceId: sourceInstanceId,
                 payloadKind: "plain",
                 payload: { t: "plain", v: {} },
                 payloadBytes: 2n,
@@ -1731,15 +1732,15 @@ describe("Automation Event admission", () => {
             endpoint: {
                 webhookEndpointId: endpoint.id,
                 revision: endpoint.revision,
-                webhookContribution: { pluginId: PLUGIN_ID, localId: "repository-events" },
+                webhookContribution: { pluginId, localId: "repository-events" },
                 handlerActionLocalId: "receive-repository-events",
-                sourceInstanceId: "repository-happier-example",
+                sourceInstanceId,
             },
             target: {
                 materialization: {
                     machineId: MACHINE_ID,
                     materializationId: MATERIALIZATION_ID,
-                    pluginId: PLUGIN_ID,
+                    pluginId,
                 },
                 machineInstallationId: MACHINE_INSTALLATION_ID,
             },
@@ -3938,6 +3939,106 @@ describe("Automation Event admission", () => {
             where: { id: runId },
             select: { automationId: true },
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
+    });
+
+    it.each(["poll", "webhook"] as const)("GitHub assignment via %s queues distinct issues and keeps the reassignment disposition", async transport => {
+        const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned;
+        const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === eventLocalId);
+        const repository = { v: 1 as const, repositoryId: "77", owner: "acme", name: "widgets", nameWithOwner: "acme/widgets" };
+        const occurredAt = "2024-08-10T00:00:00.000Z";
+        const receivedAtMs = Date.parse(occurredAt) + 1_000;
+        const normalize = (id: string, number: number, assignee: string, action = "assigned") => {
+            const payload = {
+                action,
+                issue: { id: 100 + number, number, title: "Handle this issue", updated_at: occurredAt,
+                    assignees: [{ login: "octocat" }, { login: "someone-else" }] },
+                assignee: { login: assignee },
+            };
+            return transport === "poll"
+                ? normalizeGithubRepositoryEventForAutomation({
+                    id, type: "IssuesEvent", created_at: occurredAt, repo: { id: 77, name: "acme/widgets" }, payload,
+                }, repository, eventLocalId).observation
+                : normalizeGithubWebhookDelivery({
+                    rawBody: new TextEncoder().encode(JSON.stringify({ ...payload, repository: { id: 77, full_name: "acme/widgets" } })),
+                    eventType: "issues", providerDeliveryId: id, receivedAtMs,
+                }).automationEvent;
+        };
+        const firstEvent = normalize("first", 12, "Octocat");
+        expect(firstEvent?.eventRef.localId).toBe(eventLocalId);
+        if (!firstEvent || !catalog) throw new Error("Expected the GitHub assignment contribution");
+        const eventRef = firstEvent.eventRef;
+        const sourceInstanceId = GITHUB_SOURCE_INSTANCE_ID;
+        const filter = { v: 1, all: [{ op: "eq", field: "/assigneeLogin", value: "octocat" }] };
+        await seed({ eventRef, payloadSchema: catalog.payloadSchema, sourceInstanceId, filter,
+            supportedObservationTransports: [transport === "poll" ? "checkpointedPull" : "durablePush"] });
+        const webhookInvocationReference = transport === "webhook"
+            ? await seedCurrentDurablePushDelivery(eventRef.pluginId, sourceInstanceId) : undefined;
+        if (webhookInvocationReference) await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            observationTransport: "durablePush", webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID,
+            observationStartsAt: new Date(occurredAt),
+            watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
+            definitionEnvelope: triggerDefinitionEnvelope({ eventRef, sourceInstanceId, filter,
+                webhookRoutingSourceInstanceId: sourceInstanceId }),
+        } });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle the assignment" }),
+        );
+        if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { templateCiphertext: recipe.serialized, targetType: null } });
+        const admit = async (event: NonNullable<ReturnType<typeof normalize>>) => admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller: { ...caller, pluginId: eventRef.pluginId },
+            input: { ...input({ payload: event.payload, occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs }),
+                eventRef, observationReceivedAt: receivedAtMs },
+            hostEvidence: { ...await plainHostEvidence(), ...(webhookInvocationReference ? { webhookInvocationReference } : {}) },
+        });
+        const assignment = (id: string, number: number, assignee = "octocat") => {
+            const event = normalize(id, number, assignee);
+            if (!event) throw new Error("Expected a normalized assignment");
+            return event;
+        };
+        await expect(admit(assignment("other-assignee", 12, "someone-else"))).resolves.toMatchObject({
+            results: [{ kind: "skipped", reason: "filtered" }],
+        });
+        await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: false } });
+        const offlineAssignment = transport === "poll" ? firstEvent : assignment("missed-delivery", 14);
+        await expect(admit(offlineAssignment)).resolves.toMatchObject({
+            results: [{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }],
+        });
+        await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: true } });
+        if (webhookInvocationReference) {
+            await expect(admit(offlineAssignment)).resolves.toMatchObject({ results: [{ kind: "skipped", reason: "occurrenceRejected" }] });
+            const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+            const missed = history.find((entry) => entry.reasonCode === "noEnabledAssignment");
+            expect(missed).toMatchObject({ disposition: "source_unavailable" });
+            expect(missed?.runId).toBeUndefined();
+        }
+        const [first] = (await admit(firstEvent)).results;
+        if (first?.kind !== "admitted") throw new Error("Expected the assignment to start after a computer was enabled");
+        const claim = () => claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+            leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
+        expect((await claim()).run?.id).toBe(first.runId);
+        expect(normalize("unassign", 12, "octocat", "unassigned")).toBeNull();
+        const reassigned = assignment("reassign", 12);
+        const coalesced = { results: [{ kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true }] };
+        await expect(admit(reassigned)).resolves.toMatchObject(coalesced);
+        const [second] = (await admit(assignment("distinct-issue", 13))).results;
+        if (second?.kind !== "admitted") throw new Error("Expected the other issue to queue");
+        const finish = (id: string) => db.automationRun.update({ where: { id }, data: { state: "succeeded", finishedAt: new Date() } });
+        await finish(first.runId);
+        await expect(admit(reassigned)).resolves.toMatchObject(coalesced);
+        await expect(admit(firstEvent)).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: first.runId }] });
+        expect((await claim()).run?.id).toBe(second.runId);
+        await finish(second.runId);
+        const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+        expect(history.filter(entry => entry.disposition === "admitted_ran").map(entry => entry.runId).sort())
+            .toEqual([first.runId, second.runId].sort());
+        expect(history.filter(entry => entry.reasonCode === "overlap_coalesced")).toHaveLength(1);
+        const reopened = await db.automationRun.findUniqueOrThrow({ where: { id: first.runId } });
+        expect(JSON.parse(reopened.triggerEvidenceEnvelope!)).toMatchObject({
+            t: "plain", v: { payload: { reviewTarget: { entryRef: {
+                source: { pluginId: eventRef.pluginId }, collisionScope: "github:77", kindId: "issue", entryId: "12",
+            } } } },
+        });
     });
 
     it.each([

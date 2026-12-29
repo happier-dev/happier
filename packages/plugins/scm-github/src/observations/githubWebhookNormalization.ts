@@ -9,7 +9,7 @@ import {
 } from '../githubAutomationEvents.js';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { readGithubRepositoryRouteFromApiUrl } from '../triage/mapping/entry.js';
-import { readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
+import { readGithubEventAssigneeLogin, readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
 import { githubIssueCommentOccurrenceId } from './githubIssueCommentIngress.js';
 
 /** Only an attributable GitHub User is authoritative for Channels input. */
@@ -304,7 +304,7 @@ function normalizeAutomationEvent(
     });
   }
   if (eventType === 'issues') {
-    if (payload.action !== 'opened' && payload.action !== 'labeled') return null;
+    if (payload.action !== 'opened' && payload.action !== 'labeled' && payload.action !== 'assigned') return null;
     const rawIssue = readObject(payload.issue, 'issue');
     const issue = Object.freeze({
       id: String(readPositiveInteger(rawIssue, 'id')),
@@ -313,7 +313,12 @@ function normalizeAutomationEvent(
       ...readGithubWorkItemEventMetadata(rawIssue),
     });
     const occurredAtMs = readTimestamp(rawIssue, payload.action === 'opened' ? 'created_at' : 'updated_at');
-    const facts: GithubAutomationEventFactsV1 = payload.action === 'opened'
+    let facts: GithubAutomationEventFactsV1;
+    if (payload.action === 'assigned') {
+      const assigneeLogin = readGithubEventAssigneeLogin(payload.assignee);
+      if (assigneeLogin === undefined) return null;
+      facts = { kind: 'issueAssigned', repository: repositoryPayload, issue, assigneeLogin };
+    } else facts = payload.action === 'opened'
       ? { kind: 'issueOpened', repository: repositoryPayload, issue }
       : { kind: 'issueLabeled', repository: repositoryPayload, issue, label: readGithubEventLabelName(payload.label) };
     return createAutomationWebhookObservation({

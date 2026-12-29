@@ -19,6 +19,7 @@ import { toTriageLocator } from './triage/mapping/protocol.js';
 
 export const GITHUB_AUTOMATION_EVENT_LOCAL_IDS = Object.freeze({
   issueLabeled: 'automation/issue-labeled-v1',
+  issueAssigned: 'automation/issue-assigned-v1',
   issueOpened: 'automation/issue-opened-v1',
   pullRequestMerged: 'automation/pull-request-merged-v1',
   pullRequestOpened: 'automation/pull-request-opened-v1',
@@ -113,6 +114,7 @@ export type GithubAutomationEventPayloadV1 =
       repository: GithubAutomationEventRepositoryV1;
       issue: GithubTitledEventItem;
       label?: string;
+      assigneeLogin?: string;
       reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1 }>;
     }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1 }>
@@ -143,6 +145,12 @@ export type GithubAutomationEventFactsV1 =
       repository: GithubAutomationEventRepositoryV1;
       issue: GithubTitledEventItem;
       label?: string;
+    }>
+  | Readonly<{
+      kind: 'issueAssigned';
+      repository: GithubAutomationEventRepositoryV1;
+      issue: GithubTitledEventItem;
+      assigneeLogin: string;
     }>
   | Readonly<{
       kind: 'pullRequestOpened';
@@ -268,6 +276,15 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
       reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['issue']),
   }),
   Object.freeze({
+    kind: 'issueAssigned' as const,
+    strangersCanWrite: true as const,
+    localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned,
+    title: { key: 'plugins.scmGithub.text.githubIssueAssigned', fallback: 'GitHub issue assigned' },
+    description: { key: 'plugins.scmGithub.text.githubIssueAssignedDescription', fallback: 'A GitHub issue was assigned.' },
+    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, assigneeLogin: { type: 'string', minLength: 1 },
+      reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['issue', 'assigneeLogin', 'reviewTarget']),
+  }),
+  Object.freeze({
     kind: 'pullRequestMerged' as const,
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged,
     title: { key: 'plugins.scmGithub.text.githubPullRequestMerged', fallback: 'GitHub pull request merged' },
@@ -345,12 +362,15 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
         }),
       });
     case 'issueOpened':
+    case 'issueAssigned':
     case 'issueLabeled': {
       const entryRef = buildGithubAutomationEntryRef('issue', input.repository.repositoryId, input.issue.number);
+      if (input.kind === 'issueAssigned' && entryRef === null) throw new TypeError('GitHub issue assignment has no representable issue address');
       return Object.freeze({ eventRef, payload: Object.freeze({
         repository: input.repository,
         issue: input.issue,
         ...(input.kind === 'issueLabeled' && input.label !== undefined ? { label: input.label } : {}),
+        ...(input.kind === 'issueAssigned' ? { assigneeLogin: input.assigneeLogin } : {}),
         ...(entryRef === null ? {} : { reviewTarget: { entryRef } }),
       }) });
     }

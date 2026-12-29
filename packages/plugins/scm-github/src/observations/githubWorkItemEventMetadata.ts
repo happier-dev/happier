@@ -15,6 +15,10 @@ export function readGithubEventLabelName(value: unknown): string | undefined {
   return readName(value, 'name');
 }
 
+export function readGithubEventAssigneeLogin(value: unknown): string | undefined {
+  return readName(value, 'login')?.toLowerCase();
+}
+
 function readNames(value: unknown, key: 'name' | 'login'): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const names: string[] = [];
