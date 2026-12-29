@@ -44,16 +44,19 @@ async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>)
     }
 }
 
-async function createPayload(rootDir: string, versionId: string, contents: string): Promise<string> {
+async function createPayload(rootDir: string, versionId: string, contents: string, componentId: string): Promise<string> {
     const payloadRoot = join(rootDir, `payload-${versionId}`);
     await mkdir(join(payloadRoot, 'package-dist'), { recursive: true });
-    await writeFile(join(payloadRoot, 'happier.exe'), contents, 'utf8');
+    await writeFile(join(payloadRoot, `${componentId === 'happier-cli' ? 'happier' : componentId}.exe`), contents, 'utf8');
     await writeFile(join(payloadRoot, 'package-dist', 'index.mjs'), `export default ${JSON.stringify(versionId)};\n`, 'utf8');
     return payloadRoot;
 }
 
 describe('installVersionedPayload Windows locked-version pruning', () => {
-    it('keeps the new preview install active when pruning an older locked version fails', async () => {
+    it.each([
+        { componentId: 'happier-cli', errorCode: 'EACCES' },
+        { componentId: 'happier-server', errorCode: 'EIO' },
+    ] as const)('keeps $componentId active when pruning an older version fails with $errorCode', async ({ componentId, errorCode }) => {
         await withPlatform('win32', async () => {
             const homeDir = await mkdtemp(join(tmpdir(), 'happier-install-versioned-payload-win32-prune-'));
             const env = { ...process.env, HAPPIER_HOME_DIR: homeDir };
@@ -66,32 +69,34 @@ describe('installVersionedPayload Windows locked-version pruning', () => {
                 } = await import('./index.js');
 
                 await installVersionedPayload({
-                    componentId: 'happier-cli',
+                    componentId,
                     versionId: '1.0.0-preview.1',
-                    payloadRoot: await createPayload(homeDir, '1.0.0-preview.1', 'first-preview'),
+                    payloadRoot: await createPayload(homeDir, '1.0.0-preview.1', 'first-preview', componentId),
                     processEnv: env,
                     channel: 'preview',
                 });
                 await installVersionedPayload({
-                    componentId: 'happier-cli',
+                    componentId,
                     versionId: '2.0.0-preview.1',
-                    payloadRoot: await createPayload(homeDir, '2.0.0-preview.1', 'second-preview'),
+                    payloadRoot: await createPayload(homeDir, '2.0.0-preview.1', 'second-preview', componentId),
                     processEnv: env,
                     channel: 'preview',
                 });
 
                 const lockedVersionPath = resolveFirstPartyVersionInstallPath({
-                    componentId: 'happier-cli',
+                    componentId,
                     versionId: '1.0.0-preview.1',
                     processEnv: env,
                     channel: 'preview',
                 });
-                lockedRmTargets.set(lockedVersionPath, 'EACCES');
+                lockedRmTargets.set(lockedVersionPath, errorCode);
+                const onWarning = vi.fn();
 
                 await expect(installVersionedPayload({
-                    componentId: 'happier-cli',
+                    componentId,
                     versionId: '3.0.0-preview.1',
-                    payloadRoot: await createPayload(homeDir, '3.0.0-preview.1', 'third-preview'),
+                    payloadRoot: await createPayload(homeDir, '3.0.0-preview.1', 'third-preview', componentId),
+                    onWarning,
                     processEnv: env,
                     channel: 'preview',
                 })).resolves.toMatchObject({
@@ -100,14 +105,15 @@ describe('installVersionedPayload Windows locked-version pruning', () => {
                 });
 
                 const paths = resolveInstalledFirstPartyComponentPaths({
-                    componentId: 'happier-cli',
+                    componentId,
                     processEnv: env,
                     channel: 'preview',
                 });
 
                 expect(await readFile(paths.binaryPath, 'utf8')).toBe('third-preview');
                 expect(existsSync(lockedVersionPath)).toBe(true);
-                expect(await readFile(join(lockedVersionPath, 'happier.exe'), 'utf8')).toBe('first-preview');
+                expect(await readFile(join(lockedVersionPath, componentId === 'happier-cli' ? 'happier.exe' : 'happier-server.exe'), 'utf8')).toBe('first-preview');
+                if (errorCode === 'EIO') expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('older versions'));
             } finally {
                 lockedRmTargets.clear();
                 await rm(homeDir, { recursive: true, force: true });

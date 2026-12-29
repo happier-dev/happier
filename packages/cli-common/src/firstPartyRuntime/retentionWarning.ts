@@ -3,8 +3,8 @@ export function warnFirstPartyRetentionObservationUnavailable(onWarning?: (messa
 }
 
 /** The new version is in use already, so a failed cleanup never turns the installation into a failure. */
-export function warnFirstPartyRetentionAfterInstallFailed(): void {
-  warn('Happier is installed; older versions on that computer could not be removed and were retained.');
+export function warnFirstPartyRetentionAfterInstallFailed(onWarning?: (message: string) => void): void {
+  warn('Happier is installed; older versions on that computer could not be removed and were retained.', onWarning);
 }
 
 function warn(message: string, onWarning?: (message: string) => void): void {

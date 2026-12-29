@@ -10,6 +10,7 @@ import { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNew
 import { promoteVersionedPayloadWithoutLock, type FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
 import { MutagenEngineArtifactError } from './mutagenEngineArtifact.js';
 import { pruneRetainedVersions } from './pruneRetainedVersions.js';
+import { warnFirstPartyRetentionAfterInstallFailed } from './retentionWarning.js';
 import { readInstalledVersionMarkers } from './versionMarkers.js';
 import {
   resolveDefaultReleaseChannelAfterInstall,
@@ -322,7 +323,7 @@ async function installVersionedPayloadOnce(
     currentVersionId: promotion.currentVersionId,
     previousVersionId: promotion.previousVersionId,
     onWarning: params.onWarning,
-  });
+  }).catch(() => warnFirstPartyRetentionAfterInstallFailed(params.onWarning));
   return promotion;
 }
 
