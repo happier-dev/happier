@@ -278,6 +278,27 @@ it('says that no computer was set when the event arrived, at the step where it s
   expect(chain).not.toContain(t('workflows.triggers.activity.history.unavailable'));
 });
 
+it.each([
+  { disposition: 'source_unavailable', reasonCode: 'concurrentRunLimitReached', note: 'workflows.triggers.activity.history.runLimit' },
+  { disposition: 'no_matching_event', reasonCode: 'observationOnly', note: 'workflows.triggers.activity.history.observed' },
+] as const)('shows the decision from Home for a retained $reasonCode event', async ({ disposition, reasonCode, note }) => {
+  answerDispositions([{ v: 1, id: reasonCode, automationId: 'hourly', triggerId, disposition,
+    reasonCode, observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = `session-work-trigger-history:hourly-disposition:${reasonCode}`;
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  const content = screen.getTextContent();
+  if (note === 'workflows.triggers.activity.history.runLimit') {
+    expect(content).toContain(t(note, { retry: false }));
+    expect(content).not.toContain(t(note, { retry: true }));
+  } else {
+    expect(content).toContain(t(note));
+  }
+  expect(content).toContain(t('workflows.triggers.activity.history.matched'));
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.notReached'));
+});
+
 it('shows a pending occurrence when no Run holds the schedule', async () => {
   const plain = await renderScreen(
     <WorkflowTriggerRunHistory
@@ -440,6 +461,31 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(screen.findByTestId(`${warningId}-action`)).not.toBeNull();
   await screen.pressByTestIdAsync(`${warningId}-action`);
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
+});
+
+it('explains that a Folder Watch event waiting for a Run place is retried', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+    await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+  const watcher = { machineId: 'files-machine', pluginId: eventRef.pluginId, materializationId: 'folder-watcher' };
+  const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
+    kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'inbox', sourceContractVersion: 1,
+    displayLabel: '/files/inbox', sourceConfig: { v: 1, directoryPath: '/files/inbox', machineId: watcher.machineId },
+    filter: null, maximumObservationAgeMs: null,
+    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
+  } }, 1);
+  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', enabled: true, revision: 1 }), triggers: [trigger] };
+  const page = selectWorkflowAutomationListFixture([fixture], {});
+  home.answer(serverId, '/v3/automations', { body: page });
+  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  answerDispositions([{ v: 1, id: 'waiting-for-run', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
+    reasonCode: 'concurrentRunLimitReached', observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = 'session-work-trigger-history:hourly-disposition:waiting-for-run';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.runLimit', { retry: true }));
 });
 
 

@@ -3,6 +3,7 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { findInvalidWorkflowCodeResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -125,18 +126,12 @@ function validateStructuredOutput(serialized: string):
   }
 
   const record = parsed as Record<string, unknown>;
-  if (record.outcome !== undefined && typeof record.outcome !== 'string') {
-    return { ok: false, error: 'Code step output field "outcome" must be a string when present.' };
-  }
-  if (record.decision !== undefined && typeof record.decision !== 'string') {
-    return { ok: false, error: 'Code step output field "decision" must be a string when present.' };
-  }
-  const fingerprint = record.fingerprint;
-  if (fingerprint !== undefined && fingerprint !== null && typeof fingerprint !== 'string' && typeof fingerprint !== 'number') {
-    return { ok: false, error: 'Code step output field "fingerprint" must be a string, number, or null when present.' };
-  }
-  if (record.summary !== undefined && record.summary !== null && typeof record.summary !== 'string') {
-    return { ok: false, error: 'Code step output field "summary" must be a string or null when present.' };
+  const [invalid] = findInvalidWorkflowCodeResultFields(name => {
+    const value = record[name];
+    return value === undefined ? undefined : value === null ? 'null' : typeof value;
+  });
+  if (invalid) {
+    return { ok: false, error: `Code step output field "${invalid.name}" must be ${invalid.description} when present.` };
   }
 
   return { ok: true, output: record as WorkflowCodeStepOutput };

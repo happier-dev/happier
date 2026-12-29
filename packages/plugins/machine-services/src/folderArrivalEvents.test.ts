@@ -729,7 +729,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             writeFileSync(join(inbox, 'first.txt'), 'missed');
             await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
             const gap = await adapter.observe(args);
-            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(gap.observations).toEqual([]);
             expect(gap.nextEligibleAt).toBeNull();
             expect(Object.keys(gap.checkpoint!.value.files)).toEqual(['first.txt']);
@@ -828,7 +828,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(reconnectResult.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(reconnectResult.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(reconnectResult.observations).toHaveLength(0);
             expect(reconnectResult.complete).toBe(true);
             expect(reconnectResult.nextEligibleAt).toBeNull();
@@ -1162,7 +1162,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             vi.mocked(readdir).mockClear();
             const gap = await restarted.observe(args);
             expect(gap.observations).toEqual([]);
-            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             await restarted.save({ ...args, checkpoint: gap.checkpoint! });
             expect((await restarted.observe(args)).status).toBeUndefined();
             expect(vi.mocked(readdir)).toHaveBeenCalledTimes(1);
@@ -1201,7 +1201,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             watcher.emit('change', 'rename', null);
             expect(wake).toHaveBeenCalledExactlyOnceWith(definition.sourceInstanceId);
             const observed = await adapter.observe(args);
-            expect(observed.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(observed.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(observed.checkpoint?.value.files).toHaveProperty(['unidentified.pdf']);
             expect(observed.observations).toEqual([]);
             expect(observed.nextEligibleAt).toBeNull();
@@ -1278,7 +1278,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             await writeFile(join(dir, 'missed.pdf'), 'arrived between watcher handles');
             const args = { context, definition: def, definitions: [def], source: decoded, isCurrent: async () => true };
             const recovered = await adapter.observe(args);
-            expect(recovered.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(recovered.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(recovered.observations).toEqual([]);
             expect(recovered.checkpoint?.value.files).toHaveProperty(['missed.pdf']);
             await adapter.save({ ...args, checkpoint: recovered.checkpoint! });

@@ -24752,6 +24752,7 @@ const es: WorkflowTriggersCopy = {
             accessRestricted: "Tu acceso al ordenador pasó a ser restringido y esto dejó de iniciarse allí",
             noComputer: "Sin ordenador asignado",
             noComputerReason: "No había ningún ordenador asignado a este flujo de trabajo cuando llegó el evento",
+            runLimit: ({ retry }: { retry: boolean }) => `Tu cuenta ya está ejecutando el máximo de flujos de trabajo simultáneos.${retry ? ' Se volverá a intentar procesar este evento.' : ''}`,
             watcherError: "Carpeta no vigilada",
             watcherErrorReason: "Happier no pudo vigilar esta carpeta. Comprueba que siga en ese ordenador y que Happier pueda leerla.",
             openSourceMachine: "Abrir la máquina que observa",

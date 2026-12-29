@@ -46,7 +46,6 @@ return { outcome: findings.length ? "continue" : "no_work", fingerprint,
                 schema: {
                     type: 'object',
                     required: ['outcome', 'fingerprint', 'summary'],
-                    additionalProperties: true,
                     properties: {
                         outcome: { type: 'string', enum: ['no_work', 'continue'] },
                         fingerprint: { type: 'string' },

@@ -295,19 +295,22 @@ export function WorkflowStepIoOverlay(
 
   if (facts === null) return null;
 
+  const editCodeInput = (index: number, reference?: WorkflowValueReference) => {
+    props.onChange(updateWorkflowBlock(draftStore.get(), blockId, block => {
+      if (block.kind !== 'code') return block;
+      const input = block.input.slice();
+      input.splice(index, 1, ...(reference === undefined ? [] : [reference]));
+      return { ...block, input };
+    }));
+  };
+
   const insert = renderStepTab !== null && props.editable
     ? (option: WorkflowConditionValueOption) => {
         if (kind === 'step') {
           props.onInsertPromptValue(blockId, option.reference, formatWorkflowValueOptionLabel(option));
         } else if (kind === 'code') {
-          props.onChange(updateWorkflowBlock(draftStore.get(), blockId, block => {
-            if (block.kind !== 'code') return block;
-            const matches = (reference: WorkflowValueReference) => sameWorkflowCodeInputReference(reference, option.reference);
-            const input = block.input.some(matches)
-              ? block.input.filter(reference => !matches(reference))
-              : [...block.input, option.reference];
-            return { ...block, input };
-          }));
+          const block = findWorkflowBlock(draftStore.get(), blockId);
+          if (block?.kind === 'code') editCodeInput(block.input.length, option.reference);
         }
       }
     : undefined;
@@ -327,6 +330,7 @@ export function WorkflowStepIoOverlay(
         ? {}
         : { valueContext: props.valueContext })}
       {...(insert !== undefined && (kind === 'step' || kind === 'code') ? { onInsert: insert } : {})}
+      {...(insert !== undefined && kind === 'code' ? { onEditCodeInput: editCodeInput } : {})}
       testIDPrefix={id}
     />
   );

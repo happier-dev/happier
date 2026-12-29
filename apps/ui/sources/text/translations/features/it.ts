@@ -24813,6 +24813,7 @@ const it: WorkflowTriggersCopy = {
             accessRestricted: "Il tuo accesso al computer è diventato limitato, quindi lì non si avvia più",
             noComputer: "Nessun computer impostato",
             noComputerReason: "Nessun computer era impostato per questo flusso di lavoro quando è arrivato l’evento",
+            runLimit: ({ retry }: { retry: boolean }) => `Sul tuo account è già in esecuzione il numero massimo di flussi di lavoro simultanei.${retry ? ' L’elaborazione di questo evento verrà ritentata.' : ''}`,
             watcherError: "Cartella non monitorata",
             watcherErrorReason: "Happier non è riuscito a monitorare questa cartella. Controlla che sia ancora su quel computer e che Happier possa leggerla.",
             openSourceMachine: "Apri la macchina che osserva",

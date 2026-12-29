@@ -19,6 +19,7 @@ import {
   createWorkflowEditorDraft,
   type WorkflowEditorDraft,
 } from '@/sync/domains/workflows/workflowEditorDraft';
+import { buildCheckFirstSugar } from './checkFirstSugar';
 import { WorkflowResultFieldsEditor } from './WorkflowResultFieldsEditor';
 import { WorkflowResultFieldPathInput } from './WorkflowStepDataEditor';
 
@@ -90,7 +91,7 @@ async function renderLive(initial: WorkflowEditorDraft, blockId: string) {
     const [current, setCurrent] = React.useState(initial);
     const block = findWorkflowBlock(current, blockId) as Extract<
       WorkflowBlock,
-      { kind: 'step' }
+      { kind: 'step' | 'code' }
     >;
     return (
       <WorkflowResultFieldsEditor
@@ -222,6 +223,16 @@ describe('WorkflowResultFieldsEditor', () => {
         { name: 'field2', type: 'choice', required: true, choices: ['high'] },
       ],
     });
+  });
+
+  it('opens the inserted Check first result with editable named fields', async () => {
+    const { blocks } = buildCheckFirstSugar(new Set());
+    const live = await renderLive(
+      createWorkflowEditorDraft({ draftId: 'd', name: 'Release', blocks }),
+      blocks[0]!.id,
+    );
+    expect(live.screen().root.findAll((node) => node.props?.testID === 'opts-result-add-field').length)
+      .toBeGreaterThan(0);
   });
 
   it('describes an advanced schema and leaves it byte-identical', async () => {

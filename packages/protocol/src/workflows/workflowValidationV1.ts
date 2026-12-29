@@ -48,7 +48,7 @@ import {
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
 import { createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
-import { projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
+import { findInvalidWorkflowCodeResultFields, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
@@ -1257,6 +1257,17 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
       }
       case 'code': {
         validateStepExecution(state, block, blockPath);
+        if (block.output?.kind === 'json') {
+          const properties = block.output.schema.properties;
+          const invalidFields = findInvalidWorkflowCodeResultFields(name => {
+            const type = properties?.[name]?.type;
+            return type === 'integer' ? 'number' : type;
+          });
+          for (const { name, description } of invalidFields) {
+            state.issues.push(issue('invalid_result_contract', joinPath(blockPath, 'output', 'schema', 'properties', name),
+              `Code step output field "${name}" must be ${description} when present.`, block.id));
+          }
+        }
         if (block.onlyWhen !== undefined) {
           validateCondition(state, block.onlyWhen, joinPath(blockPath, 'onlyWhen'), block.id);
         }

@@ -24710,6 +24710,7 @@ const zhHant: WorkflowTriggersCopy = {
             accessRestricted: "你對該電腦的存取變為受限，因此不再在那裡啟動",
             noComputer: "未設定電腦",
             noComputerReason: "事件送達時，此工作流程沒有設定電腦",
+            runLimit: ({ retry }: { retry: boolean }) => `你的帳戶同時執行的工作流程已達上限。${retry ? '系統會重試處理此事件。' : ''}`,
             watcherError: "資料夾未受監視",
             watcherErrorReason: "Happier 無法監視此資料夾。請確認它仍在那台電腦上，且 Happier 可以讀取它。",
             openSourceMachine: "開啟正在監控的機器",

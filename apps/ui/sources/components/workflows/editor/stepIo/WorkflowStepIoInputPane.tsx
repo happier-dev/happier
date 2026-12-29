@@ -42,6 +42,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowReferenceDraft,
 } from '../workflowEditorDraftStore';
+import { WorkflowValueReferenceEditor } from '../WorkflowStepDataEditor';
 import { useWorkflowTriggerSetupNote } from '../WorkflowEventValueContext';
 import { useWorkflowInputProducerProgress } from '../useWorkflowTestRunPresentation';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from './WorkflowStepIoPane';
@@ -190,6 +191,7 @@ export function WorkflowStepIoInputPane(
     occurrencePath?: WorkflowInvocationPathV1;
     /** An editable block's input action. */
     onInsert?: (option: WorkflowConditionValueOption) => void;
+    onEditCodeInput?: (index: number, reference?: WorkflowValueReference) => void;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -306,7 +308,7 @@ export function WorkflowStepIoInputPane(
   });
 
   // A payloadless trigger leading the workflow gives the first step nothing: the pane is its heading and one note.
-  if (!selectedRun && draftOptions.length === 0) {
+  if (!selectedRun && draftOptions.length === 0 && !codeInputs?.length) {
     return (
       <WorkflowStepIoPaneNote
         testID={`${testIDPrefix}-input-empty`}
@@ -338,6 +340,16 @@ export function WorkflowStepIoInputPane(
         }
       />
       {triggerSetupNote === undefined ? null : <WorkflowStepIoPaneNote note={triggerSetupNote} />}
+      {mode === 'schema' && props.onEditCodeInput !== undefined && codeInputs?.map((reference, index) => {
+        const label = codeInputs.length === 1 ? 'input' : `input[${index}]`;
+        return <View key={index}>
+          <Text style={styles.noteText}>{label}</Text>
+          <WorkflowValueReferenceEditor reference={reference} index={index} label={label}
+            draft={draft} stepId={props.blockId} testIDPrefix={`${testIDPrefix}-code`}
+            onChange={value => props.onEditCodeInput?.(index, value)}
+            onRemove={() => props.onEditCodeInput?.(index)} />
+        </View>;
+      })}
       <View style={styles.tools}>
         <CompactSearchField
           value={query}
@@ -440,7 +452,9 @@ export function WorkflowStepIoInputPane(
                     const detail = option.mayNotHaveRun === true && (mode === 'schema' || value === undefined)
                       ? [valueDetail, t('workflows.run.stepIo.mightNotHaveRun')].filter(Boolean).join(' · ')
                       : valueDetail;
-                    const insert = mode === 'values' && !draftOptionIds.has(option.id) ? undefined : props.onInsert;
+                    const selected = codeInputs?.some(reference => sameWorkflowCodeInputReference(reference, option.reference));
+                    const insert = selected === true || (mode === 'values' && !draftOptionIds.has(option.id))
+                      ? undefined : props.onInsert;
                     return (
                       <Item
                         key={option.id}
@@ -448,11 +462,9 @@ export function WorkflowStepIoInputPane(
                         {...(detail === undefined ? {} : { detail })}
                         density="compact"
                         showChevron={false}
-                        {...(codeInputs === undefined ? {} : {
-                          selected: codeInputs.some(reference => sameWorkflowCodeInputReference(reference, option.reference)),
-                        })}
+                        {...(selected === undefined ? {} : { selected })}
                         {...(insert === undefined ? {} : { onPress: () => insert(option) })}
-                        {...(insert !== undefined && codeInputs === undefined
+                        {...(insert !== undefined
                           ? { accessibilityHint: t('workflows.run.stepIo.insertValue', { label }) }
                           : {})}
                         testID={`${testIDPrefix}-input-option-${option.id}`}

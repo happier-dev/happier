@@ -63,8 +63,8 @@ import {
     AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
 import {
-    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, readWebhookOccurrenceDispositionsTx, webhookOccurrenceDispositionId,
-    type AutomationTriggerDispositionWrite, type WebhookOccurrence,
+    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, readWebhookOccurrenceDispositionsTx, eventOccurrenceDispositionId,
+    type AutomationTriggerDispositionWrite, type EventOccurrence,
 } from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -94,7 +94,7 @@ export async function admitCloudSeoDeployInTx(params: {
     const payload = DeploymentReceiptChangedEventV1Schema.parse({
         environmentId, deploymentId, targetLinkId, receiptRevision, observedAt, state: 'succeeded', operation,
     });
-    const results = await admitAutomationRunsTx({ tx, accountId, admissions: triggers.map(trigger => {
+    const admissions = triggers.map(trigger => {
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
             eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
@@ -105,10 +105,11 @@ export async function admitCloudSeoDeployInTx(params: {
             cause: { kind: 'trigger' as const, triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent' as const,
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: observedAt,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } } };
-    }) });
+    });
+    const results = await admitAutomationRunsTx({ tx, accountId, admissions });
     const entries: AutomationTriggerDispositionWrite[] = [];
     for (const [index, result] of results.entries()) {
-        if (result) collectTriggerRunDisposition(entries, triggers[index]!, result);
+        if (result) collectTriggerRunDisposition(entries, triggers[index]!, result, { key: admissions[index]!.cause.occurrenceKey });
     }
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
 }
@@ -132,6 +133,7 @@ export async function admitHomeMonitorFailureInTx(params: {
         occurrenceId: `${trigger.revision}:${due.getTime()}`,
         occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, 'failed'),
     });
+    const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
     const [result] = await admitAutomationRunsTx({
         tx, accountId, accountFence: params.accountFence, presetPoolSelections: params.presetPoolSelections, admissions: [{ automationId: trigger.automationId, now,
             queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
@@ -143,14 +145,14 @@ export async function admitHomeMonitorFailureInTx(params: {
                 observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
             }),
             cause: { kind: 'trigger', triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent',
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: evidence.occurredAt,
+                occurrenceKey, occurredAt: evidence.occurredAt,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId },
             },
         }],
     });
     if (result) {
         const entries: AutomationTriggerDispositionWrite[] = [];
-        collectTriggerRunDisposition(entries, trigger, result);
+        collectTriggerRunDisposition(entries, trigger, result, { key: occurrenceKey });
         await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
     }
     return result;
@@ -387,7 +389,8 @@ function awaitsFreeRunPlace(reason: AutomationRunAdmissionIneligibleReason): boo
 function ineligibleAdmissionResult(
     reason: AutomationRunAdmissionIneligibleReason,
 ): AutomationEventAdmitItemResultV1 {
-    if (reason === "featureDisabled" || awaitsFreeRunPlace(reason)) return blocked("temporarilyUnavailable");
+    if (reason === "concurrentRunLimitReached") return blocked("capacity");
+    if (reason === "featureDisabled" || reason === "planConfigUnavailable") return blocked("temporarilyUnavailable");
     if (reason === "triggerRevisionMismatch" || reason === "account_scoped_write_policy_changed") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
@@ -566,21 +569,26 @@ function collectTriggerRunDisposition(
     entries: AutomationTriggerDispositionWrite[],
     trigger: EvaluatedTrigger,
     result: AutomationRunAdmissionResult,
-    /** Set for a webhook event, which isn't made up for when the Workflow has no computer. */
-    webhookOccurrenceKey?: string,
+    occurrence: Readonly<{ key: string; missWithoutComputer?: boolean }>,
 ): void {
     if (result.kind === "rejoined") return;
     if (result.kind === "ineligible") {
-        collectTriggerDisposition(entries, trigger, ineligibleAdmissionResult(result.reason), { reasonCode: result.reason,
-            ...(webhookOccurrenceKey !== undefined && result.reason === "noEnabledAssignment"
-                ? { id: webhookOccurrenceDispositionId({ triggerId: trigger.id, occurrenceKey: webhookOccurrenceKey }) } : {}) });
+        const decision = ineligibleAdmissionResult(result.reason);
+        const reasonCode = result.reason;
+        // A webhook's missed event settles that occurrence. Temporary refusals use
+        // a cause-specific ID so they cannot mask a later webhook settlement.
+        const id = decision.checkpointSafe ? undefined : eventOccurrenceDispositionId(
+            { triggerId: trigger.id, occurrenceKey: occurrence.key },
+            occurrence.missWithoutComputer && reasonCode === "noEnabledAssignment" ? undefined : reasonCode,
+        );
+        collectTriggerDisposition(entries, trigger, decision, { reasonCode, id });
     } else {
         collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));
     }
 }
 
 async function readMissedBatchOccurrenceIdsTx(
-    tx: Tx, candidates: readonly WebhookOccurrence[], triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
+    tx: Tx, candidates: readonly EventOccurrence[], triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
 ): Promise<ReadonlySet<string>> {
     const dispositions = await readWebhookOccurrenceDispositionsTx(tx,
         candidates.filter(({ triggerId }) => triggers.get(triggerId)?.observationTransport === "durablePush"));
@@ -1078,7 +1086,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const distinctOccurrence = isIssueTransitionEvent(event);
         const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         const settledCandidates = candidates.filter((candidate) => {
-            if (!missedOccurrences.has(webhookOccurrenceDispositionId(candidate))) return true;
+            if (!missedOccurrences.has(eventOccurrenceDispositionId(candidate))) return true;
             evaluated.delete(candidate.group.indexes[0]!);
             assignGroupResult(results, candidate.group, skipped("occurrenceRejected"));
             return false;
@@ -1137,8 +1145,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             const admitted = admissions[index]!;
             if (admitted.kind === "ineligible") {
                 const trigger = currentTriggers.get(candidate.triggerId);
-                if (trigger?.observationTransport === "durablePush" && evaluated.delete(candidate.group.indexes[0]!)) {
-                    collectTriggerRunDisposition(entries, trigger, admitted, candidate.occurrenceKey);
+                if (trigger && evaluated.delete(candidate.group.indexes[0]!)) {
+                    collectTriggerRunDisposition(entries, trigger, admitted, {
+                        key: candidate.occurrenceKey, missWithoutComputer: trigger.observationTransport === "durablePush",
+                    });
                 }
                 assignGroupResult(
                     results,
@@ -1330,7 +1340,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             continue;
         }
 
-        const priorSkip = recordedSkips.get(webhookOccurrenceDispositionId(item));
+        const priorSkip = recordedSkips.get(eventOccurrenceDispositionId(item));
         if (priorSkip === "noEnabledAssignment") {
             firstIneligible = priorSkip;
             continue;
@@ -1479,7 +1489,9 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         for (let i = 0; i < admissions.length; i += 1) {
             const admitted = admissions[i]!;
             const candidate = admissibleCandidates[i]!;
-            collectTriggerRunDisposition(entries, candidate.item.trigger, admitted, candidate.item.occurrenceKey);
+            collectTriggerRunDisposition(entries, candidate.item.trigger, admitted, {
+                key: candidate.item.occurrenceKey, missWithoutComputer: true,
+            });
             if (admitted.kind === "ineligible") {
                 // A Workflow without a computer mustn't hide a sibling that can still start later.
                 if (firstIneligible === null || firstIneligible === "noEnabledAssignment") firstIneligible = admitted.reason;
@@ -1496,7 +1508,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     for (const item of overlapSkips) {
         // Only a delivery that Home asks the provider to repeat needs a durable overlap decision.
         collectTriggerDisposition(entries, item.trigger, skipped("overlap_coalesced"),
-            waiting !== null || retryable ? { id: webhookOccurrenceDispositionId(item) } : undefined);
+            waiting !== null || retryable ? { id: eventOccurrenceDispositionId(item) } : undefined);
     }
     await appendAutomationTriggerDispositionsInTx(tx, {
         accountId, observedAt: new Date(event.observationReceivedAt), entries, sourceMachineId: event.sourceMachineId,
@@ -2013,7 +2025,7 @@ export async function admitAutomationEventV1(
         const admissibleCandidates: Array<Candidate & EventOverlapDecision> = [];
         const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         for (const candidate of candidates) {
-            if (missedOccurrences.has(webhookOccurrenceDispositionId(candidate))) {
+            if (missedOccurrences.has(eventOccurrenceDispositionId(candidate))) {
                 const group = groupsByKey.get(candidate.groupKey)!;
                 evaluated.delete(group.indexes[0]!);
                 assignGroupResult(results, group, skipped("occurrenceRejected"));
@@ -2073,8 +2085,10 @@ export async function admitAutomationEventV1(
             const admitted = admissions[index]!;
             if (admitted.kind === "ineligible") {
                 const trigger = currentTriggers.get(candidate.triggerId);
-                if (trigger?.observationTransport === "durablePush" && evaluated.delete(group.indexes[0]!)) {
-                    collectTriggerRunDisposition(entries, trigger, admitted, candidate.occurrenceKey);
+                if (trigger && evaluated.delete(group.indexes[0]!)) {
+                    collectTriggerRunDisposition(entries, trigger, admitted, {
+                        key: candidate.occurrenceKey, missWithoutComputer: trigger.observationTransport === "durablePush",
+                    });
                 }
                 assignGroupResult(
                     results,

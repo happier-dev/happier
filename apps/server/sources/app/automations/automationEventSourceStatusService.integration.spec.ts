@@ -387,6 +387,28 @@ describe("Automation Event source status", () => {
         expect((await gaps())[0]).toEqual(first);
     });
 
+    it('records two rescans that found a gap and deduplicates replay of a rescan', async () => {
+        await seed();
+        const reportGap = (lastObservedAt: number) => reportAutomationEventSourceStatusV1({
+            accountId: ACCOUNT_ID, caller, input: { kind: 'source', automationId: AUTOMATION_ID,
+                triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION,
+                eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID }, sourceSelectorId: SOURCE_SELECTOR_ID,
+                state: 'attention', code: 'observation_gap', lastObservedAt,
+                nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0 },
+        });
+        const firstScan = 1_723_247_200_000;
+        const secondScan = firstScan + 1_000;
+        await reportGap(firstScan);
+        await reportGap(secondScan);
+        await reportGap(secondScan);
+        const { listAutomationTriggerDispositionsInSnapshot } = await import('./automationTriggerDispositionStore');
+        const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+        expect(history.map(({ observedAt, reasonCode }) => ({ observedAt, reasonCode }))).toEqual([
+            { observedAt: secondScan, reasonCode: 'observation_gap' },
+            { observedAt: firstScan, reasonCode: 'observation_gap' },
+        ]);
+    });
+
     it("keeps a restarted source's history gap until Catch up without affecting another source", async () => {
         await seed();
         const firstTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } });

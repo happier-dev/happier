@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { projectWorkflowResultFields } from './workflowResultFieldsV1.js';
 import {
   WorkflowDefinitionV1Schema,
   WorkflowBlockSchema,
@@ -248,6 +249,25 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(AutomationScheduleTriggerSchema.safeParse({ kind: 'schedule',
       schedule: { kind: 'interval', scheduleExpr: null, everyMs: 300_000, timezone: null },
       preflightFilter: filter }).success).toBe(false);
+  });
+
+  it('opens the shipped Check first outputs as named fields', () => {
+    const starters = WORKFLOW_STARTER_EXAMPLES_V1.filter(example => example.key.startsWith('check-first-'));
+    expect(starters).toHaveLength(5);
+    for (const { key, definition } of starters) {
+      const check = definition.blocks.find(block => block.kind === 'code');
+      expect(check?.kind, key).toBe('code');
+      if (check?.kind !== 'code') continue;
+      expect(projectWorkflowResultFields(check.output), key).toMatchObject({
+        kind: 'fields',
+        closed: false,
+        fields: expect.arrayContaining([
+          expect.objectContaining({ name: 'outcome', type: 'choice', choices: ['no_work', 'continue'], required: true }),
+          expect.objectContaining({ name: 'fingerprint', type: 'text', required: true }),
+          expect.objectContaining({ name: 'summary', type: 'text', required: true }),
+        ]),
+      });
+    }
   });
 
   it('ships all 5 read-only-first check-first starter templates that validate cleanly and never auto-merge', () => {

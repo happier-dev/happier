@@ -24323,6 +24323,7 @@ const de: WorkflowTriggersCopy = {
             accessRestricted: "Dein Zugriff auf den Computer wurde eingeschränkt, deshalb startet das dort nicht mehr",
             noComputer: "Kein Computer festgelegt",
             noComputerReason: "Für diesen Workflow war kein Computer festgelegt, als das Ereignis eintraf",
+            runLimit: ({ retry }: { retry: boolean }) => `In deinem Konto laufen bereits so viele Workflows gleichzeitig wie zulässig.${retry ? ' Die Verarbeitung dieses Ereignisses wird erneut versucht.' : ''}`,
             watcherError: "Ordner nicht überwacht",
             watcherErrorReason: "Happier konnte diesen Ordner nicht überwachen. Prüfe, ob er noch auf dem Computer liegt und Happier ihn lesen darf.",
             openSourceMachine: "Beobachtenden Rechner öffnen",

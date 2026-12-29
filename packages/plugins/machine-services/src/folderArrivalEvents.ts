@@ -713,7 +713,7 @@ export function createFolderArrivalEventSourceAdapter(
             }
             const missedFiles = scanArrivals !== undefined && scanArrivals.size > 0;
             const status = missedFiles
-                ? { state: 'attention' as const, code: 'observation_gap' }
+                ? { state: 'attention' as const, code: 'observation_gap', lastObservedAt: observedAt }
                 : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
             const observations: PluginEventObservationV1[] = [];
             let subjectContexts: PluginEventObservationV1['subjectContexts'];

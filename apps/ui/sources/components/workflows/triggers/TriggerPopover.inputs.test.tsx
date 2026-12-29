@@ -1060,6 +1060,13 @@ describe('Run a workflow trigger inputs', () => {
         result = { kind: 'notStarted', reason: 'overlap_coalesced' };
         await screen.pressByTestIdAsync('ci-check-now');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.row.skippedForOpenRun'));
+        result = { kind: 'notStarted', reason: 'capacity' };
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.history.runLimit'));
+        result = { kind: 'notStarted', reason: 'observed' };
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.history.observed'));
+
         // The GitHub account this trigger uses was removed.
         result = null;
         await screen.pressByTestIdAsync('ci-check-now');

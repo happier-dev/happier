@@ -105,6 +105,7 @@ export const en = {
             accessRestricted: "Your access to the computer became Restricted, so this stopped starting there",
             noComputer: "No computer set",
             noComputerReason: "No computer was set for this Workflow when the event arrived",
+            runLimit: ({ retry }: { retry: boolean }) => `Your account is already running as many Workflows as it can at once.${retry ? ' This event is tried again.' : ''}`,
             watcherError: "Folder not watched",
             watcherErrorReason: "Happier couldn’t watch this folder. Check that it’s still on that computer and that Happier may read it.",
             sourceUnavailable: "Source unavailable",

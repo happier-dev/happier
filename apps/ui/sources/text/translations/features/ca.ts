@@ -24830,6 +24830,7 @@ const ca: WorkflowTriggersCopy = {
             accessRestricted: "El teu accés a l’ordinador va passar a ser restringit i això va deixar d’iniciar-se allà",
             noComputer: "Cap ordinador definit",
             noComputerReason: "No hi havia cap ordinador definit per a aquest flux de treball quan va arribar l’esdeveniment",
+            runLimit: ({ retry }: { retry: boolean }) => `Al teu compte ja s’estan executant tants fluxos de treball simultanis com permet el límit.${retry ? ' Es tornarà a intentar processar aquest esdeveniment.' : ''}`,
             watcherError: "Carpeta no vigilada",
             watcherErrorReason: "Happier no ha pogut vigilar aquesta carpeta. Comprova que encara sigui en aquell ordinador i que Happier la pugui llegir.",
             openSourceMachine: "Obre la màquina que fa l’observació",

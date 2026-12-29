@@ -40,7 +40,7 @@ export type PluginCheckpointedEventAttemptResultV1<TCheckpoint> = Readonly<{
     /** Provider/configuration-owned eligibility; null waits for an authenticated wake. */
     nextEligibleAt: number | null;
     /** Finite provider classification, projected through the existing source-status owner. */
-    status?: Pick<Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'source' }>, 'state' | 'code'>;
+    status?: Pick<Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'source' }>, 'state' | 'code' | 'lastObservedAt'>;
 }>;
 
 export type PluginCheckpointedEventSourceAdapterV1<TSource, TCheckpoint> = Readonly<{

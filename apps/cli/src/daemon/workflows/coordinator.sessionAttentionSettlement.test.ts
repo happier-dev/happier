@@ -214,6 +214,9 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
 
   it.each([
     { decision: 'answer', expected: { state: 'succeeded' } },
+    { decision: 'missingAnswers', expected: { state: 'interrupted', reason: 'invalid_result_contract' } },
+    { decision: 'questionOnly', expected: { state: 'interrupted', reason: 'invalid_result_contract' } },
+    { decision: 'blankReason', expected: { state: 'interrupted', reason: 'invalid_result_contract' } },
     { decision: 'abstain', expected: { state: 'skipped', skippedReason: 'abstain', skippedSummary: 'checked' } },
     { decision: 'timeout', expected: { state: 'interrupted', reason: 'workflow_step_timeout' } },
     { decision: 'error', expected: null },
@@ -252,7 +255,13 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         classifierInputs.push(invocation.input.values);
         if (decision === 'timeout') return { kind: 'failed', code: 'workflow_step_timeout' };
         if (decision === 'error') throw new Error('classifier failed');
-        return { kind: 'completed', resultEncoding: 'typed', result: { decision, reason: 'checked', answers: [{ question: 'Continue?', values: ['Yes'] }] } };
+        const question = triggeringRequest.arguments.question;
+        const answer = { question, values: ['Yes'] };
+        const result: import('@happier-dev/protocol/json/strictJsonValue').JsonValue = decision === 'missingAnswers' ? { decision: 'answer', reason: 'checked' }
+          : decision === 'questionOnly' ? { decision: 'answer', reason: 'checked', answers: [{ question }] }
+          : decision === 'blankReason' ? { decision: 'answer', reason: '  ', answers: [answer] }
+          : { decision, reason: 'checked', answers: [answer] };
+        return { kind: 'completed', resultEncoding: 'typed', result };
       },
       action: {
         executor,

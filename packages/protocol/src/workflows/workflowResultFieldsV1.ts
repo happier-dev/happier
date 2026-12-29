@@ -19,6 +19,20 @@ import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type W
  * by the builder: the projection is exact, so `build(project(x))` equals `x`
  * for every projectable contract.
  */
+const workflowCodeResultReservedFields = [
+  { name: 'outcome', types: ['string'], description: 'a string' },
+  { name: 'decision', types: ['string'], description: 'a string' },
+  { name: 'fingerprint', types: ['string', 'number', 'null'], description: 'a string, number, or null' },
+  { name: 'summary', types: ['string', 'null'], description: 'a string or null' },
+] as const;
+
+export function findInvalidWorkflowCodeResultFields(readType: (field: string) => string | undefined) {
+  return workflowCodeResultReservedFields.filter(({ name, types }) => {
+    const fieldType = readType(name);
+    return fieldType !== undefined && !types.some(type => type === fieldType);
+  });
+}
+
 const DECISION_RESULT_FIELD = 'decision';
 
 export function workflowCodeDecisionOutput(block: WorkflowBlock | undefined) {

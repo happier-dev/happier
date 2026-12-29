@@ -24749,6 +24749,7 @@ const ja: WorkflowTriggersCopy = {
             accessRestricted: "コンピューターへのアクセスが制限付きになったため、そこでは開始されなくなりました",
             noComputer: "コンピューター未設定",
             noComputerReason: "イベントが届いたとき、このワークフローにはコンピューターが設定されていませんでした",
+            runLimit: ({ retry }: { retry: boolean }) => `アカウントで同時に実行できるワークフローの上限に達しています。${retry ? 'このイベントの処理は再試行されます。' : ''}`,
             watcherError: "フォルダーを監視できません",
             watcherErrorReason: "Happier はこのフォルダーを監視できませんでした。フォルダーがまだそのコンピューターにあり、Happier が読み取れることを確認してください。",
             openSourceMachine: "監視しているマシンを開く",

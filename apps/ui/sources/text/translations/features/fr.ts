@@ -24890,6 +24890,7 @@ const fr: WorkflowTriggersCopy = {
             accessRestricted: "Votre accès à l’ordinateur est devenu restreint, donc ceci n’y démarre plus",
             noComputer: "Aucun ordinateur défini",
             noComputerReason: "Aucun ordinateur n’était défini pour ce workflow quand l’événement est arrivé",
+            runLimit: ({ retry }: { retry: boolean }) => `Votre compte exécute déjà le nombre maximal de workflows simultanés.${retry ? ' Le traitement de cet événement sera retenté.' : ''}`,
             watcherError: "Dossier non surveillé",
             watcherErrorReason: "Happier n’a pas pu surveiller ce dossier. Vérifiez qu’il est toujours sur cet ordinateur et que Happier peut le lire.",
             openSourceMachine: "Ouvrir la machine qui observe",

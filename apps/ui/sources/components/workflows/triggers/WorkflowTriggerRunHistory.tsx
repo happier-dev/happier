@@ -83,6 +83,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
 function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
+            if (entry.reasonCode === 'concurrentRunLimitReached') return t('workflows.triggers.activity.history.runLimit', { retry: false });
             if (entry.reasonCode === NO_COMPUTER_REASON) return t('workflows.triggers.activity.history.noComputer');
             if (entry.reasonCode === WATCHER_ERROR_REASON) return t('workflows.triggers.activity.history.watcherError');
             return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap'
@@ -91,7 +92,8 @@ function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV
         case 'filter_rejected':
             return t('workflows.triggers.activity.history.filterRejected');
         case 'no_matching_event':
-            return t('workflows.triggers.activity.history.noMatch');
+            return t(entry.reasonCode === 'observationOnly'
+                ? 'workflows.triggers.activity.history.observed' : 'workflows.triggers.activity.history.noMatch');
         case 'admitted_ran':
             return t('workflows.triggers.activity.history.admittedRan');
         case 'cancelled':
@@ -113,7 +115,9 @@ type DispositionChainStep = Readonly<{
  * Where a trigger arrival went: Source → Match → Decision → Effect, from the disposition the admission owner
  * recorded. The step it stopped at says why; the steps after it were never reached.
  */
-function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quietOutcome?: string): readonly DispositionChainStep[] {
+function buildDispositionChain(
+    entry: AutomationTriggerDispositionEntryV1, retriesObservation: boolean, quietOutcome?: string,
+): readonly DispositionChainStep[] {
     const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason' | 'watcherErrorReason') =>
         t(`workflows.triggers.activity.history.${key}`);
     const step = (key: DispositionChainStep['key'], note: string, state: DispositionChainStepState): DispositionChainStep => ({
@@ -123,10 +127,15 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
     switch (entry.disposition) {
         case 'source_unavailable':
             // The event arrived and matched; only the Workflow had nowhere to run.
-            if (entry.reasonCode === NO_COMPUTER_REASON) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
-                step('decision', copy('noComputerReason'), 'gap'), notReached('effect')];
+            if (entry.reasonCode === 'concurrentRunLimitReached' || entry.reasonCode === NO_COMPUTER_REASON) {
+                return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                    step('decision', entry.reasonCode === NO_COMPUTER_REASON ? copy('noComputerReason') : t('workflows.triggers.activity.history.runLimit', { retry: retriesObservation }), 'gap'),
+                    notReached('effect')];
+            }
             return [step('source', copy(entry.reasonCode === WATCHER_ERROR_REASON ? 'watcherErrorReason' : 'unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
         case 'no_matching_event':
+            if (entry.reasonCode === 'observationOnly') return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', copy('observed'), 'stopped'), notReached('effect')];
             if (quietOutcome && !entry.runId) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
                 step('decision', quietOutcome, 'stopped'), notReached('effect')];
             if (quietOutcome) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
@@ -424,9 +433,12 @@ function chainStepInk(theme: ReturnType<typeof useUnistyles>['theme'], state: Di
 }
 
 /** The Source → Match → Decision → Effect chain of one opened disposition row. */
-function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionEntryV1; testID: string; quietOutcome?: string }>) {
+function DispositionChain(props: Readonly<{
+    entry: AutomationTriggerDispositionEntryV1; testID: string; retriesObservation: boolean; quietOutcome?: string;
+}>) {
     const { theme } = useUnistyles();
-    const steps = React.useMemo(() => buildDispositionChain(props.entry, props.quietOutcome), [props.entry, props.quietOutcome]);
+    const steps = React.useMemo(() => buildDispositionChain(props.entry, props.retriesObservation, props.quietOutcome),
+        [props.entry, props.retriesObservation, props.quietOutcome]);
     return (
         <View style={dispositionStyles.chain} testID={props.testID}>
             {steps.map((step) => (
@@ -652,6 +664,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
     const eventTrigger = savedTrigger?.kind === 'pluginEvent' ? savedTrigger : undefined;
     const observation = eventTrigger?.observation;
+    const retriesObservation = observation?.kind === 'checkpointedPull' && eventTrigger?.enabled === true && automation?.enabled === true;
     const renewalMachineId = eventTrigger?.webhookRenewalWarning && observation?.kind === 'durablePush'
         ? observation.endpointMaterializationRef?.machineId
         : undefined;
@@ -915,7 +928,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 </Pressable>
                                 {open ? (
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
-                                        <DispositionChain entry={entry} quietOutcome={quietOutcome} testID={`${rowTestId}-chain`} />
+                                        <DispositionChain entry={entry} quietOutcome={quietOutcome} retriesObservation={retriesObservation}
+                                            testID={`${rowTestId}-chain`} />
                                         {linkedRunId && eventRef && entry.contentLocked && !folderArrival ? (
                                             <DispositionEventContent automationId={entry.automationId} runId={linkedRunId}
                                                 accountLifetime={read.accountLifetime} folderArrival={false} />

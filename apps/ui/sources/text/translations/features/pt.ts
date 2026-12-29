@@ -24798,6 +24798,7 @@ const pt: WorkflowTriggersCopy = {
             accessRestricted: "O seu acesso ao computador passou a restrito, por isso isto deixou de iniciar lá",
             noComputer: "Nenhum computador definido",
             noComputerReason: "Nenhum computador estava definido para este fluxo de trabalho quando o evento chegou",
+            runLimit: ({ retry }: { retry: boolean }) => `A sua conta já está executando o número máximo de fluxos de trabalho simultâneos.${retry ? ' O processamento deste evento será tentado novamente.' : ''}`,
             watcherError: "Pasta não monitorizada",
             watcherErrorReason: "O Happier não conseguiu monitorizar esta pasta. Verifique se ainda está nesse computador e se o Happier a pode ler.",
             openSourceMachine: "Abrir a máquina que está a observar",

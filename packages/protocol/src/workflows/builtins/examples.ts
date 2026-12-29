@@ -1,3 +1,4 @@
+import { projectSessionQuestionAnswerResultFields } from '../../actions/specs/session/interaction.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '../triggers/workflowTriggerActionsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
@@ -188,29 +189,13 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
           type: 'object',
           required: ['decision', 'reason'],
           additionalProperties: false,
-          // An affirmative result must supply a nonempty answer list.
-          not: {
-            type: 'object',
-            additionalProperties: false,
-            properties: { decision: { const: 'answer' }, reason: {}, answers: { type: 'array', maxItems: 0 } },
-          },
+          anyOf: [
+            { type: 'object', properties: { decision: { const: 'abstain' } }, required: ['decision'] },
+            { type: 'object', properties: { answers: { type: 'array', minItems: 1 } }, required: ['answers'] },
+          ],
           properties: {
             decision: { type: 'string', enum: ['answer', 'abstain'] },
-            reason: { type: 'string' },
-            answers: {
-              type: 'array',
-              items: {
-                type: 'object',
-                required: ['question'],
-                additionalProperties: false,
-                properties: {
-                  question: { type: 'string' },
-                  values: { type: 'array', items: { type: 'string' } },
-                  freeText: { type: 'string' },
-                  note: { type: 'string' },
-                },
-              },
-            },
+            ...projectSessionQuestionAnswerResultFields(),
           },
         },
       },
@@ -414,7 +399,6 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
           schema: {
             type: 'object',
             required: ['outcome', 'fingerprint', 'summary'],
-            additionalProperties: true,
             properties: {
               outcome: { type: 'string', enum: ['no_work', 'continue'] },
               fingerprint: { type: 'string' },

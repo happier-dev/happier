@@ -24841,6 +24841,7 @@ const pl: WorkflowTriggersCopy = {
             accessRestricted: "Twój dostęp do komputera stał się ograniczony, więc to przestało się tam uruchamiać",
             noComputer: "Nie wybrano komputera",
             noComputerReason: "Gdy nadeszło zdarzenie, dla tego przepływu pracy nie był wybrany żaden komputer",
+            runLimit: ({ retry }: { retry: boolean }) => `Na Twoim koncie działa już maksymalna liczba przepływów pracy, które można uruchomić jednocześnie.${retry ? ' Przetwarzanie tego zdarzenia zostanie ponowione.' : ''}`,
             watcherError: "Folder nieobserwowany",
             watcherErrorReason: "Happier nie mógł obserwować tego folderu. Sprawdź, czy nadal jest na tym komputerze i czy Happier może go odczytać.",
             openSourceMachine: "Otwórz maszynę obserwującą",

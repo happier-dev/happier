@@ -2072,7 +2072,7 @@ describe("Automation Event admission", () => {
         await expect(db.automationRun.count()).resolves.toBe(0);
     });
 
-    it("keeps a webhook event missed for a Workflow that gets its computer before the delivery is repeated", async () => {
+    it.each([false, true])("keeps a missed webhook event settled on redelivery (previously at capacity: %s)", async (atCapacity) => {
         await seed({ supportedObservationTransports: ["durablePush"] });
         const webhookInvocationReference = await seedCurrentDurablePushDelivery();
         await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
@@ -2084,14 +2084,28 @@ describe("Automation Event admission", () => {
         } });
         const deliver = async (occurrenceId: string) => (await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
             input: input({ occurrenceId }), hostEvidence: { ...await plainHostEvidence(), webhookInvocationReference } })).results;
+        if (atCapacity) {
+            const savedPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+            process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+            try {
+                for (const occurrenceId of ["earlier-1", "earlier-2", "earlier-3"]) {
+                    await expect(deliver(occurrenceId)).resolves.toEqual([expect.objectContaining({ kind: "admitted" })]);
+                }
+                await expect(deliver("missed")).resolves.toEqual([{ kind: "blocked", reason: "capacity", checkpointSafe: false }]);
+            } finally {
+                if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+                else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
+            }
+        }
         await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: false } });
         await expect(deliver("missed")).resolves.toEqual([{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }]);
 
         await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: true } });
         await expect(deliver("missed")).resolves.toEqual([{ kind: "skipped", reason: "occurrenceRejected", checkpointSafe: true }]);
-        await expect(db.automationRun.count()).resolves.toBe(0);
-        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
-            .resolves.toEqual([expect.objectContaining({ disposition: "source_unavailable", reasonCode: "noEnabledAssignment" })]);
+        await expect(db.automationRun.count()).resolves.toBe(atCapacity ? 3 : 0);
+        const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+        expect(history.filter(entry => entry.disposition === "source_unavailable").map(entry => entry.reasonCode).sort())
+            .toEqual(atCapacity ? ["concurrentRunLimitReached", "noEnabledAssignment"] : ["noEnabledAssignment"]);
         await expect(deliver("next")).resolves.toEqual([expect.objectContaining({ kind: "admitted" })]);
     });
 
@@ -2251,16 +2265,21 @@ describe("Automation Event admission", () => {
         await seed();
         await db.automationAssignment.deleteMany({ where: { automationId: AUTOMATION_ID } });
 
-        await expect(admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: input({ occurrenceId: "zero-assignment-retryable" }),
-        })).resolves.toEqual({
-            results: [{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }],
+        const publish = () => admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller, input: input({ occurrenceId: "zero-assignment-retryable" }),
         });
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            await expect(publish()).resolves.toEqual({
+                results: [{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }],
+            });
+        }
         await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(0);
         await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
             .resolves.toEqual([expect.objectContaining({ disposition: "source_unavailable", reasonCode: "noEnabledAssignment" })]);
+        await db.automationAssignment.create({ data: { automationId: AUTOMATION_ID, machineId: MACHINE_ID, enabled: true } });
+        await expect(publish()).resolves.toEqual({
+            results: [{ kind: "admitted", runId: expect.any(String), checkpointSafe: true }],
+        });
     });
 
     it("settles a paused Bot Event as bot_paused and admits only fresh input after resume", async () => {
@@ -4755,8 +4774,21 @@ describe("Automation Event admission", () => {
             const first = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: shared });
             expect(first.results).toEqual([
                 { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
-                { kind: "blocked", reason: "temporarilyUnavailable", checkpointSafe: false },
+                { kind: "blocked", reason: "capacity", checkpointSafe: false },
             ]);
+            for (let retry = 0; retry < 2; retry += 1) {
+                await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: shared })).resolves.toEqual({
+                    results: [
+                        { kind: "rejoined", runId: (first.results[0] as { runId: string }).runId, checkpointSafe: true },
+                        { kind: "blocked", reason: "capacity", checkpointSafe: false },
+                    ],
+                });
+            }
+            await expect(listAutomationTriggerDispositionsInSnapshot(db, {
+                accountId: ACCOUNT_ID, triggerId: SECOND_TRIGGER_ID,
+            })).resolves.toEqual([expect.objectContaining({
+                disposition: "source_unavailable", reasonCode: "concurrentRunLimitReached",
+            })]);
             const startedRunId = (first.results[0] as { runId: string }).runId;
 
             await db.automationRun.updateMany({
@@ -4768,11 +4800,41 @@ describe("Automation Event admission", () => {
                 { kind: "rejoined", runId: startedRunId, checkpointSafe: true },
                 { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
             ]);
+            await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: shared })).resolves.toEqual({
+                results: [
+                    { kind: "rejoined", runId: startedRunId, checkpointSafe: true },
+                    { kind: "rejoined", runId: (repeated.results[1] as { runId: string }).runId, checkpointSafe: true },
+                ],
+            });
             await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(4);
         } finally {
             if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
         }
+    });
+
+    it("records unreadable Account Run limits once and admits the same event when limits recover", async () => {
+        await seed();
+        const publish = () => admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller, input: input({ occurrenceId: "unreadable-run-limits" }),
+        });
+        const savedPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = "{invalid";
+        try {
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                await expect(publish()).resolves.toEqual({
+                    results: [{ kind: "blocked", reason: "temporarilyUnavailable", checkpointSafe: false }],
+                });
+            }
+            await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+                .resolves.toEqual([expect.objectContaining({ disposition: "source_unavailable", reasonCode: "planConfigUnavailable" })]);
+        } finally {
+            if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
+        }
+        await expect(publish()).resolves.toEqual({
+            results: [{ kind: "admitted", runId: expect.any(String), checkpointSafe: true }],
+        });
     });
 
     it("rejoins an admitted Event occurrence while admitting a new matching trigger", async () => {

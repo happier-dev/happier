@@ -23,20 +23,21 @@ export type AutomationTriggerDispositionWrite = Readonly<{
     triggerId: string;
 }> & (Readonly<{ disposition: NonRunDisposition; reasonCode?: string; filterRuleIndex?: number; id?: string }> | Readonly<{ runId: string }>);
 
-export type WebhookOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
+export type EventOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
 
-/** Identifies a webhook occurrence whose skip must survive another delivery. */
-export function webhookOccurrenceDispositionId({ triggerId, occurrenceKey }: WebhookOccurrence): string {
-    return `${triggerId}:${occurrenceKey}`;
+/** Webhook settlements keep their existing ID. Retryable refusals have one ID per cause. */
+export function eventOccurrenceDispositionId({ triggerId, occurrenceKey }: EventOccurrence, reasonCode?: string): string {
+    const id = `${triggerId}:${occurrenceKey}`;
+    return reasonCode === undefined ? id : `${id}:${reasonCode}`;
 }
 
 /** The first filter evaluation remains in History when its delivery repeats. */
-export function filteredEventOccurrenceId({ triggerId, occurrenceKey }: WebhookOccurrence): string {
+export function filteredEventOccurrenceId({ triggerId, occurrenceKey }: EventOccurrence): string {
     return `filtered:${triggerId}:${occurrenceKey}`;
 }
 
-export function readWebhookOccurrenceDispositionsTx(tx: Tx, occurrences: readonly WebhookOccurrence[]): Promise<ReadonlyMap<string, string | null>> {
-    return readRecordedDispositionsTx(tx, occurrences.map(webhookOccurrenceDispositionId));
+export function readWebhookOccurrenceDispositionsTx(tx: Tx, occurrences: readonly EventOccurrence[]): Promise<ReadonlyMap<string, string | null>> {
+    return readRecordedDispositionsTx(tx, occurrences.map(occurrence => eventOccurrenceDispositionId(occurrence)));
 }
 
 async function readRecordedDispositionsTx(tx: Tx, dispositionIds: readonly string[]): Promise<Map<string, string | null>> {

@@ -3622,7 +3622,7 @@ async function executeCodeBlock(
       ...(validatedOk
         ? { result: committedOutput, review: { resultSource: { kind: 'execution_input' as const } } }
         : { reason: 'schema_mismatch', ...(validationIssues ? { validationIssues } : {}) }),
-      ...(resultContract ? { resultContract } : {}),
+      resultContract: resultContract ?? { kind: 'json', schema: { type: 'object', additionalProperties: true } },
     }, context);
     admitted = await awaitReviewedInvocation(admitted, context);
     if (holdReadiness(admitted) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');

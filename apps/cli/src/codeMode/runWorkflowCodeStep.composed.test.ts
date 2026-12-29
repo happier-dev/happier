@@ -13,9 +13,26 @@ import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalConte
 import { connectSessionToolScript } from '@/cli/commands/toolsSessionMcp';
 import type { ScriptToolConnection } from './runCodeModeBroker';
 import { extractCodeModeToolReferences } from './extractCodeModeToolReferences';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { runWorkflowCodeStep } from './runWorkflowCodeStep';
 
 describe('runWorkflowCodeStep', () => {
+  it('identifies authored reserved result types the production Code worker cannot return', async () => {
+    const code = 'return { outcome: true };';
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'code', id: 'check', code, input: [],
+        output: { kind: 'json', schema: { type: 'object', properties: { outcome: { type: 'boolean' } } } } }],
+    });
+    const connection = { execute: async () => ({ ok: true as const, result: null }), close: () => undefined };
+    await expect(runWorkflowCodeStep({ code, placement: 'machine', connection }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_code_step_output' });
+    expect(validateWorkflowDefinition(definition).issues).toContainEqual(expect.objectContaining({
+      code: 'invalid_result_contract', path: '/blocks/0/output/schema/properties/outcome',
+    }));
+  });
+
   it('can finish with a duration longer than the platform timer limit', async () => {
     const result = await runWorkflowCodeStep({
       code: 'return { complete: true };',

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol';
+import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -1934,6 +1935,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     const store = createInMemoryWorkflowCoordinatorStore();
     const reviewsEntered: string[] = [];
     let reviewedResult: unknown;
+    let decodedReview: unknown;
     const coordinator = createTestWorkflowCoordinator({
       store,
       resolveWorkspace: async () => ({
@@ -1943,6 +1945,12 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       onReviewEntered: async ({ invocation }) => {
         reviewsEntered.push(invocation.blockId);
         reviewedResult = invocation.result;
+        if (invocation.result !== undefined) {
+          decodedReview = decodeExecutionRunResultObservation(
+            { encoding: 'typed', value: invocation.result },
+            invocation.resultContract,
+          );
+        }
         await store.commitFact({
           key: invocation.key,
           lifecycle: 'completed',
@@ -1990,6 +1998,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(outcome.state).toBe('succeeded');
     expect(reviewsEntered).toEqual(['inner-code']);
     expect(reviewedResult).toEqual({ outcome: 'continue', doubled: 42 });
+    expect(decodedReview).toEqual({ ok: true, value: reviewedResult });
   });
 
   it('D3-C1-R003: routes approval-held stale attention receipts through the canonical stale mapper (skipped/stale, not failed)', async () => {

@@ -3,7 +3,7 @@ import { Text } from '@/components/ui/text/Text';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -39,7 +39,7 @@ const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/sta
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
 const { createWorkflowEditorReadable } = await import('../workflowEditorDraftStore');
-const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+const { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
 
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -244,10 +244,11 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(home.requestsFor(route)).toEqual([]);
   });
 
-  it.each(['draft', 'reopened'] as const)('marks reordered Code inputs as edited for the %s', async (source) => {
+  it('replaces a Code binding in place and retains operand positions after save and reopen', async () => {
     const { t } = await import('@/text');
     const inputs = [
       { name: 'first', valueType: 'string' as const, required: true },
+      { name: 'replacement', valueType: 'string' as const, required: true },
       { name: 'second', valueType: 'string' as const, required: true },
     ];
     const first = { kind: 'input' as const, name: 'first' };
@@ -265,30 +266,37 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       },
     });
     const store = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId,
-      name: 'Ordered Code inputs', definition: source === 'draft' ? { ...definition, blocks: [block] } : definition }));
+      name: 'Ordered Code inputs', definition }));
+    onTestFinished(withPopoverWebGlobals());
     const screen = await renderScreen(<WorkflowStepIoOverlay draftStore={store} blockId={block.id}
       editable compact initialTab="input" anchorRef={{ current: null }} onChange={store.set} onClose={() => {}}
       onInsertPromptValue={() => {}} renderStepTab={() => null} settings={null}
       runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runDetail={runDetail}
       runHistory={{ pending: false, failure: null, attempt: 1, retry: () => {}, reportFailure: () => {} }}
       runLifetime={null} debugCut={{ fromOccurrencePath: { blockId: block.id, scope: [] }, sourceAttemptId: runId }}
-      canSeedRun={false} pinScope={null} testIDPrefix="editor" />);
+      canSeedRun={false} pinScope={null} testIDPrefix="editor" />, {
+        createNodeMock: element => element.type === 'View'
+          ? { measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>
+              receive(24, 40, 160, 32) }
+          : null,
+      });
     const badge = t('workflows.run.stepIo.editedSinceRun');
 
-    const choose = (reference: typeof first) => screen.pressByTestIdAsync(
-      `editor-step-io-input-option-${JSON.stringify(reference)}`,
-    );
+    const replacement = { kind: 'input' as const, name: 'replacement' };
+    const position = 'editor-step-io-code-input-0-value';
     expect(screen.getTextContent()).not.toContain(badge);
-    await choose(first);
-    expect(store.get().blocks).toMatchObject([{ ...block, input: [second] }]);
-    await choose(first);
-    expect(store.get().blocks).toMatchObject([{ ...block, input: [second, first] }]);
+    await screen.pressByTestIdAsync(`${position}-trigger`);
+    await flushHookEffects({ frames: 1 });
+    await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+    await flushHookEffects({ cycles: 2, frames: 1 });
+    await screen.pressByTestIdAsync(`${position}-option-${JSON.stringify(replacement)}`);
+    expect(store.get().blocks).toMatchObject([{ ...block, input: [replacement, second] }]);
     expect(screen.getTextContent()).toContain(badge);
 
-    await choose(second);
-    await choose(second);
-    expect(store.get().blocks).toMatchObject([block]);
-    expect(screen.getTextContent()).not.toContain(badge);
+    const saved = buildWorkflowDefinitionCandidate(store.get());
+    const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId,
+      name: store.get().name, definition: JSON.parse(JSON.stringify(saved)) });
+    expect(reopened.blocks).toMatchObject([{ ...block, input: [replacement, second] }]);
   });
 
   it('marks a Group body result in Always without marking the previous Always step', async () => {

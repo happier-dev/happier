@@ -614,7 +614,8 @@ export function copyWorkflowBlocks(
 }
 
 /** A place that reads a named result field: a block, or the workflow's final output. */
-export type WorkflowResultFieldConsumer = Readonly<{ blockId: string }> | Readonly<{ finalOutput: true }>;
+export type WorkflowResultFieldConsumer = Readonly<{ blockId: string }> | Readonly<{ finalOutput: true }>
+  | Readonly<{ observationFingerprint: true }>;
 
 type WorkflowResultPathReference = Extract<WorkflowValueReference, { kind: 'result' | 'loop_trailing_count' }>;
 
@@ -702,7 +703,7 @@ function readsResultField(locate: ReturnType<typeof createWorkflowResultFieldLoc
   };
 }
 
-/** Every block (in document order) and the final output that read `field` of `producerBlockId`'s result. */
+/** Every block and workflow output that reads a field of the producer result. */
 export function listWorkflowResultFieldConsumers(
   draft: WorkflowDefinitionDraftV1,
   producerBlockId: string,
@@ -717,6 +718,9 @@ export function listWorkflowResultFieldConsumers(
     if (found) consumers.push({ blockId: block.id });
   }
   if (draft.finalOutput !== undefined && reads(draft.finalOutput) !== null) consumers.push({ finalOutput: true });
+  if (draft.observationFingerprint !== undefined && reads(draft.observationFingerprint) !== null) {
+    consumers.push({ observationFingerprint: true });
+  }
   return consumers;
 }
 

@@ -302,7 +302,7 @@ describe('result field consumers and rename-with-consumers', () => {
         }], finalOutput: reference, observationFingerprint: reference,
       };
       expect(validateDraft(draft).valid).toBe(true);
-      expect(listWorkflowResultFieldConsumers(draft, 'check', 'fixed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }]);
+      expect(listWorkflowResultFieldConsumers(draft, 'check', 'fixed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }, { observationFingerprint: true }]);
       const applied = applyWorkflowDefinitionEditsV1(draft, [WorkflowDefinitionEditOpV1Schema.parse({
         kind: 'rename_result_field', blockId: 'check', from: 'fixed', to: 'passed',
       })]);
@@ -314,7 +314,7 @@ describe('result field consumers and rename-with-consumers', () => {
       expect(readWorkflowValuePathV1(output, repairedPath)).toBe(true);
       expect(validateDraft(applied.draft).valid).toBe(true);
       expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'fixed')).toEqual([]);
-      expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'passed')).toHaveLength(2);
+      expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'passed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }, { observationFingerprint: true }]);
       const withoutField = renameWorkflowResultField(applied.draft, 'check', 'passed', 'gone');
       // The old path now refers to a removed field, so the same location projection must diagnose it.
       expect(validateDraft({ ...withoutField, finalOutput: { ...reference, path: repairedPath } }).issues)
@@ -511,6 +511,16 @@ describe('result field consumers and rename-with-consumers', () => {
       ['passed', 'notes', 'severity', 'confidence', 'files', 'risk'],
     );
     expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'passed')).toHaveLength(3);
+  });
+
+  it('lists Skip when unchanged as a consumer and keeps it bound through a field rename', () => {
+    const draft: WorkflowDefinitionDraftV1 = { ...releaseDraft(), observationFingerprint: {
+      kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['confidence'],
+    } };
+    expect(listWorkflowResultFieldConsumers(draft, 'check', 'confidence')).toContainEqual({ observationFingerprint: true });
+    const renamed = renameWorkflowResultField(draft, 'check', 'confidence', 'certainty');
+    expect(renamed.observationFingerprint).toMatchObject({ path: ['certainty'] });
+    expect(listWorkflowResultFieldConsumers(renamed, 'check', 'certainty')).toContainEqual({ observationFingerprint: true });
   });
 
   it('refuses a rename onto an existing field or of an absent one', () => {

@@ -16,6 +16,7 @@ import { VoiceTrackedSessionAddressV1Schema } from '../../../sessions/follow/voi
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../../../tools/structuredQuestionAnswersV1.js';
 import { SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '../../../sessions/organization/batch.js';
+import { PluginJsonSchemaV2Schema, type PluginJsonSchemaV2 } from '../../../plugins/contributions/jsonSchema.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
@@ -41,10 +42,11 @@ export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseOb
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
 }).check(z.refine((value) => value.decision !== undefined || value.nativeChoice !== undefined, 'A permission answer is required')));
 
+const currentAnswerFields = ['values', 'freeText', 'note'] as const;
+const nonblank = /\S/u;
+const userActionAnswerReason = z.string().check(z.regex(nonblank), z.trim());
 const userActionAnswerItemShape = () => ({
-  question: z.string().check(z.minLength(1), z.refine((value) => value.trim().length > 0, {
-    message: 'question must not be blank',
-  })),
+  question: z.string().check(z.regex(nonblank, { message: 'question must not be blank' })),
   values: z.optional(z.array(z.string())),
   freeText: z.optional(z.string()),
   note: z.optional(z.string()),
@@ -59,7 +61,7 @@ function validateUserActionAnswerItem(
   if (value.answer !== undefined && value.values !== undefined) {
     ctx.addIssue({ code: "custom", message: 'answer and values cannot both be provided' });
   }
-  if (value.answer === undefined && value.values === undefined && value.freeText === undefined && value.note === undefined) {
+  if (value.answer === undefined && currentAnswerFields.every((field) => value[field] === undefined)) {
     ctx.addIssue({ code: "custom", message: 'answer or values is required' });
   }
 }
@@ -136,12 +138,30 @@ export function validateSessionUserActionAnswer(
   }
 }
 
+/** The structured fields an affirmative question classifier hands to the answer Action. */
+export function projectSessionQuestionAnswerResultFields(): Readonly<{ answers: PluginJsonSchemaV2; reason: PluginJsonSchemaV2 }> {
+  const shape = userActionAnswerItemShape();
+  const item = z.strictObject({ question: shape.question, values: shape.values, freeText: shape.freeText, note: shape.note });
+  const { $schema: _itemDialect, ...itemSchema } = z.toJSONSchema(item, { target: 'draft-7', io: 'input' });
+  const { $schema: _reasonDialect, ...reasonSchema } = z.toJSONSchema(userActionAnswerReason, { target: 'draft-7', io: 'input' });
+  return {
+    answers: PluginJsonSchemaV2Schema.parse({
+      type: 'array',
+      items: {
+        ...itemSchema,
+        anyOf: currentAnswerFields.map(field => ({ type: 'object', required: [field] })),
+      },
+    }),
+    reason: PluginJsonSchemaV2Schema.parse(reasonSchema),
+  };
+}
+
 export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
   requestId: z.optional(z.string().check(z.minLength(1))),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
   disposition: z.optional(z.literal('pass_up')),
-  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
   updatedPermissions: z.optional(StrictJsonValueSchema),
   // Activity question taps stamp their notification turn, as for permission answers.
@@ -185,7 +205,7 @@ export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.st
   requestId: z.string().check(z.minLength(1)),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
   disposition: z.optional(z.literal('pass_up')),
-  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
   requestCreatedAt: SessionUserActionAnswerInputSchema.shape.requestCreatedAt,
 }).check(z.superRefine(validateSessionUserActionAnswer)));

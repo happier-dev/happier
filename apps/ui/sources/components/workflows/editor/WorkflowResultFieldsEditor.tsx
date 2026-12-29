@@ -101,7 +101,8 @@ function consumerLabel(
   draft: WorkflowEditorDraft,
   consumer: WorkflowResultFieldConsumer,
 ): string {
-  if (!('blockId' in consumer)) return rf('finalOutput');
+  if ('observationFingerprint' in consumer) return t('workflows.editor.observationFingerprint');
+  if ('finalOutput' in consumer) return rf('finalOutput');
   const block = findWorkflowBlock(draft, consumer.blockId);
   return block === null ? consumer.blockId : workflowBlockReferenceLabel(block);
 }
