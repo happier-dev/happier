@@ -130,6 +130,16 @@ describe('Settings → Account (avatar)', () => {
         routerMockRef.current?.spies.replace.mockReset();
     });
 
+    it('keeps the provider avatar preview without offering to remove it', async () => {
+        const linkedAvatarUrl = 'https://cdn.example.test/provider-avatar.png';
+        const home: AvatarHome = { uploadRequests: [], removeCount: 0 };
+        const screen = await openAccountEditor({ avatar: null, linkedProviders: [{
+            id: 'github', displayName: 'Ada', login: 'ada', avatarUrl: linkedAvatarUrl, profileUrl: null, showOnProfile: true,
+        }] }, home);
+        expect(screen.findAll(node => node.props?.imageUrl === linkedAvatarUrl).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('settings-account-avatar-remove')).toBeNull();
+    });
+
     it('previews a picked image without uploading, uploads on confirm, and removes cleanly', async () => {
         const home: AvatarHome = { uploadRequests: [], removeCount: 0 };
         const screen = await openAccountEditor({ name: 'Ada', avatar: null }, home);

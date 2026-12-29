@@ -358,10 +358,10 @@ export const WorkspaceRouteBody = React.memo(() => {
                             if (!auth.credentials) return;
                             await setAccountAvatar(auth.credentials, source, accountExecution);
                         }}
-                        onRemove={async () => {
+                        onRemove={profile.avatar ? async () => {
                             if (!auth.credentials) return;
                             await removeAccountAvatar(auth.credentials, accountExecution);
-                        }}
+                        } : undefined}
                     />
                     <SectionContentRow>
                         <AccountNameField
