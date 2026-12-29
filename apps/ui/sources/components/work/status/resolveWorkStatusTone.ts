@@ -44,11 +44,18 @@ export type WorkStatusPresentation = HappierWorkStatusPresentation & Readonly<{
     quietManualStanding?: true;
     /** Keep the owner's informative status word (e.g. "Trying again") instead of substituting a playful working verb. */
     informativeWord?: true;
+    /** Owner-projected outcome when the displayed state alone cannot identify it. */
+    failedOutcome?: boolean;
 }>;
 
 /** Attention placement and navigation use the same admitted actionable item type. */
 export function isWorkStatusNeedsYou(status: WorkStatusPresentation): boolean {
     return status.bucket === 'needs_you' && status.attentionType !== null && inboxItemViewV1(status.attentionType) === 'needs_you';
+}
+
+export function isWorkStatusFailure(status: WorkStatusPresentation): boolean {
+    return status.failedOutcome ?? (status.state === 'failed' || status.state === 'dispatch_failed'
+        || status.state === 'timedOut' || status.state === 'timeout');
 }
 
 /** The `StatusPill` variant for a tone, where a surface states its word as a badge (ring and tint: `workStatusTreatment`). */
@@ -162,6 +169,10 @@ export type WorkStatusInput =
         requestFollowEvent?: Extract<import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowEventV1, { kind: 'needs_you' }>;
         currentRequest?: import('@/sync/domains/session/pending/listPendingSessionRequests').SessionPendingRequest;
         currentRequestRef?: import('@/components/ui/lists/collection/collectionRequestRef').CollectionSessionRequestIdentity | null;
+        latestWorkerUpdate?: Readonly<{
+            ownerState: Extract<WorkerUpdateV1, { workerKind: 'session' }>['ownerState'];
+            createdAt: number;
+        }>;
         /** Settlement is supplied by the Session owner, not inferred from a word. */
         settled?: boolean;
     }> }>
@@ -434,11 +445,16 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             // attention window can lag the parent's terminal observation.
             const status = presentWorkflow(facts.state, RUN_STATUS[facts.state], facts.state === 'cancelled'
                 ? { ...facts, inAttentionWindow: false } : facts);
-            if (facts.viewerCanAct !== false || status.tone !== 'attention') return status;
+            const outcome = facts.outcome === 'completed_with_failures' ? true : facts.outcome === 'not_set_up' ? false : undefined;
+            const outcomeFacts = outcome === undefined ? {} : { failedOutcome: outcome };
+            if (facts.viewerCanAct !== false || status.tone !== 'attention') return { ...status, ...outcomeFacts };
             const waiting = facts.state === 'waiting_for_review'
                 || (status.bucket === 'needs_you' && RUN_STATUS[facts.state].bucket === 'working');
-            return workStatus(facts.state, { bucket: waiting ? 'idle' : RUN_STATUS[facts.state].bucket, tone: 'neutral' },
-                waiting ? t('workStatus.words.waiting') : status.word);
+            return {
+                ...workStatus(facts.state, { bucket: waiting ? 'idle' : RUN_STATUS[facts.state].bucket, tone: 'neutral' },
+                    waiting ? t('workStatus.words.waiting') : status.word),
+                ...outcomeFacts,
+            };
         }
         case 'workflow_step': {
             const facts = input.facts;
@@ -449,19 +465,23 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             return presentWorkflow(facts.lifecycle, STEP_STATUS[facts.lifecycle], facts);
         }
         case 'session': {
-            const { awareness, viewer, settled, word, archiving, requestFollowEvent } = input.facts;
+            const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate } = input.facts;
             const attentionType = input.facts.attentionType ?? null;
             const status = readUiSessionAwarenessWorkStatus({ awareness: { ...awareness, viewer, archiving }, settled });
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
+            const outcome = latestWorkerUpdate?.ownerState === 'failed' ? { failedOutcome: true } : {};
             if (status.quietManualStanding && !actionable) {
-                return { ...workStatus(status.state, status, t('status.keptInAttention'), attentionType), quietManualStanding: true };
+                return { ...workStatus(status.state, status, t('status.keptInAttention'), attentionType), ...outcome, quietManualStanding: true };
             }
             const quietRequest = requestFollowEvent && !resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: requestFollowEvent }).person.push;
-            const presented = workStatus(status.state, {
-                bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
-                tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
-            }, word, attentionType);
-            return awareness.turnRetry || awareness.waitsForOwner && !actionable ? { ...presented, informativeWord: true } : presented;
+            return {
+                ...workStatus(status.state, {
+                    bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
+                    tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
+                }, word, attentionType),
+                ...outcome,
+                ...(awareness.turnRetry || awareness.waitsForOwner && !actionable ? { informativeWord: true } : {}),
+            };
         }
         case 'session_reports': {
             const { reports, word } = input.facts;

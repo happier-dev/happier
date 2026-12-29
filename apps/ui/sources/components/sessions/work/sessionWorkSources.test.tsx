@@ -299,6 +299,24 @@ describe('the Session Work operation source', () => {
         expect(toWorkReportSessionSource({ record: row, baseSession: waiting, serverId: waiting.serverId }, now).activity)
             .toBe('sessionWork.row.needsApproval');
     });
+    it('keeps a managed Session failure reported to its lead on the Work item', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { isWorkStatusFailure } = await import('@/components/work/status/resolveWorkStatusTone');
+        const now = Date.now();
+        const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' },
+            active: true, activeAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now });
+        const source = toWorkReportSessionSource(report, now, {
+            workerUpdate: { workerKind: 'session', workerId: report.id, ownerState: 'failed',
+                wake: 'finished', headline: 'The requested work failed', messageId: 'failure', createdAt: now - 1 },
+        });
+        const { sessions: [item] } = projectWork({
+            sessionId: 'lead', reportSessions: [source], agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+            ownTriggerRunIds: new Set(), describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        expect(item).toMatchObject({ key: 'session:report', status: { failedOutcome: true } });
+        expect(isWorkStatusFailure(item!.status)).toBe(true);
+    });
+
     it('uses the shared Agent and machine identity for Work map reports', () => {
         const session = createSessionFixture({ metadata: { ...createSessionFixture().metadata!,
             flavor: 'claude', host: 'MacBook Pro' } });

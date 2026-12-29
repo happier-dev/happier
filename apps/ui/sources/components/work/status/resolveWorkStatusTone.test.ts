@@ -8,6 +8,7 @@ vi.mock('@/text', async () => {
 });
 
 import { describeWorkflowInvocationLifecycle, describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import * as workStatus from './resolveWorkStatusTone';
 import { describeWorkerUpdateState, resolveWorkStatusTone } from './resolveWorkStatusTone';
 import { t } from '@/text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -26,6 +27,31 @@ describe('resolveWorkStatusTone', () => {
             .toBe('failure');
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'succeeded', word: 'Completed' } }).glyph)
             .toBe('check');
+    });
+
+    it('retains the Workflow owner’s failed outcome when the Run itself succeeded', () => {
+        const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: {
+            state: 'succeeded', outcome: 'completed_with_failures', word: 'Completed with failures',
+        } });
+        expect(status).toMatchObject({ state: 'succeeded', failedOutcome: true });
+        expect(workStatus.isWorkStatusFailure(status)).toBe(true);
+    });
+
+    it('keeps a test Workflow that could not set up out of failed attempts even when it needs a decision', () => {
+        const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: {
+            state: 'failed', outcome: 'not_set_up', word: 'Not set up',
+            inAttentionWindow: true, invocationAttentionRequired: true,
+        } });
+        expect(status).toMatchObject({ state: 'failed', failedOutcome: false });
+        expect(workStatus.isWorkStatusFailure(status)).toBe(false);
+    });
+
+    it('recognizes a background Run timeout from its owner state', () => {
+        const status = resolveWorkStatusTone({ kind: 'agent_activity', facts: {
+            status: 'timedOut', isActive: false, word: 'Timed out',
+        } });
+        expect(status.state).toBe('timedOut');
+        expect(workStatus.isWorkStatusFailure(status)).toBe(true);
     });
 
     it('names an opaque enrolled Machine during its submitted start without private launch data', () => {

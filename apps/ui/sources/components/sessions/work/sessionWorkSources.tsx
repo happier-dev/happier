@@ -38,6 +38,7 @@ import { getSessionWorkContextParts, hasPendingUserMessagesFromSource } from '@/
 import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import { projectSessionOpenApprovalRow, readSessionOpenApproval } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import type { LatestWorkerUpdate } from '@/sync/store/latestWorkerUpdates';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -159,7 +160,7 @@ function readSessionWorkActivity(
 export function toWorkReportSessionSource(
     input: SessionRelationRecord,
     nowMs: number,
-    context: Readonly<{ leadLocation?: string | null; workerUpdateHeadline?: string }> = {},
+    context: Readonly<{ leadLocation?: string | null; workerUpdate?: LatestWorkerUpdate }> = {},
 ): WorkReportSessionSource {
     const session = readSessionPresentationRecord(input);
     const presentationSource = readSessionPresentationInputSource(input);
@@ -169,17 +170,19 @@ export function toWorkReportSessionSource(
     // only when this report runs somewhere else.
     const location = getSessionWorkContextParts(display, display.serverId).locationLabel;
     const statusFacts = readSessionWorkStatusFacts(session, nowMs, presentationSource);
+    const title = sessionDisplayTitle(display);
+    const update = context.workerUpdate;
     return {
         sessionId: session.id,
         managerSessionId: normalizeId(readSessionManagerSessionIdV1(presentationSource?.relations ?? session)),
         // The one display-title owner: a row whose content is still undecided names itself like the sidebar does
         // ("Session"), not "Untitled session", until hydration settles it.
-        title: sessionDisplayTitle(display),
+        title,
         agentId,
         facts: location && location !== context.leadLocation ? [location] : [],
-        activity: readSessionWorkActivity(statusFacts, context.workerUpdateHeadline),
+        activity: readSessionWorkActivity(statusFacts, update ? describeWorkerUpdateHeadline(update, { title }) : undefined),
         atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt }),
-        statusFacts,
+        statusFacts: update?.workerKind === 'session' ? { ...statusFacts, latestWorkerUpdate: update } : statusFacts,
         stalled: sessionWorkStalledFromStatus(presentationSource?.lifecycle ?? session, statusFacts),
         archived: typeof session.archivedAt === 'number',
     };
@@ -349,15 +352,15 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],
     );
-    const workerUpdateHeadlines = useStorage((state) => (enabled && params.sessionId
+    const workerUpdates = useStorage((state) => (enabled && params.sessionId
         ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.latestWorkerUpdates?.session
         : undefined), transcriptScope);
     // Every Session this one names, for its header, cards and panels alike: who leads it, who it leads and who
     // reported to it. One read of their list names, whichever of those surfaces is open.
     const namedSessions = React.useMemo(() => effectiveServerId && params.sessionId
-        ? [...new Set([...selectSessionAncestorIds(relations, params.sessionId), ...reportIds, ...Object.keys(workerUpdateHeadlines ?? {})])]
+        ? [...new Set([...selectSessionAncestorIds(relations, params.sessionId), ...reportIds, ...Object.keys(workerUpdates ?? {})])]
             .map(sessionId => ({ serverId: effectiveServerId, sessionId }))
-        : [], [effectiveServerId, params.sessionId, relations, reportIds, workerUpdateHeadlines]);
+        : [], [effectiveServerId, params.sessionId, relations, reportIds, workerUpdates]);
     const presented = useLayoutPresentationActive();
     useSessionContentDemand(namedSessions, { tag: 'sessionWork.namedSessions', hydrate: 'unsettled', contentDemand: 'list-display', active: enabled && presented });
     const ownTriggerRunIds = React.useMemo(
@@ -378,14 +381,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             accountId: operationAccountId,
             actionOperations,
             describeOperationStatus,
-            reportSessions: mapReportInputs(reportSessions, params.serverId, input => {
-                const update = workerUpdateHeadlines?.[readSessionPresentationRecord(input).id];
-                return toWorkReportSessionSource(input, nowMs, {
-                    leadLocation, workerUpdateHeadline: update ? describeWorkerUpdateHeadline(update, {
-                        title: sessionDisplayTitle(readSessionPresentationInputDisplay(input)),
-                    }) : undefined,
-                });
-            }),
+            reportSessions: mapReportInputs(reportSessions, params.serverId, input => toWorkReportSessionSource(input, nowMs, {
+                leadLocation, workerUpdate: workerUpdates?.[readSessionPresentationRecord(input).id],
+            })),
             agentEntries: entries,
             workflowHeadlineRuns: workflowActivity.activeRuns,
             managedRuns: toManagedRunSources(managedRuns),
@@ -397,7 +395,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             ? previous.projection : null);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, leadLocation, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, reportContexts, reportSessions, workerUpdateHeadlines, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, leadLocation, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, reportContexts, reportSessions, workerUpdates, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({
