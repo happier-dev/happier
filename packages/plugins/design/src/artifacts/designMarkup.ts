@@ -414,6 +414,31 @@ class DesignRepoTokenizer extends Tokenizer {
 }
 
 class DesignRepoParser extends Parser {
+    private closedSourceTag = false;
+
+    constructor(handler: DomHandler, options: ConstructorParameters<typeof Parser>[1],
+        private readonly html: string, private readonly issue: RepoImport['issue']) {
+        const close = handler.onclosetag.bind(handler);
+        super(Object.assign(handler, {
+            onclosetag: (_name: string, implied: boolean) => {
+                if (!implied) this.closedSourceTag = true;
+                close();
+            },
+        }), options);
+    }
+
+    override onclosetag(start: number, end: number): void {
+        this.closedSourceTag = false;
+        super.onclosetag(start, end);
+        if (this.closedSourceTag) return;
+        const name = this.html.slice(start, end).toLowerCase();
+        if (!designHtmlVoidTags.has(name)) {
+            this.issue(this.html.lastIndexOf('</', start), `Unmatched closing tag ${name}.`);
+        }
+    }
+}
+
+class WrappedDesignRepoParser extends DesignRepoParser {
     protected override isVoidElement(name: string): boolean {
         return designHtmlVoidTags.has(name);
     }
@@ -430,13 +455,13 @@ function parseDesignRepoDocument(html: string, wrapped: boolean, issue: RepoImpo
     } : {}) };
     const handler = new DomHandler(undefined, options);
     const attributes = new Set<string>();
-    const parser: Parser = new (wrapped ? DesignRepoParser : Parser)(Object.assign(handler, {
+    const parser = new (wrapped ? WrappedDesignRepoParser : DesignRepoParser)(Object.assign(handler, {
         onopentagname() { attributes.clear(); },
         onattribute(name: string) {
             if (attributes.has(name)) issue(parser.startIndex, `Unsupported attribute ${name}.`);
             attributes.add(name);
         },
-    }), options);
+    }), options, html, issue);
     parser.end(html);
     // The parser advances startIndex past consumed markup, including whitespace it emits as text.
     if (parser.startIndex < html.length) issue(parser.startIndex, 'Unsupported tag markup.');

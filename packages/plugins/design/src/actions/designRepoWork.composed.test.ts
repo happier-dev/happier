@@ -1088,6 +1088,7 @@ it.each([
     ['<p class="a" class="b">Hand</p>\n<p>Change me</p>', 1],
     ['<p>Hand</p>\n<p>Change me</p>\n<widget', 3],
     ['<div data-design-repo-frame="">\n<p class="a" class="b">Hand</p>\n<p>Change me</p>\n</div>', 2],
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n</aside>\n<h1>Change me</h1>\n</div>', 3],
 ] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line) => {
     const { port } = await checkout();
     const file = (await seed(port)).frames.Frame!.file;
@@ -1102,6 +1103,22 @@ it.each([
     await expect(saveDesignRepoWork(port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
     await expect(readFile(path, 'utf8')).resolves.toBe(markup);
     await saveDesignRepoWork(port, { ...input, confirmUnsupportedMarkup: [file] });
+    await expect(readFile(path, 'utf8')).resolves.toContain('Changed');
+});
+
+it.each([
+    '<div data-design-repo-frame=""><section><p>Hand</p></section><h1>Change me</h1><br><hr /></div>',
+    '<p>Hand<p>Change me<br><hr>',
+])('opens and saves supported checkout markup without confirmation: %s', async markup => {
+    const { port } = await checkout();
+    const path = join(root, folder, (await seed(port)).frames.Frame!.file);
+    await writeFile(path, markup);
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    const { frameRevision, layerTree } = opened.work.frames.Frame!;
+    const nodeId = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'Change me')![0];
+    await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: editDesignWorkLayers(opened.work, 'Frame', [{ op: 'set_text', nodeId, text: 'Changed' }], frameRevision).work });
     await expect(readFile(path, 'utf8')).resolves.toContain('Changed');
 });
 
