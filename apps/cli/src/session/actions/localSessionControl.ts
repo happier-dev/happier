@@ -1,5 +1,7 @@
 import {
   SESSION_LIST_ACTION_ID_V1,
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_SPAWN_NEW_ACTION_ID_V1,
   SESSION_STATUS_GET_ACTION_ID_V1,
   SESSION_STOP_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
@@ -11,6 +13,10 @@ export function isExactLocalSessionControl(actionId: string): boolean {
 
 export function isLocalSessionControl(actionId: string): boolean {
   return actionId === SESSION_LIST_ACTION_ID_V1 || isExactLocalSessionControl(actionId);
+}
+
+export function requiresHomeForLocalSessionControl(actionId: string): boolean {
+  return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
 
 export function describeUnreachableHome(homeUrl: string): string {

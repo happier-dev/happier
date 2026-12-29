@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ProviderBoundModelRefSchema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createDaemonControlApp, startDaemonStartupControl, type AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
+import { createDaemonLocalSessionControl } from '@/daemon/sessions/createDaemonLocalSessionControl';
+import { createStopSession } from '@/daemon/sessions/stopSession';
 import { createRunnerAgentDaemonFacetService } from '@/daemon/agentRuntime/runnerAgentDaemonFacetService';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
 import { notifyDaemonConnectedServiceRuntimeAuthFailure, recoverExecutionRunConnectedServiceRuntimeFailure } from '@/daemon/controlClient';
@@ -49,6 +51,7 @@ import { configuration } from '@/configuration';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import {
+  hashAgentRuntimeSessionBridgeToken,
   publishAgentRuntimeDaemonServiceAuthority,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -1933,6 +1936,99 @@ describe('current Agent runtime daemon service authority client', () => {
         Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });
         await Promise.all([incumbent.close(), successor?.close(), incumbent.service.dispose(), successor?.service.dispose()]);
       }
+    }
+  });
+
+  it('resumes a retained runner request once when the replacement opens full control', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-local-control-'));
+    roots.push(happyHomeDir);
+    const command = 'happier runner --existing-session session-1';
+    const runner = { pid: process.pid, processStartTimeMs: 23_346,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    runnerIdentityMock.mockReturnValue({ status: 'known', comparableId: runner.snapshotIdentity });
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previous = { daemonStateFile: configuration.daemonStateFile, happyHomeDir: configuration.happyHomeDir,
+      publicReleaseRing: configuration.publicReleaseRing };
+    const incumbentCapability = 'A'.repeat(43);
+    const replacementCapability = 'B'.repeat(43);
+    const controlToken = 'replacement-daemon-token';
+    const session = {
+      trackingKey: legacyPidSessionTrackingKey(runner.pid),
+      pid: runner.pid, startedBy: 'daemon', happySessionId: authority.sessionId,
+      processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+      agentRuntimeDaemonServiceAuthorityFilePath: authority.path,
+      agentRuntimeDaemonServiceCapabilityHash: hashAgentRuntimeSessionBridgeToken(incumbentCapability),
+      runnerAgentSourceCustodyV1: authority.retainedAgent.sourceCustody,
+      runnerAgentInvocationContext: { cwd: happyHomeDir, environment: {}, providerBindingActive: false },
+    } satisfies TrackedSession;
+    const trackedSessionsByKey = new Map([[session.trackingKey, session]]);
+    const stop = createStopSession({ trackedSessionsByKey, onChildExited: async () => {} });
+    const owner = createDaemonLocalSessionControl({
+      credentials: { token: 'test-account', encryption: null },
+      serverId: 'home', serverBaseUrl: 'https://home.example.test', machineId: 'machine', trackedSessionsByKey,
+      mutationCustody: {}, stop,
+    });
+    const contributions = { kind: 'transformAgentContext', payload: { input: 'prepared' } } as const;
+    const dispatch = vi.fn<AgentRuntimeDaemonServiceRoutes['dispatch']>(async (_request, context) => {
+      expect(await context.isCurrent()).toBe(true);
+      return { ok: true, result: { kind: 'turn_contributions', status: 'resolved', contributions } };
+    });
+    const full = createDaemonControlApp({
+      getChildren: () => [session], machineId: 'machine', controlToken,
+      stopSession: stop, requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      agentRuntimeDaemonServices: { dispatch },
+    });
+    const signal = new AbortController();
+    const responseHeaders = channel('undici:request:headers');
+    const refused = Promise.withResolvers<number>();
+    let origin: string | undefined;
+    const observeEarlyResponse = (message: unknown) => {
+      const event = message as { request?: { origin?: string }; response?: { statusCode?: number } };
+      if (origin && event.request?.origin === origin && event.response?.statusCode !== undefined) {
+        refused.resolve(event.response.statusCode);
+      }
+    };
+    const listener = await startDaemonStartupControl({
+      owner, custody: { serverIdentityId: 'home', accountId: 'account' },
+      machineId: 'machine', controlToken, requestShutdown: () => {}, runtimeId: 'replacement',
+    });
+    Object.assign(configuration, { daemonStateFile, happyHomeDir, publicReleaseRing: authority.publicReleaseRing });
+    responseHeaders.subscribe(observeEarlyResponse);
+    try {
+      origin = `http://127.0.0.1:${listener.port}`;
+      const state = { pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'fixture' };
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: listener.port, capability: incumbentCapability });
+      writeJsonAtomicSync(daemonStateFile, { ...state, httpPort: 0,
+        localSessionControl: { httpPort: listener.port, controlToken } });
+      const pending = resolveCurrentAgentRuntimeDaemonTurnContributions({
+        authority, requestId: 'during-replacement', signal: signal.signal,
+        request: { kind: 'transformAgentContext', payload: { input: 'prompt' } },
+      });
+      const settled = vi.fn();
+      void pending.then(settled, settled);
+      const initial = await Promise.race([refused.promise, pending.then(() => 'settled')]);
+      expect(initial).toBe(503);
+      expect(settled).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+
+      session.agentRuntimeDaemonServiceCapabilityHash = hashAgentRuntimeSessionBridgeToken(replacementCapability);
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: listener.port, capability: replacementCapability });
+      await listener.activate(full);
+      writeJsonAtomicSync(daemonStateFile, { ...state, httpPort: listener.port, controlToken, machineControlReady: true });
+      await expect(pending).resolves.toEqual(contributions);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ operation: expect.objectContaining({ requestId: 'during-replacement' }) }),
+        expect.objectContaining({ sessionId: authority.sessionId, trackedSession: session }),
+      );
+    } finally {
+      responseHeaders.unsubscribe(observeEarlyResponse);
+      signal.abort();
+      await listener.stop();
+      await full.close();
+      Object.assign(configuration, previous);
     }
   });
 

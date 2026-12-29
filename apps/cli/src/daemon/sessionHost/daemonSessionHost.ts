@@ -42,6 +42,8 @@ import { buildChildExitBeforeWebhookFailure } from '../spawn/childStderrDiagnost
 import type { ChildExit } from '../sessions/onChildExited';
 import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
 import type { TrackedSession } from '../types';
+import { resolveCurrentSessionRunnerLaunchIdentity } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
+import { resolveTrackedProcessVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionInputLiveWorkSchema';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 
@@ -133,20 +135,30 @@ export type DaemonSessionHost = Readonly<{
   adoptReattachedSessions(input: Readonly<{
     trackedSessions: Iterable<TrackedSession>;
     observeExit: (pid: number, exit: ChildExit) => void | Promise<void>;
-    readPersistedLifecycle: (sessionId: string, tracked: TrackedSession) => Promise<Readonly<{
-      metadata: Record<string, unknown> | null;
-      archivedAt: unknown;
-    }>>;
-    stopReattachedSession: (sessionId: string, tracked: TrackedSession) => Promise<void>;
-    /** The re-adopted Session's current live work, read once from its host (a restarted daemon holds no push). */
-    observeLiveWork?: (tracked: TrackedSession, liveWork: SessionInputLiveWork) => void;
     /**
      * Whether a live host still serves this daemon's Sessions as a new one would. A host from before a CLI
      * update or before the Account key arrived hands its Sessions over to a current host and exits (see the handover).
      */
     isCurrentHost?: (tracked: TrackedSession) => boolean;
-  }>): number;
+  }> & (ReattachedSessionHostHomeLifecycle | Readonly<{
+    afterHome: Promise<ReattachedSessionHostHomeLifecycle | null>;
+  }>)): number;
 }>;
+
+export type ReattachedSessionHostHomeLifecycle = Readonly<{
+  readPersistedLifecycle: (sessionId: string, tracked: TrackedSession) => Promise<Readonly<{
+    metadata: Record<string, unknown> | null;
+    archivedAt: unknown;
+  }>>;
+  stopReattachedSession: (sessionId: string, tracked: TrackedSession) => Promise<void>;
+  /** The re-adopted Session's current live work, read once from its host (a restarted daemon holds no push). */
+  observeLiveWork?: (tracked: TrackedSession, liveWork: SessionInputLiveWork) => void;
+}>;
+
+export function isCurrentReattachedSessionHost(tracked: TrackedSession, accountKeyReceived = false): boolean {
+  return !accountKeyReceived
+    && resolveTrackedProcessVersionState(tracked, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale';
+}
 
 export type SessionHostAccountCurrentnessSource = Omit<Parameters<typeof publishLocalSessionHostAccountCurrentness>[0], 'hostPid'>;
 
@@ -778,7 +790,9 @@ export function createDaemonSessionHost(params: Readonly<{
         return await admission;
       }
     },
-    adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentHost }) => {
+    adoptReattachedSessions: input => {
+      const { trackedSessions, observeExit, isCurrentHost } = input;
+      const afterHome = 'afterHome' in input ? input.afterHome : Promise.resolve(input);
       type AdoptedHost = Readonly<{ host: RunningHost; current: boolean; reconciled: Array<Promise<boolean>> }>;
       const adoptedHosts = new Map<number, AdoptedHost>();
       const adoptHost = (tracked: TrackedSession): AdoptedHost => {
@@ -814,6 +828,9 @@ export function createDaemonSessionHost(params: Readonly<{
         const sessionId = tracked.happySessionId;
         reconciled.push(watched.admitted.then(async (admitted) => {
           if (!admitted || !sessionId) return admitted;
+          const lifecycle = await afterHome;
+          if (!lifecycle || tracked.stopRequestedAtMs !== undefined) return admitted;
+          const { readPersistedLifecycle, stopReattachedSession, observeLiveWork } = lifecycle;
           const liveWorkPromise = observeLiveWork
             ? readLocalSessionHostLiveWork({ hostPid: host.pid, trackingKey: tracked.trackingKey })
             : undefined;
@@ -870,6 +887,7 @@ export function createDaemonSessionHost(params: Readonly<{
       }
       for (const { host, current, reconciled } of adoptedHosts.values()) {
         void Promise.all(reconciled).then(async (admitted) => {
+          if (!await afterHome) return;
           if (!admitted.some(Boolean)) {
             await stopIdleLocalSessionHost(host.pid);
             // A hand-over this daemon did not ask for may hang.

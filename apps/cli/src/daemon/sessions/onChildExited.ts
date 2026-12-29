@@ -128,6 +128,7 @@ export function createOnChildExited(params: Readonly<{
   /** A final exit with no spare: a target-held Agent its runner could not stop is ended in its target. */
   endStrandedHeldAgent?: (tracked: TrackedSession) => Promise<void>;
   observeSessionScopeExit?: (tracked: TrackedSession) => Promise<void>;
+  deferUnpublishedExitToMarkerRecovery?: true;
   processPresenceDependencies?: Readonly<{
     readProcessRunState?: typeof readProcessRunState;
     readProcessIdentityByPid?: typeof readProcessIdentityByPid;
@@ -440,13 +441,25 @@ export function createOnChildExited(params: Readonly<{
       const actionableUnexpectedExit = shouldReportSessionEnd && isUnexpected && hasServerBackedSession;
       let finalPublisherUnavailable = false;
       let retainedCloudTurn = false;
+      let retainedUnpublishedExit = false;
+      if (params.deferUnpublishedExitToMarkerRecovery && shouldReportSessionEnd && hasServerBackedSession) {
+        const hostedCommandEnded = exit.trackingKey === tracked.trackingKey && tracked.hostedSession?.hasReportedCommandEnd() === true;
+        // Keep the exact end evidence for the existing Home reconnect settlement.
+        // Explicit Stop retires its attachment separately before that settlement.
+        const marker = typeof tracked.stopRequestedAtMs === 'number'
+          ? await readObservedRunnerExitMarker(tracked, hostedCommandEnded)
+          : await readRetainedPlainRunnerExitMarker(tracked, hostedCommandEnded);
+        if (!marker || typeof tracked.stopRequestedAtMs === 'number'
+          && hostedCommandEnded && !await retainHostedCommandEnd(marker)) return;
+        retainedUnpublishedExit = true;
+      }
       const preserveTerminalHostMarker = !personRequestedKill && hasServerBackedSession && await shouldPreserveSessionMarkerOnExit?.({
         pid,
         trackedSession: tracked,
         exit,
         unexpected: actionableUnexpectedExit,
       }) === true;
-      let shouldPreserveMarker = preserveTerminalHostMarker;
+      let shouldPreserveMarker = preserveTerminalHostMarker || retainedUnpublishedExit;
       // Explicit Stop still owes control-serviceability publication after this
       // exit callback. Keep its existing durable evidence until that owner settles.
       if (hasServerBackedSession && typeof tracked.stopRequestedAtMs === 'number'
@@ -511,7 +524,7 @@ export function createOnChildExited(params: Readonly<{
             if (retainedCloudTurn) shouldPreserveMarker = true;
           }
         }
-        if (publisherSettlement === 'pending' && !retainedCloudTurn) {
+        if (publisherSettlement === 'pending' && !retainedCloudTurn && !retainedUnpublishedExit) {
           if (!await readRetainedPlainRunnerExitMarker(tracked, hostedCommandEnded)) return;
           shouldPreserveMarker = true;
         }
@@ -524,7 +537,7 @@ export function createOnChildExited(params: Readonly<{
           if (!shouldPreserveMarker) {
             await removeObservedSessionMarker(tracked, isCurrentPidOwner);
           }
-        } else if (!retainedCloudTurn) await stageObservedExitFn({
+        } else if (!retainedCloudTurn && !retainedUnpublishedExit) await stageObservedExitFn({
           // A spared Agent's running turn is not ended here: the respawned runner
           // completes it, and the spare's give-up ends it (one turn owner at a time).
           trackedSession: spare.transaction

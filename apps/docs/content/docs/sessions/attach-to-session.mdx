@@ -234,7 +234,9 @@ Check that:
 
 In the 0.3 Developer Preview, if your Home is unreachable, use the full
 Session ID from `happier session list` in your own terminal on the computer
-running the Session. Its daemon and attachable terminal must already be running.
+running the Session. Attach requires that the terminal is still running. If the
+daemon restarts during the outage, it can recover the Session on a computer
+that has already connected to your Home.
 
 ### The session starts in the app but cannot be attached later
 

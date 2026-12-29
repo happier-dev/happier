@@ -24,7 +24,7 @@ import { readMachineCarrierPublication } from './peer/iroh/machineCarrier';
 import { createServiceExportMachineForward } from './peer/iroh/serviceExportMachineForward';
 import { observeSourceRuntimeDependencies } from '@happier-dev/cli-common/sourceRuntimeEntries';
 import { combineRecordingStorageOwners, type RecordingStorageOwner } from './recording/service';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import { createDaemonMcpRequestAuthForTest } from './connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
 import { homedir, hostname } from 'node:os';
@@ -36,7 +36,6 @@ import { HomeClientCertificateFailureReasonSchema, type DaemonHomeRouteObservati
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
-import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { DaemonHomeReadinessError } from './peer/iroh/failureClassification';
 import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
@@ -224,7 +223,14 @@ import { resolveDaemonServiceLabelFromEnv, resolveDaemonTakeoverRequestedFromEnv
 import { DaemonOwnershipConflictError } from '@/daemon/ownership/DaemonOwnershipConflictError';
 import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resolveDaemonOwnershipConflictExitCode';
 import type { startDaemonSessionControlRuntime as StartDaemonSessionControlRuntime } from './startup/startDaemonSessionControlRuntime';
-import { prepareDaemonBootstrapContext } from './startup/prepareDaemonBootstrapContext';
+import { openDaemonHomeConnection } from './startup/prepareDaemonBootstrapContext';
+import { prepareDaemonLocalSessionCustody } from './startup/prepareDaemonLocalSessionCustody';
+import { createDaemonLocalSessionControl, observeExactStopExit } from './sessions/createDaemonLocalSessionControl';
+import { createStopSession } from './sessions/stopSession';
+import { createOnChildExited } from './sessions/onChildExited';
+import { createSessionHostPlacement, isCurrentReattachedSessionHost, type ReattachedSessionHostHomeLifecycle,
+  type SessionHostHomeFeaturesSource } from './sessionHost/daemonSessionHost';
+import type { DaemonStartupControl } from './controlServer';
 import { clearDaemonRegistryConfigsAfterLock } from '@/deployments/secrets/environmentRegistryConfig';
 import { createDaemonMachineBootstrapRuntime } from './startup/createDaemonMachineBootstrapRuntime';
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -530,6 +536,10 @@ export async function startDaemon(
 
   let daemonLockHandle: Awaited<ReturnType<typeof acquireDaemonLock>> = null;
   let stopObservingDependencies = () => {};
+  let startupControl: DaemonStartupControl | undefined;
+  let startupControlOpening: Promise<void> | undefined;
+  let localMutationCustody: ReturnType<typeof createDaemonSessionMutationCustody> | undefined;
+  let homeStartupPending = true;
   let daemonStateOwner: Parameters<typeof writeDaemonStateForLockOwner>[1] | null = null;
   const publishHomeRoute = (homeRoute: DaemonHomeRouteObservation): void => {
     if (!daemonLockHandle || !daemonStateOwner || isDeepStrictEqual(daemonStateOwner.homeRoute, homeRoute)) return;
@@ -539,7 +549,7 @@ export async function startDaemon(
       return;
     }
     daemonStateOwner = state;
-    if (state.httpPort === 0 && homeRoute.carrier === null
+    if (homeStartupPending && homeRoute.carrier === null
       && ('certificateReason' in homeRoute || 'readinessRefusal' in homeRoute || isDaemonWaitingForSignIn(homeRoute))) {
       void formatPublishedDaemonHomeRoute(homeRoute).then(message => logger.warn(message)).catch(() => {
         // Diagnostic output cannot interrupt daemon startup.
@@ -552,7 +562,7 @@ export async function startDaemon(
     (readiness.status === 'server_unreachable' || readiness.status === 'retry_later')
     && readSavedHttpHomeIdentityIds(configuration.activeServerId, resolveActiveHomeHttpBaseUrl()).length > 0;
   const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): 'sign_in_refused' | void => {
-    if (daemonStateOwner?.httpPort === 0 && (isInstalledAccountAuthRefusal(readiness)
+    if (daemonStateOwner && homeStartupPending && (isInstalledAccountAuthRefusal(readiness)
       || (readiness.status === 'auth_failed' && readiness.statusCode === 401
         && (readiness.reasonCode === 'invalid_token' || readiness.reasonCode === 'invalid_refresh_credential')))) {
       if (!isDaemonWaitingForSignIn(daemonStateOwner.homeRoute)) {
@@ -730,8 +740,103 @@ export async function startDaemon(
     }
     daemonLockHandle = credentialsGate.daemonLockHandle;
 
+    const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
+    const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
+    const sessionAttachCleanupByKey: SessionAttachCleanupByKey = new Map();
+    let terminalHostAdapterInventoryPromise: ReturnType<typeof createDefaultTerminalHostAdapterInventory> | null = null;
+    const loadTerminalHostAdapters = async () => {
+      terminalHostAdapterInventoryPromise ??= createDefaultTerminalHostAdapterInventory({
+        happyHomeDir: configuration.happyHomeDir,
+        preference: process.platform === 'win32' ? 'zellij' : 'auto',
+        forExistingAttachments: true,
+      });
+      return (await terminalHostAdapterInventoryPromise).adapters;
+    };
     let attemptedSignIn = credentialsGate.persistedCredentials;
-    const prepareBootstrap = (lock: NonNullable<typeof daemonLockHandle>) => prepareDaemonBootstrapContext({
+    const startupCustody: { local: Awaited<ReturnType<typeof prepareDaemonLocalSessionCustody>> } = { local: null };
+    let mutationCredentials: typeof attemptedSignIn;
+    let startupSessionHosts: Parameters<typeof StartDaemonSessionControlRuntime>[0]['startupSessionHosts'];
+    let subscribeSessionHostHomeFeatures: SessionHostHomeFeaturesSource['subscribe'];
+    let cancelStartupSessionHostReconciliation: (() => void) | undefined;
+    const openStartupLocalControl = async (credentials: NonNullable<typeof attemptedSignIn>, lock: NonNullable<typeof daemonLockHandle>) => {
+      const admitted = await prepareDaemonLocalSessionCustody({ credentials, trackedSessionsByKey, loadTerminalHostAdapters });
+      homeTransportCancellation.signal.throwIfAborted();
+      if (!admitted) return;
+      startupCustody.local = admitted;
+      localMutationCustody = createDaemonSessionMutationCustody({ get credentials() {
+        return mutationCredentials ?? admitted.credentials;
+      } });
+      let onChildExited = createOnChildExited({
+        trackedSessionsByKey, spawnResourceCleanupByKey, sessionAttachCleanupByKey, getApiMachineForSessions: () => null,
+        deferUnpublishedExitToMarkerRecovery: true,
+      });
+      const placement = createSessionHostPlacement({
+        processEnv: process.env, logDebug: (message, payload) => logger.debug(message, payload),
+        homeFeaturesSource: { scope: admitted.serverId, subscribe: (...args) => subscribeSessionHostHomeFeatures(...args) },
+        readAccountCurrentnessSource: account => apiMachineForSessions?.readSessionHostAccountCurrentnessSource(account),
+      });
+      const afterHome = Promise.withResolvers<ReattachedSessionHostHomeLifecycle | null>();
+      const cancelReconciliation = () => afterHome.resolve(null);
+      homeTransportCancellation.signal.addEventListener('abort', cancelReconciliation, { once: true });
+      cancelStartupSessionHostReconciliation = () => {
+        homeTransportCancellation.signal.removeEventListener('abort', cancelReconciliation);
+        cancelReconciliation();
+      };
+      startupSessionHosts = {
+        placement,
+        connect(home, observeExit) {
+          homeTransportCancellation.signal.removeEventListener('abort', cancelReconciliation);
+          onChildExited = observeExit;
+          afterHome.resolve(home);
+        },
+      };
+      const adopted = placement.adoptReattachedSessions({
+        trackedSessions: trackedSessionsByKey.values(), observeExit: (pid, exit) => onChildExited(pid, exit),
+        afterHome: afterHome.promise, isCurrentHost: tracked => isCurrentReattachedSessionHost(tracked, accountKeyReceived),
+      });
+      if (adopted > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adopted });
+      const { startDaemonStartupControl } = await import('./controlServer');
+      startupControl = await startDaemonStartupControl({
+        machineId: admitted.machineId, controlToken: randomBytes(32).toString('base64url'),
+        custody: admitted, runtimeId, requestShutdown: () => requestShutdown('happier-cli'),
+        owner: createDaemonLocalSessionControl({
+          credentials: admitted.credentials, serverId: admitted.serverId, serverBaseUrl: admitted.applicationUrl,
+          machineId: admitted.machineId, trackedSessionsByKey, mutationCustody: localMutationCustody,
+          stop: createStopSession({ trackedSessionsByKey, loadTerminalHostAdapters, onChildExited: (pid, exit) => onChildExited(pid, exit),
+            ...observeExactStopExit(trackedSessionsByKey, (pid, exit) => onChildExited(pid, exit)) }),
+        }),
+      });
+      homeTransportCancellation.signal.throwIfAborted();
+      const state = { ...daemonStateOwner!, machineId: admitted.machineId, accountId: admitted.accountId,
+        localSessionControl: { httpPort: startupControl.port, controlToken: startupControl.controlToken } };
+      if (!writeDaemonStateForLockOwner(lock, state)) {
+        throw new Error('Daemon startup lost lifecycle ownership before local control publication');
+      }
+      daemonStateOwner = state;
+    };
+    const observeStartupHomeUnavailable = (readiness: ReadinessProbeResult, lock: NonNullable<typeof daemonLockHandle>) => {
+      observeProtectedHomeRefusal(readiness);
+      if (!homeStartupPending || homeTransportCancellation.signal.aborted || startupControlOpening || !attemptedSignIn
+        || !(readiness.status === 'retry_later' || readiness.status === 'server_unreachable'
+          && (readiness.failure?.retryable !== false || isWaitingForSavedHttpHome(readiness)))) return;
+      startupControlOpening = openStartupLocalControl(attemptedSignIn, lock).catch(async error => {
+        if (homeTransportCancellation.signal.aborted) return;
+        logger.warnLocalFile('[DAEMON RUN] Could not open startup Session control', error);
+        cancelStartupSessionHostReconciliation?.();
+        startupSessionHosts = undefined;
+        await startupControl?.stop().catch(stopError =>
+          logger.warnLocalFile('[DAEMON RUN] Could not stop incomplete startup Session control', stopError));
+        startupControl = undefined;
+        await localMutationCustody?.close().catch(closeError =>
+          logger.warnLocalFile('[DAEMON RUN] Could not close incomplete startup Session custody', closeError));
+        localMutationCustody = undefined;
+        startupCustody.local = null;
+        trackedSessionsByKey.clear();
+      });
+    };
+    const prepareBootstrap = (lock: NonNullable<typeof daemonLockHandle>) => openDaemonHomeConnection({
+      get local() { return startupCustody.local ?? undefined; },
+      signal: homeTransportCancellation.signal,
       daemonLockHandle: lock,
       initialMachineMetadata,
       persistedCredentials: attemptedSignIn,
@@ -772,9 +877,10 @@ export async function startDaemon(
           runtime: preparedIrohState.machine,
           profile: initialHomeProfile,
           applicationCarrierEligibility,
-          observeUnavailable: observeProtectedHomeRefusal,
+          observeUnavailable: readiness => observeStartupHomeUnavailable(readiness, lock),
           ...(persistedCredentials ? { token: persistedCredentials.token } : {}),
         });
+        await startupControlOpening;
         logger.info('[DAEMON RUN] Home transport prepared', {
           carrier: preparedIrohState.home.carrier,
           observedPath: preparedIrohState.home.observedPath,
@@ -785,23 +891,37 @@ export async function startDaemon(
         if (!preparedIrohState.home) return;
         const readiness = await preparedIrohState.home.verifyAuthenticated(credentials.token, { reuseStartupVerification: true });
         if (readiness.status !== 'ready') {
-          observeProtectedHomeRefusal(readiness);
+          observeStartupHomeUnavailable(readiness, lock);
+          await startupControlOpening;
           if (isWaitingForSavedHttpHome(readiness)) return;
           throw new DaemonHomeReadinessError(readiness);
         }
         observeReadyHomeRoute(preparedIrohState.home);
       },
     });
-    let bootstrapContext: Awaited<ReturnType<typeof prepareBootstrap>>;
+    let bootstrapContext: Extract<Awaited<ReturnType<typeof prepareBootstrap>>, { kind: 'ready' }>['context'];
     while (true) {
-      try {
-        bootstrapContext = await prepareBootstrap(daemonLockHandle);
-        break;
-      } catch (error) {
-        const readiness = error instanceof DaemonHomeReadinessError ? error.probe
-          : classifyTransportErrorToProbeResult(error);
+      const opened = await prepareBootstrap(daemonLockHandle);
+      await startupControlOpening;
+      if (opened.kind === 'refused') {
+        const { readiness, error } = opened;
         const refused = attemptedSignIn;
-        if (!readiness || !refused || observeProtectedHomeRefusal(readiness) !== 'sign_in_refused') throw error;
+        if (!refused || observeProtectedHomeRefusal(readiness) !== 'sign_in_refused') throw error;
+        if (startupControl) {
+          await startupControl.stop().catch(stopError =>
+            logger.warnLocalFile('[DAEMON RUN] Local control retirement failed after sign-in refusal', stopError));
+          startupControl = undefined;
+          await localMutationCustody?.close().catch(stopError =>
+            logger.warnLocalFile('[DAEMON RUN] Could not close local mutation custody after sign-in refusal', stopError));
+          localMutationCustody = undefined;
+          cancelStartupSessionHostReconciliation?.();
+          startupSessionHosts = undefined;
+          startupCustody.local = null;
+          trackedSessionsByKey.clear();
+          const { localSessionControl: _local, accountId: _account, machineId: _machine, ...state } = daemonStateOwner!;
+          if (!writeDaemonStateForLockOwner(daemonLockHandle, state)) throw error;
+          daemonStateOwner = state;
+        }
 
         await cleanupDaemonHomeMachineWorkspace({
           stopWorkspaceSync: stopWorkspaceSyncRuntime,
@@ -837,8 +957,13 @@ export async function startDaemon(
         });
         if (replacement.action === 'shutdown') return;
         if (replacement.action === 'exit') throw error;
+        startupControlOpening = undefined;
         attemptedSignIn = replacement.persistedCredentials;
+        continue;
       }
+      bootstrapContext = opened.context;
+      homeStartupPending = false;
+      break;
     }
     machineIrohRuntime = preparedIrohState.machine;
     homeIrohTransport = preparedIrohState.home;
@@ -851,6 +976,7 @@ export async function startDaemon(
       logger.warn('[DAEMON RUN] Could not clear abandoned deployment registry configs for this daemon');
     }
     const credentials = bootstrapContext.credentials;
+    mutationCredentials = credentials;
     const api = bootstrapContext.api;
     // Authentication can establish a descriptor for a credential-seeded or
     // predecessor profile. Downstream owners consume that same persisted binding.
@@ -1279,7 +1405,7 @@ export async function startDaemon(
     const machineProviderBindingSettled = new Promise<void>((resolve) => {
       resolveMachineProviderBindingSettled = resolve;
     });
-    const daemonSessionMutationCustody = createDaemonSessionMutationCustody({ credentials });
+    const daemonSessionMutationCustody = localMutationCustody ?? createDaemonSessionMutationCustody({ credentials });
     let cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: NonNullable<
       Parameters<typeof StartDaemonSessionControlRuntime>[0]['cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop']
     > = async () => null;
@@ -1349,7 +1475,6 @@ export async function startDaemon(
       };
     };
 
-    const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
     let releaseAcpCatalogHydrationObserver: (() => void) | undefined;
     let storageModelPacks: DaemonPublicVoiceModelPackRuntime | null = null;
     let residentVoiceWorker: VoiceInferenceWorkerHandle | null = null;
@@ -1476,7 +1601,6 @@ export async function startDaemon(
       },
       onError: error => logger.warn('[DAEMON RUN] Machine vitals alert failed', error),
     });
-    const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
     const prepareSessionSecretNativeOperation: ApiMachineClient['prepareNativeOperation'] = async args => {
       if (!apiMachineForSessions) throw new Error('Session command secret native execution unavailable');
       return await apiMachineForSessions.prepareNativeOperation(args);
@@ -1486,7 +1610,6 @@ export async function startDaemon(
       daemonAccountId: externalActionAccountId, isQuiescing: () => isDaemonQuiescing() || homeTransportCancellation.signal.aborted,
       prepareNativeOperation: prepareSessionSecretNativeOperation,
     });
-    const sessionAttachCleanupByKey: SessionAttachCleanupByKey = new Map();
     const connectedServicesRestartRequestedSessions = new Set<SessionTrackingKey>();
     const connectedServicesMaterializationBaseDir = resolveConnectedServicesMaterializationBaseDir(configuration.happyHomeDir);
     const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
@@ -1609,15 +1732,6 @@ export async function startDaemon(
     > = [];
     let unresolvedTerminalHostSessionIds: ReadonlyArray<string> = [];
     let heldAgentRespawnCandidates: ReadonlyArray<TrackedSession> = [];
-    let terminalHostAdapterInventoryPromise: ReturnType<typeof createDefaultTerminalHostAdapterInventory> | null = null;
-    const loadTerminalHostAdapters = async () => {
-      terminalHostAdapterInventoryPromise ??= createDefaultTerminalHostAdapterInventory({
-        happyHomeDir: configuration.happyHomeDir,
-        preference: process.platform === 'win32' ? 'zellij' : 'auto',
-        forExistingAttachments: true,
-      });
-      return (await terminalHostAdapterInventoryPromise).adapters;
-    };
     const skillStore = createSkillStore({ happyHomeDir: configuration.happyHomeDir, scopeId: basename(dirname(configuration.daemonStateFile)),
       readLibraryDigests: () => readSkillLibraryDigests(credentials) });
     const skillUsageRecorder = createSkillUsageRecorder({ credentials, signal: homeTransportCancellation.signal });
@@ -1633,7 +1747,7 @@ export async function startDaemon(
     };
     // An ended owner is what lets managed-service recovery act; it re-reads native ownership only then.
     let requestManagedServiceRecovery = (): void => {};
-    const startupReattachResult = await reattachTrackedSessionsFromMarkers({
+    const startupReattachResult = startupCustody.local?.reattached ?? await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
       credentials,
       deviceLocalSecretStorage,
@@ -2984,6 +3098,26 @@ export async function startDaemon(
 
     let recordingTransferLifecycle: import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle | null = null;
     const { startDaemonSessionControlRuntime } = await import('./startup/startDaemonSessionControlRuntime');
+    subscribeSessionHostHomeFeatures = (listener, retire) => {
+      const signal = homeTransportCancellation.signal;
+      if (signal.aborted) {
+        retire();
+        return () => {};
+      }
+      let sent: ReturnType<typeof projectSessionHostHomeFeatures> | undefined;
+      const unsubscribe = serverFeaturesSnapshotStore.subscribe(snapshot => {
+        const projected = projectSessionHostHomeFeatures(snapshot);
+        if (!isDeepStrictEqual(sent, projected)) {
+          sent = projected;
+          listener(projected);
+        }
+      });
+      signal.addEventListener('abort', retire, { once: true });
+      return () => {
+        signal.removeEventListener('abort', retire);
+        unsubscribe();
+      };
+    };
     const {
       processOwnershipRuntime,
       processActionLifecycle,
@@ -3060,6 +3194,8 @@ export async function startDaemon(
       processLeftBehindPass: sessionControlLeftBehindPass,
       materializeSessionProcessEnvironment,
     } = await startDaemonSessionControlRuntime({
+      ...(startupControl ? { startupControl } : {}),
+      ...(startupSessionHosts ? { startupSessionHosts } : {}),
       observeGuardApprovalActivity: createLeftBehindApprovalActivityObserver({
         readActivity: () => daemonGuard?.activityLog ?? null,
         readTarget: machineResourceTarget,
@@ -3069,26 +3205,7 @@ export async function startDaemon(
       readRecordingTransferLifecycle: () => recordingTransferLifecycle,
       onMemoryCommittedRows: async batch => await roleActivations?.get('memory')?.worker?.noteCommittedRows?.(batch) ?? false,
       acquireServiceExportForward,
-      subscribeSessionHostHomeFeatures: (listener, retire) => {
-        const signal = homeTransportCancellation.signal;
-        if (signal.aborted) {
-          retire();
-          return () => {};
-        }
-        let sent: ReturnType<typeof projectSessionHostHomeFeatures> | undefined;
-        const unsubscribe = serverFeaturesSnapshotStore.subscribe(snapshot => {
-          const projected = projectSessionHostHomeFeatures(snapshot);
-          if (!isDeepStrictEqual(sent, projected)) {
-            sent = projected;
-            listener(projected);
-          }
-        });
-        signal.addEventListener('abort', retire, { once: true });
-        return () => {
-          signal.removeEventListener('abort', retire);
-          unsubscribe();
-        };
-      },
+      subscribeSessionHostHomeFeatures,
       listActionFormConnectedAccountOptions: connectedAccountPurposeBindingRuntime.listActionFormConnectedAccountOptions,
       agentIsolation,
       observeSessionScopeExit: async tracked => {
@@ -5872,6 +5989,11 @@ export async function startDaemon(
   } catch (error) {
     stopObservingDependencies();
     homeTransportCancellation.abort();
+    await startupControlOpening;
+    await startupControl?.stop().catch(stopError =>
+      logger.warn('[DAEMON RUN] Local control retirement failed during startup cleanup', stopError));
+    await localMutationCustody?.close().catch(stopError =>
+      logger.warnLocalFile('[DAEMON RUN] Could not close local mutation custody during startup cleanup', stopError));
     await approvalRecovery;
     await stopTailscaleTransferServeLifecycle?.().catch(stopError =>
       logger.warn('[DAEMON RUN] Tailscale transfer retirement failed during startup cleanup', stopError));

@@ -443,7 +443,7 @@ async function prepareDaemonHomeIrohTransportOnce(
   );
   // A Home without an alternate carrier keeps its existing readiness wait.
   const checkIrohReadiness = async (check: () => Promise<ReadinessProbeResult>) => options.superviseReadiness
-    ? await waitForDaemonHomeReadiness(check, input.signal)
+    ? await waitForDaemonHomeReadiness(check, input.signal, input.observeUnavailable)
     : await check();
   const publish = input.publishRuntimeOrigin ?? publishServerHttpRuntimeOrigin;
   const verifyAuthenticatedConnection = async (serverUrl: string, token: string) => {

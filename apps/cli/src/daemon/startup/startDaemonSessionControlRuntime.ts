@@ -15,9 +15,11 @@ import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnc
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { projectSessionStopOutcomeV1, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
+import { createDaemonLocalSessionControl, observeExactStopExit } from '../sessions/createDaemonLocalSessionControl';
+import type { DaemonStartupControl } from '../controlServer';
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { isProtectedSessionContributorRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
@@ -38,7 +40,7 @@ import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder'
 import { buildProviderAccountUsageIdentityFromQualifiedAccount, buildProviderAccountUsagePersistenceTargetFromQualifiedCredential } from '../connectedServices/accountUsage/qualifiedAccountIdentity';
 import { resolveProviderAccountUsageAuthoritativeSource } from '../connectedServices/accountUsage/runtimeSource';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
-import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { resolveLocalServiceActionCredentials } from '@/daemon/local/services/credentialAdmission';
 import { createDaemonSessionAccountActionAuthorizationPreparer, readDaemonSessionAccountCatalogOperation } from './createDaemonSessionAccountActionAuthorizationPreparer';
@@ -98,7 +100,7 @@ import { resolveSessionOwningMachineId } from '@/session/services/resolveSession
 import { sessionStopRequestDiagnostics } from '@/daemon/sessions/stopSessionDiagnostics';
 import { createRequesterSessionStopEffect } from '@/daemon/externalActions/requesterSessionStop';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
-import { buildSessionStopHoldV1, readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import { createProcessActionOwnerAdapters } from '../processes/actions/processActionOwnerAdapters';
 import { createLeftBehindPass } from '../processes/leftBehind/leftBehindPass';
@@ -409,7 +411,6 @@ import { prepareComposerAttachmentDraftsForSendV1 } from '@/session/composer/pre
 import { garbageCollectUncommittedSessionMedia } from '@/session/media/garbageCollect';
 import { settleComposerStagedMediaAdmissionV1 } from '@/session/media/settleComposerStagedMediaAdmission';
 import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
-import { LocalSessionRpcUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { SESSION_AGENT_TERMINAL_OPS } from '@/daemon/sessionAgentTerminalRoute';
 import type { MachineRpcHandlerDeps } from '@/api/machine/rpcHandlers';
@@ -513,7 +514,7 @@ import {
 } from '@/features/serverFeaturesClient';
 import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
-import { createSessionHostPlacement } from '../sessionHost/daemonSessionHost';
+import { createSessionHostPlacement, isCurrentReattachedSessionHost, type ReattachedSessionHostHomeLifecycle } from '../sessionHost/daemonSessionHost';
 import type { LocalServicesRuntimeActionRoutes } from '../local/services/actions/runtimeActionExecutor';
 import type { DaemonLocalServicesMachineRpcRoutes } from '@/rpc/handlers/daemonLocalServices';
 import type { LocalServicePreviewRoutes } from '../local/services/preview/routes';
@@ -549,7 +550,6 @@ import {
   isTerminalHostPhysicallyRetiredStopResult,
   type StopSessionResult,
 } from '../sessions/stopSessionContract';
-import { waitForExistingSessionExitIfStopRequested } from '../sessions/waitForExistingSessionExitIfStopRequested';
 import { observePlannedRunnerRetirement, waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
 import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 import {
@@ -1411,6 +1411,11 @@ export async function startDaemonSessionControlRuntime(
     onConnectedAccountRequestAuthHttpPortReady?: (port: number) => void;
     connectedServiceRuntimeRegistry?: ConnectedServiceRuntimeRegistry;
     ownedConnectedServiceRuntimeRegistry?: ConnectedServiceRuntimeRegistry;
+    startupControl?: DaemonStartupControl;
+    startupSessionHosts?: Readonly<{
+      placement: ReturnType<typeof createSessionHostPlacement>;
+      connect(home: ReattachedSessionHostHomeLifecycle, observeExit: ReturnType<typeof createOnChildExited>): void;
+    }>;
     trackedSessionsByKey: TrackedSessionMap;
     skillStore?: SkillStore;
     skillUsageRecorder?: SkillUsageRecorder;
@@ -2312,7 +2317,7 @@ export async function startDaemonSessionControlRuntime(
     }
     if (hasError) throw firstError;
   };
-  const sessionHostPlacement = createSessionHostPlacement({
+  const sessionHostPlacement = params.startupSessionHosts?.placement ?? createSessionHostPlacement({
     processEnv: params.processEnv,
     ...(params.subscribeSessionHostHomeFeatures ? {
       homeFeaturesSource: { scope: params.serverId, subscribe: params.subscribeSessionHostHomeFeatures },
@@ -4739,24 +4744,7 @@ export async function startDaemonSessionControlRuntime(
         retireExactTerminalControlServiceability: async (input) =>
           await retireTerminalControlServiceabilityForCurrentAccount({ ...input, ...(metadataContext ? { metadataContext } : {}) }),
       }),
-    areTrackedRunnersExited: async ({ runners }) =>
-      await waitForTrackedRunnerProcessesExit({
-        runners,
-        timeoutMs: 0,
-        pollIntervalMs: 0,
-      }),
-    waitForTrackedRunnersExit: async ({ sessionId, runners }) => {
-      await waitForExistingSessionExitIfStopRequested({
-        sessionId,
-        expectedRunners: runners,
-        trackedSessionsByKey: params.trackedSessionsByKey,
-        timeoutMs: configuration.daemonStopSessionWaitForExitMs,
-        pollIntervalMs:
-          configuration.daemonStopSessionWaitForExitPollIntervalMs,
-        onExitObserved: (pid, exit) => onChildExited(pid, exit),
-      });
-      return runners.every(({ trackingKey }) => !params.trackedSessionsByKey.has(trackingKey));
-    },
+    ...observeExactStopExit(params.trackedSessionsByKey, (pid, exit) => onChildExited(pid, exit)),
     onExactTerminalAttachmentRetired: async (input) => {
       physicallyRetiredTerminalAttachmentIdBySessionId.set(
         input.sessionId,
@@ -9445,36 +9433,16 @@ export async function startDaemonSessionControlRuntime(
     }
     return result;
   };
-  const readLocalControlSessions = (accountId: string) => [...params.trackedSessionsByKey.values()]
-    .filter((tracked): tracked is TrackedSession & { happySessionId: string } => {
-      const requester = readTrackedRequester(tracked, params.serverId);
-      return !!tracked.happySessionId && tracked.reportMarkerCustody?.retiring !== true
-        && (tracked.processStartTimeMs !== undefined || tracked.processCommandHash !== undefined)
-        && (!requester || requester.serverId === params.serverId && requester.machineId === params.machineId)
-        && !isAnotherAccountsSession(tracked, accountId) && !keepsAccountContentClosed(tracked, accountId);
-    });
+  const localControl = createDaemonLocalSessionControl({
+    credentials: params.credentials, serverId: params.serverId, serverBaseUrl: params.serverBaseUrl,
+    machineId: params.machineId, trackedSessionsByKey: params.trackedSessionsByKey,
+    mutationCustody: params.daemonSessionMutationCustody,
+    stop: (sessionId, options) => stopSession(sessionId, options, undefined, undefined, params.credentials, true),
+  });
   const readLocalControlOutage = async (serverIdentityId: string, signal?: AbortSignal) => {
     const { createLoopbackHomeIdentityProbe } = await import('@/api/connection/createLoopbackReadinessProbe');
     const readiness = await createLoopbackHomeIdentityProbe({ serverUrl: params.serverBaseUrl, expectedServerIdentityId: serverIdentityId, signal })();
     return readiness.status === 'retry_later' || readiness.status === 'server_unreachable' && !readiness.failure;
-  };
-  const stopLocalSession = async (sessionId: string, tracked: TrackedSession, accountId: string, requestId: string) => {
-    const stage = params.daemonSessionMutationCustody.stageStopHold;
-    if (!stage) return { status: 'incomplete', reason: 'explicit_stop_failed' } as const;
-    const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop',
-      requestId, requestedAtMs: Date.now() });
-    if (hold.kind !== 'hold') return { status: 'incomplete', reason: 'explicit_stop_failed' } as const;
-    let staged: Promise<void> | undefined;
-    return await stopSession(sessionId, {
-      transport: 'local_http', stoppedByPerson: true,
-      expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
-        processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
-      beforeSignalExactTrackedRunner: async () => {
-        staged ??= stage({ sessionId, accountId, machineId: params.machineId, hold: hold.stop });
-        await staged;
-        return true;
-      },
-    }, undefined, undefined, params.credentials, true);
   };
   const stopSessionExplicit = async (sessionId: string, signal?: AbortSignal): Promise<StopSessionResult> => {
     try {
@@ -9482,9 +9450,9 @@ export async function startDaemonSessionControlRuntime(
         const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
         const accountId = params.externalActionAccountId;
         if (origin?.machineId === params.machineId && accountId) {
-          const tracked = readLocalControlSessions(accountId).find(session => session.happySessionId === sessionId);
+          const tracked = localControl.readSessions(accountId).find(session => session.happySessionId === sessionId);
           if (tracked && await readLocalControlOutage(origin.serverIdentityId, signal)) {
-            return await stopLocalSession(sessionId, tracked, accountId, randomUUID());
+            return await localControl.stop(tracked, accountId);
           }
         }
       }
@@ -9514,7 +9482,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const isSessionAlreadyRunning = async (sessionId: string): Promise<boolean> =>
     await isSessionRunnerActive(sessionId);
-  const controlToken = randomBytes(32).toString('base64url');
+  const controlToken = params.startupControl?.controlToken ?? randomBytes(32).toString('base64url');
   const recordConnectedServiceContinuationProviderActivity =
     createConnectedServiceProviderActivityProofRecorder({
       // `runtimeAuthRecoveryScheduler` is constructed later in this function; the
@@ -14470,39 +14438,10 @@ export async function startDaemonSessionControlRuntime(
     ? {
         currentAccountId: externalActionAccountId,
         executeLocalSessionControl: async (request, custody, signal) => {
-          const { describeUnreachableHome, isLocalSessionControl } = await import('@/session/actions/localSessionControl');
+          const { isLocalSessionControl } = await import('@/session/actions/localSessionControl');
           if (!isLocalSessionControl(request.actionId) || readRestrictedMachineCredentialScope(params.credentials.token)
             || !await readLocalControlOutage(custody.serverIdentityId, signal)) return null;
-          const notice = describeUnreachableHome(params.serverBaseUrl);
-          const failure = { ok: false, errorCode: 'server_unreachable', error: notice } as const;
-          const sessions = readLocalControlSessions(custody.accountId);
-          if (request.actionId === SESSION_LIST_ACTION_ID_V1) {
-            const { SessionListActionInputV1Schema } = await import('@happier-dev/protocol/actions/actionSpecs');
-            const parsed = SessionListActionInputV1Schema.safeParse(request.input);
-            if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-            const { activeOnly: _activeOnly, includeRows: _includeRows, limit, ...filters } = parsed.data;
-            if (Object.values(filters).some(value => value != null && value !== false)) return failure;
-            return { ok: true, result: { notice, localSessions: sessions.slice(0, limit ?? sessions.length)
-              .map(session => ({ id: session.happySessionId, active: true })) } };
-          }
-          const { loadSignedRootActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
-          const parsed = (await loadSignedRootActionSpecAsync(request.actionId))?.inputSchema.safeParse(request.input);
-          if (!parsed?.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-          const input = parsed.data;
-          if (!input || typeof input !== 'object' || !('sessionId' in input)) return failure;
-          if ('serverId' in input && input.serverId !== undefined
-            && input.serverId !== params.serverId && input.serverId !== custody.serverIdentityId) return failure;
-          if (request.actionId === SESSION_STOP_ACTION_ID_V1 && 'stopIntent' in input
-            && input.stopIntent === 'lifecycle_control') return failure;
-          const tracked = sessions.find(session => session.happySessionId === input.sessionId);
-          if (!tracked) return failure;
-          if (request.actionId === SESSION_STOP_ACTION_ID_V1) {
-            const stop = await stopLocalSession(tracked.happySessionId, tracked, custody.accountId, request.actionRequestId ?? randomUUID());
-            return { ok: true, result: { sessionId: tracked.happySessionId, stopped: stop.status === 'stopped',
-              ...(stop.status !== 'stopped' ? { stopOutcome: projectSessionStopOutcomeV1({ result: stop,
-                sessionInactive: false, notFoundReason: 'local_session_not_found' }) } : {}) } };
-          }
-          return { ok: true, result: { notice, localSessions: [{ id: tracked.happySessionId, active: true }] } };
+          return await localControl.execute(request, custody);
         },
         resolveManagedControlControllerTarget: async (actionId, input, signal) => await resolveManagedControlControllerTarget({
           actionId, rawInput: input, credentials: params.credentials,
@@ -15309,9 +15248,7 @@ export async function startDaemonSessionControlRuntime(
     signal: shutdownCancellationDomains.daemonWorkSignal });
   // Install exact host handles before taking new work. Watch admission applies any recorded
   // Stop or Archive while the daemon was offline, using the same Stop and exit owners.
-  const adoptedHostedSessions = sessionHostPlacement.adoptReattachedSessions({
-    trackedSessions: params.trackedSessionsByKey.values(),
-    observeExit: onChildExited,
+  const reattachedSessionHostHomeLifecycle: ReattachedSessionHostHomeLifecycle = {
     readPersistedLifecycle: (sessionId, tracked) => withSessionStopMetadataContext(sessionId, ({ credentials }) =>
       resolvePersistedConnectedServiceSwitchSessionState({ sessionId, token: credentials.token, credentials }),
     tracked.requesterWorkAttributionV1, shutdownCancellationDomains.daemonWorkSignal),
@@ -15329,12 +15266,20 @@ export async function startDaemonSessionControlRuntime(
     observeLiveWork: (tracked, activity) => {
       if (tracked.happySessionId) sessionLiveWorkProducer.notifySessionChanged(tracked.happySessionId, { runnerPid: tracked.pid, revision: 0, activity });
     },
-    isCurrentHost: tracked => params.accountKeyReceived !== true
-      && resolveTrackedProcessVersionState(tracked, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale',
-  });
-  if (adoptedHostedSessions > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adoptedHostedSessions });
+  };
+  if (params.startupSessionHosts) {
+    params.startupSessionHosts.connect(reattachedSessionHostHomeLifecycle, onChildExited);
+  } else {
+    const adopted = sessionHostPlacement.adoptReattachedSessions({
+      trackedSessions: params.trackedSessionsByKey.values(), observeExit: onChildExited,
+      isCurrentHost: tracked => isCurrentReattachedSessionHost(tracked, params.accountKeyReceived),
+      ...reattachedSessionHostHomeLifecycle,
+    });
+    if (adopted > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adopted });
+  }
   const { port: controlPort, stop: stopControlServer } =
     await startDaemonControlServer({
+      ...(params.startupControl ? { startupControl: params.startupControl } : {}),
       // Role-owned control routes (new Sessions) refuse typed while their role is off.
       isMachineRoleActive: roleId => params.machineRoles?.activeRoles().has(roleId) ?? true,
       skillStore: params.skillStore,
@@ -18319,15 +18264,9 @@ export async function startDaemonSessionControlRuntime(
       // holding its holder connection. The Session RPC router selects the transport.
       handleSessionAgentTerminal: async ({ sessionId, op, request }, signal) => {
         const method = `${sessionId}:${SESSION_AGENT_TERMINAL_OPS[op]}`;
-        if (params.externalActionAccountId && !readRestrictedMachineCredentialScope(params.credentials.token)
-          && readLocalControlSessions(params.externalActionAccountId).some(tracked => tracked.happySessionId === sessionId)) {
-          try {
-            return await callSessionRpc({ token: params.credentials.token, sessionId, method, request,
-              timeoutMs: null, signal, mode: 'plain', localOnly: true });
-          } catch (error) {
-            if (!(error instanceof LocalSessionRpcUnavailableError)) throw error;
-          }
-        }
+        const local = params.externalActionAccountId
+          ? await localControl.attach({ sessionId, op, request }, params.externalActionAccountId, signal) : null;
+        if (local?.kind === 'attached') return local.response;
         return await withSessionAccountContext(sessionId, async accountContext =>
           await withSessionAccountHome(accountContext, async () => {
             const credentials = accountContext?.bootstrap.credentials ?? params.credentials;

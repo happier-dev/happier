@@ -29,6 +29,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   };
   orphanedDeadDaemonSessions: ReadonlyArray<OrphanedDeadDaemonSession>;
   isSessionAlreadyRunning?: (sessionId: string) => Promise<boolean>;
+  flushStopHold?: (sessionId: string) => Promise<boolean>;
   resumeRetainedCloudTurn?: (marker: OrphanedDeadDaemonSession) => ReturnType<typeof import('./resumeOrphanedCloudTurn').resumeOrphanedCloudTurn>;
   /** The respawn owner holds this Session (a respawn or its terminal settlement is pending). */
   isSessionRespawnPending?: (sessionId: string) => boolean;
@@ -116,6 +117,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       }
       // Retained evidence can outlive startup and a subsequent Session resume.
       // Reuse the current runner owner before capturing terminal authority.
+      if (await params.flushStopHold?.(sessionId) === false) return;
       const wasRecovered = evidence.some((marker) => marker.recoveredLiveSession === true);
       const cloudMarker = evidence.find(marker => marker.activeTurnId);
       const recovery = !wasRecovered && cloudMarker

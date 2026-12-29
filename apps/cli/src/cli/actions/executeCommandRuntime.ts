@@ -391,7 +391,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
       return;
     }
-  } else {
+  } else cliCommand: {
   let credentials: StoredCredentials | null;
   let serverIdentityId: string | undefined;
   let machineId: string | null;
@@ -407,6 +407,27 @@ export async function runParsedActionCliCommand(params: Readonly<{
         new Error(`Option ${ACTION_CLI_SERVER_ID_FLAG} is required for this Home-scoped command.`),
         { code: 'invalid_arguments' },
       );
+    }
+    if (!bridgeSessionId && requestedServerId === null && !command.binding.observation
+      && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn) {
+      const { isLocalSessionControl, requiresHomeForLocalSessionControl } = await import('@/session/actions/localSessionControl');
+      if (isLocalSessionControl(command.actionId) || requiresHomeForLocalSessionControl(command.actionId)) {
+        const saved = await deps.readCredentialsFn();
+        if (saved) {
+          const signal = requestSignalForCommand(command, params.signal);
+          const local = await (await import('@/session/actions/liveDaemonSignedRootAction')).tryExecuteLiveDaemonSignedRootAction({
+            spec: command.spec, input, requestId: invocationId, credentials: saved, readCredentials: deps.readCredentialsFn,
+            duringStartup: true, externalActionClient: true,
+            ...(signal ? { signal } : {}),
+            ...(machineId !== null ? { machineId } : {}),
+            ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
+          });
+          if (local.kind === 'handled') {
+            result = local.result;
+            break cliCommand;
+          }
+        }
+      }
     }
     ({ credentials, fixedServer, serverIdentityId } = await resolveActionCliCredentialTarget({
       requestedServerId,

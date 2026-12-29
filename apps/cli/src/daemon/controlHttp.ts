@@ -21,6 +21,7 @@ type DaemonPostOptions = Omit<DaemonControlRequestOptions, 'target'> & {
   authorityCeiling?: 'account_automation';
   homeProfileId?: string;
   mutation?: boolean;
+  allowLocalSessionControl?: true;
   authScope?: 'daemon-control' | 'connected-service-run-materialize';
   authTokenOverride?: string;
   includeFailureDiagnostics?: true;
@@ -87,7 +88,7 @@ async function readDaemonStateStatKey(stateFilePath: string): Promise<string | n
   }
 }
 
-export async function resolveDaemonControlState(): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
+export async function resolveDaemonControlState(allowLocalSessionControl?: true): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
   const [{ configuration }, persistence] = await Promise.all([
     import('@/configuration'),
     import('@/persistence'),
@@ -106,7 +107,8 @@ export async function resolveDaemonControlState(): Promise<Readonly<{ pid: numbe
   cachedDaemonState = null;
   const state = await reader();
   if (!state?.httpPort) {
-    return null;
+    const local = allowLocalSessionControl ? state?.localSessionControl : undefined;
+    return state && local ? { pid: state.pid, ...local } : null;
   }
   if (statKey !== null) {
     const postReadStatKey = await readDaemonStateStatKey(stateFilePath);
@@ -240,7 +242,7 @@ async function logControlError(message: string): Promise<void> {
 // HTTP JSON is an untyped external boundary. Existing control callers validate
 // their own domain responses; new callers must do the same before consuming it.
 export async function daemonPost(path: string, body?: unknown, options: DaemonPostOptions = {}): Promise<any> {
-  const state = options.target === undefined ? await resolveDaemonControlState() : options.target;
+  const state = options.target === undefined ? await resolveDaemonControlState(options.allowLocalSessionControl) : options.target;
   if (!state?.httpPort) {
     const error = 'No daemon running, no state file found';
     await logControlError(error);

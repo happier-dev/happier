@@ -11671,6 +11671,10 @@ daemon stages the ordinary Stop Hold in its Session mutation journal before
 signaling the tracked runner. Reconnect applies it with the existing owner
 metadata writer before waiting input or an automatic resume can reopen the
 Session. Create and Send still require the Home.
+On daemon startup, a confirmed local Account and Machine can recover still-running
+Sessions from their existing markers and open local Session control after the
+first attempt to reach the Home fails. The online daemon takes over the same port,
+tracked Sessions, and mutation journal when Home readiness settles.
 
 CLI Stop delegates acknowledgement expiry to the relay's existing finite
 forwarding deadline rather than imposing the generic machine-RPC timer. Fork

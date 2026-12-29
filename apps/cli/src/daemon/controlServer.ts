@@ -1,6 +1,9 @@
 import { PURPOSE_CATALOG_START_CONTROL_PATH, PurposeCatalogStartRequestSchema,
   PurposeCatalogStartResponseSchema } from '@/settings/connectedAccounts/purposeCatalogStartControl';
 import { readRetainedConnectedAccountStartPurposes } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import type { createDaemonLocalSessionControl } from './sessions/createDaemonLocalSessionControl';
 import { updateSessionMarkerHeldAgents } from './sessionRegistry';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -807,6 +810,7 @@ export function createDaemonControlApp({
   purgeBrowserStorageForLogout,
   isShuttingDown,
   admissionDrain: suppliedAdmissionDrain,
+  startupLocalControl,
   onHappySessionWebhook,
   onSessionActivityChanged,
   onMemoryCommittedRows,
@@ -889,6 +893,7 @@ export function createDaemonControlApp({
   // set so switch/restart work is never run into a tearing-down daemon (a deferral, not an attempt).
   isShuttingDown?: () => boolean;
   admissionDrain?: DaemonAdmissionDrain;
+  startupLocalControl?: StartupLocalControl;
   onHappySessionWebhook: (
     sessionId: string,
     metadata: Metadata,
@@ -1374,6 +1379,16 @@ export function createDaemonControlApp({
   });
 
   const requireAuth = createDaemonControlAuthGuard(normalizedControlToken);
+  if (startupLocalControl) {
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.method === 'POST' && (request.routeOptions.url === '/ping' || request.routeOptions.url === '/list'
+        || request.routeOptions.url === '/stop'
+        || request.routeOptions.url === '/stop-session' || request.routeOptions.url === SIGNED_ROOT_ACTION_EXECUTE_PATH
+        || request.routeOptions.url === SESSION_AGENT_TERMINAL_PATH || request.routeOptions.url === AGENT_RUNTIME_DAEMON_SERVICES_PATH)) return;
+      await requireAuth(request, reply);
+      if (!reply.sent) return await reply.code(503).send(startupLocalControl.owner.unavailable);
+    });
+  }
   registerBugReportDiagnosticsRoute(app, { controlToken: normalizedControlToken, machineId });
   typed.post(PROCESS_LAUNCH_NOTIFICATION_PATH, {
     onRequest: requireAuth,
@@ -1451,6 +1466,8 @@ export function createDaemonControlApp({
         for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
       }
     });
+  }
+  if (externalActionApi || startupLocalControl) {
     app.post(SIGNED_ROOT_ACTION_EXECUTE_PATH, { preHandler: requireAuth }, async (request, reply) => {
       const parsed = SignedRootActionExecuteRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -1489,6 +1506,12 @@ export function createDaemonControlApp({
           const authority = surface === 'mcp' || request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation'
             ? 'account_automation'
             : resolveInvocationAuthority({ credential: 'terminal', surface });
+          if (!externalActionApi) {
+            if (!startupLocalControl) throw new Error('Missing local control owner');
+            const local = surface === 'cli' && authority === 'present_user' && !parsed.data.target
+              ? await startupLocalControl.owner.execute(parsed.data, startupLocalControl.custody) : null;
+            return settle(local ?? startupLocalControl.owner.unavailable);
+          }
           let authenticatedLocalRootCustody: Awaited<ReturnType<typeof readLocalOwnerCustody>>;
           const localControl = surface === 'cli' && authority === 'present_user' && !parsed.data.target
             ? externalActionApi.executeLocalSessionControl : undefined;
@@ -3690,6 +3713,12 @@ export function createDaemonControlApp({
       reply.code(401);
       return { success: false as const, error: 'Unauthorized' };
     }
+    if (startupLocalControl) {
+      // A retained runner can dial the previous daemon's address after the port is reused.
+      // No request has been admitted, so its client can wait for the full authority.
+      reply.code(503);
+      return { ok: false as const, errorCode: 'daemon_shutting_down' as const };
+    }
     const requestLifetime = createDaemonControlRequestLifetime(request, reply);
     try {
     const serviceSessions = getChildren();
@@ -5124,7 +5153,67 @@ export function createDaemonControlApp({
   return app;
 }
 
+type StartupLocalControl = Readonly<{
+  owner: ReturnType<typeof createDaemonLocalSessionControl>;
+  custody: Readonly<{ serverIdentityId: string; accountId: string }>;
+}>;
+
+export async function startDaemonStartupControl(params: StartupLocalControl & Readonly<{
+  machineId: string;
+  controlToken: string;
+  requestShutdown: () => void;
+  runtimeId: string;
+}>) {
+  const { owner, custody, machineId, controlToken, requestShutdown } = params;
+  const early = createDaemonControlApp({
+    machineId, controlToken, requestShutdown, runtimeId: params.runtimeId, startupLocalControl: params,
+    getChildren: () => owner.readSessions(custody.accountId),
+    onHappySessionWebhook: () => {},
+    spawnSession: async () => { throw new Error(owner.unavailable.error); },
+    stopSession: async sessionId => {
+      const tracked = owner.readSessions(custody.accountId).find(session => session.happySessionId === sessionId);
+      return tracked ? await owner.stop(tracked, custody.accountId) : { status: 'not_found' };
+    },
+    handleSessionAgentTerminal: async (request, signal) => {
+      const result = await owner.attach(request, custody.accountId, signal);
+      return result.kind === 'attached' ? result.response : {
+        ok: false, code: owner.unavailable.errorCode, message: owner.unavailable.error,
+      };
+    },
+  });
+  await early.ready();
+  let active = early;
+  const server = createServer((request, response) => active.server.emit('request', request, response));
+  server.listen({ port: resolveDaemonControlListenPort(process.env), host: '127.0.0.1' });
+  await once(server, 'listening').catch(async error => {
+    await early.close();
+    throw error;
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing daemon control listener address');
+  let stopping: Promise<unknown> | undefined;
+  const stop = async () => {
+    if (!stopping) {
+      const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      server.closeAllConnections();
+      stopping = Promise.all(active === early ? [closed, early.close()] : [closed, active.close(), early.close()]);
+    }
+    await stopping;
+  };
+  return {
+    port: address.port, controlToken, stop,
+    async activate(app: FastifyInstance) {
+      await app.ready();
+      active = app;
+      return { port: address.port, stop };
+    },
+  };
+}
+
+export type DaemonStartupControl = Awaited<ReturnType<typeof startDaemonStartupControl>>;
+
 export function startDaemonControlServer({
+  startupControl,
   skillStore,
   skillUsageRecorder,
   trackedSessionsByKey,
@@ -5203,6 +5292,7 @@ export function startDaemonControlServer({
   readGuestRuntimeActionAdmission,
   extensionBridge,
 }: {
+  startupControl?: DaemonStartupControl;
   skillStore?: SkillStore;
   skillUsageRecorder?: SkillUsageRecorder;
   extensionBridge?: ExtensionCdpControlTransport;
@@ -5353,7 +5443,7 @@ export function startDaemonControlServer({
   withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
   readGuestRuntimeActionAdmission?: (tracked: TrackedSession | undefined, actionId: Parameters<typeof ReadGuestRuntimeActionAdmission>[0]['actionId']) => RpcHandlerContext['machineAdmission'];
 }): Promise<{ port: number; stop: () => Promise<void> }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const app = createDaemonControlApp({
       skillStore,
       skillUsageRecorder,
@@ -5434,10 +5524,15 @@ export function startDaemonControlServer({
       ...(readGuestRuntimeActionAdmission ? { readGuestRuntimeActionAdmission } : {}),
     });
 
+    if (startupControl) {
+      void startupControl.activate(app).then(resolve, reject);
+      return;
+    }
     app.listen({ port: resolveDaemonControlListenPort(process.env), host: '127.0.0.1' }, (err, address) => {
       if (err) {
         logger.debug('[CONTROL SERVER] Failed to start:', err);
-        throw err;
+        reject(err);
+        return;
       }
 
       const port = parseInt(address.split(':').pop()!);

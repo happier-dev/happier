@@ -1816,12 +1816,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             await settleExplicitlyStoppedTurn(runtimeReleased);
           },
           async () => {
-            if (!await stopIntent) return;
+            const shouldSettleStop = await stopIntent;
+            params.session.prepareForClose();
+            if (!shouldSettleStop) return;
             await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt).catch(() => {
               logger.warn('[session] Could not publish the stopped turn before Session close');
             });
           },
-          () => params.session.prepareForClose(),
           unsubscribeRuntimeEventsOnce,
           drainRuntimeTranscriptProjections,
           sessionTurnLifecycle.retireAcceptedLifecyclePublication,

@@ -1333,10 +1333,17 @@ export async function authAndSetupMachineIfNeeded(opts: AuthAndMachineSetupOptio
  * Prepare local daemon identity without registering it over the network.
  * Daemon registration and retry ownership begins after bootstrap state is published.
  */
-export async function authAndPrepareDaemonMachineIfNeeded(persistedCredentials?: StoredCredentials | null): Promise<{
+export async function authAndPrepareDaemonMachineIfNeeded(
+    persistedCredentials?: StoredCredentials | null,
+    admitted?: Readonly<{ machineId: string; credentials: StoredCredentials }>,
+): Promise<{
     credentials: StoredCredentials;
     machineId: string;
 }> {
+    if (admitted) {
+        rehydrateRelayScopeEnvFromConfiguration();
+        return admitted;
+    }
     return await authAndPrepareMachineIfNeeded({}, 'deferred-to-daemon-runtime', persistedCredentials);
 }
 

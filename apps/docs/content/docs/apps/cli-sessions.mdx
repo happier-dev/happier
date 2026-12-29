@@ -82,10 +82,12 @@ For the full workflows, see [Attach to a running session](/sessions/attach-to-se
 ### When your Home is unreachable
 
 In the 0.3 Developer Preview, use your own terminal on the computer running the
-Session. While its daemon is running, `happier session list` shows the running
-Sessions it can verify locally and names the unreachable Home. Use the full
-Session ID with `happier session status`, `happier attach`, or
-`happier session stop`. Attach requires an existing attachable terminal.
+Session. If this computer has connected to your Home before, the daemon can
+recover Sessions that are still running even when it restarts during the outage.
+`happier session list` shows the Sessions it can verify on this computer and
+names the unreachable Home. Use the full Session ID with `happier session status`,
+`happier attach`, or `happier session stop`. Attach requires an existing
+attachable terminal.
 
 A local Stop keeps waiting messages queued when the Home reconnects. Create
 and Send need the Home to be reachable. For scripts, `--json` sets

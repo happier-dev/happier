@@ -332,6 +332,8 @@ export interface DaemonLocallyPersistedState {
   sourceRuntimeReloadRequired?: import("@happier-dev/cli-common/sourceRuntimeEntries").SourceRuntimeDependencyStatus;
   daemonLogPath?: string;
   controlToken?: string;
+  /** Offline Session control, available before the full daemon control endpoint. */
+  localSessionControl?: Readonly<{ httpPort: number; controlToken: string }>;
   /**
    * This daemon process's birth (pid + native start identity), stamped by the lifecycle-lock owner
    * on every publication. A state left behind by an unclean exit names a pid the OS may recycle;
@@ -363,6 +365,10 @@ const DaemonLocallyPersistedStateSchemaV2 = lazyZodSchema(() => z.object({
   })),
   daemonLogPath: z.optional(z.string()),
   controlToken: z.optional(z.string()),
+  localSessionControl: z.optional(z.object({
+    httpPort: z.number().check(z.int(), z.positive()),
+    controlToken: z.string().check(z.minLength(1)),
+  })),
   processBirth: z.optional(ProcessBirthWitnessSchema),
 }).check(z.refine(state => state.httpPort > 0 || (
   state.controlToken === undefined && state.startupSource !== undefined

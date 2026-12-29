@@ -2792,6 +2792,7 @@ export async function bootstrapMachineSyncRuntime(
             serverId: params.requesterServerId ?? configuration.activeServerId,
             apiMachine: connectedApiMachine,
             orphanedDeadDaemonSessions: pendingOrphanedSessions,
+            flushStopHold: usageLimitRecoveryMutationCustody?.flushStopHold,
             isSessionAlreadyRunning: params.isSessionAlreadyRunning,
             ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
             ...(params.isSessionAgentKept ? { isSessionAgentKept: params.isSessionAgentKept } : {}),

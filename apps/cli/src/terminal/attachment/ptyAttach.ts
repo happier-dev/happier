@@ -30,7 +30,10 @@ export type PtyAttachDeps = Readonly<{
 
 function viaDaemon(sessionId: string) {
   return async (op: Op, request: unknown, signal?: AbortSignal): Promise<unknown> => {
-    const result = await daemonPost(SESSION_AGENT_TERMINAL_PATH, { sessionId, op, request }, op === 'detach' ? {} : { timeoutMs: null, signal });
+    const result = await daemonPost(SESSION_AGENT_TERMINAL_PATH, { sessionId, op, request }, {
+      allowLocalSessionControl: true,
+      ...(op === 'detach' ? {} : { timeoutMs: null, signal }),
+    });
     if (result && typeof result === 'object' && 'error' in result && !('ok' in result)) {
       const { error, errorCode } = result as { error: unknown; errorCode?: unknown };
       return { ok: false, code: typeof errorCode === 'string' ? errorCode : 'daemon_unavailable', message: String(error) } satisfies Refusal;

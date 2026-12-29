@@ -12,7 +12,7 @@ import type {
 import { configuration } from '@/configuration';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { resolveDaemonStartupSourceServiceManagedState } from '@/daemon/ownership/daemonOwnershipMetadata';
-import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, readStoredCredentialCustodyForServerId, reclaimDeadDaemonPublication } from '@/persistence';
+import { type DaemonLocallyPersistedState, DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, readStoredCredentialCustodyForServerId, reclaimDeadDaemonPublication } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
@@ -33,6 +33,8 @@ type NormalizedDaemonState = Readonly<{
   serviceLabel?: string;
   machineId?: string;
   accountId?: string;
+  machineControlReady?: boolean;
+  localSessionControl?: DaemonLocallyPersistedState['localSessionControl'];
 }>;
 
 type StopDaemonOptions = Readonly<{
@@ -62,6 +64,8 @@ function parseDaemonStateFromJson(value: unknown): NormalizedDaemonState | null 
       serviceLabel: typeof data.serviceLabel === 'string' ? data.serviceLabel : undefined,
       machineId: typeof data.machineId === 'string' ? data.machineId.trim() || undefined : undefined,
       accountId: typeof data.accountId === 'string' ? data.accountId : undefined,
+      machineControlReady: data.machineControlReady,
+      localSessionControl: data.localSessionControl,
     };
   }
   const startedAt = Date.parse(String(data.startTime ?? ''));
@@ -175,25 +179,37 @@ export async function readDaemonStateForServerId(serverId: string): Promise<Read
  * this target to prevent a stack-scoped ambient override from selecting a
  * different Home's daemon.
  */
-export async function resolveLiveDaemonControlTargetForServer(serverId: string): Promise<Readonly<{
+export async function resolveLiveDaemonControlTargetForServer(
+  serverId: string,
+  options?: Readonly<{ allowLocalSessionControl: true }>,
+): Promise<Readonly<{
   pid: number;
   httpPort: number;
   startedWithCliVersion?: string;
   controlToken?: string;
   machineId?: string;
   accountId?: string;
+  startupLocalOnly?: true;
 }> | null> {
   const normalizedServerId = String(serverId ?? '').trim();
   if (!normalizedServerId) return null;
   const { state, presence } = await resolveDaemonStateForServer(normalizedServerId);
-  if (!state || state.httpPort === 0 || presence?.status !== 'running') return null;
+  if (!state) return null;
+  const local = options?.allowLocalSessionControl && state.httpPort === 0 ? state.localSessionControl : undefined;
+  const target = local ?? state;
+  if (!target.httpPort) return null;
+  if (local) {
+    const localPresence = await inspectPublishedDaemonPresence({ pid: state.pid, ...local });
+    if (localPresence.status !== 'running' || !localPresence.controlVerified) return null;
+  } else if (presence?.status !== 'running') return null;
   return {
     pid: state.pid,
-    httpPort: state.httpPort,
+    httpPort: target.httpPort,
     startedWithCliVersion: state.startedWithCliVersion,
-    ...(state.controlToken ? { controlToken: state.controlToken } : {}),
+    ...(target.controlToken ? { controlToken: target.controlToken } : {}),
     ...(state.machineId ? { machineId: state.machineId } : {}),
     ...(state.accountId ? { accountId: state.accountId } : {}),
+    ...(local ? { startupLocalOnly: true as const } : {}),
   };
 }
 

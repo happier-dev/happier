@@ -506,29 +506,34 @@ export async function handleAttachCommand(
 
   const context = isInteractive ? pickedContext : await (async () => {
     const credentials = await readCredentialsFn();
-    try {
-      return await resolveAttachContext(sessionIdOrPrefix, credentials, {
-        ...deps, getAccountEncryptionCurrentnessFn: getCommandAccountEncryptionCurrentness,
-      });
-    } catch (error) {
-      if (!credentials || deps.admittedForegroundMachineId) throw error;
-      const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
-      const failure = classifyServerEndpointError(error, { allowMessageHeuristics: false });
-      if (failure.kind !== 'network' && failure.kind !== 'timeout' && failure.kind !== 'server_error') throw error;
+    const tryLocalAttach = async (duringStartup: boolean) => {
+      if (!credentials || deps.admittedForegroundMachineId) return false;
       const { hasSessionMcpContext } = await import('@/mcp/runtime/sessionMcpLocalContext');
-      if (hasSessionMcpContext()) throw error;
+      if (hasSessionMcpContext()) return false;
       const [{ loadSignedRootActionSpecAsync }, { SESSION_STATUS_GET_ACTION_ID_V1 },
         { tryExecuteLiveDaemonSignedRootAction }, { readLocalSessionControlResult }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionSpecsAsync'), import('@happier-dev/protocol/actions/actionIds'),
         import('@/session/actions/liveDaemonSignedRootAction'), import('@/session/actions/localSessionControl'),
       ]);
       const spec = await loadSignedRootActionSpecAsync(SESSION_STATUS_GET_ACTION_ID_V1);
-      if (!spec) throw error;
+      if (!spec) return false;
       const local = await tryExecuteLiveDaemonSignedRootAction({ spec, input: { sessionId: sessionIdOrPrefix },
-        credentials, readCredentials: readCredentialsFn, requestId: globalThis.crypto.randomUUID(), afterHomeUnavailable: true });
-      if (local.kind !== 'handled' || !local.result.ok
-        || !readLocalSessionControlResult(local.result.result)?.localSessions.some(session => session.id === sessionIdOrPrefix)) throw error;
-      return null;
+        credentials, readCredentials: readCredentialsFn, requestId: globalThis.crypto.randomUUID(),
+        ...(duringStartup ? { duringStartup: true } : { afterHomeUnavailable: true }) });
+      return local.kind === 'handled' && local.result.ok
+        && readLocalSessionControlResult(local.result.result)?.localSessions.some(session => session.id === sessionIdOrPrefix) === true;
+    };
+    if (await tryLocalAttach(true)) return null;
+    try {
+      return await resolveAttachContext(sessionIdOrPrefix, credentials, {
+        ...deps, getAccountEncryptionCurrentnessFn: getCommandAccountEncryptionCurrentness,
+      });
+    } catch (error) {
+      const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+      const failure = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+      if ((failure.kind === 'network' || failure.kind === 'timeout' || failure.kind === 'server_error')
+        && await tryLocalAttach(false)) return null;
+      throw error;
     }
   })();
   const resolvedSessionId = context?.sessionId ?? sessionIdOrPrefix;

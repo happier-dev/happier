@@ -888,7 +888,11 @@ export class ApiSessionClient extends EventEmitter {
     });
     /** The Home refused this process's sign-in, which it keeps to its end: rows stored on this computer are sent by the next host. */
     private readonly homeRefusedAbortController = new AbortController();
-    private readonly cancelDisconnectedCloseWrites = () => this.socketAckAbortController.abort();
+    private readonly cancelDisconnectedCloseWrites = () => {
+        this.socketAckAbortController.abort();
+        // Closing with a disconnected Home keeps new writes in the existing journal.
+        this.durableMutationOutbox.deactivateDelivery();
+    };
     private readonly pendingRegisteredSessionStateFieldUpdates = new Set<Promise<void>>();
     private readonly semanticSessionEndMutationId = `session-end:${randomUUID()}`;
     private endSessionAndClosePromise: Promise<void> | null = null;
@@ -5748,6 +5752,7 @@ export class ApiSessionClient extends EventEmitter {
             const session = await this.runSessionRequest(() => fetchSessionByIdCompat({
                 token: this.token, sessionId: this.sessionId,
                 sessionDetailProof: this.transport.sessionDetailProof, reason: 'session-control',
+                signal: this.socketAckAbortController.signal,
             }));
             if (session?.latestTurnStatus !== 'failed') return;
             turnId = session.latestTurnId ?? null;

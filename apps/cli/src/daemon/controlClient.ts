@@ -632,6 +632,7 @@ export async function stopDaemonSession(
   const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
   const result: unknown = await daemonPost('/stop-session', { sessionId }, {
     ...options,
+    allowLocalSessionControl: true,
     reportNoDaemonBeforeDispatch: true,
   });
   if (result === DAEMON_CONTROL_NOT_SENT_NO_DAEMON) return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
