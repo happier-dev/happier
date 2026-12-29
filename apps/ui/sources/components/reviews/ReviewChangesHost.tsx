@@ -59,6 +59,8 @@ export type ReviewChangesHostProps = Readonly<{
     renderFileNotes?: ScmReviewComparisonChrome['renderFileNotes'];
     onOpenFile?: (path: string) => void;
     active?: boolean;
+    /** The container already stands on its page's edge (an entry's tab), so the changes add no inset of their own. */
+    contained?: true;
 }>;
 
 const ignore = () => {};
@@ -150,10 +152,10 @@ function capturedExcerpt(snapshot: Readonly<{ beforeContext: readonly string[]; 
 }
 
 /** Explain why the full changes cannot be shown, then show the retained excerpts. */
-export function ReviewChangesUnavailable(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment'> &
+export function ReviewChangesUnavailable(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment' | 'contained'> &
     (Readonly<{ reason: string | null }> | Readonly<{ noComparison: true }>)) {
     const noComparison = 'noComparison' in props;
-    return <View style={[excerptStyles.list, excerptStyles.inset]}>
+    return <View style={[excerptStyles.list, props.contained ? null : excerptStyles.inset]}>
         <SurfaceStateCard testID="review-changes-unavailable" kind="empty" layout="inline"
             title={t(noComparison ? 'reviewWalkthrough.detail.noComparisonAvailable' : 'reviewWalkthrough.detail.noMachineTitle')}
             reason={noComparison ? undefined : props.reason ?? t('reviewWalkthrough.detail.noMachineReason')} />
@@ -185,7 +187,7 @@ function ScopedReviewChanges(props: ReviewChangesHostProps) {
     if (resolution.kind !== 'bound' || !areServerAccountScopesEqual(resolution.scope, props.scope)) return null;
     const capture = props.capture;
     const comparison = capture && scmReviewComparisonOfSource(capture.input.source, capture.input.comparisonId);
-    if (!capture || !comparison) return <ReviewChangesUnavailable noComparison comments={props.comments} onOpenComment={props.onOpenComment} />;
+    if (!capture || !comparison) return <ReviewChangesUnavailable noComparison contained={props.contained} comments={props.comments} onOpenComment={props.onOpenComment} />;
     const identity = JSON.stringify([props.scope.serverId, props.scope.accountId, props.reviewId, props.roundOrdinal, capture.input.comparisonId]);
     return <BoundReviewChanges key={identity} {...props} identity={identity} capture={capture} comparison={comparison} />;
 }
@@ -251,13 +253,13 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
     ), [capture, comparison, machine, marks, openFile, openPhoneFile, scopeLabel, serverId]);
     const unavailable = reachability.unreachable ? describeCheckoutUnreachable(reachability) : index.error;
     const notShared = !index.comparison && index.failure !== null && classifyMachineReadAccessRefusal(index.failure) === 'access-denied';
-    if (reachability.unreachable || notShared) return <ReviewChangesUnavailable reason={notShared ? null : unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
+    if (reachability.unreachable || notShared) return <ReviewChangesUnavailable reason={notShared ? null : unavailable} contained={props.contained} comments={props.comments} onOpenComment={props.onOpenComment} />;
     const filesState = index.comparison ? null : unavailable ? <>
         <SurfaceStateCard size="line" kind="error" title={unavailable} action={{ label: t('common.retry'), onPress: index.retry }} />
         <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />
     </> : <SurfaceStateCard kind="loading" title={t('common.loading')} />;
     // The changes keep the page's column, on the edge its sections and tabs stand on.
-    return <View style={[excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted comparison={comparison} view={props.view} scopeLabel={scopeLabel}
+    return <View style={[props.contained ? null : excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted comparison={comparison} view={props.view} scopeLabel={scopeLabel}
         scopeOptions={NO_SCOPE_OPTIONS} onSelectComparison={ignore} onSelectView={selectView} rootPath={cwd}
         activeReviewFile={activeReviewFile} onVisibleFileRowCountChange={setIndexPageSize}
         explain={false} onExplainChange={ignore} filesState={filesState}

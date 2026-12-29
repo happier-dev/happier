@@ -7,8 +7,9 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { formatReviewFindingLocation, reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifact } from '@/sync/store/hooks';
@@ -36,13 +37,14 @@ export function ReviewEarlierOpenFindings(props: Readonly<{
     .sort((left, right) => right.createdAt - left.createdAt || left.commentId.localeCompare(right.commentId)), [props.items]);
   if (open.length === 0) return null;
   const hidden = open.length - visible;
-  return <ItemGroup testID="review-earlier-open" title={t('reviewWalkthrough.detail.earlierOpenTitle')}
+  // Flat on the column's own edge, like the findings above it on both pages.
+  return <ListPresentationProvider value="page" pageInsets="contained"><ItemGroupDefaultSurfaceProvider value="flat"><ItemGroup testID="review-earlier-open" constrainToContentWidth={false} title={t('reviewWalkthrough.detail.earlierOpenTitle')}
     description={t('reviewWalkthrough.detail.earlierOpenNote')}
     action={hidden > 0 ? <TextLinkButton testID="review-earlier-open:more" size="meta"
       label={t('reviewWalkthrough.finished.andMore', { count: hidden })}
       onPress={() => setVisible(current => current + VISIBLE_STEP)} /> : undefined}>
     {open.slice(0, visible).map(finding => <EarlierOpenFindingRow key={finding.commentId} finding={finding} scope={props.scope} />)}
-  </ItemGroup>;
+  </ItemGroup></ItemGroupDefaultSurfaceProvider></ListPresentationProvider>;
 }
 
 function EarlierOpenFindingRow({ finding, scope }: Readonly<{ finding: OpenFinding; scope: ServerAccountScope | null }>) {

@@ -100,6 +100,7 @@ export function ReviewRoundChanges(
         onSelectView={setView}
         onOpenComment={openComment}
         active={presented}
+        contained
       />
     </>
   );
