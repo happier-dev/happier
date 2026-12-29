@@ -153,7 +153,12 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       verifyMachineAdmission: async () => true }) });
   registerProjectOpenRpcHandlers(rpc, { serverId: homeId, machineId, runtime: { serverId: homeId, machineId, serverHttpBaseUrl: home.url,
     accountId: 'custodian', readAgentIsolation: () => ({ enabled: false }),
-    prepareRequesterCredentials: async () => ({ connectedAccounts: createRunRepositoryAccounts(input.guestAccounts ?? [], usedByGuest), dispose: async () => {} }),
+    prepareRequesterCredentials: async account => {
+      expect(account.authorization.binding.accountId).toBe('guest');
+      const connectedAccounts = createRunRepositoryAccounts(input.guestAccounts ?? [], usedByGuest);
+      return { connectedAccounts, prepareConnectedAccountOperationSelection: connectedAccounts.prepareOperationSelection,
+        dispose: async () => {} };
+    },
     readCredentials: async () => { throw new Error('Project Open used the installed Account'); } } });
   const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
   const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
@@ -556,6 +561,17 @@ describe.skipIf(process.platform === 'win32').each(['schedule', 'event'] as cons
     expect(run.outcome, JSON.stringify(run)).toMatchObject({ state: 'succeeded' });
     expect(await readFile(join(run.target!.project.directory, 'second-step.txt'), 'utf8')).toBe('selected branch\n');
     expect([...new Set(computer.usedByGuest)]).toEqual(['guest-default']);
+    expect(computer.usedByOwner).toEqual([]);
+  });
+
+  it('opens a private repository with the guest’s explicitly selected connected account', async () => {
+    const computer = await createPoolComputer({ startedBy,
+      choice: { gitAccount: { service, accountId: 'guest-selected' } },
+      guestAccounts: ['guest-default', 'guest-selected'], forgeAccepts: 'token-guest-selected' });
+    const run = await computer.tick(1_000);
+    expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ state: 'succeeded' });
+    await expect(readFile(join(run.target!.project.directory, 'second-step.txt'), 'utf8')).resolves.toBe('selected branch\n');
+    expect([...new Set(computer.usedByGuest)]).toEqual(['guest-selected']);
     expect(computer.usedByOwner).toEqual([]);
   });
 

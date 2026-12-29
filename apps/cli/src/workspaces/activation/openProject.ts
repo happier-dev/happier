@@ -400,9 +400,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       || isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation)
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
         && executionIdentity.requester.accountId === admission.custodianAccountId);
-    const ownerCloneAccount = usesOwnerRoot && input.materialization.kind === 'clone' ? input.materialization.gitAccount : undefined;
-    // Native Machine management does not grant access to the daemon Account's GitHub connection.
-    if (ownerCloneAccount && executionIdentity.requester.accountId !== runtime.accountId)
+    const directCloneAccount = usesOwnerRoot && input.materialization.kind === 'clone' ? input.materialization.gitAccount : undefined;
+    // A guest's native checkout can select credentials only inside their admitted SCM scope.
+    if (directCloneAccount && executionIdentity.requester.accountId !== runtime.accountId && custody.kind !== 'another_account')
       return refused(SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED);
     // Verified ingress admits this finite operation once. Its captured identity
     // remains local; cancellation and the native lifetime retire ongoing work.
@@ -816,7 +816,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               admittedAction: authorization ? { authorization, input } : undefined, signal });
           },
         } : {}),
-        ...(ownerCloneAccount ? { cloneAccountSelection: { account: ownerCloneAccount,
+        ...(directCloneAccount ? { cloneAccountSelection: { account: directCloneAccount,
           operationId: acceptance?.operationId ?? context.localActionContext?.actionRequestId
             ?? context.transportRequestId ?? context.callerInputAuthorization?.binding.requestId } } : {}),
         onEffectsIssued: () => { effectsIssued = true; },
