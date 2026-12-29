@@ -517,6 +517,9 @@ describe('accepted Project Service declaration starter', () => {
             inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
         const { targets } = await feed.getSnapshot();
         expect(targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        expect(targets[0]!.diagnostics).toContainEqual(expect.objectContaining({
+            establishmentFailure: result.establishmentFailure,
+        }));
         expect(targets[0]!.diagnostics?.some(diagnostic =>
             diagnostic.establishmentFailure?.afterReady === true)).toBe(false);
         // What the App shows as the service's output is always a sentence or what it printed, never a bare code.

@@ -1380,11 +1380,15 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 : observed.kind === 'signal' ? `The command was ended by ${observed.signal} and printed nothing.` : undefined;
         }
         let programLeftInBackground = false;
-        function retainProjectEstablishmentFailure(): void {
+        function retainProjectEstablishmentFailure(error: unknown): void {
             if (scope.kind !== 'project' || !process || entry.lifecycle.signal.aborted || !isGenerationUsable()) return;
             const message = processTerminal?.kind === 'result' ? processFailureMessage(processTerminal.result) : undefined;
+            const details = isPluginError(error) ? error.details : undefined;
+            const failure = details && typeof details === 'object' && 'establishmentFailure' in details
+                ? details.establishmentFailure : undefined;
             setUnhealthy(spec.mode.kind === 'native' ? 'native_service_start_failed' : 'plugin_managed_server_process_failed', {
                 ...(message ? { message } : {}),
+                ...(failure ? { details: { establishmentFailure: failure } } : {}),
             });
             // Nothing the program printed says this, so the service's own record names the cause.
             if (programLeftInBackground) setUnhealthy('program_left_in_background' satisfies LocalServiceEstablishmentFailureV1['cause']);
@@ -3027,7 +3031,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         try {
             return await establishHandle();
         } catch (error) {
-            retainProjectEstablishmentFailure();
+            retainProjectEstablishmentFailure(error);
             try {
                 await cleanup();
                 cleanupCustody?.release();
