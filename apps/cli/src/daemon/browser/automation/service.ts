@@ -645,8 +645,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       if (!wasControlling && !(wasConnected && runtime.humanViewers.size === 0 && runtime.humanViewerId === null)) return;
       runtime.humanViewerId = null;
       if (runtime.inputControl.getStatus().controller !== 'human') return;
-      // Viewer disconnect releases physical input. The view stays held until Hand back.
-      await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver('owner_disconnected'));
+      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver('owner_disconnected'))) return;
+      // A different live viewer may claim control while the old pointer is draining.
+      if (runtime.humanViewerId !== null) return;
+      if (runtime.inputControl.handBack()) emitController(view);
     },
     async handBack(view) {
       const runtime = runtimeFor(view);
