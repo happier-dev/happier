@@ -406,30 +406,44 @@ describe('git patch-id squash/rebase-merged detection', () => {
         await expect(access(wtDirtySquash)).resolves.toBeUndefined();
     });
 
-    it('keeps squash-merged branches visible in readGitRetentionFacts unpushedBranches with advisory mergedByPatchId: true', async () => {
+    it('shares base reads for overlapping branches and marks only the squash as integrated in retention facts', async () => {
         const { repo } = await createRepoWithRemoteFixture();
         git(repo, 'checkout', '-b', 'branch-squashed', 'main');
         await writeFile(join(repo, 'squashed.txt'), 'content\n');
         git(repo, 'add', 'squashed.txt');
-        git(repo, 'commit', '-m', 'will be squashed');
+        git(repo, 'commit', '-m', 'first part of squash');
+        await writeFile(join(repo, 'squashed.txt'), 'content\nlanded\n');
+        git(repo, 'commit', '-am', 'second part of squash');
 
         git(repo, 'checkout', '-b', 'branch-unmerged', 'main');
-        await writeFile(join(repo, 'unmerged.txt'), 'still local\n');
-        git(repo, 'add', 'unmerged.txt');
-        git(repo, 'commit', '-m', 'not landed');
+        await writeFile(join(repo, 'squashed.txt'), 'still local\n');
+        git(repo, 'add', 'squashed.txt');
+        git(repo, 'commit', '-m', 'first local change');
+        await writeFile(join(repo, 'squashed.txt'), 'still local\nnot landed\n');
+        git(repo, 'commit', '-am', 'second local change');
+        git(repo, 'branch', 'branch-ancestor', 'main');
 
         git(repo, 'checkout', 'main');
         git(repo, 'merge', '--squash', 'branch-squashed');
         git(repo, 'commit', '-m', 'squash branch-squashed');
         git(repo, 'push', 'origin', 'main');
 
-        const retention = await runWithRealGitScmRuntime(() => readGitRetentionFacts(repo, repo));
+        const real = createRealGitScmBackendRuntimeServices();
+        const launches: { args: readonly string[]; stdin?: string }[] = [];
+        const retention = await runWithGitScmCommandRunner(input => {
+            launches.push({ args: input.args, stdin: input.stdin });
+            return 'stdoutConsumer' in input ? real.runCommandStreaming!(input) : real.runCommand(input);
+        }, () => readGitRetentionFacts(repo, repo));
         expect(retention?.kind).toBe('main');
-        expect(retention?.losses?.unpushedBranches).toEqual(expect.arrayContaining([
-            { name: 'branch-squashed', ahead: 1, mergedByPatchId: true },
-            { name: 'branch-unmerged', ahead: 1 },
-        ]));
-        expect(retention?.losses?.unpushedBranches).toHaveLength(2);
+        expect(retention?.losses?.unpushedBranches).toEqual([
+            { name: 'branch-squashed', ahead: 2, mergedByPatchId: true },
+            { name: 'branch-unmerged', ahead: 2 },
+        ]);
+        const squash = git(repo, 'rev-parse', 'main');
+        expect(launches.filter(({ args, stdin }) => args[0] === 'log' && args.includes('-p') && stdin === `${squash}\n`))
+            .toHaveLength(1);
+        expect(launches.filter(({ args }) => args[0] === 'log' && args.includes('--full-diff') && !args.includes('--stdin')))
+            .toHaveLength(1);
     });
 
     it('still detects a squash-merged branch after more than 500 subsequent commits on base', async () => {

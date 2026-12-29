@@ -4,7 +4,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { toRepoRootLiteralPathspec } from '../literalPathspec.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { runScmCommand, type ScmExecResult } from '../runtime.js';
-import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
+import { createPatchIdBaseReads, detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 /*
  * Reads that answer for every branch of one repository with a fixed number of Git processes.
@@ -249,6 +249,7 @@ async function readGitBranchIntegrations(input: GitReadInput & Readonly<{
     const landed = changes && await readPathSetsChangedByOneCommit({ ...input, baseRefs: [input.baseRef] },
         changes.flatMap(({ branch, tip }) => [branch, tip]).filter(paths => paths.length > 0),
         branches.map(({ mergeBase }) => mergeBase));
+    const baseReads = createPatchIdBaseReads();
     await mapWithConcurrency([...branches.entries()], BRANCH_COMPARE_CONCURRENCY, async ([index, { head, mergeBase, hasMergeCommit }]) => {
         if (!changes || !landed) {
             integrations.set(head, UNMERGED_INCOMPLETE);
@@ -262,7 +263,7 @@ async function readGitBranchIntegrations(input: GitReadInput & Readonly<{
             return;
         }
         const { mergeStatus, incomplete } = await detectPatchIdMergedInBase({ cwd: input.cwd, baseRef: input.baseRef,
-            headRef: head, mergeBase, branchEvidence: { changedPaths: branch, hasMergeCommit }, signal: input.signal });
+            headRef: head, mergeBase, branchEvidence: { changedPaths: branch, hasMergeCommit }, signal: input.signal, baseReads });
         integrations.set(head, incomplete ? UNMERGED_INCOMPLETE : { mergeStatus });
     });
     return integrations;
