@@ -265,7 +265,7 @@ describe('delegated managed preset origination', () => {
         },
     );
 
-    it.each(['team-controller', 'local-refusal'] as const)(
+    it.each(['team-controller', 'pressed-workflow', 'local-refusal'] as const)(
         'routes exact E2EE preset acquisition from the public Action (%s)', async placement => {
             const homeId = 'srv_e2ee_preset';
             const serverUrl = 'https://e2ee-preset-acquire.example.test';
@@ -291,7 +291,7 @@ describe('delegated managed preset origination', () => {
             const preset = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId, revision: 4,
                 owner: { kind: 'team', teamId: 'team' }, contentEncryptionMode: 'e2ee', ...sealed,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-                ...(placement === 'team-controller' ? { controller, teamAcquireDelegated: true } : {}) });
+                ...(placement !== 'local-refusal' ? { controller, teamAcquireDelegated: true } : {}) });
             const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId });
             const override = await withManagedPresetFixtureDataKey({ serverId: homeId, accountId, encryption, projection },
                 dataKey => createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee', dataKey,
@@ -359,7 +359,8 @@ describe('delegated managed preset origination', () => {
 
             const managedAcquireSentRequest = {};
             const press = () => executeManagedMachineNativeAction({ account, actionId, input,
-                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId, managedAcquireSentRequest } });
+                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId, managedAcquireSentRequest,
+                    ...(placement === 'pressed-workflow' ? { workflowComputerStart: true } : {}) } });
             const result = await press();
             if (placement === 'local-refusal') {
                 expect(result).toMatchObject({ ok: false, errorCode: 'guest_cli_identity_unavailable',

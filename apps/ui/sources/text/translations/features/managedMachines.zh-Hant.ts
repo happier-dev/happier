@@ -472,7 +472,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "無法結束先前的嘗試，因此沒有傳送新的請求。請再試一次。",
             stillBeingMade: "這台機器仍在建立中。請稍後再試，以繼續使用它。",
             fullAccessRequired: "新雲端機器對你的帳戶只有受限的存取權限，而受限的機器無法執行此工作。請將「新雲端機器的帳戶存取權限」設為完整存取，然後再試一次。",
-            fullAccessAfterCreation: "用其他人的預設組建立的電腦一開始只有受限的存取權限，工作流程暫時無法在其上執行。請先建立電腦，在其頁面選擇「授予完整權限」，然後在那裡啟動工作流程。",
+            fullAccessAfterCreation: "Happier 無法在同一步驟中建立這部電腦並開始工作。如果可以另外建立電腦，請等它出現在「機器」中後再選取。",
             poolComputersRestricted: "此集區已啟動允許的全部機器，且無法再次使用存取權限受限的機器。請開啟其中一台並選擇「授予完整權限」，或選擇其他機器。",
             removalFailedTitle: ({ name }: { name: string }) => `無法刪除 ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `你已停止啟動 ${name}`,

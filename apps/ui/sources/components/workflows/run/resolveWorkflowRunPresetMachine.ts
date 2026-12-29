@@ -43,7 +43,7 @@ export type WorkflowRunComputerRequest = Readonly<{ runId: string; computers: Wo
 /** The request for a computer, and its setup's name when the App makes it itself: then the Run starts from this page only. */
 export type WorkflowRunPendingComputer = Readonly<{ requestId: string; keepOpenFor?: string }>;
 /** Where the Run goes. `input` is the start its computer was given: this page sends the same one, so both start one Run. */
-export type WorkflowRunComputerPlacement = Readonly<{ project: WorkflowProjectTargetV1; input?: WorkflowRunStartRequestV1 }>;
+export type WorkflowRunComputerPlacement = Readonly<{ project: WorkflowProjectTargetV1; input?: WorkflowRunStartRequestV1; acquiredWorkflowComputer?: true }>;
 
 function refuse(code: string, rawDetails?: unknown, actionFailure?: ActionExecuteFailure): never {
     throw new WorkflowActionError({ message: code, rawCode: code, rawDetails, actionFailure });
@@ -79,7 +79,7 @@ function createRunComputerDraft(preset: RunPreset, pool?: Readonly<{ poolId: str
     return createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
         selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: pool?.revision ?? preset.revision, ...(pool ? { poolId: pool.poolId } : {}) },
         presetContentOverride: { content: preset.recipientProjection.content },
-        presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name } });
+        presetOrigin: { ...managedMachinePresetOrigin(preset, true), name: preset.name } });
 }
 
 /**
@@ -168,9 +168,11 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     if (!selection || selection.kind !== 'preset') refuse('managed_not_found');
     const { directory, projectFilesSource } = placement;
     const projectFiles = placement.projectFiles ?? (admitted ? readManagedMachinePresetProjectFiles(admitted) : preset?.projectFiles);
-    const homeStarts = draft?.presetOrigin?.homeCreates && preset?.owner.kind === 'account' && preset.owner.accountId === lifetime.scope.accountId;
+    const homeStarts = draft?.presetOrigin?.homeCreates && !draft.presetOrigin.homeFunding
+        && preset?.contentEncryptionMode === 'plain' && preset.owner.kind === 'account' && preset.owner.accountId === lifetime.scope.accountId;
     const admittedPersonalHome = admitted && !admitted.controller && admitted.custodianAccountId === lifetime.scope.accountId
-        && (admitted.enrollmentAccountId ?? admitted.custodianAccountId) === lifetime.scope.accountId;
+        && (admitted.enrollmentAccountId ?? admitted.custodianAccountId) === lifetime.scope.accountId
+        && admitted.preset?.contentEncryptionMode === 'plain';
     const useAuthoredDirectory = !homeStarts && !admittedPersonalHome && !computer.run;
     const asked: ManagedAcquireRunStartV1 = { ...run.start, ...(useAuthoredDirectory && directory ? { directory } : {}),
         ...(projectFiles ? { projectFiles } : {}), ...(projectFilesSource ? { projectFilesSource } : {}) };
@@ -204,7 +206,10 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     }
     // The Home kept nothing of the Run, so a computer that is still off is woken from this page.
     if (name && handed && !made.machine.homeCreation && isManagedMachineAsleep(made.machine)) run.onRequest({ requestId, keepOpenFor: name });
-    return bindManagedRunStartV1(start, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId });
+    return {
+        ...bindManagedRunStartV1(start, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId }),
+        acquiredWorkflowComputer: true,
+    };
 }
 
 /** A pressed Run uses the computer of the selected Preset, keeping its request across retries. */
@@ -219,7 +224,7 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
         const computer = await takeUpRunComputer(place);
         const preset = computer.admitted ? undefined : await readRunPreset({ homeId, id: placement.presetId }, lifetime);
         if (preset && !project.machineId) {
-            const origin = managedMachinePresetOrigin(preset);
+            const origin = managedMachinePresetOrigin(preset, true);
             if (!origin.homeCreates && !origin.controller && !origin.controllerPoolId) {
                 const refusal = readAppManagedPresetSetupRefusal(preset.setup);
                 if (refusal) refuse(refusal.errorCode, undefined, refusal);

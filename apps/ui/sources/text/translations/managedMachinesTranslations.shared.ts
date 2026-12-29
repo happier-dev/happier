@@ -488,7 +488,7 @@ export const managedMachinesEn = {
             earlierNotEnded: "The earlier try couldn’t be ended, so nothing new was sent. Try again.",
             stillBeingMade: "This computer is still being made. Try again in a moment to go on with it.",
             fullAccessRequired: "New cloud computers get restricted access to your Account, and a restricted one can’t do this work. Set “Account access for new cloud Machines” to Full, then try again.",
-            fullAccessAfterCreation: "A computer from somebody else’s preset starts with restricted access, and Workflows can’t run there yet. Create the computer first, choose “Give full access” on its page, then start the Workflow there.",
+            fullAccessAfterCreation: "Happier couldn’t create this computer and start your work in one step. If you can create the computer separately, wait for it to appear in Machines before selecting it.",
             poolComputersRestricted: "This pool has started all the machines it may, and it can’t use the ones with restricted access again. Open one of them and choose “Give full access”, or choose another machine.",
             removalFailedTitle: ({ name }: { name: string }) => `Couldn’t delete ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `You stopped starting ${name}`,

@@ -6,6 +6,7 @@ import { log } from '@/log';
 import { randomUUID } from '@/platform/randomUUID';
 
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -64,7 +65,8 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
     /** The canonical result schema's parse, so a malformed reply fails closed. */
     parseResult: (value: unknown) => TResult;
     /** Host-owned target facts; never merged into caller-authored Action input. */
-    context?: Omit<ActionExecutorContext, 'signal'> & Pick<WorkflowActionCallerContext, 'executeChildAction'>;
+    context?: Omit<ActionExecutorContext, 'signal'> & Pick<WorkflowActionCallerContext, 'executeChildAction'>
+        & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>;
     workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
     newWorkflowTriggerId?: AutomationTriggerId;
     /** Routed fields use their captured Home binding; undefined preserves incumbent workflow scope. */

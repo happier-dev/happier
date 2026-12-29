@@ -252,7 +252,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             metadata: { title: selection.name, description: selection.description },
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }) };
-        const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1) => {
+        const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1, acquiredWorkflowComputer?: true) => {
             if (retained === null) {
                 submittedPlacement.current = { project: target, managedIntent: managedMachineCreationIntent(draft) };
             }
@@ -263,6 +263,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     ...(managedCreation === undefined ? {} : { managedCreation }),
                     ...(target === null ? {} : { project: target }),
                 }),
+                ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
                 isInvocationCurrent: () => lifetime.isCurrent() && selectionRef.current === selection,
                 // New keeps its start form in place and says why beside Start (lab T4-ST).
                 refusal: 'inline',
@@ -330,7 +331,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     },
                     ...recovery,
                     retryInstallation,
-                    startRun: (machineId, managedCreation) => startRun({ machineId, directory: managedDirectory }, managedCreation),
+                    startRun: (machineId, managedCreation, acquiredWorkflowComputer) =>
+                        startRun({ machineId, directory: managedDirectory }, managedCreation, acquiredWorkflowComputer),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
                 if (isCurrent() && result.kind === 'delete_requested') {

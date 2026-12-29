@@ -581,7 +581,7 @@ describe('New workflow entry', () => {
             await act(async () => { getStorage().setState({ profileScope: previous }); });
         }
     });
-    it('refuses an encrypted Workflow Start before making a Home computer', async () => {
+    it('asks Home for a computer before starting an encrypted Workflow', async () => {
         const { createManagedMachineSelectionDraft, managedMachinePresetOrigin } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
         const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
         const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -594,12 +594,22 @@ describe('New workflow entry', () => {
         const accountId = 'account-a';
         const secret = new Uint8Array(32).fill(59);
         const credentials = { token: createServedHomeAccountToken(accountId, true), secret: encodeBase64(secret, 'base64url') };
-        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId });
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret: secret,
+            incumbentSigningSeed: secret, pqSigningSeed: deriveAccountSigningSeedV2(secret) });
+        const currentness = { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }), ...projection };
+        let storedPreset: unknown;
         home = await serveActionHomes({
             homes: [{ key: 'workflow', serverUrl: 'https://new-workflow.test', serverIdentityId: homeId, accountId, credentials, currentAccount: true, encryptionCurrentness: () => currentness, accountMode: 'e2ee' }],
-            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
-                : request.path === '/v1/features' || request.path === '/v1/features/authenticated'
-                    ? Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } })) : undefined,
+            route: request => {
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated')
+                    return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+                if (request.path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: storedPreset });
+                if (request.path === '/v1/machines/managed/controller/admit') return Response.json({ code: 'provider_unavailable' }, { status: 409 });
+                return undefined;
+            },
         });
         serverId = home.homes.workflow!.id;
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -613,6 +623,10 @@ describe('New workflow entry', () => {
         const recipientProjection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId });
         const preset = { id: 'preset', homeId, revision: 1, owner: { kind: 'account', accountId },
             contentEncryptionMode: 'e2ee', ...content, recipientProjection } as const;
+        storedPreset = {
+            id: preset.id, homeId, revision: preset.revision, owner: preset.owner, contentEncryptionMode: preset.contentEncryptionMode,
+            ...sealed, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        };
         const props: NewSessionSimplePanelProps = { ...panelProps(), selectedMachineId: null, targetServerId: serverId, managedMachineDraft: {
             selection: createManagedMachineSelectionDraft({
                 deferredAuthorPreset: true,
@@ -627,11 +641,12 @@ describe('New workflow entry', () => {
         try {
             await openWorkflowPicker(screen);
             await screen.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
-            const sentence = 'managedMachines.creation.fullAccessAfterCreation';
-            expect(screen.getTextContent()).not.toContain(sentence);
             await screen.pressByTestIdAsync('workflow-run-inputs-run');
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence));
-            expect(home!.requests.filter(({ path }) => path.includes('/machines/managed/') && !path.endsWith('/get'))).toEqual([]);
+            await vi.waitFor(() => expect(home!.requests.filter(({ path }) => path === '/v1/machines/managed/controller/admit'), JSON.stringify(home!.requests.map(request => request.path))).toMatchObject([
+                { body: { input: { selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision }, homeFunding: content.funding } } },
+            ]));
+            const admission = home!.requests.find(({ path }) => path === '/v1/machines/managed/controller/admit');
+            expect(admission?.body).not.toHaveProperty('input.agentStart');
         } finally {
             await screen.unmount();
             restorePopoverGlobals();

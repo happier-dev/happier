@@ -2578,6 +2578,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
 
 type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
     foregroundCreationSetup?: ForegroundManagedCreationSetup;
+    acquiredWorkflowComputer?: true;
     account: LazyActionAccountContext;
     actionId: ExternalActionEncryptionBindingV2['actionId'];
     requestId: string;
@@ -2841,7 +2842,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refusal;
     }
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
-    if (needsAccessClass && foreignCustody && custody.accessClass === undefined) {
+    const acquiredWorkflowComputer = pressedWorkflow && params.acquiredWorkflowComputer;
+    if (acquiredWorkflowComputer && foreignCustody) workflowMode ??= await account.resolveAccountMode(params.signal);
+    if (needsAccessClass && foreignCustody && custody.accessClass === undefined
+        && !(acquiredWorkflowComputer && workflowMode === 'e2ee')) {
         const errorCode = 'requester_account_material_unavailable';
         return { ...failure(errorCode), effectAttempted: false, failureCause: {
             phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
@@ -2912,6 +2916,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         || sessionInput?.managedCreation?.homeId !== foreground.homeId || sessionInput.managedCreation.managedId !== foreground.managedId)) {
         return failure('admission_unavailable');
     }
+    if (acquiredWorkflowComputer && accountMode === 'e2ee'
+        && custody?.custodian.accountId !== account.accountId) return failure('admission_unavailable');
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
     if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
     if (!restrictedSpawn && !restrictedWorkflow && !telemetryRead && !deploymentCarrierDispatch

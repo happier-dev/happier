@@ -473,7 +473,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Nie udało się zakończyć poprzedniej próby, więc nic nowego nie wysłano. Spróbuj ponownie.",
             stillBeingMade: "Ta maszyna jest jeszcze tworzona. Spróbuj ponownie za chwilę, aby kontynuować na niej.",
             fullAccessRequired: "Nowe maszyny w chmurze dostają ograniczony dostęp do Twojego konta, a taka maszyna nie może wykonać tej pracy. Ustaw „Dostęp do konta dla nowych maszyn w chmurze” na Pełny i spróbuj ponownie.",
-            fullAccessAfterCreation: "Komputer z presetu innej osoby zaczyna z ograniczonym dostępem, a przepływy pracy jeszcze nie mogą tam działać. Najpierw utwórz komputer, wybierz „Daj pełny dostęp” na jego stronie, a potem uruchom tam przepływ pracy.",
+            fullAccessAfterCreation: "Happier nie mógł utworzyć tego komputera i rozpocząć pracy w jednym kroku. Jeśli możesz utworzyć komputer osobno, poczekaj, aż pojawi się w sekcji Maszyny, i wybierz go.",
             poolComputersRestricted: "Ta pula uruchomiła wszystkie dozwolone maszyny i nie może ponownie użyć tych z ograniczonym dostępem. Otwórz jedną z nich i wybierz „Daj pełny dostęp” albo wybierz inną maszynę.",
             removalFailedTitle: ({ name }: { name: string }) => `Nie udało się usunąć: ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Zatrzymano uruchamianie ${name}`,

@@ -212,6 +212,14 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   key proves an encrypted Account, so that Machine refuses a Home that reports
   the Account, the Run or a Session as plain. It seals the Run key to nobody
   else Home lists; the guest's own device shares the Run later.
+- **A pressed Workflow on an enrolled Restricted Machine.** Home verifies the
+  enrolled installation's X-Wing key against the Machine owner's signed binding
+  and current encrypted recipient. The requester device seals the Run for that
+  exact installation. The enrolled Machine owner supplies the binding even
+  when a different Account owns the Preset or runs its controller. The pressed
+  admission checks the enrolled installation. When a pressed Workflow makes a
+  Restricted computer from a Preset, the starter owns the new computer. Their
+  app approves the installation's pairing before submitting the Run to it.
 - **Sign-ins that Run borrows.** Starting a Workflow on another person's
   computer lends that computer the connected accounts its steps use until the
   Run ends: those the steps name, plus the guest's default account for each
@@ -1303,8 +1311,13 @@ a change to the Automation revision, requester binding, or a scoped
 credential revision. The Home checks those bindings when admitting a Run.
 The captured Account client arms only an installation of the same Account,
 which yields personal device custody, including for a Team-owned Workflow.
-An encrypted starter still needs a device of their own to arm a trigger. The
-Home refuses a trigger using another Account's controller for that starter.
+An encrypted starter's device holds the keys that sign the arming delegation
+and seal the Workflow material. The device arming path requires a controller
+installation enrolled to that starter's Account. Use access to a Preset
+managed by another Account's controller does not give that controller the
+starter's signing authority or the encrypted Workflow material. Home refuses
+that schedule at save time. Hosted or brokered enrollment for one Run uses
+its own explicitly scoped grant for the allocated installation.
 
 A plain starter with current use access can save an eligible Team Preset
 that another member's controller manages. The enabled Workflow must be able

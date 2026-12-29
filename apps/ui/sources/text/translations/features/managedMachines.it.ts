@@ -472,7 +472,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Non è stato possibile chiudere il tentativo precedente, quindi non è stato inviato nulla di nuovo. Riprova.",
             stillBeingMade: "Questa macchina è ancora in fase di creazione. Riprova tra un momento per continuare con lei.",
             fullAccessRequired: "Le nuove macchine cloud ricevono un accesso limitato al tuo account, e una limitata non può svolgere questo lavoro. Imposta “Accesso all’account per le nuove macchine cloud” su Completo, poi riprova.",
-            fullAccessAfterCreation: "Un computer creato dal preset di un’altra persona parte con accesso limitato e i workflow non possono ancora essere eseguiti lì. Crea prima il computer, scegli “Dai accesso completo” nella sua pagina, poi avvia lì il workflow.",
+            fullAccessAfterCreation: "Happier non ha potuto creare questo computer e avviare il tuo lavoro in un solo passaggio. Se puoi creare il computer a parte, aspetta che appaia in Macchine prima di selezionarlo.",
             poolComputersRestricted: "Questo pool ha avviato tutte le macchine consentite e non può riutilizzare quelle con accesso limitato. Aprine una e scegli “Dai accesso completo”, oppure scegli un’altra macchina.",
             removalFailedTitle: ({ name }: { name: string }) => `Impossibile eliminare ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Hai interrotto l’avvio di ${name}`,

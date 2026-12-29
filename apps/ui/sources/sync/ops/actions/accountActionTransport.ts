@@ -12,6 +12,7 @@ import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/acti
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
+import type { UiActionExecutorContext } from './defaultActionExecutor';
 
 export type AccountActionTransport = (input: Readonly<{
     serverId: string;
@@ -26,6 +27,7 @@ export type AccountActionTransport = (input: Readonly<{
     actionId: ActionId;
     requestId: string;
     invocation: ExternalActionRequesterInvocationV1;
+    acquiredWorkflowComputer?: true;
     /** The requester disclosure the person confirmed for this foreign Workflow start. */
     workflowRequesterDisclosure?: NonNullable<NonNullable<ActionExecutorContext['presentUserConfirmation']>['requesterDisclosure']>;
     /** The Workflow files the person agreed to for this start, by path. */
@@ -38,7 +40,7 @@ export type AccountActionTransport = (input: Readonly<{
 export type UiAccountActionExecute = (args: Readonly<{
     actionId: ActionId;
     input: unknown;
-    context: ActionExecutorContext;
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>;
     signal?: AbortSignal;
 }>) => Promise<unknown>;
 
@@ -118,6 +120,7 @@ export function createUiAccountActionTransport(params: Readonly<{
             payload: args.input,
             actionId: args.actionId, requestId: args.context.actionRequestId ?? randomUUID(), invocation: provenance,
             ...(args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && requesterDisclosure ? { workflowRequesterDisclosure: requesterDisclosure } : {}),
+            ...(args.context.acquiredWorkflowComputer ? { acquiredWorkflowComputer: args.context.acquiredWorkflowComputer } : {}),
             ...(agreedWorkflowFiles ? { agreedWorkflowFiles } : {}),
             ...(reviewDiscussionId ? { reviewDiscussionId } : {}),
             ...(args.context.onTransportIssued ? { onTransportIssued: args.context.onTransportIssued } : {}),

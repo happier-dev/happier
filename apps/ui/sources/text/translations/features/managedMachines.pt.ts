@@ -472,7 +472,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Não foi possível encerrar a tentativa anterior, então nada novo foi enviado. Tente novamente.",
             stillBeingMade: "Esta máquina ainda está sendo criada. Tente novamente em instantes para continuar com ela.",
             fullAccessRequired: "As novas máquinas na nuvem recebem acesso restrito à sua conta, e uma máquina restrita não pode fazer este trabalho. Defina “Acesso à conta para novas máquinas na nuvem” como Completo e tente novamente.",
-            fullAccessAfterCreation: "Um computador criado a partir da predefinição de outra pessoa começa com acesso restrito, e os fluxos de trabalho ainda não podem ser executados nele. Crie primeiro o computador, escolha “Dar acesso total” na página dele e depois inicie o fluxo de trabalho lá.",
+            fullAccessAfterCreation: "O Happier não conseguiu criar este computador e iniciar seu trabalho em uma única etapa. Se você puder criar o computador separadamente, espere até que ele apareça em Máquinas antes de selecioná-lo.",
             poolComputersRestricted: "Este pool já iniciou todas as máquinas permitidas e não pode voltar a usar as que têm acesso restrito. Abra uma delas e escolha “Dar acesso total”, ou escolha outra máquina.",
             removalFailedTitle: ({ name }: { name: string }) => `Não foi possível excluir ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Você interrompeu o início de ${name}`,

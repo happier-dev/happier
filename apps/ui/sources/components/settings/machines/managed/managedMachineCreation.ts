@@ -39,7 +39,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureActionAccountTransport, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
-import { readForegroundCreationRefusal, readManagedMachineReadSnapshotBasis } from '@/sync/ops/machines/managedMachineReadBasis';
+import { readForegroundCreationRefusal, readManagedMachinePresetAuthorshipRefusal, readManagedMachineReadSnapshotBasis } from '@/sync/ops/machines/managedMachineReadBasis';
 import { openManagedMachineReadSnapshots, readManagedMachinePresetProjectFiles } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { machineUpdateMetadata } from '@/sync/ops/machineFinitePolicy';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
@@ -51,7 +51,6 @@ import type { ActionOperationObservation } from '@/sync/domains/actionOperations
 import { buildManagedInstallationRetryInput, canRetryManagedInstallation, managedCreationSetup } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { buildManagedMachineDeleteInput, isManagedMachineGone, qualifyManagedMachineDeleteReview, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, sendAnsweredManagedMachineDelete } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS } from '@/sync/domains/workflows/workflowComputerStartRefusal';
 import { readStartsWithoutAccountKey } from './cloudMachineDefaultAccess';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import type { ForegroundManagedCreationSetup, UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
@@ -687,9 +686,6 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
                 if (current()) input.onProgress({ kind: 'idle' });
                 return { kind: 'failed', code: accepted.code };
             }
-            if (accepted.code === WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS) {
-                return fail('full_access_required', undefined, undefined, undefined, 'startsWithoutAccountKey');
-            }
             // A failed installation leaves the computer there to try once more.
             const kept = input.retryInstallation ? await read() : null;
             const withoutKey = accepted.code === 'full_access_required' && draft?.presetOrigin
@@ -797,8 +793,17 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
     if (!deletes && isManagedMachineCreationEnded(machine)) {
         return fail(machine.startRefusal ?? operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
-    const foregroundFunded = deferredAuthorPreset && draft.presetOrigin.homeFunding && !controller;
-    // Decided by what this person picked alone: such a rental has no controller, and one the Home names never ends the check.
+    // A repeated Workflow press has the admitted snapshot in place of its original draft.
+    const admittedBasis = !draft && input.workflowComputerStart && alreadyAdmitted?.homeCreation
+        ? readManagedMachineReadSnapshotBasis(alreadyAdmitted) : null;
+    const resumedFunding = admittedBasis?.foregroundCreationSetup !== undefined
+        && alreadyAdmitted?.custodianAccountId === input.scope.accountId;
+    if (!deletes && resumedFunding && admittedBasis) {
+        const refused = readManagedMachinePresetAuthorshipRefusal(admittedBasis.originalRead.presetContent);
+        if (refused) return fail(refused.errorCode, undefined, undefined, refused);
+    }
+    const foregroundFunded = !controller && (resumedFunding || (deferredAuthorPreset && draft.presetOrigin.homeFunding));
+    // A fresh press checks its selected content; a repeated press uses the admitted, authored content.
     const readPickedContentRefusal = (row: ManagedMachineReadSnapshotV1) => deferredAuthorPreset && draft.presetOrigin.homeFunding
         ? readForegroundCreationRefusal(row, draft.presetContentOverride.content) : null;
     const handsBackWhenReady = (row: ManagedMachineReadSnapshotV1) => Boolean(foregroundFunded

@@ -367,6 +367,9 @@ async function requireUiPrivateCreationSetup(params: UiManagedAcquireParams, inp
                 }
             }
         }
+        // The private setup carrier belongs to Session birth. A standalone Workflow cannot execute it.
+        const workflowSetupRefusal = params.context.workflowComputerStart && readAppManagedPresetSetupRefusal(base.setup);
+        if (workflowSetupRefusal) throw new ManagedMachineControllerError(workflowSetupRefusal.errorCode, undefined, undefined, undefined, workflowSetupRefusal);
         const refusal = readPrivateCreationSetupRefusalV1(base.setup);
         if (refusal) throw new ManagedMachineControllerError(refusal);
         if (base.setup) {

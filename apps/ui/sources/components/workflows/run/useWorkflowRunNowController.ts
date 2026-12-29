@@ -76,6 +76,7 @@ export type WorkflowRunNowRequest = Readonly<{
     subject?: WorkflowRunStartRequestV1['subject'];
     /** Immutable birth relationship for a Machine created for this task. */
     managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
+    acquiredWorkflowComputer?: true;
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
@@ -219,8 +220,11 @@ async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & R
 async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
     computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime) {
     const reviewed = readWorkflowRunStartInput(request);
-    const { project, input = reviewed } = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
-    const context = project === undefined && request.originSessionId === undefined ? undefined : {
+    const placement = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
+    const { project, input = reviewed } = placement;
+    const acquiredWorkflowComputer = placement.acquiredWorkflowComputer ?? request.acquiredWorkflowComputer;
+    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer ? undefined : {
+        ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
         ...(request.originSessionId === undefined ? {} : { defaultSessionId: request.originSessionId }),
         ...(project === undefined ? {} : { externalActionTarget: {
             kind: 'machine' as const,

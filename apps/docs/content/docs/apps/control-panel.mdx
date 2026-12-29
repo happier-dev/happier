@@ -164,8 +164,13 @@ A Machine you get through somebody else's preset, such as one of your Team's, de
 your Account:
 
 - **End-to-end encrypted Account**: it always starts **Restricted**, without asking you.
-  Ordinary Sessions work there. Importing Agent sign-ins, Agents that start other Agents,
-  reusing the Machine for scheduled Runs and Machine Pools need Full access. To
+  Ordinary Sessions work there. Once the Machine is signed in, you can select it and
+  press **Run** for a supported Workflow if the Machine owner also has an encrypted
+  Account and has signed the installation key. When you select a Preset that makes a
+  Restricted Machine for you, keep the app open while it signs the new installation
+  into your Account and starts the Run.
+  Importing Agent sign-ins, Agents that start other Agents, and reusing a Restricted
+  Machine for scheduled Runs or Machine Pools still need Full access. To
   allow them, create the Machine first, open the Machine's page and choose **Give full access**. This computer then gets
   your encryption key. It is sent through this Home, so choose this only if you trust the
   people who run it. Sessions running there may be interrupted. The computer that set the

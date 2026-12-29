@@ -1,4 +1,3 @@
-import { WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS } from '@/sync/domains/workflows/workflowComputerStartRefusal';
 import { isManagedMetadataControlActionIdV1, isManagedStartV1, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
     readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema,
@@ -135,30 +134,6 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             throw error;
         }
     }
-    const requiresOwnWorkflowComputer = context.workflowComputerStart && acquireInput
-        && await account.resolveAccountMode(params.signal) === 'e2ee';
-    if (requiresOwnWorkflowComputer && acquireInput) {
-        // Until a Run can carry its own keys, this new computer must come from the starter's own controller and Preset.
-        if (isManagedPresetAcquireInputV1(acquireInput)) {
-            if (acquireInput.homeFunding || presetOrigin?.homeCreates) return failure(WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS);
-            if (!presetSnapshot) {
-                const { homeId, id } = acquireInput.selection;
-                try {
-                    const read = await createMachinePresetActionClient({ request: account.request }).execute('machines.presets.get',
-                        { homeId, id }, { signal: params.signal });
-                    if (read.kind === 'refused') return failure(read.code);
-                    presetSnapshot = read.preset;
-                } catch (error) {
-                    if (error instanceof MachinePresetActionError) return failure(error.errorCode);
-                    throw error;
-                }
-            }
-            account.assertCurrent();
-            if (presetSnapshot.revision !== acquireInput.selection.revision) return failure('request_conflict');
-            if (presetSnapshot.owner.kind !== 'account' || presetSnapshot.owner.accountId !== account.accountId)
-                return failure(WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS);
-        }
-    }
     if (acquireInput && presetOrigin) {
         let poolFailure: Extract<ActionExecuteResult, { ok: false }> | undefined;
         const bound = await bindUiManagedPresetAcquireOriginV1({
@@ -182,9 +157,6 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         review = resolveManagedAcquireReviewV1(acquireInput);
         scopedControllerAccess = bound.controllerAccess;
     }
-    if (requiresOwnWorkflowComputer && acquireInput && isManagedPresetAcquireInputV1(acquireInput)
-        && scopedControllerAccess?.custodian.accountId !== account.accountId)
-        return failure(WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS);
     if (isOrdinaryMachineSetupNativeActionIdV1(actionId) || isMachineSetupCombinedActionIdV1(actionId)) {
         const selected = ManagedMachineActionInputSchemasV1[actionId].parse(input);
         const addressedContext = { ...context, externalActionTarget: context.externalActionTarget?.kind === 'machine'

@@ -7586,6 +7586,7 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   /** The draft's private recovery read, used only by the encrypted scoped Start transport. */
   recoverScopedSessionStart?: import('@/sync/api/externalActionAccountTransport').RecoverScopedSessionStart;
   foregroundCreationSetup?: import('@/sync/api/externalActionAccountTransport').ForegroundManagedCreationSetup;
+  acquiredWorkflowComputer?: true;
   /** Local read-aloud presentation only; never serialized into Action custody. */
   voiceSpeechSource?: import('@/voice/backends/tts/localVoiceTtsProviderControllers').VoiceReadAloudSource;
   /** Reviewed Delete routing only; the receiving owner still admits expectedRevision and authority. Never serialized. */

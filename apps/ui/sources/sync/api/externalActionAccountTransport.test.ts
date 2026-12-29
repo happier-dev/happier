@@ -6170,6 +6170,93 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     }
 });
 
+it('checks the starter owns the Workflow computer returned by managed acquisition before sealing', async () => {
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const secret = getRandomBytes(32);
+    const captured = await captureEncryptedActionHome(secret, 1);
+    const { accountId } = captured;
+    const homeId = binding.serverIdentityId;
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+    const root = { ...binding, actionId, requestId: runId };
+    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installationId = 'workflow-computer-installation';
+    const installation = installationRecipientAnswerFixture(installedEd, installationId);
+    const signingSeed = deriveAccountSigningSeedV2(secret);
+    const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+        homeId, accountId, recoverySecret: secret, incumbentSigningSeed: secret, pqSigningSeed: signingSeed,
+    });
+    const machineId = 'machine-1';
+    const installationBinding = await signMachineInstallationBindingV1({
+        recoverySecret: secret, randomBytes: getRandomBytes,
+        accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+        payload: { v: 1, homeId, accountId, machineId, installationId,
+            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+    });
+    if (!installationBinding) throw new Error('Expected the signed installation fixture');
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+        c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }) } } });
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
+    });
+    let machineOwner = 'another-account';
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+        body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+            ...createPlainMachineRowFixture({ id, accountId: machineOwner }),
+            accessClass: 'restricted', installationId, installationPublicKey: encodeBase64(installedEd.publicKey),
+            access: { custodian: { accountId: machineOwner, displayName: machineOwner }, role: machineOwner === accountId ? 'manage' : 'use',
+                resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' },
+        } : null).json(),
+    }) });
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const actionPath = `/v1/actions/${actionId}`;
+    homes.answer(serverId, mintPath, { select: body => {
+        if (machineOwner !== accountId) return { status: 403, body: { error: 'permission_denied' } };
+        const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: { v: 1, token: 'home-restricted-workflow', installationRecipient: {
+            ...installation, accessClass: 'restricted', installationBinding, custodianRecipient,
+        }, binding: { ...root, machineId, installationId, admittedMachineRole: 'manage',
+            accountEncryptionMode: 'e2ee', custodianAccountId: accountId, restrictedTarget: true,
+            restrictedWorkflowStart: true, workflowRequesterConfirmation,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+        } };
+    } });
+    homes.answer(serverId, actionPath, { body: {} });
+    const press = () => executeOriginalAccountMachineAction({
+        account: captured, machineId, actionId, requestId: runId, authority: 'present_user',
+        acquiredWorkflowComputer: true,
+        input: { runId, source: { kind: 'inline', definition: {
+            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'check',
+                document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+        } } },
+    });
+    const refused = await press();
+    expect(homes.requestsFor(mintPath), JSON.stringify(refused)).toHaveLength(0);
+    expect(homes.requestsFor(actionPath)).toHaveLength(0);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+
+    machineOwner = accountId;
+    const admitted = await press();
+    const [sent] = homes.requestsFor(actionPath);
+    expect(sent, JSON.stringify(admitted)).toBeDefined();
+    const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(sent?.input);
+    if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+    const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
+        installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
+    expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({ runDataKey: expect.any(String) });
+});
+
 it.each([true, false])('keeps closed cause but binds encrypted diagnostic adoption to the issued request (%s)', async correlated => {
     const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(13));
     const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };

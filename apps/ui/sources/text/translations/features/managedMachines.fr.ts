@@ -472,7 +472,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "L’essai précédent n’a pas pu être arrêté, donc rien de nouveau n’a été envoyé. Réessaie.",
             stillBeingMade: "Cette machine est encore en cours de création. Réessaie dans un instant pour continuer avec elle.",
             fullAccessRequired: "Les nouvelles machines cloud reçoivent un accès restreint à ton compte, et une machine restreinte ne peut pas faire ce travail. Règle « Accès au compte pour les nouvelles machines cloud » sur Complet, puis réessaie.",
-            fullAccessAfterCreation: "Un ordinateur créé à partir du préréglage de quelqu’un d’autre démarre avec un accès restreint, et les workflows ne peuvent pas encore s’y exécuter. Crée d’abord l’ordinateur, choisis « Donner un accès complet » sur sa page, puis lances-y le workflow.",
+            fullAccessAfterCreation: "Happier n’a pas pu créer cet ordinateur et démarrer ton travail en une seule étape. Si tu peux créer l’ordinateur séparément, attends qu’il apparaisse dans Machines avant de le sélectionner.",
             poolComputersRestricted: "Ce pool a démarré toutes les machines autorisées et ne peut pas réutiliser celles dont l’accès est restreint. Ouvre l’une d’elles et choisis « Donner un accès complet », ou choisis une autre machine.",
             removalFailedTitle: ({ name }: { name: string }) => `Impossible de supprimer ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Tu as arrêté le démarrage de ${name}`,

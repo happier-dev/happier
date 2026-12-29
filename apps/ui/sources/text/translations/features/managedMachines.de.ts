@@ -472,7 +472,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Der vorige Versuch ließ sich nicht beenden, deshalb wurde nichts Neues gesendet. Versuch es erneut.",
             stillBeingMade: "Dieser Rechner wird noch erstellt. Versuche es gleich noch einmal, um mit ihm weiterzumachen.",
             fullAccessRequired: "Neue Cloud-Rechner bekommen eingeschränkten Zugriff auf dein Konto, und ein eingeschränkter kann diese Arbeit nicht übernehmen. Stell „Kontozugriff für neue Cloud-Rechner“ auf Vollständig und versuche es noch einmal.",
-            fullAccessAfterCreation: "Ein Rechner aus der Vorlage einer anderen Person startet mit eingeschränktem Zugriff, und Workflows können dort noch nicht laufen. Erstelle zuerst den Rechner, wähle auf seiner Seite „Vollständigen Zugriff geben“ und starte den Workflow dann dort.",
+            fullAccessAfterCreation: "Happier konnte diesen Rechner nicht in einem Schritt erstellen und deine Arbeit darauf starten. Wenn du den Rechner separat erstellen kannst, warte, bis er unter „Maschinen“ erscheint, und wähle ihn dann aus.",
             poolComputersRestricted: "Dieser Pool hat alle erlaubten Rechner gestartet und kann die mit eingeschränktem Zugriff nicht noch einmal verwenden. Öffne einen davon und wähle „Vollständigen Zugriff geben“, oder wähle einen anderen Rechner.",
             removalFailedTitle: ({ name }: { name: string }) => `${name} konnte nicht gelöscht werden`,
             stoppedTitle: ({ name }: { name: string }) => `Du hast den Start von ${name} gestoppt`,

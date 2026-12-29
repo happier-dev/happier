@@ -472,7 +472,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "No s’ha pogut acabar l’intent anterior, així que no s’ha enviat res de nou. Torna-ho a provar.",
             stillBeingMade: "Aquesta màquina encara s’està creant. Torna-ho a provar d’aquí a un moment per continuar amb ella.",
             fullAccessRequired: "Les màquines noves al núvol reben accés restringit al teu compte, i una de restringida no pot fer aquesta feina. Posa «Accés al compte per a màquines noves al núvol» a Complet i torna-ho a provar.",
-            fullAccessAfterCreation: "Un ordinador fet amb la configuració predefinida d’una altra persona comença amb accés restringit, i els fluxos de treball encara no hi poden funcionar. Crea primer l’ordinador, tria «Dona accés complet» a la seva pàgina i inicia-hi després el flux de treball.",
+            fullAccessAfterCreation: "Happier no ha pogut crear aquest ordinador i iniciar la feina en un sol pas. Si pots crear l’ordinador per separat, espera que aparegui a Màquines abans de seleccionar-lo.",
             poolComputersRestricted: "Aquest pool ha iniciat totes les màquines permeses i no pot tornar a fer servir les que tenen accés restringit. Obre’n una i tria «Dona accés complet», o tria una altra màquina.",
             removalFailedTitle: ({ name }: { name: string }) => `No s’ha pogut eliminar ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Has aturat l’inici de ${name}`,
