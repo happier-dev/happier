@@ -1,3 +1,4 @@
+import { loadUndici } from '@/utils/loadUndici';
 import { JSONRPCMessageSchema } from "@/mcp/sdk/core";
 import { StreamableHTTPClientTransport, ProtocolError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse, ProtocolErrorCode, SdkErrorCode, SdkError, SdkHttpError } from "@/mcp/sdk/client";
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
@@ -90,6 +91,13 @@ function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | un
   return headers;
 }
 
+async function eventStreamDispatcher() {
+  const { Dispatcher1Wrapper, getGlobalDispatcher } = await loadUndici();
+  // The Events SDK request, negotiated heartbeat, and cancellation own the stream lifetime.
+  return new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (options, handler) =>
+    dispatch({ ...options, bodyTimeout: 0 }, handler)));
+}
+
 function createModernHttpTransport(url: URL, options: HttpOptions) {
   const fetchRequest: FetchLike = options.fetch ?? ((target, init) => fetchWithCredentialRedirectRefusal(
     target, init, undefined, new Set(new Headers(init?.headers).keys()),
@@ -145,6 +153,7 @@ function createModernHttpTransport(url: URL, options: HttpOptions) {
       inFlight.set(message.id, controller);
       try {
         const response = await fetchRequest(url, {
+          ...(message.method === 'events/stream' ? { dispatcher: await eventStreamDispatcher() } : {}),
           method: 'POST',
           headers: requestHeaders(message, options.headers, typeof message.params?.name !== 'string' ? []
             : (message.method === 'tools/call' ? toolParameters

@@ -1,7 +1,9 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server } from "@modelcontextprotocol/server";
@@ -174,6 +176,66 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
       expect(listed.events.map(event => event.name)).toEqual([name]);
     } finally {
       await client.close();
+    }
+  });
+
+  it('delivers an event after the HTTP response has been quiet past the ambient body timeout', async () => {
+    const name = 'incident.created';
+    const event = { eventId: 'incident-1', name, timestamp: '2026-12-29T13:00:00.000Z', data: {} };
+    const previousDispatcher = getGlobalDispatcher();
+    const ambientDispatcher = new Agent({ bodyTimeout: 25 });
+    const opened = Promise.withResolvers<{ response: ServerResponse; id: string | number }>();
+    const server = createServer(async (request, response) => {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const message = JSONRPCRequestSchema.parse(JSON.parse(raw));
+      if (message.method === 'events/stream') {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.write(': open\n\n');
+        opened.resolve({ response, id: message.id });
+        return;
+      }
+      const result = message.method === 'server/discover' ? {
+        supportedVersions: ['2026-07-28'],
+        capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } },
+      } : { events: [] };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', ...result } }));
+    });
+    const stream = new AbortController();
+    try {
+      setGlobalDispatcher(ambientDispatcher);
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing loopback endpoint');
+      const connected = await connectRemoteMcpClient(
+        { transport: 'http', url: `http://127.0.0.1:${address.port}/mcp`, headers: {}, redactionValues: [] },
+        createRemoteMcpOutputRedaction(),
+      );
+      try {
+        const events = createMcpClientSep3415Transport(connected);
+        const received = Promise.withResolvers<unknown>();
+        await events.openEventStream!({ name }, { onEvent: received.resolve, onError: received.reject }, stream.signal);
+        const publish = opened.promise.then(async ({ response, id }) => {
+          // Allow Undici's coarse native body-timeout clock to tick before sending the event.
+          await delay(2_000, undefined, { signal: stream.signal });
+          const notification = { jsonrpc: '2.0', method: 'notifications/events/event', params: {
+            ...event, _meta: { 'io.modelcontextprotocol/related-request-id': id },
+          } };
+          response.write(`data: ${JSON.stringify(notification)}\n\n`);
+        });
+        const [delivered] = await Promise.all([received.promise, publish]);
+        expect(delivered).toMatchObject(event);
+      } finally {
+        stream.abort();
+        await connected.close();
+      }
+    } finally {
+      setGlobalDispatcher(previousDispatcher);
+      await ambientDispatcher.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   });
 
