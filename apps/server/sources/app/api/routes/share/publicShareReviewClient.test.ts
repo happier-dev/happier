@@ -270,7 +270,7 @@ describe('public share guest review client', () => {
         expect(result.ok).toBe(true);
         if (!result.ok) throw new Error(result.failure);
         const rendered = result.value.comments[0]?.opened?.parts;
-        expect(rendered).toEqual([{ fallback: ':ship-it:', label: 'ship-it', readImage: expect.any(Function) }, ':ship-it:']);
+        expect(rendered).toEqual([{ fallback: ':ship-it:', itemType: 'sticker', label: 'ship-it', readImage: expect.any(Function) }, ':ship-it:']);
         const sticker = rendered?.[0];
         if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
         expect(await sticker.readImage(new AbortController().signal)).toBe('data:image/png;base64,iVBORw==');
