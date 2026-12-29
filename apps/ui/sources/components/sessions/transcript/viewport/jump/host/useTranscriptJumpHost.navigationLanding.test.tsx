@@ -217,6 +217,26 @@ describe('transcript jump landing owns the navigation anchor', () => {
         }
     });
 
+    it('shows the tail turn after returning to live without a reader scroll gesture', async () => {
+        const store = getTranscriptNavigationVisibilityStore(SESSION_ID);
+        const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES, isPinned: false });
+        harness.native.visibleRange = { startIndex: 0, endIndex: 3 };
+        const hook = await harness.render({ transcriptNavigationEntries: ENTRIES });
+        const unsubscribe = store.subscribe(() => {});
+        try {
+            await flushHookEffects();
+            await act(async () => { await hook.getCurrent().jumpToTranscriptTarget({ kind: 'seq', seq: 7 }); });
+            expect(store.get().currentAnchorId).toBe(FIRST);
+            await act(async () => { hook.getCurrent().jumpToBottom(); });
+            harness.native.visibleRange = { startIndex: 5, endIndex: 9 };
+            await act(async () => { hook.getCurrent().observeTranscriptNavigationVisibilityForSession(); });
+            expect(store.get().currentAnchorId).toBe(SECOND);
+        } finally {
+            unsubscribe();
+            await hook.unmount();
+        }
+    });
+
     it('drops the landed anchor when its entry leaves the anchor set', async () => {
         const store = getTranscriptNavigationVisibilityStore(SESSION_ID);
         const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES, isPinned: false });

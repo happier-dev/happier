@@ -1081,6 +1081,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
 
     const jumpToBottom = React.useCallback(() => {
         pendingJumpLandingNotificationRef.current = null;
+        landedNavigationAnchorRef.current = null;
         const plan = lifecycleHost.planExplicitJumpTakeover({
             reason: 'jump-to-bottom',
             sessionId,
