@@ -641,6 +641,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.analyticsViews.page.choose'
     | 'plugins.analyticsViews.page.collectorElsewhere'
     | 'plugins.analyticsViews.page.databaseQuery'
+    | 'plugins.analyticsViews.page.databaseUnavailable'
     | 'plugins.analyticsViews.page.deprecatedQuery'
     | 'plugins.analyticsViews.page.draftQuery'
     | 'plugins.analyticsViews.page.editChart'
@@ -12682,6 +12683,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analyticsViews.page.choose",
   "plugins.analyticsViews.page.collectorElsewhere",
   "plugins.analyticsViews.page.databaseQuery",
+  "plugins.analyticsViews.page.databaseUnavailable",
   "plugins.analyticsViews.page.deprecatedQuery",
   "plugins.analyticsViews.page.draftQuery",
   "plugins.analyticsViews.page.editChart",

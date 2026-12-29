@@ -643,6 +643,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "ボードからデータビューを選んでください",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector は別のコンピューターにあります。",
   "plugins.analyticsViews.page.databaseQuery": "データベースクエリ",
+  "plugins.analyticsViews.page.databaseUnavailable": "このデータベースを利用できません。接続とマシンを確認してから、もう一度お試しください。",
   "plugins.analyticsViews.page.deprecatedQuery": "非推奨のクエリ",
   "plugins.analyticsViews.page.draftQuery": "下書きのクエリ",
   "plugins.analyticsViews.page.editChart": "グラフを編集",

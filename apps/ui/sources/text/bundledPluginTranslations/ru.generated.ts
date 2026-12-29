@@ -643,6 +643,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "Выберите представление данных на доске",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector находится на другом компьютере.",
   "plugins.analyticsViews.page.databaseQuery": "Запрос к базе данных",
+  "plugins.analyticsViews.page.databaseUnavailable": "Эта база данных недоступна. Проверьте её подключение и машину, затем повторите попытку.",
   "plugins.analyticsViews.page.deprecatedQuery": "Устаревший запрос",
   "plugins.analyticsViews.page.draftQuery": "Черновик запроса",
   "plugins.analyticsViews.page.editChart": "Изменить график",
