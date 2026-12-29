@@ -52,6 +52,7 @@ type GuestReviewCommentWire = ReturnType<typeof PublicShareReviewGuestCommentsV1
 type GuestCommentPart = string | Readonly<{
     fallback: string;
     label: string;
+    itemType: 'emoji' | 'sticker';
     readImage(signal: AbortSignal): Promise<string | null>;
 }>;
 type PublishedStickerReads = Map<string, Promise<string | null>>;
@@ -212,7 +213,8 @@ export function createPublicShareReviewClient(input: Readonly<{
             const expression = readDiscussionMessageExpressionV1(part);
             if (!expression) return [];
             const fallback = formatExpressionFallbackV1(expression);
-            const address = expression.kind === 'pack_asset' ? readRegistryPublishedAssetMemberAddressV1(expression) : null;
+            if (expression.kind === 'linked_gif') return [`${fallback} · GIF unavailable`];
+            const address = readRegistryPublishedAssetMemberAddressV1(expression);
             // Anonymous visitors can use the share's Home and the built-in public catalog.
             if (!address) return [fallback];
             const { sourceId } = address;
@@ -224,6 +226,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             return [{
                 fallback,
                 label: expression.label,
+                itemType: part.t === 'expression' && part.attachment.presentation.expressionItemType === 'emoji' ? 'emoji' : 'sticker',
                 readImage(signal) {
                     const pending = stickerReads.get(url);
                     if (pending) return pending;

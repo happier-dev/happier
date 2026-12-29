@@ -14,7 +14,7 @@ import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
 import { encodeMarkdownTextQuoteAnchor } from "@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1";
 import { disposePublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
 
-it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker and private pack label in %s review", async mode => {
+it.each(["plain", "e2ee"] as const)("renders an owner's inline emoji, sticker and unavailable GIF in %s review", async mode => {
   const origin = "https://viewer.example.test";
   const encrypted = mode === "e2ee";
   if (encrypted) {
@@ -32,14 +32,19 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   const review = { commentMode: "view_only" as const, commentVisibility: "everyone" as const,
     sealedDiscussionKey: encrypted ? sealPublicShareDataKeyV1({ dataKey: reviewKey, secret: fragmentSecret, randomBytes }) : null,
     email: { mode: "hidden" as const } };
-  const sticker = (packId: string, label: string) => ({
+  const sticker = (packId: string, label: string, expressionItemType?: "emoji") => ({
     t: "expression",
     attachment: {
       v: 1, instanceId: label, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: label,
       value: { kind: "pack_asset", packId, assetId: label, version: "2", label },
-      presentation: { label, typeLabel: "Sticker" },
+      presentation: { label, typeLabel: "Sticker", ...(expressionItemType ? { expressionItemType } : {}) },
     },
   });
+  const gif = { t: "expression", attachment: {
+    v: 1, instanceId: "cheers", attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: "cheers",
+    value: { kind: "linked_gif", providerId: "klipy", vendorId: "cheers", label: "Cheers", attribution: "via KLIPY" },
+    presentation: { label: "Cheers", typeLabel: "GIF" },
+  } };
   const comment = async (id: string, parts: readonly unknown[], replyTo?: string) => {
     const value = { v: 1, parts, publicReview: { name: replyTo ? "Owner" : "Guest" } };
     const content = encrypted
@@ -56,7 +61,7 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   const assetReply = createDeferred<Response>();
   const comments = await Promise.all([
     comment("parent", [{ t: "text", text: "Ready?" }]),
-    comment("reply", [{ t: "text", text: "Ready " }, sticker(publicPack, "ship-it"),
+    comment("reply", [{ t: "text", text: "Ready " }, sticker(publicPack, "ship-it", "emoji"), gif,
       sticker("fb0921df-edc8-4295-a66b-5ee8bbc26eb3", "team-only"),
     ], "parent"),
     comment("expression-only", [sticker(publicPack, "ship-it")], "parent"),
@@ -79,7 +84,7 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
     await vi.waitFor(() => {
       const replies = panel.querySelectorAll("[data-comment-reply]");
       expect(replies).toHaveLength(2);
-      expect(replies[0]?.textContent).toContain("Ready :ship-it::team-only:");
+      expect(replies[0]?.textContent).toContain("Ready :ship-it:");
       expect(replies[1]?.textContent).toContain(":ship-it:");
     });
     assetReply.resolve(new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
@@ -90,6 +95,9 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
       expect(images.map(image => image.getAttribute("src"))).toEqual([
         "data:image/png;base64,iVBORw==", "data:image/png;base64,iVBORw==",
       ]);
+      expect(images[0]?.hasAttribute("data-comment-emoji")).toBe(true);
+      expect(images[1]?.getAttribute("width")).toBe("72");
+      expect(panel.querySelector("[data-comment-reply]")?.textContent).toContain(" · GIF unavailable");
       expect(panel.querySelector("[data-comment-reply]")?.textContent).toContain(":team-only:");
     });
     expect(requests).toEqual([

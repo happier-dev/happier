@@ -397,7 +397,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             body.append(fallback);
             void part.readImage(signal).then(src => {
                 if (!src || signal.aborted) return;
-                const image = element('img', { 'data-comment-sticker': '', alt: part.label, width: '72', height: '72' });
+                const image = part.itemType === 'emoji'
+                    ? element('img', { 'data-comment-emoji': '', alt: part.label })
+                    : element('img', { 'data-comment-sticker': '', alt: part.label, width: '72', height: '72' });
                 image.addEventListener('error', () => image.replaceWith(fallback), { once: true, signal });
                 fallback.replaceWith(image);
                 image.src = src;

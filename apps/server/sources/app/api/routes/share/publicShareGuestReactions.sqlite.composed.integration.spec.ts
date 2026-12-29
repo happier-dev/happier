@@ -100,7 +100,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 attachment: {
                     v: 1, instanceId: crypto.randomUUID(), attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'ready',
                     value: { kind: 'pack_asset', packId: 'review-stickers', assetId: 'ready', version: '2', label: 'Ready' },
-                    presentation: { label: 'Ready', typeLabel: 'Sticker' },
+                    presentation: { label: 'Ready', typeLabel: 'Emoji', expressionItemType: 'emoji' },
                 },
             };
             const reviewContent = (name: string, parts: unknown[]) => ({ t: 'plain', v: { v: 1, parts, publicReview: { name } } });
@@ -121,7 +121,12 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             });
             const mention = { t: 'mention', participant: { kind: 'account', accountId: ownerId } };
             expect((await replyAsOwner(reviewContent('Owner', [mention]))).statusCode).toBe(400);
-            const content = reviewContent('Owner', [expression]);
+            const gif = { t: 'expression', attachment: {
+                ...expression.attachment, instanceId: crypto.randomUUID(), key: 'cheers',
+                value: { kind: 'linked_gif', providerId: 'klipy', vendorId: 'cheers', label: 'Cheers', attribution: 'via KLIPY' },
+                presentation: { label: 'Cheers', typeLabel: 'GIF' },
+            } };
+            const content = reviewContent('Owner', [expression, gif]);
             const reply = await replyAsOwner(content);
             expect(reply.statusCode, reply.body).toBe(200);
             const commentId: string = reply.json().comment.id;
@@ -129,6 +134,22 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(page.statusCode, page.body).toBe(200);
             expect(page.json().comments).toHaveLength(2);
             expect(page.json().comments).toContainEqual(expect.objectContaining({ id: commentId, author: 'owner', replyTo, content }));
+            const client = createPublicShareReviewClient({ origin: link.viewerOrigin, lookupId: link.lookupId,
+                fragmentSecret: '', guestSecret: guest['x-public-share-guest-secret'], encrypted: false, consent: false,
+                randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                review: { commentMode: 'open', commentVisibility: 'everyone', sealedDiscussionKey: null, email: { mode: 'hidden' } },
+                fetch: async (target, options) => {
+                    const address = new URL(String(target));
+                    const response = await app.inject({ method: 'GET', url: address.pathname + address.search,
+                        headers: { ...Object.fromEntries(new Headers(options?.headers)), host: address.host } });
+                    return new Response(response.body, { status: response.statusCode });
+                },
+            });
+            expect(await client.list()).toMatchObject({ ok: true, value: { comments: expect.arrayContaining([
+                expect.objectContaining({ id: commentId, author: 'owner', opened: expect.objectContaining({
+                    parts: [expect.objectContaining({ itemType: 'emoji', label: 'Ready' }), expect.stringContaining(' · GIF unavailable')],
+                }) }),
+            ]) } });
         });
     });
 
