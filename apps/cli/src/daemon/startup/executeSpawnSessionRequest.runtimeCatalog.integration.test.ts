@@ -4314,7 +4314,7 @@ describe('executeSpawnSessionRequest', () => {
     ['opencode', 'opencodeBackendMode', 'server', ['HAPPIER_OPENCODE_PATH']],
     ['codex', 'codexBackendMode', 'appServer', ['HAPPIER_CODEX_PATH', 'HAPPIER_CODEX_ACP_BIN']],
   ])('starts %s in the mode the Account chose, and says so when that choice cannot be read', async (agentId, settingId, other, cliKeys) => {
-    const start = async (name: string, record: PluginAccountSettingsRecordRead, picked?: string) => {
+    const start = async (name: string, record: PluginAccountSettingsRecordRead, picked?: string, endpoint?: string) => {
       const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart(agentId, `${agentId}-${name}`, {
         bindOperation: async () => ({
           readRecord: async () => record,
@@ -4334,18 +4334,28 @@ describe('executeSpawnSessionRequest', () => {
           result = await executeSpawnSessionRequest({ ...input,
             processEnv: { ...input.processEnv, ...Object.fromEntries(cliKeys.map(key => [key, cli])), HAPPIER_JS_RUNTIME_PATH: process.execPath },
             options: { ...input.options, ...(picked ? { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1,
-              overrides: { [settingId]: { value: picked, updatedAt: 1 } } } } : {}) } });
+              overrides: { [settingId]: { value: picked, updatedAt: 1 },
+                ...(endpoint ? { opencodeServerBaseUrl: { value: endpoint, updatedAt: 1 } } : {}) } } } : {}) } });
         },
       );
       const launches = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls;
-      return { result, launches: launches.length, mode: launches.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent?.backendMode };
+      const agent = launches.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent;
+      return { result, launches: launches.length, mode: agent?.backendMode, agent };
     };
 
     const followed = await start('followed', { status: 'present', revision: 1, values: { [settingId]: 'acp' } });
     expect(followed.mode, JSON.stringify(followed.result)).toBe('acp');
 
-    const picked = await start('picked', { status: 'unavailable' }, other);
+    const noSettings = { status: 'unavailable' } as const;
+    if (agentId === 'opencode') {
+      const modeOnly = await start('mode-only', noSettings, other);
+      expect(modeOnly).toMatchObject({ launches: 0, result: { type: 'error',
+        errorDetail: { code: 'plugin_settings_persistence_unavailable' } } });
+    }
+    const endpoint = agentId === 'opencode' ? 'http://127.0.0.1:4096/explicit' : undefined;
+    const picked = await start('picked', noSettings, other, endpoint);
     expect(picked.mode, JSON.stringify(picked.result)).toBe(other);
+    if (endpoint) expect(picked.agent).toMatchObject({ serverBaseUrl: endpoint, serverBaseUrlExplicit: true });
 
     const unread = await start('unread', { status: 'unavailable' });
     expect(unread).toMatchObject({ launches: 0, result: { type: 'error', errorMessage: expect.stringContaining('settings') } });
