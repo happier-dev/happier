@@ -12,7 +12,8 @@ import { actionInputRefinementMessage } from '../actions/executor/actionInputVal
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../teams/credentials/sessionBindingIntentV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
-import { SessionCreationTargetPreparationRequestV1Schema } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
+import { buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1,
+  SessionCreationTargetPreparationRequestV1Schema } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
 import { DiscussionSessionParticipantRefV1Schema } from './references.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import {
@@ -119,8 +120,8 @@ export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, mach
   const matchesLaunch = (stored: unknown) => matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
     const child = SessionCreationTargetPreparationRequestV1Schema.safeParse(childInput);
-    if (placement.directory.kind === 'path' && !(selection.kind === 'model' && selection.launch.checkoutCreationDraft) && child.success
-      && sameStrictJsonValue(child.data, { directory: placement.directory })
+    if (needsSessionCreationDirectoryApprovalPreflightV1(placement) && child.success
+      && sameStrictJsonValue(child.data, buildSessionCreationDirectoryPreflightRequestV1(placement.directory))
       ) return { root: root.data, reviewer, executionTarget, spawn: null, matchesLaunch };
     continue;
   }

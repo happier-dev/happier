@@ -39,7 +39,7 @@ import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/pr
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
 import { normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -248,9 +248,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     const directTargetTransport = params.sessionSpawnDirectTargetTransport?.machineId === input.executionTarget.machineId
       ? params.sessionSpawnDirectTargetTransport : undefined;
 
+    const directoryPreflight = needsSessionCreationDirectoryApprovalPreflightV1(input);
     let rawPreparedTarget: unknown;
     try {
-      rawPreparedTarget = directTargetTransport && !needsSessionCreationDirectoryApprovalPreflightV1(input)
+      rawPreparedTarget = directTargetTransport && !directoryPreflight
         ? await directTargetTransport.prepare(
           {
             directory: input.directory,
@@ -265,11 +266,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             machineId: input.executionTarget.machineId,
             exactMachine: true,
             ...(input.context ? { context: input.context, effectActionId: 'session.spawn_new' } : {}),
-            method: needsSessionCreationDirectoryApprovalPreflightV1(input)
+            method: directoryPreflight
               ? RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT : RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE,
             request: {
-              directory: input.directory,
-              ...(needsSessionCreationDirectoryApprovalPreflightV1(input) ? { prepareAgentIsolationMember: true as const } : {}),
+              ...(directoryPreflight
+                ? buildSessionCreationDirectoryPreflightRequestV1(input.directory) : { directory: input.directory }),
               ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
               ...(input.checkoutCreationDraft !== undefined
                 ? { checkoutCreationDraft: input.checkoutCreationDraft }
@@ -277,7 +278,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             },
             ...(input.signal ? { signal: input.signal } : {}),
             // A person's first start can ask for the administrator password. Their answer ends that wait.
-            ...(needsSessionCreationDirectoryApprovalPreflightV1(input) ? { timeoutMs: null } : {}),
+            ...(directoryPreflight ? { timeoutMs: null } : {}),
           });
     } catch (error) {
       if (input.signal?.aborted) {

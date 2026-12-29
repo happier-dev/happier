@@ -126,7 +126,8 @@ import { readHostAdmittedReviewedRootV1, readHostAdmittedReviewedChildHttpProofV
 
 import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
-import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1,
+  SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
   projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
   readRestrictedSpawnConnectedServiceSelectionV1,
@@ -588,8 +589,8 @@ export async function isReviewedSessionActionCreationChild(input: Readonly<{
     const params = wrapper.success ? wrapper.data.input : input.params;
     if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
       const preflight = SessionCreationTargetPreparationRequestV1Schema.safeParse(params);
-      return preflight.success && recipe.directory.kind === 'path' && !recipe.checkoutCreationDraft
-        && sameStrictJsonValue(preflight.data, { directory: recipe.directory, prepareAgentIsolationMember: true })
+      return preflight.success && needsSessionCreationDirectoryApprovalPreflightV1(recipe)
+        && sameStrictJsonValue(preflight.data, buildSessionCreationDirectoryPreflightRequestV1(recipe.directory))
         || refuse('child_input_mismatch');
     }
     return sameStrictJsonValue(spawn, params);

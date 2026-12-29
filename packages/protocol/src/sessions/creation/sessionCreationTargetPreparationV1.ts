@@ -45,6 +45,12 @@ export type SessionCreationTargetPreparationRequestV1 = z.infer<
   typeof SessionCreationTargetPreparationRequestV1Schema
 >;
 
+export function buildSessionCreationDirectoryPreflightRequestV1(
+  directory: SessionCreationTargetPreparationRequestV1['directory'],
+) {
+  return { directory, prepareAgentIsolationMember: true as const };
+}
+
 export const SessionCreationPreparedCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_worktree'),
   finalDirectory: SessionDirectoryPathIntentV1Schema,
