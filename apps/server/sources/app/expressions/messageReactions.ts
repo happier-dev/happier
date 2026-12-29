@@ -241,7 +241,7 @@ export function projectPublicShareReviewReactions(input: Readonly<{
     }
     for (const fact of input.guestFacts ?? []) {
         if (fact.encryptedPayload.t !== input.contentKind) continue;
-        reactions.push({ ...fact, mine: input.viewerGuestGrantId !== undefined && fact.actorId === input.viewerGuestGrantId });
+        reactions.push({ ...fact, guest: true, mine: input.viewerGuestGrantId !== undefined && fact.actorId === input.viewerGuestGrantId });
     }
     return reactions.length ? { reactions } : {};
 }

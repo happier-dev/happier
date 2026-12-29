@@ -274,7 +274,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
           if (fact.targetKind !== 'discussion_message' || fact.targetId !== id || fact.encryptedPayload.t !== content.t) return null;
           const reaction = fact.encryptedPayload.t === 'plain' ? fact.encryptedPayload.v : await discussion?.openReaction?.(fact);
           if (!reaction || fact.encryptedPayload.t === 'plain' && deriveMessageReactionEqualityTokenV1(fact, reaction, null) !== fact.equalityToken) return null;
-          return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine };
+          return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine, ...(fact.guest ? { guest: fact.guest } : {}) };
         }))).filter(reaction => reaction !== null);
         return { id, ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
           ...(guestActorId ? { guestActorId } : {}),

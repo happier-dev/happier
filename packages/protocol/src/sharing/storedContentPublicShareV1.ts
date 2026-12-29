@@ -200,9 +200,8 @@ export const PublicShareReviewOpenV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type PublicShareReviewOpenV1 = z.infer<typeof PublicShareReviewOpenV1Schema>;
 
-export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(ReactionFactV1Schema, {
-  mine: z.boolean(),
-}));
+const OwnerReviewReactionAttributionV1 = { mine: z.boolean(), guest: z.optional(z.literal(true)) };
+export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(ReactionFactV1Schema, OwnerReviewReactionAttributionV1));
 export type PublicShareReviewCommentReactionV1 = z.infer<typeof PublicShareReviewCommentReactionV1Schema>;
 /** Guest responses retain anonymous guest identities, but never Account ids or their equality evidence. */
 const PublicShareGuestReactionV1Schema = lazyZodSchema(() => z.discriminatedUnion('author', [
@@ -271,7 +270,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
     guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
     content: z.nullable(z.lazy(() => DiscussionTextMessageContentV1Schema)),
     email: z.optional(z.string().check(z.minLength(1))),
-    reactions: z.optional(z.array(z.extend(OpenedMessageReactionV1Schema, { mine: z.boolean() }))),
+    reactions: z.optional(z.array(z.extend(OpenedMessageReactionV1Schema, OwnerReviewReactionAttributionV1))),
   })),
 }));
 export type PublicShareReviewOwnerOpenedCommentsV1 = z.infer<typeof PublicShareReviewOwnerOpenedCommentsV1Schema>;

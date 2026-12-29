@@ -101,6 +101,33 @@ describe('Design collaboration', () => {
         expect(document.activeElement).toBe(who);
     });
 
+    it('shows an unverified guest monogram for each public link reactor, including guests who only reacted', async () => {
+        const work = createPricingWork();
+        const reactions = [
+            { actorId: 'commenter-grant', equalityToken: 'one', reaction: { kind: 'unicode', emoji: '👍' } as const, guest: true as const, mine: false },
+            { actorId: 'reactor-grant', equalityToken: 'two', reaction: { kind: 'unicode', emoji: '👍' } as const, guest: true as const, mine: false },
+            { actorId: 'owner-account', equalityToken: 'three', reaction: { kind: 'unicode', emoji: '👍' } as const, mine: true },
+        ];
+        const nodeId = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const comments = projectDesignLinkReview([{
+            id: 'guest-comment', createdAt: 1, hidden: false, author: 'guest', guestActorId: 'commenter-grant', reactions,
+            content: { parts: [{ t: 'text', text: 'Ready?' }], publicReview: { name: 'Mira Chen', pin: { frameId: 'pricing-page', nodeId } } },
+        }], { artifactId: 'work-1', shareId: 'share-1' }, work);
+        const editor = await mount({ work, comments, initialSelection: null },
+            { viewerAccountId: 'owner-account', openThread: () => undefined });
+        onTestFinished(editor.unmount);
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        await act(async () => editor.button('Who reacted')!.click());
+        const dialog = editor.container.querySelector('[role="dialog"][aria-label="Who reacted"]');
+        const rows = [...(dialog?.querySelectorAll('.people li') ?? [])];
+        expect(rows.map(row => row.textContent)).toEqual([
+            'You', 'MCMira ChenGuest (unverified)', 'GGuest (unverified)',
+        ]);
+        expect(rows.slice(1).map(row => row.querySelector('.dce-av.more')?.textContent)).toEqual(['MC', 'G']);
+        const reaction = editor.container.querySelector('[aria-label="Reactions"] [title]');
+        expect(reaction?.getAttribute('title')).toBe('You, Mira Chen Guest (unverified) and Guest (unverified)');
+    });
+
     it('shows and records a recent custom emoji through the Studio expression host', async () => {
         const work = createPricingWork();
         const reaction = { kind: 'pack_asset', packId: 'team', assetId: 'ship', version: 'v1', label: 'Ship' } as const;

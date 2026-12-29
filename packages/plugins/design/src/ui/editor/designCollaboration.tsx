@@ -416,7 +416,7 @@ function DesignPostedGif({ expression: { providerId, vendorId, label, attributio
     return <span>{state.label}{state.kind === 'unavailable' ? say('plugins.design.ui.gifUnavailable', ' · GIF unavailable') : ''}</span>;
 }
 
-type DesignReactionPerson = Omit<DesignCommentAuthor, 'agent'>;
+export type DesignReactionPerson = Omit<DesignCommentAuthor, 'agent'> & Readonly<{ guest?: true }>;
 export type DesignReactionPeople = ReadonlyMap<string, DesignReactionPerson>;
 const NO_PEOPLE: DesignReactionPeople = new Map();
 
@@ -432,7 +432,12 @@ function designReactors(actorIds: readonly string[], viewerAccountId: string | n
     const rest = others === 0 ? null : mine || named.length
         ? sayCount(others, ['plugins.design.ui.1Other', '1 other'], ['plugins.design.ui.others', '{count} others'])
         : sayCount(others, ['plugins.design.ui.1Person', '1 person'], ['plugins.design.ui.people', '{count} people']);
-    const names = [...(you ? [you] : []), ...named.map(({ name }) => name), ...(rest ? [rest] : [])];
+    const guestLabel = say('plugins.design.ui.guestUnverified', 'Guest (unverified)');
+    const reactorNames = named.map(({ name, person }) => {
+        if (!name) return guestLabel;
+        return person.guest ? `${name} ${guestLabel}` : name;
+    });
+    const names = [...(you ? [you] : []), ...reactorNames, ...(rest ? [rest] : [])];
     const label = names.length > 1 ? say('plugins.design.ui.and', '{list} and {last}', { list: names.slice(0, -1).join(', '), last: names.at(-1)! }) : names[0] ?? '';
     return { named, you, rest, label };
 }
@@ -491,10 +496,11 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
         <ul className="people">
             {you ? <li>{you}</li> : null}
             {named.map(({ id, person, name }) => <li key={id}>
-                <span className="dce-av sm" style={{ background: person.color }} aria-hidden="true">
-                    <DesignFace avatarUrl={person.avatarUrl} initials={person.initials} />
+                <span className={person.guest ? 'dce-av sm more' : 'dce-av sm'} style={person.guest ? undefined : { background: person.color }} aria-hidden="true">
+                    <DesignFace avatarUrl={person.guest ? undefined : person.avatarUrl} initials={person.initials} />
                 </span>
-                <span>{name}</span>
+                {name ? <span>{name}</span> : null}
+                {person.guest ? <span className="rel">{say('plugins.design.ui.guestUnverified', 'Guest (unverified)')}</span> : null}
             </li>)}
             {rest ? <li>{rest}</li> : null}
         </ul>
@@ -1330,6 +1336,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-av.more{background:var(--dce-field);color:var(--dce-text2)}
 .dce-av.agent{background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 2px var(--dce-base),inset 0 0 0 1px var(--dce-border)}
 .dce-av.sm{width:22px;height:22px;border-radius:11px;font-size:9px;flex:none;display:grid;place-items:center;color:var(--dce-on-accent);box-shadow:none}
+.dce-av.sm.more{color:var(--dce-text2)}
 .dce-av.sm.agent{color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-av.lg{width:28px;height:28px;border-radius:14px;flex:none;display:grid;place-items:center}
 .dce-cms{display:flex;flex-direction:column;overflow-y:auto;min-height:0}
@@ -1345,7 +1352,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-cm .p{margin-top:4px;font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
 .dce-cm .f{margin-top:4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-cm .f i{font-style:normal;margin:0 4px}
-.dce-cm .h .rel,.dce-thread .who .rel{font-size:var(--dce-micro-size);color:var(--dce-text2);padding:0 6px;border-radius:4px;background:var(--dce-field);white-space:nowrap}
+.dce-cm .h .rel,.dce-thread .who .rel,.dce-react .who-reacted .rel{font-size:var(--dce-micro-size);color:var(--dce-text2);padding:0 6px;border-radius:4px;background:var(--dce-field);white-space:nowrap}
 .dce-cm .n.dot{background:radial-gradient(circle,var(--dce-text3) 2.5px,transparent 3px)}
 .dce-cm.hid .p,.dce-thread .msg.hid p{color:var(--dce-text3)}
 .dce-cmh{padding:14px 8px 6px;font-size:var(--dce-meta-size);color:var(--dce-text3)}

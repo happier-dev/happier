@@ -596,8 +596,12 @@ their stored keys, and current owner readers accept retained `plain` and
 
 The preview owner review response can include the guest’s link-scoped reaction
 identity on each guest comment. Studio uses it to match a reaction to the name
-provided in an opened guest comment. Serve this field with matching Home or
-Cloud, protocol host and Studio versions under the unpublished 0.3 direct cut.
+provided in an opened guest comment. Owner-visible reaction facts and their
+opened projections can carry the optional presentation marker `guest: true`
+so Studio can also label guests who only reacted. The V1 objects remain closed
+and older facts without the marker remain readable. Serve the fields with
+matching Home or Cloud, protocol host and Studio versions under the unpublished
+0.3 direct cut. The marker changes neither authority nor stored data.
 
 Design’s preview publication Action saves Home content, then refreshes the
 captured Cloud share through the closed `artifact.public_link.update` input.

@@ -418,7 +418,7 @@ describe('keyholding Artifact public-link Actions', () => {
       { id: 'c2', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(1)) }, mine: false, createdAt: 20, hidden: true, author: 'guest' },
       { id: 'c1', content: await sealed(guest), mine: false, createdAt: 10, hidden: false, author: 'guest', guestActorId: guestFact.actorId,
         email: { t: 'encrypted', c: 'Ym94' }, reactions: [
-          { ...guestFact, equalityToken: guestToken, encryptedPayload, mine: false },
+          { ...guestFact, equalityToken: guestToken, encryptedPayload, mine: false, guest: true },
           { ...ownerFact, equalityToken: ownerToken, encryptedPayload, mine: true },
           { ...guestFact, targetId: 'another-comment', equalityToken: guestToken, encryptedPayload, mine: false },
         ] },
@@ -456,7 +456,7 @@ describe('keyholding Artifact public-link Actions', () => {
         { id: 'c3', replyTo: 'c1', createdAt: 30, hidden: false, author: 'owner', content: reply },
         { id: 'c2', createdAt: 20, hidden: true, author: 'guest', content: null },
         { id: 'c1', createdAt: 10, hidden: false, author: 'guest', guestActorId: guestFact.actorId, content: guest, email: 'jules@example.test', reactions: [
-          { actorId: guestFact.actorId, equalityToken: guestToken, reaction, mine: false },
+          { actorId: guestFact.actorId, equalityToken: guestToken, reaction, mine: false, guest: true },
           { actorId: ownerFact.actorId, equalityToken: ownerToken, reaction, mine: true },
         ] },
       ],

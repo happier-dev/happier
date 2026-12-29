@@ -539,7 +539,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(refusedComments.statusCode, refusedComments.body).toBe(403);
             expect(refusedComments.json()).not.toHaveProperty('comments');
             expect(ownerComments.json().comments[0].reactions).toEqual(expect.arrayContaining([
-                expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
+                expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, guest: true, mine: false }),
                 expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: true }),
             ]));
             const sibling = await app.inject({

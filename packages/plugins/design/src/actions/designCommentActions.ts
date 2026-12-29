@@ -8,11 +8,11 @@ import {
 import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDiscussionMessageExpressionV1,
     readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
-import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import { type PublicShareReviewOwnerOpenedCommentsV1Schema, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionListResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import type { DesignCommentAuthor, DesignCommentPart, DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
+import type { DesignCommentAuthor, DesignCommentPart, DesignCommentThread, DesignReactionPerson, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -227,7 +227,7 @@ export type DesignLinkReviewComment = Readonly<{
     author: 'guest' | 'owner';
     guestActorId?: string;
     email?: string;
-    reactions?: readonly DesignCommentReaction[];
+    reactions?: Readonly<NonNullable<ReturnType<typeof PublicShareReviewOwnerOpenedCommentsV1Schema.parse>['comments'][number]['reactions']>>;
     content: Readonly<{
         parts: readonly DiscussionMessagePartV1[];
         publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
@@ -255,11 +255,17 @@ export function projectDesignLinkReview(
     reactionDiscussionId?: string,
 ): DesignCommentThread[] {
     const byId = new Map(comments.map(comment => [comment.id, comment]));
-    const guestPeople = new Map<string, Omit<DesignCommentAuthor, 'agent'>>();
+    const guestPeople = new Map<string, DesignReactionPerson>();
     for (const comment of comments) {
         const { guestActorId, content } = comment;
         if (comment.author !== 'guest' || !guestActorId || !content?.publicReview || guestPeople.has(guestActorId)) continue;
-        guestPeople.set(guestActorId, designCommentPerson({ name: content.publicReview.name, relation: GUEST_RELATION }));
+        guestPeople.set(guestActorId, { ...designCommentPerson({ name: content.publicReview.name }), guest: true });
+    }
+    const unnamedGuest: DesignReactionPerson = { ...designCommentPerson({ name: '' }), initials: 'G', guest: true };
+    for (const comment of comments) {
+        for (const reaction of comment.reactions ?? []) {
+            if (reaction.guest && !guestPeople.has(reaction.actorId)) guestPeople.set(reaction.actorId, unnamedGuest);
+        }
     }
     const rootOf = (comment: DesignLinkReviewComment) => {
         if (!comment.replyTo || !byId.has(comment.replyTo)) return comment;
