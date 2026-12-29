@@ -2949,6 +2949,15 @@ installed-Machine Source boundary rather than requiring the original deployer
 to remain a Team member. This changes neither new-deploy admission nor approval
 defaults and adds no mid-operation revocation watcher.
 
+If a save changes the build Machine, already admitted builds can still open
+their original installation seals for inputs the Environment still routes to
+the build. An added input is sealed for the selected builder. Removing a
+binding or replacing a Saved Secret revision withdraws the corresponding former
+builder seal. If a running build still needs that Secret, preparation reports
+`secret_missing` with the missing binding name. The former builder's receipt
+stops permitting grant reads when it settles, including after Stop or controller
+loss. A new receipt captures the newly selected builder.
+
 The development-source final-disposition Actions are
 `deployments.targets.unlink` and `deployments.environments.delete`. Both use
 Environment-scoped policy and irreversible consequence review; Agent callers

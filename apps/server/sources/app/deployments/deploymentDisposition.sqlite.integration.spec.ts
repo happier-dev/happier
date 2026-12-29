@@ -321,30 +321,35 @@ it('releases former builder grants and Machine references after Stop leaves the 
     const f = await fixture();
     const formerBuilder = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
         ...publishedMachine, installationId: crypto.randomUUID() } });
-    // Retained receipt custody can name a former builder; the current
-    // Environment and runtime belong to f.machine. No old seal is delivered.
+    // The current Environment routes the same subject to a different builder.
     const receipt = await f.receipt('running');
     await db.deployment.update({ where: { id: receipt.id }, data: deploymentAcceptedExecutionColumns(
         createDeploymentAcceptedExecution({ controller: { machineId: f.machine.id, installationId: f.machine.installationId! },
             builder: { machineId: formerBuilder.id, installationId: formerBuilder.installationId! } })) });
-    await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
-        issuer: { homeId: serverId, accountId: f.owner.id }, grants: [MachineSecretGrantV1Schema.parse({
+    const issuer = { homeId: serverId, accountId: f.owner.id };
+    const grant = MachineSecretGrantV1Schema.parse({
         v: 1, kind: 'environmentValues', environmentId: f.environment.id, machineId: formerBuilder.id,
         installationId: formerBuilder.installationId!, binding: { purpose: 'variable', phase: 'build', grantRef: crypto.randomUUID() },
-        sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: f.owner.id }, ciphertext: 'sealed-build-input' }),
-    })] }));
-    const retain = () => inTx(tx => syncEnvironmentSecretGrantsInTx(tx, {
-        environmentId: f.environment.id, issuer: { homeId: serverId, accountId: f.owner.id }, grants: [], retainAcceptedBuildCustody: true,
+        sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext: 'sealed-build-input' }),
+    });
+    await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, issuer, grants: [grant] }));
+    const recipient = { machineId: f.machine.id, installationId: f.machine.installationId! };
+    const save = () => inTx(tx => syncEnvironmentSecretGrantsInTx(tx, {
+        environmentId: f.environment.id, issuer,
+        grants: [{ ...grant, ...recipient,
+            sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext: 'sealed-for-new-builder' }) }],
+        build: { recipient, savedSecrets: new Set() },
     }));
-    await retain();
-    expect(await db.machineSecretGrant.count({ where: { environmentId: f.environment.id } })).toBe(1);
+    const oldGrants = () => db.machineSecretGrant.count({ where: { environmentId: f.environment.id, machineId: formerBuilder.id } });
+    await save();
+    expect(await oldGrants()).toBe(1);
     const references = () => inTx(tx => readDeploymentMachineReferencesInTx(tx, f.owner.id, { homeId: serverId, machineId: formerBuilder.id }));
     expect(await references()).toMatchObject({ references: [{ id: f.environment.id, deploymentRoles: ['build'] }] });
     expect(await inTx(tx => requestCancelDeploymentInTx(tx, f.owner.id, { serverId,
         environmentId: f.environment.id, deploymentId: receipt.id, expectedReceiptRevision: receipt.revision })))
         .toMatchObject({ ok: true, state: 'outcome_unknown' });
-    await retain();
-    expect.soft(await db.machineSecretGrant.count({ where: { environmentId: f.environment.id } })).toBe(0);
+    await save();
+    expect.soft(await oldGrants()).toBe(0);
     expect.soft(await references()).toMatchObject({ references: [] });
 });
 

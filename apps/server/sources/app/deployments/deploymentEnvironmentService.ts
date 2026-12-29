@@ -45,7 +45,7 @@ import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, 
 import { artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
-import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
+import { isBuildOnlyEnvironmentSavedSecretCapture, syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
 import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, createProjectSourceInTx,
     resolveProjectSourceAudienceInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
@@ -1471,6 +1471,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         || input.referencedSavedSecretRevisions.some(ref => secretRevisions.get(ref.resourceId) !== ref.revision)) {
         return deploymentFailure('deployment_conflict');
     }
+    const buildRecipient = buildMachineId
+        ? [...recipients.values()].find(recipient => recipient.machineId === buildMachineId) : undefined;
     let definitionChanged = preparedContent.content === null
         && !isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input));
     let referencedSavedSecretRevisions = normalizeDeploymentBindingSavedSecretRevisionsV1(input.referencedSavedSecretRevisions);
@@ -1479,8 +1481,6 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         const contentReferences = new Map<string, number>();
         const requiredSubjects = new Set(retainedSubjects.keys());
         const registryTargetIds = new Set<string>();
-        const buildRecipient = buildMachineId
-            ? [...recipients.values()].find(recipient => recipient.machineId === buildMachineId) : undefined;
         for (const binding of preparedContent.content.bindings) {
             let resourceId: string | undefined;
             if (binding.source.kind === 'secret') {
@@ -1569,16 +1569,27 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const previousCaptures = loaded.row.referencedSavedSecretRevisions;
     // Enriching capture metadata does not change the immutable content or the
     // resource revisions held by an already admitted builder.
-    const retainAcceptedBuildCustody = isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))
+    const protectAcceptedBuildSeals = isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))
         && Array.isArray(previousCaptures) && previousCaptures.length === referencedSavedSecretRevisions.length
         && previousCaptures.every((capture, index) => capture !== null && typeof capture === 'object' && !Array.isArray(capture)
             && capture.resourceId === referencedSavedSecretRevisions[index]!.resourceId
             && capture.revision === referencedSavedSecretRevisions[index]!.revision);
+    const servingSecretRevisions = link?.activeDeploymentId
+        ? new Map(previousBindingCaptures.flatMap(capture => {
+            const revision = secretRevisions.get(capture.resourceId);
+            return revision !== undefined && !isBuildOnlyEnvironmentSavedSecretCapture(capture)
+                ? [[capture.resourceId, revision] as const] : [];
+        })) : null;
     const grantsChanged = await syncEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id, grants, existingGrants,
         issuer: { homeId: input.serverId, accountId: actorAccountId },
         ...(!contentOrPlacementChanged ? { admitMutation } : {}),
-        ...(link?.activeDeploymentId ? { servingSecretRevisions: secretRevisions } : {}),
-        ...(retainAcceptedBuildCustody ? { retainAcceptedBuildCustody: true } : {}) });
+        ...(servingSecretRevisions ? { serving: { secretRevisions: servingSecretRevisions, installations: runtimeInstallations } } : {}),
+        ...(buildRecipient ? { build: { recipient: buildRecipient, savedSecrets: new Set(referencedSavedSecretRevisions
+            .filter(capture => capture.requiredBindings
+                ? capture.requiredBindings.some(binding => binding.purpose === 'registry' && binding.access === 'pushPull' || binding.purpose === 'variable' && binding.phase === 'build')
+                : protectAcceptedBuildSeals)
+            .map(capture => capture.resourceId)) } } : {}),
+        ...(protectAcceptedBuildSeals ? { protectAcceptedBuildSeals: true } : {}) });
     if (grantsChanged === null) return deploymentFailure('deployment_conflict');
     if (typeof grantsChanged === 'object') return grantsChanged;
     if (!contentOrPlacementChanged && !grantsChanged) {

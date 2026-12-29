@@ -10,7 +10,7 @@ import type { DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/ex
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { admitDeploymentCopyRestoreRecipientInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, loadDeploymentEnvironmentForInstalledMachineInTx, admitDeploymentEnvironmentCustodyInTx, canManageDeploymentEnvironmentBindings } from './deploymentEnvironmentService';
-import { readEnvironmentCopySourceRequiredUses, readEnvironmentManagedBackupRequiredUses,
+import { isBuildOnlyEnvironmentSavedSecretCapture, readEnvironmentCopySourceRequiredUses, readEnvironmentManagedBackupRequiredUses,
     readEnvironmentMachineSecretGrantsInTx, readMachineConnectorSecretGrantInTx,
     setMachineConnectorSecretGrantInTx } from './environmentSecretGrantRepository';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
@@ -281,8 +281,15 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
         if (backupGrants.length !== required.length) return { ok: false, error: 'secret_missing' };
         return { ok: true, grants: backupGrants };
     }
-    // Binding CAS records consent; the resource mutation owner prunes seals on
-    // withdrawal or revision changes. Installed delivery consumes those rows.
+    // A runtime role on the former builder cannot spend build-only seals left
+    // for a different receipt. Legacy captures without routing keep their prior read behavior.
+    if (!build && grants.length) {
+        const captures = readDeploymentBindingSavedSecretRevisionsV1(loaded.row.referencedSavedSecretRevisions);
+        const buildOnlySecrets = new Set(captures?.filter(isBuildOnlyEnvironmentSavedSecretCapture).map(capture => capture.resourceId));
+        return { ok: true, grants: grants.filter(grant =>
+            grant.kind === 'secret' ? !buildOnlySecrets.has(grant.resourceId)
+                : grant.kind !== 'environmentValues' || grant.binding.phase !== 'build') };
+    }
     return { ok: true, grants };
 }
 

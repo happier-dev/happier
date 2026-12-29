@@ -18,9 +18,10 @@ import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSet
 import { getActionSpec } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { computeDeploymentTransitionRequestDigestV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -60,7 +61,8 @@ import { projectRegistryAppUpdateAdmissionV1 } from '@happier-dev/protocol/actio
 import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { deleteDeploymentEnvironmentInTx, unlinkDeploymentTargetInTx } from './deploymentDispositionService';
-import { createDeploymentInTx, requestCancelDeploymentInTx } from './deploymentService';
+import { createDeploymentInTx, requestCancelDeploymentInTx, settleDeploymentsOnControllerOffline,
+    transitionDeploymentInTx } from './deploymentService';
 import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLaunchAdmission';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { createDeploymentDomainInTx } from './deploymentDomainService';
@@ -77,6 +79,7 @@ import { readOrCreateInstallationIdentitySync, readOrCreateInstallationXWingSeed
 import { machineSecretGrantTestKeys, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from '../../../../cli/src/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/machineSecretGrant';
+import { prepareEnvironmentSecretBindingsForLaunch } from '../../../../cli/src/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../../../cli/src/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { admitRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -2854,11 +2857,15 @@ describe('private installed Environment secret launch transport', () => {
     });
 
     it.each((['account', 'team'] as const).flatMap(ownerKind => [
-        [`reads only the exact installation under current ${ownerKind} Source authority, surviving author removal and refusing withdrawal`, ownerKind, false] as const,
-        [`retains accepted ${ownerKind} builder custody through legacy capture enrichment`, ownerKind, true] as const,
-    ]))('%s', async (_title, ownerKind, retentionOnly) => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const author = await db.account.create({ data: { encryptionMode: 'plain' } });
+        [`reads only the exact installation under current ${ownerKind} Source authority, surviving author removal and refusing withdrawal`, ownerKind, 'plain', 'authority'] as const,
+        [`retains accepted ${ownerKind} builder custody through legacy capture enrichment`, ownerKind, 'plain', 'legacy'] as const,
+        ...(['plain', 'e2ee'] as const).flatMap(mode => (['setting', 'new variable', 'replacement', 'removal'] as const)
+            .map(edit => [`retains only unchanged ${ownerKind} ${mode} build inputs after changing builders with a ${edit}`, ownerKind, mode, edit] as const)),
+    ]))('%s', async (_title, ownerKind, mode, edit) => {
+        const combinedSave = edit !== 'authority' && edit !== 'legacy';
+        const builderAlsoRunsWorkload = edit === 'setting' || edit === 'replacement';
+        const owner = await createEncryptionFixtureAccount(mode);
+        const author = await createEncryptionFixtureAccount(mode);
         await db.userRelationship.create({ data: { fromUserId: author.id, toUserId: owner.id, status: 'friend' } });
         const team = ownerKind === 'team' ? await db.team.create({ data: { name: 'Source principal' } }) : null;
         const custodian = team ? await db.account.create({ data: { encryptionMode: 'plain' } }) : owner;
@@ -2866,25 +2873,38 @@ describe('private installed Environment secret launch transport', () => {
             { teamId: team.id, accountId: owner.id, role: 'owner' },
             { teamId: team.id, accountId: author.id, role: 'admin' },
         ] });
-        const publishedMachine = { metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
+        const metadata = MachinePublishedMetadataV1Schema.parse({
             host: 'Accepted builder fixture', platform: 'linux', happyCliVersion: '0.0.0-test',
             homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier',
-        })), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) };
+        });
+        const plainMachine = { metadata: encodePlainMachineStoredContent(metadata),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) };
+        const machineData = async (accountId: string) => {
+            if (mode === 'plain' || accountId !== owner.id) return plainMachine;
+            const key = nacl.randomBytes(32);
+            const envelope = await sealEnrolledRecipientKey(owner.id, key, 'machine');
+            return { metadata: encodeBase64(await sealSessionDataKeyBundleV0(metadata, key), 'base64'),
+                dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey) };
+        };
         const keys = nacl.sign.keyPair();
         const machineId = crypto.randomUUID(), installationId = crypto.randomUUID();
-        await db.machine.create({ data: { id: machineId, accountId: custodian.id, ...publishedMachine, installationId,
+        await db.machine.create({ data: { id: machineId, accountId: custodian.id, ...await machineData(custodian.id), installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), machineId } });
+        if (team && mode === 'e2ee') {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
+                principal: { kind: 'account', accountId: owner.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        }
         const builderKeys = nacl.sign.keyPair();
         const builderMachineId = crypto.randomUUID(), builderInstallationId = crypto.randomUUID();
-        await db.machine.create({ data: { id: builderMachineId, accountId: owner.id, ...publishedMachine, installationId: builderInstallationId,
+        await db.machine.create({ data: { id: builderMachineId, accountId: owner.id, ...await machineData(owner.id), installationId: builderInstallationId,
             installationPublicKey: new Uint8Array(builderKeys.publicKey),
             installationXWingPublicKey: await xWingPublicKeyFor(builderKeys.secretKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), machineId: builderMachineId } });
         const futureBuilderKeys = nacl.sign.keyPair();
         const futureBuilderMachineId = crypto.randomUUID(), futureBuilderInstallationId = crypto.randomUUID();
-        await db.machine.create({ data: { id: futureBuilderMachineId, accountId: owner.id, ...publishedMachine,
+        await db.machine.create({ data: { id: futureBuilderMachineId, accountId: owner.id, ...await machineData(owner.id),
             installationId: futureBuilderInstallationId, installationPublicKey: new Uint8Array(futureBuilderKeys.publicKey),
             installationXWingPublicKey: await xWingPublicKeyFor(futureBuilderKeys.secretKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), machineId: futureBuilderMachineId } });
@@ -2900,10 +2920,16 @@ describe('private installed Environment secret launch transport', () => {
         const emptyContent = DeploymentEnvironmentContentV1Schema.parse({ name: 'Staging', retainPreviousDeployments: 1,
             definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } }, bindings: [] });
         async function artifact(kind: string, content: unknown = { name: 'Staging' }) {
+            const dataKey = nacl.randomBytes(32);
+            const header = { kind, title: 'Private launch' };
+            const body = { body: JSON.stringify(content) };
             const result = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
-                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Private launch' })),
-                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
-                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+                kind: `v1:other:${kind}`,
+                header: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(header))
+                    : new Uint8Array(await sealSessionDataKeyBundleV0(header, dataKey)),
+                body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(body))
+                    : new Uint8Array(await sealSessionDataKeyBundleV0(body, dataKey)),
+                ...await artifactKeyFields(mode, owner.id, dataKey) });
             if (!result.ok) throw new Error(result.error);
             if (team) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: result.artifact.id } });
             return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -2917,28 +2943,61 @@ describe('private installed Environment secret launch transport', () => {
         const targetContent = await artifact('deployment-target-link.v1');
         const linked = await inTx(tx => linkDeploymentTargetInTx(tx, owner.id, {
             serverId, environmentId: environment.environmentId, expectedRevision: environment.revision,
-            targetId: 'own-server', role: 'runtime', requestKey: crypto.randomUUID(), machines: [{ machineId, installationId }], ...targetContent,
+            targetId: 'own-server', role: 'runtime', requestKey: crypto.randomUUID(),
+            machines: [{ machineId, installationId }, ...(builderAlsoRunsWorkload
+                ? [{ machineId: builderMachineId, installationId: builderInstallationId }] : [])], ...targetContent,
         }));
         if (!linked.ok) throw new Error(linked.error);
         const resourceId = crypto.randomUUID();
+        const resourceKey = nacl.randomBytes(32);
+        const storedContent = (value: string) => {
+            const content = { v: 1 as const, name: 'Runtime credential', kind: 'token' as const, value };
+            return sealSavedSecretResourceStoredContentV1(mode === 'plain' ? { resourceId, mode, content }
+                : { resourceId, mode, content, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes });
+        };
+        const originalSecret = 'never-a-transport-value';
+        const secretAuthor = combinedSave ? owner : author;
+        const keyEnvelopes = mode === 'e2ee' ? await savedSecretKeyEnvelopes([owner.id], resourceKey) : [];
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, {
-            accountId: author.id, resourceId, displayName: 'Runtime credential', kind: 'token', encryptionMode: 'plain',
-            storedContent: { t: 'plain', v: { v: 1, name: 'Runtime credential', kind: 'token', value: 'never-a-transport-value' } },
-            accountGrants: team ? [] : [owner.id], teamGrants: team ? [team.id] : [],
+            accountId: secretAuthor.id, resourceId, displayName: 'Runtime credential', kind: 'token', encryptionMode: mode,
+            storedContent: storedContent(originalSecret), keyEnvelopes,
+            accountGrants: team || combinedSave ? [] : [owner.id], teamGrants: team ? [team.id] : [],
         }));
         if (!resource.ok) throw new Error(resource.error);
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
             machineId, installationId, resourceId, resourceRevision: resource.value.revision,
             sealedContent: storedSeal(owner.id, 'only-the-installed-box-ciphertext') };
-        const builderGrant: MachineSecretGrantV1 = { ...grant, machineId: builderMachineId, installationId: builderInstallationId,
-            sealedContent: storedSeal(owner.id, 'only-the-build-installed-box-ciphertext') };
+        const issuer = { homeId: serverId, accountId: owner.id };
+        const originalBuilder = { machineId: builderMachineId, installationId: builderInstallationId };
+        const futureBuilder = { machineId: futureBuilderMachineId, installationId: futureBuilderInstallationId };
+        const seal = async (subject: Parameters<typeof sealMachineSecretGrant>[0]['subject'],
+            secretKey: Uint8Array, content: Parameters<typeof sealMachineSecretGrant>[0]['content']) =>
+            sealMachineSecretGrant({ issuer, subject, installationXWingPublicKey: await xWingPublicKeyFor(secretKey), content });
+        const secretSubject = { v: 1 as const, kind: 'secret' as const, environmentId: environment.environmentId,
+            resourceId, resourceRevision: resource.value.revision };
+        const builderGrant = combinedSave
+            ? await seal({ ...secretSubject, ...originalBuilder }, builderKeys.secretKey, { kind: 'secret', value: originalSecret })
+            : { ...grant, ...originalBuilder, sealedContent: storedSeal(owner.id, 'only-the-build-installed-box-ciphertext') };
         const bindingSource = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: resource.value.revision };
-        const boundContent = await artifact('deployment-environment.v1', DeploymentEnvironmentContentV1Schema.parse({ ...emptyContent,
-            bindings: [{ purpose: 'variable', phase: 'runtime', name: 'RUNTIME_TOKEN', grantRef: crypto.randomUUID(), source: bindingSource },
-                { purpose: 'variable', phase: 'build', name: 'BUILD_TOKEN', grantRef: crypto.randomUUID(), source: bindingSource }] }));
+        const variable = (name: string, value: string) => ({ purpose: 'variable' as const, phase: 'build' as const, name,
+            grantRef: crypto.randomUUID(), source: { kind: 'value' as const, value } });
+        const originalVariable = variable('BUILD_MODE', 'release');
+        const variableGrant = (binding: ReturnType<typeof variable>, installation: typeof originalBuilder, secretKey: Uint8Array) =>
+            seal({ v: 1, kind: 'environmentValues', environmentId: environment.environmentId, ...installation,
+                binding: { purpose: binding.purpose, phase: binding.phase, grantRef: binding.grantRef } }, secretKey,
+            { kind: 'environmentValues', binding: { purpose: binding.purpose, phase: binding.phase, name: binding.name,
+                grantRef: binding.grantRef }, definition: binding.source });
+        const originalVariableGrant = combinedSave ? await variableGrant(originalVariable, originalBuilder, builderKeys.secretKey) : null;
+        const buildBinding = { purpose: 'variable' as const, phase: 'build' as const, name: 'BUILD_TOKEN',
+            grantRef: crypto.randomUUID(), source: bindingSource };
+        const originalContent = DeploymentEnvironmentContentV1Schema.parse({ ...emptyContent,
+            bindings: combinedSave ? [buildBinding, originalVariable]
+                : [{ ...buildBinding, phase: 'runtime', name: 'RUNTIME_TOKEN', grantRef: crypto.randomUUID() }, buildBinding] });
+        const boundContent = await artifact('deployment-environment.v1', originalContent);
         const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, {
             serverId, environmentId: environment.environmentId, expectedRevision: linked.revision, ...boundContent,
-            grants: [grant, builderGrant], referencedSavedSecretRevisions: [{ resourceId, revision: resource.value.revision }],
+            grants: originalVariableGrant ? [builderGrant, originalVariableGrant] : [grant, builderGrant],
+            referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(originalContent.bindings),
         }));
         if (!bound.ok) throw new Error(bound.error);
         environmentContent = boundContent;
@@ -2956,16 +3015,167 @@ describe('private installed Environment secret launch transport', () => {
             version: 1, machineId: builderMachineId, installationId: builderInstallationId, accountId: owner.id,
             deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(builderBody) },
         }, privateKey: builderKeys.secretKey }) };
-        expect(await inTx(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, builderPayload)))
-            .toMatchObject({ ok: true, grants: [builderGrant] });
-        await db.deploymentEnvironment.update({ where: { id: environment.environmentId }, data: { buildMachineId: machineId } });
-        expect(await inTx(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, builderPayload)))
-            .toEqual({ ok: false, error: 'deployment_access_denied' });
-        await db.deploymentEnvironment.update({ where: { id: environment.environmentId }, data: { buildMachineId: builderMachineId } });
+        if (!combinedSave) {
+            expect(await inTx(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, builderPayload)))
+                .toMatchObject({ ok: true, grants: [builderGrant] });
+            await db.deploymentEnvironment.update({ where: { id: environment.environmentId }, data: { buildMachineId: machineId } });
+            expect(await inTx(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, builderPayload)))
+                .toEqual({ ok: false, error: 'deployment_access_denied' });
+            await db.deploymentEnvironment.update({ where: { id: environment.environmentId }, data: { buildMachineId: builderMachineId } });
+        }
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const url = `/v1/deployments/environments/${environment.environmentId}/secret-launch-admission`;
             const headers = { 'x-test-user-id': owner.id };
             const read = (payload: object = signed()) => app.inject({ method: 'POST', url, headers, payload });
+            const admit = async (expectedRevision: number, expectedTargetLinkRevision: number, content = candidate) => {
+                const actionOperationId = crypto.randomUUID();
+                const receiptInput = { serverId, environmentId: environment.environmentId, expectedRevision,
+                    targetLinkId: linked.targetLinkId, expectedTargetLinkRevision, requestKey: crypto.randomUUID(),
+                    actionOperationId, ...content };
+                const target = { kind: 'machine' as const, machineId };
+                const actionEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: receiptInput };
+                const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                    accountId: owner.id, authentication: { kind: 'account', tokenEpoch: owner.tokenEpoch },
+                    actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, machineId, target, requestId: actionEnvelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(actionEnvelope) }, { input: receiptInput });
+                const receipt = await inTx(tx => createDeploymentInTx(tx, owner.id, receiptInput, 'deploy', {}, authorization.binding));
+                if (!receipt.ok || !('deploymentId' in receipt)) throw new Error(JSON.stringify(receipt));
+                return { receipt, receiptInput, authorization, actionOperationId };
+            };
+            if (combinedSave && originalVariableGrant) {
+                const transition = ({ receipt, actionOperationId }: Awaited<ReturnType<typeof admit>>,
+                    expectedRevision: number, stage: { kind: 'stage'; state: 'running' }
+                    | { kind: 'settle'; state: 'succeeded' | 'failed'; expectedTargetLinkRevision?: number }) => {
+                    const transitionBody = { serverId, environmentId: environment.environmentId, deploymentId: receipt.deploymentId,
+                        actionOperationId, machineId, installationId, expectedRevision, ...stage };
+                    return inTx(tx => transitionDeploymentInTx(tx, owner.id, { ...transitionBody,
+                        proof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: owner.id,
+                            deploymentTransition: { serverId, environmentId: environment.environmentId, deploymentId: receipt.deploymentId,
+                                actionOperationId, expectedRevision, requestBodyDigest: computeDeploymentTransitionRequestDigestV1(transitionBody) },
+                        }, privateKey: keys.secretKey }) }));
+                };
+                let environmentRevision = bound.revision;
+                let targetLinkRevision = linked.targetLinkRevision;
+                if (edit === 'replacement') {
+                    // A serving rollout must not excuse retention on the separate build installation.
+                    const predecessor = await admit(environmentRevision, targetLinkRevision, await artifact('deployment-receipt.v1'));
+                    const started = await transition(predecessor, predecessor.receipt.deploymentRevision, { kind: 'stage', state: 'running' });
+                    if (!started.ok || !('deploymentRevision' in started)) throw new Error(JSON.stringify(started));
+                    expect(await transition(predecessor, started.deploymentRevision,
+                        { kind: 'settle', state: 'succeeded', expectedTargetLinkRevision: targetLinkRevision }))
+                        .toMatchObject({ ok: true, state: 'succeeded' });
+                    environmentRevision = (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } })).revision;
+                    targetLinkRevision = (await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: linked.targetLinkId } })).revision;
+                }
+                const execution = await admit(environmentRevision, targetLinkRevision);
+                const { receipt, actionOperationId } = execution;
+                const running = await transition(execution, receipt.deploymentRevision, { kind: 'stage', state: 'running' });
+                if (!running.ok || !('deploymentRevision' in running)) throw new Error(JSON.stringify(running));
+                expect(running.state).toBe('running');
+                const installed = async (installation: typeof originalBuilder, secretKey: Uint8Array,
+                    deploymentId = receipt.deploymentId, operationId = actionOperationId) => {
+                    const demand: EnvironmentSecretLaunchAdmissionBodyV1 = { ...body, ...installation,
+                        materialization: { kind: 'deployment', deploymentId, actionOperationId: operationId } };
+                    return EnvironmentSecretLaunchAdmissionResultV1Schema.parse((await read({ ...demand,
+                        proof: signMachineInstallationProof({ payload: { version: 1, ...installation, accountId: owner.id,
+                            deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(demand) },
+                        }, privateKey: secretKey }) })).json());
+                };
+                const materialize = async (definition: typeof originalContent, installation: typeof originalBuilder,
+                    secretKey: Uint8Array, grants: readonly MachineSecretGrantV1[]) => {
+                    const { xWingSeed } = await machineSecretGrantTestKeys(secretKey);
+                    try {
+                        const opened = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: environment.environmentId,
+                            ...installation, installationXWingSeed: xWingSeed, phase: 'build', bindings: definition.bindings,
+                            grants, assertCurrent: async () => {} });
+                        try { return { ...opened.env }; } finally { opened.dispose(); }
+                    } finally { xWingSeed.fill(0); }
+                };
+                const before = await installed(originalBuilder, builderKeys.secretKey);
+                expect(before).toEqual({ ok: true, grants: expect.arrayContaining([builderGrant, originalVariableGrant]) });
+                if (!before.ok) throw new Error(before.error);
+                expect(await materialize(originalContent, originalBuilder, builderKeys.secretKey, before.grants))
+                    .toMatchObject({ BUILD_MODE: 'release', BUILD_TOKEN: originalSecret });
+                const replaced = edit === 'replacement';
+                const routedToRuntime = replaced && mode === 'e2ee';
+                const removed = edit === 'removal';
+                const newSecret = replaced ? 'replacement-credential' : originalSecret;
+                let nextRevision = resource.value.revision;
+                if (replaced) {
+                    const rotated = await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId: owner.id,
+                        resourceId, expectedRevision: nextRevision, displayName: 'Runtime credential', kind: 'token',
+                        storedContent: storedContent(newSecret) }));
+                    if (!rotated.ok) throw new Error(rotated.error);
+                    nextRevision = rotated.value.revision;
+                }
+                const newVariable = variable('NEW_BUILD_MODE', 'debug');
+                const updatedContent = DeploymentEnvironmentContentV1Schema.parse({ ...originalContent,
+                    retainPreviousDeployments: edit === 'setting' ? 2 : originalContent.retainPreviousDeployments,
+                    bindings: [originalVariable, ...(removed ? [] : [{ ...buildBinding, phase: routedToRuntime ? 'runtime' : 'build',
+                        source: { ...bindingSource, resourceRevision: nextRevision } }]), ...(edit === 'new variable' ? [newVariable] : [])] });
+                const futureGrants = [
+                    await variableGrant(originalVariable, futureBuilder, futureBuilderKeys.secretKey),
+                    ...(removed || routedToRuntime ? [] : [await seal({ ...secretSubject, ...futureBuilder, resourceRevision: nextRevision },
+                        futureBuilderKeys.secretKey, { kind: 'secret', value: newSecret })]),
+                    ...(edit === 'new variable' ? [await variableGrant(newVariable, futureBuilder, futureBuilderKeys.secretKey)] : []),
+                ];
+                const runtimeGrantForFormerBuilder = routedToRuntime
+                    ? await seal({ ...secretSubject, ...originalBuilder, resourceRevision: nextRevision }, builderKeys.secretKey,
+                        { kind: 'secret', value: newSecret }) : null;
+                const nextGrants = runtimeGrantForFormerBuilder ? [...futureGrants, runtimeGrantForFormerBuilder,
+                    await seal({ ...secretSubject, machineId, installationId, resourceRevision: nextRevision }, keys.secretKey,
+                        { kind: 'secret', value: newSecret })] : futureGrants;
+                const env = createEnvKeyScope(['HAPPIER_FEATURE_DEPLOYMENTS__ENABLED']);
+                env.patch({ HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1' });
+                const save = await app.inject({ method: 'PATCH', url: `/v1/deployments/environments/${environment.environmentId}`, headers,
+                    payload: { serverId, environmentId: environment.environmentId, expectedRevision: receipt.revision,
+                        ...await artifact('deployment-environment.v1', updatedContent), patch: { buildMachineId: futureBuilderMachineId },
+                        preparedBindings: { grants: nextGrants,
+                            referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(updatedContent.bindings) } } })
+                    .finally(() => env.restore());
+                expect(save.statusCode, save.body).toBe(200);
+                const after = await installed(originalBuilder, builderKeys.secretKey);
+                if (!after.ok) throw new Error(after.error);
+                const carriedGrants = replaced || removed
+                    ? [originalVariableGrant, ...(runtimeGrantForFormerBuilder ? [runtimeGrantForFormerBuilder] : [])] : before.grants;
+                expect(after.grants).toEqual(expect.arrayContaining(carriedGrants));
+                expect(after.grants).toHaveLength(carriedGrants.length);
+                const carried = materialize(originalContent, originalBuilder, builderKeys.secretKey, after.grants);
+                if (replaced || removed) {
+                    await expect(carried).rejects.toMatchObject({ code: 'secret_missing',
+                        details: { missingRequiredSecretNames: ['BUILD_TOKEN'] } });
+                } else {
+                    expect(await carried).toMatchObject({ BUILD_MODE: 'release', BUILD_TOKEN: originalSecret });
+                }
+                expect(await installed(futureBuilder, futureBuilderKeys.secretKey)).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                if (edit === 'new variable') {
+                    await settleDeploymentsOnControllerOffline(machineId, new Date());
+                    expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.deploymentId } }))
+                        .toMatchObject({ state: 'outcome_unknown', settledAt: expect.any(Date) });
+                } else {
+                    const settled = await (removed
+                        ? inTx(tx => requestCancelDeploymentInTx(tx, owner.id, { serverId, environmentId: environment.environmentId,
+                            deploymentId: receipt.deploymentId, expectedReceiptRevision: running.deploymentRevision }))
+                        : transition(execution, running.deploymentRevision, replaced ? { kind: 'settle', state: 'failed' }
+                            : { kind: 'settle', state: 'succeeded', expectedTargetLinkRevision: targetLinkRevision }));
+                    expect(settled).toMatchObject({ ok: true, state: removed ? 'outcome_unknown' : replaced ? 'failed' : 'succeeded' });
+                }
+                expect(await installed(originalBuilder, builderKeys.secretKey)).toEqual({ ok: false, error: 'deployment_unavailable' });
+                const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } });
+                const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: linked.targetLinkId } });
+                const next = await admit(current.revision, link.revision, await artifact('deployment-receipt.v1'));
+                expect(await installed(originalBuilder, builderKeys.secretKey, next.receipt.deploymentId, next.actionOperationId))
+                    .toEqual(builderAlsoRunsWorkload ? { ok: true, grants: runtimeGrantForFormerBuilder ? [runtimeGrantForFormerBuilder] : [] }
+                        : { ok: false, error: 'deployment_access_denied' });
+                const newDelivery = await installed(futureBuilder, futureBuilderKeys.secretKey, next.receipt.deploymentId, next.actionOperationId);
+                expect(newDelivery).toEqual({ ok: true, grants: expect.arrayContaining(futureGrants) });
+                if (!newDelivery.ok) throw new Error(newDelivery.error);
+                expect(newDelivery.grants).toHaveLength(futureGrants.length);
+                expect(await materialize(updatedContent, futureBuilder, futureBuilderKeys.secretKey, newDelivery.grants))
+                    .toEqual({ BUILD_MODE: 'release', ...(removed || routedToRuntime ? {} : { BUILD_TOKEN: newSecret }),
+                        ...(edit === 'new variable' ? { NEW_BUILD_MODE: 'debug' } : {}) });
+                return;
+            }
             let response = await read();
             expect(response.statusCode, response.body).toBe(200);
             const result = EnvironmentSecretLaunchAdmissionResultV1Schema.parse(response.json());
@@ -3010,21 +3220,7 @@ describe('private installed Environment secret launch transport', () => {
             const builderRead = await read(builderPayload);
             expect(builderRead.statusCode, builderRead.body).toBe(200);
             expect(builderRead.json()).toEqual({ ...result, grants: [builderGrant] });
-            const actionOperationId = crypto.randomUUID();
-            const receiptInput = { serverId, environmentId: environment.environmentId,
-                expectedRevision: bound.revision, targetLinkId: linked.targetLinkId, expectedTargetLinkRevision: linked.targetLinkRevision,
-                requestKey: crypto.randomUUID(), actionOperationId, ...candidate };
-            const target = { kind: 'machine' as const, machineId };
-            const actionEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: receiptInput };
-            const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
-                accountId: owner.id, authentication: { kind: 'account', tokenEpoch: owner.tokenEpoch },
-                actionId: 'deployments.deploy', machineId, target, requestId: actionEnvelope.requestId,
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(actionEnvelope) }, { input: receiptInput });
-            const receipt = await inTx(tx => createDeploymentInTx(tx, owner.id, receiptInput, 'deploy', {}, authorization.binding));
-            if (!receipt.ok) throw new Error(receipt.error);
-            // This fixture submits no pending/superseding intent. Only an
-            // actually admitted receipt can name a generation delivery read.
-            if (!('deploymentId' in receipt)) throw new Error('Expected an admitted deployment receipt, not pending intent');
+            const { receipt, receiptInput, authorization, actionOperationId } = await admit(bound.revision, linked.targetLinkRevision);
             const deployedBody: EnvironmentSecretLaunchAdmissionBodyV1 = { ...body,
                 materialization: { kind: 'deployment', deploymentId: receipt.deploymentId, actionOperationId } };
             response = await read(signed(deployedBody));
@@ -3109,7 +3305,7 @@ describe('private installed Environment secret launch transport', () => {
             expect(cancelledBuilderRead.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
             expect(cancelledBuilderRead.body).not.toContain(builderGrant.sealedContent);
             await db.deployment.update({ where: { id: receipt.deploymentId }, data: { cancelRequestedAt: null } });
-            if (retentionOnly) return;
+            if (edit === 'legacy') return;
             // The launch protocol has no generation recovery admission. Native
             // recovery keeps original material on the Machine; a signed unknown
             // wire kind cannot acquire replacement material from Home.
