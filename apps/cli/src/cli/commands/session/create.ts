@@ -191,7 +191,7 @@ export async function cmdSessionCreate(
     const directory = await resolveSessionCliPath(spawnRequest.directory, scopedExecutor ? null : parsedOptions.spawnRequest.machineId);
     const creationKey = scopedExecutor ? resolveSessionSpawnCreationKeyV1(undefined, effectiveSpawnAttemptId) : null;
     const normalizedSpawn = await normalizeSessionCreateSpawnRequest({ ...spawnRequest, directory },
-      undefined, creationKey ? { creationKey } : undefined);
+      undefined, creationKey ? { creationKey } : { credentials, signal: deps.signal });
     recordStartupPhase('normalization');
     const start = () => executor.execute(
       'session.spawn_new',

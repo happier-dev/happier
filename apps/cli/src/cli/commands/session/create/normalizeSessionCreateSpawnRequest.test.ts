@@ -4,6 +4,7 @@ import * as persistence from '@/persistence';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -106,6 +107,36 @@ describe('normalizeSessionCreateSpawnRequest', () => {
     }))).rejects.toMatchObject({
       message: expect.stringContaining(named),
       details: { reason },
+    });
+  });
+
+  it('resolves a saved ACP short name to its configured definition for Session creation', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-session-create-alias-' }, async () => {
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'create-alias-account' })).toString('base64url')}.signature`;
+      const credentials = { token, encryption: null };
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+        if (path === ACP_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
+          status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [{
+            id: 'my-configured-agent', name: 'local-review', title: 'Local review Agent',
+            launch: { kind: 'command', command: 'review-fixture' }, createdAt: 1, updatedAt: 1,
+          }] } },
+        } };
+        throw new Error(`Unexpected Home request: ${path}`);
+      });
+      const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/workspace',
+        '--agent', 'local-review', '--model', 'selected-model']);
+      const result = await runWithServerHttpBaseUrl('https://create-alias.example.test', () =>
+        normalizeSessionCreateSpawnRequest(spawnRequest, createDeps(), { credentials }));
+      expect(result.input).toMatchObject({
+        agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'my-configured-agent' },
+        modelSelection: { ref: { agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:my-configured-agent',
+          modelId: 'selected-model' } },
+      });
     });
   });
 

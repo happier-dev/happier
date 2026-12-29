@@ -12,7 +12,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import { BackendTargetKeyV2InputSchema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildConfiguredAcpAgentSelectionV1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol';
@@ -22,7 +22,7 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readCliMcpServerCatalogFromCredentials } from '@/settings/mcp/mcpServerStore';
 import { readSkillLibraryItems } from '@/prompts/skills/library/readSkillLibraryItems';
@@ -190,9 +190,16 @@ function resolveConfiguration(
   };
 }
 
+type SessionCreateNormalizationContext = Readonly<{
+  creationKey?: SessionCreationKeyV1;
+  credentials?: StoredCredentials | null;
+  signal?: AbortSignal;
+}>;
+
 async function resolveAgentTarget(
   request: SessionCreateSpawnRequest,
   deps: SessionCreateSpawnRequestNormalizerDeps,
+  context: SessionCreateNormalizationContext,
 ): Promise<Readonly<{
   agentId?: string;
   agentTarget: SessionSpawnNewInputV2['agentTarget'];
@@ -257,6 +264,23 @@ async function resolveAgentTarget(
       }
     }
   }
+  if (!agent?.identity && requestedTarget?.kind === 'backend' && context.credentials) {
+    const { credentials, signal } = context;
+    const [{ createRequesterAgentReads }, { resolveServerHttpBaseUrl }, { requireReadyAcpCatalog }] = await Promise.all([
+      import('@/session/creation/requesterAgentReads'),
+      import('@/api/client/serverHttpBaseUrl'),
+      import('@happier-dev/protocol/acp/catalog/catalogRowsV1'),
+    ]);
+    const requester = createRequesterAgentReads({
+      credentials, signal, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => !signal?.aborted,
+    });
+    const catalog = requireReadyAcpCatalog(await requester.readAcpCatalog());
+    const definition = catalog.record.definitions.find(({ name }) => name === requestedTarget.backendId);
+    if (definition) {
+      const { agentTarget } = buildConfiguredAcpAgentSelectionV1(definition.id);
+      return { agentTarget, backendTargetKey: buildBackendTargetKeyV2(agentTarget) };
+    }
+  }
   if (!agent?.identity) {
     invalidSessionCreateAgent(requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : selectedAgentId, 'agent_identity_unavailable');
   }
@@ -306,9 +330,10 @@ async function resolveExecutionTarget(
 export async function normalizeSessionCreateSpawnRequest(
   request: SessionCreateSpawnRequest,
   suppliedDeps?: SessionCreateSpawnRequestNormalizerDeps,
-  scoped?: Readonly<{ creationKey: SessionCreationKeyV1 }>,
+  context: SessionCreateNormalizationContext = {},
 ): Promise<NormalizedSessionCreateSpawnRequest> {
   const deps = suppliedDeps ?? defaultNormalizerDeps();
+  const scoped = context.creationKey !== undefined;
 
   const directory = readWorkspacePathSpellingV1(request.directory);
   if (!directory) {
@@ -330,10 +355,10 @@ export async function normalizeSessionCreateSpawnRequest(
     ? { ...request, backendTargetKey: buildBackendTargetKeyV2(preferredTarget) } : request;
   const updatedAtMs = deps.now();
   const deferAgent = !effectiveRequest.backendTargetKey
-    && (scoped !== undefined || builtInPreset !== undefined || modernPreset || request.projectContext !== undefined);
+    && (scoped || builtInPreset !== undefined || modernPreset || request.projectContext !== undefined);
   const [executionTarget, resolvedAgent] = await Promise.all([
     scoped ? undefined : resolveExecutionTarget(request, deps),
-    deferAgent ? null : resolveAgentTarget(effectiveRequest, scoped ? { ...deps, readAgentDefinitions: () => [] } : deps),
+    deferAgent ? null : resolveAgentTarget(effectiveRequest, scoped ? { ...deps, readAgentDefinitions: () => [] } : deps, scoped ? {} : context),
   ]);
   if (selectedProfile && !modernPreset && resolvedAgent) {
     assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
@@ -375,7 +400,7 @@ export async function normalizeSessionCreateSpawnRequest(
   })();
   const candidate = {
     ...(executionTarget ? { executionTarget } : {}),
-    ...(scoped ? { creationKey: scoped.creationKey } : {}),
+    ...(context.creationKey ? { creationKey: context.creationKey } : {}),
     ...(request.projectContext ? { projectContext: request.projectContext } : {}),
     ...(request.approvalProfileId !== undefined ? { approvalProfileId: request.approvalProfileId } : {}),
     directory: { kind: 'path', path: directory },
