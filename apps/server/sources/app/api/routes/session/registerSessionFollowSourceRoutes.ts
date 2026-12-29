@@ -1,7 +1,8 @@
 import { SESSION_FOLLOW_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesQuerySchema, ListSessionFollowSourcesRecoveryResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyQueryV1Schema, SessionFollowGuestSourceKeyRecipientResponseV1Schema,
-    SessionFollowGuestSourceKeyWriteV1Schema, SessionFollowSourceKeyPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+    SessionFollowSourceKeyPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { MachineSessionFollowSourceGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema, SessionFollowPendingReceiversResponseV1Schema,
@@ -359,7 +360,7 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
     }, async (request, reply) => {
         const params = sourceParamsSchema.safeParse(request.params);
         const query = SessionFollowGuestSourceKeyQueryV1Schema.safeParse(request.query);
-        const write = SessionFollowGuestSourceKeyWriteV1Schema.safeParse(request.body);
+        const write = MachineSessionFollowSourceGrantV1Schema.safeParse(request.body);
         if (!params.success || !query.success || !write.success) return reply.code(400).send({ error: 'invalid_parameters' });
         const result = await installSessionFollowGuestSourceKey({ ...params.data, relation: query.data.relation ?? 'follower', accountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), write: write.data });

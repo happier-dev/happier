@@ -1,8 +1,9 @@
+import { MachineSessionFollowSourceGrantV1Schema, machineSecretGrantXWingContextV1, openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { bindSessionFollowGuestSourceKeyPathV1, SessionFollowGuestSourceKeyWriteV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { bindSessionFollowGuestSourceKeyPathV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { expect, it, vi } from 'vitest';
@@ -17,6 +18,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { storage } from '@/sync/domains/state/storage';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
@@ -25,7 +27,7 @@ import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountE
 
 import { prepareSessionFollowSourceKey } from '@/components/sessions/follow/prepareSessionFollowSourceKey';
 
-it.each(['current', 'unrelated-key', 'offline-guest', 'old-home', 'source-forbidden'] as const)('prepares Follow from the served source (%s)', async (mode) => {
+it.each(['current', 'unrelated-key', 'offline-guest', 'guest-destination-key-changed', 'old-home', 'source-forbidden'] as const)('prepares Follow from the served source (%s)', async (mode) => {
     const homes = createHomeGovernanceHarness();
     const request = createSessionReadBatchFetchBoundary(homes.request);
     const restoreState = storage.getState();
@@ -65,7 +67,7 @@ it.each(['current', 'unrelated-key', 'offline-guest', 'old-home', 'source-forbid
             throw new Error('The Session writer did not publish a current source envelope');
         }
         // A Runner without Follow support reports that limitation after the source opens.
-        const isGuest = mode === 'offline-guest' || mode === 'old-home' || mode === 'source-forbidden';
+        const isGuest = mode === 'offline-guest' || mode === 'guest-destination-key-changed' || mode === 'old-home' || mode === 'source-forbidden';
         const custodianAccountId = 'runner-owner';
         const installationId = 'runner-installation';
         const runner = isGuest
@@ -75,7 +77,9 @@ it.each(['current', 'unrelated-key', 'offline-guest', 'old-home', 'source-forbid
                     custodian: { accountId: custodianAccountId, displayName: 'Owner' } },
             })
             : createMachineFixture({ id: 'runner', kind: 'ephemeral_session_runner' });
-        const destination = createSessionFixture({ id: 'destination', serverId, ownerAccountId: accountId,
+        const destinationRecord = mode === 'offline-guest' || mode === 'guest-destination-key-changed'
+            ? (await createSession('destination')).session : null;
+        const destination = createSessionFixture({ id: destinationRecord?.id ?? 'destination', serverId, ownerAccountId: accountId,
             metadata: { host: 'runner', machineId: runner.id,
                 ...(isGuest ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/workspace' }) } });
         storage.setState(state => ({
@@ -104,24 +108,40 @@ it.each(['current', 'unrelated-key', 'offline-guest', 'old-home', 'source-forbid
             homes.answer(serverId, 'GET ' + path, { body: { v: 1, outcome: 'recipient', homeId, requesterAccountId: accountId,
                 custodianAccountId, machineId: runner.id, installationId, attachedAt, installationRecipient } });
             homes.answer(serverId, 'PUT ' + path, { body: { v: 1, outcome: 'installed' } });
+            if (mode === 'guest-destination-key-changed' && destinationRecord) {
+                homes.answer(serverId, `/v2/sessions/${destination.id}`, { body: { session: {
+                    ...destinationRecord, dataEncryptionKey: session.dataEncryptionKey, metadata: session.metadata,
+                } } });
+                await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual({ kind: 'waiting', reason: 'runner_key_unavailable' });
+                expect(homes.requests.filter(request => request.path === path)).toEqual([get]);
+                return;
+            }
             await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual({ kind: 'prepared' });
             const requests = homes.requests.filter(request => request.path === path);
             expect(requests).toEqual([get, expect.objectContaining({ serverId, method: 'PUT', token: credentials.token })]);
-            const write = SessionFollowGuestSourceKeyWriteV1Schema.parse(requests[1]?.input);
-            expect(write).toMatchObject({ installationId, attachedAt });
-            const opened = await openMachineInstallationDataKeyEnvelopeV1({
-                envelope: decodeBase64(write.envelope),
-                recipient: { homeId, accountId: custodianAccountId, machineId: runner.id, installationId },
-                installationXWing: installationXWingFixture(keys.secretKey).recipient,
-                scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId: session.id,
-                    destinationSessionId: destination.id, attachedAt },
+            expect(MachineSessionFollowSourceGrantV1Schema.safeParse(requests[1]?.input).success).toBe(true);
+            const grant = MachineSessionFollowSourceGrantV1Schema.parse(requests[1]?.input);
+            expect(grant).toMatchObject({ installationId, credential: { attachedAt, sourceSessionId: session.id } });
+            const installationXWingSeed = installationXWingSeedFixture(keys.publicKey);
+            const issuer = { homeId, accountId };
+            const outer = await openMachineSecretGrantBoxV1({
+                sealedContent: grant.sealedContent, recipientXWingSeed: installationXWingSeed,
+                context: machineSecretGrantXWingContextV1(grant, issuer),
             });
+            expect(outer !== null).toBe(true);
+            expect(() => JSON.parse(new TextDecoder().decode(outer!))).toThrow(SyntaxError);
             const accountEncryption = await resolveScopedAccountEncryption({ serverId, serverUrl, credentials });
             const sourceDataKey = await accountEncryption?.decryptEncryptionKey(session.dataEncryptionKey, {
                 serverId, accountId, sessionId: session.id, dataKeyPurpose: 'session', currentDataKeyOnly: true,
             });
-            expect(sourceDataKey).toBeInstanceOf(Uint8Array);
-            expect(opened).toEqual(sourceDataKey);
+            const destinationDataKey = destinationRecord?.dataEncryptionKey && await accountEncryption?.decryptEncryptionKey(
+                destinationRecord.dataEncryptionKey, { serverId, accountId, sessionId: destination.id,
+                    dataKeyPurpose: 'session', currentDataKeyOnly: true },
+            );
+            if (!sourceDataKey || !destinationDataKey) throw new Error('Expected the authored Session keys');
+            const opened = await openMachineSessionSecretGrantV1({ issuer, grant, installationXWingSeed, installationId,
+                sessionId: destination.id, machineId: runner.id, sessionCipher: createSessionDataKeyCipher(destinationDataKey) });
+            expect(opened?.kind === 'followSource' && opened.sourceDataEncryptionKeyBase64 === encodeBase64(sourceDataKey)).toBe(true);
             return;
         }
         if (mode === 'unrelated-key') {

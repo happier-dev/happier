@@ -6,6 +6,8 @@ import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schem
     MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { PromptBundleActionEntryV1Schema } from '../prompts/library/promptBundleShapeV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
@@ -70,6 +72,9 @@ export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z
 /** Deferred: the Team credential schemas it reads reach this module again through their own imports. */
 export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), value: z.string() }),
+    z.strictObject({ kind: z.literal('followSource'), sourceDataEncryptionKeyBase64: z.string().check(z.refine(
+        value => readCanonicalPaddedBase64DecodedLength(value) === ENCRYPTED_DATA_KEY_V1_BYTES,
+    )) }),
     ConnectedServiceSessionGrantContentV1Schema,
     /** Direct Team material already opened and checked by the member's own device; never brokered. */
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
@@ -160,6 +165,9 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     content: MachineSessionSecretGrantContentV1;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineSessionSecretGrantV1> {
+    if (input.subject.credential.kind === 'followSource' && !input.sessionCipher) {
+        throw new Error('Follow source grants require a Session cipher');
+    }
     const plaintext = input.sessionCipher
         ? new TextEncoder().encode(await input.sessionCipher.seal(admitEnvelope(input.subject, input.content)))
         : encodeEnvelope(input.subject, input.content);
@@ -190,6 +198,7 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
     const { sealedContent, ...subject } = parsed.data;
+    if (subject.credential.kind === 'followSource' && !input.sessionCipher) return null;
     const teamEnvelope = subject.credential.kind === 'teamCredential' ? readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent) : null;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: teamEnvelope?.ciphertext ?? sealedContent,
         recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(subject, input.issuer) });

@@ -2,9 +2,7 @@ import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
-import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { createGuestFollowPair } from './sessionFollowGuestSourceKey.testkit';
+import { createGuestFollowPair, createSessionDataKeyCipher, openGuestFollowFixtureGrant } from './sessionFollowGuestSourceKey.testkit';
 import { createSessionFollowSourceHydrator, type ReadGuestSessionFollowSourceProjection } from '../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver } from '../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
@@ -224,7 +222,7 @@ describe('SessionFollowEdge service', () => {
     ] as const)('hydrates a waking Manager report from a $encryptionMode source on a guest installation (also follows: $alsoFollows)', async ({
         encryptionMode, alsoFollows,
     }) => {
-        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient } = await createGuestFollowPair();
         const { encryptWithDataKey } = await vi.importActual<{
             encryptWithDataKey(value: unknown, key: Uint8Array): Uint8Array;
         }>('../../../../../cli/src/api/encryption');
@@ -237,6 +235,7 @@ describe('SessionFollowEdge service', () => {
                 requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
         const sourceDataKey = nacl.randomBytes(32);
+        const destinationDataKey = nacl.randomBytes(32);
         const metadata = { path: '/source', host: 'source' };
         await db.session.update({ where: { id: sourceSessionId }, data: { encryptionMode,
             metadata: encryptionMode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encryptWithDataKey(metadata, sourceDataKey)) } });
@@ -289,12 +288,11 @@ describe('SessionFollowEdge service', () => {
                 expect(carrier).toBeUndefined();
                 return { projection };
             }
-            expect(carrier).toMatchObject({ installationId: guestRuntime.installationId, attachedAt: manager.attachedAt.getTime() });
-            const dataKey = await openMachineInstallationDataKeyEnvelopeV1({
-                envelope: decodeBase64(carrier!.envelope), installationXWing: installationXWingFixture(keys.secretKey).recipient,
-                recipient: { ...guestRuntime, accountId: custodian.id },
-                scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId,
-                    destinationSessionId, attachedAt: carrier!.attachedAt },
+            expect(carrier).toMatchObject({ installationId: guestRuntime.installationId,
+                credential: { attachedAt: manager.attachedAt.getTime(), relation: 'manager' } });
+            const dataKey = await openGuestFollowFixtureGrant({
+                grant: carrier!, ...guestRuntime, sessionId: destinationSessionId,
+                installationPublicKey: keys.publicKey, destinationDataKey,
             });
             expect(dataKey).toEqual(sourceDataKey);
             return { projection, dataKey: dataKey! };
@@ -312,7 +310,8 @@ describe('SessionFollowEdge service', () => {
         const prepareKey = async (relation: 'manager' | 'follower') => {
             const preparation = { ...edge, relation };
             expect(await prepareSessionFollowGuestSourceKeyV1({ ...preparation, requesterAccountId: accountId, homeId, machineId: machine.id,
-                sourceDataKey, randomBytes: nacl.randomBytes, request: async request => {
+                sourceDataKey, randomBytes: nacl.randomBytes, createSessionCipher: createSessionDataKeyCipher,
+                openDestinationDataKey: async () => destinationDataKey.slice(), request: async request => {
                     const answer = request.method === 'GET' ? await readSessionFollowGuestSourceKeyRecipient(preparation)
                         : await installSessionFollowGuestSourceKey({ ...preparation, write: request.body });
                     return answer.ok ? answer.value : answer;
@@ -346,8 +345,8 @@ describe('SessionFollowEdge service', () => {
     });
 
     it('authenticates the cold guest carrier and requires a prepared edge even on a warm projection', async () => {
-        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
-        const input = { accountId, sourceSessionId, destinationSessionId, authentication };
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient } = await createGuestFollowPair();
+        const input = { accountId, sourceSessionId, destinationSessionId, authentication, relation: 'follower' as const };
         const target = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
             start: { id: destinationSessionId } };
         const project = (includeGuestSourceKey: boolean, guestRuntime = target) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
@@ -357,10 +356,21 @@ describe('SessionFollowEdge service', () => {
         }));
         expect(await setSessionFollowSource({ ...input, policy: { preset: 'everything' } })).toMatchObject({ ok: true, value: { changed: true } });
         expect(await project(true)).toBeNull();
+        const edge = await db.sessionFollowEdge.findFirstOrThrow({
+            where: { destinationSessionId, sourceSessionId, relation: 'follower' },
+        });
+        await db.sessionFollowEdge.updateMany({
+            where: { destinationSessionId, sourceSessionId, relation: 'follower' },
+            data: { guestSourceKey: { installationId: target.installationId, attachedAt: edge.attachedAt.getTime(), envelope: 'retained' } },
+        });
+        expect(await project(true)).toBeNull();
+        expect(await readSessionFollowGuestSourceKeyRecipient(input)).toMatchObject({ ok: true, value: { outcome: 'recipient' } });
 
         const sourceDataKey = nacl.randomBytes(32);
+        const destinationDataKey = nacl.randomBytes(32);
         expect(await prepareSessionFollowGuestSourceKeyV1({ ...input, requesterAccountId: accountId, homeId, machineId: machine.id,
-            sourceDataKey, randomBytes: nacl.randomBytes, request: async request => {
+            sourceDataKey, randomBytes: nacl.randomBytes, createSessionCipher: createSessionDataKeyCipher,
+                openDestinationDataKey: async () => destinationDataKey.slice(), request: async request => {
                 const answer = request.method === 'GET' ? await readSessionFollowGuestSourceKeyRecipient(input)
                     : await installSessionFollowGuestSourceKey({ ...input, write: request.body });
                 return answer.ok ? answer.value : answer;
@@ -392,11 +402,9 @@ describe('SessionFollowEdge service', () => {
         const cold = await project(true);
         expect(cold?.guestSourceKey).toMatchObject({ installationId: publicRecipient.installationId });
         const carrier = cold!.guestSourceKey!;
-        const open = (destinationId: string) => openMachineInstallationDataKeyEnvelopeV1({
-            envelope: decodeBase64(carrier.envelope), installationXWing: installationXWingFixture(keys.secretKey).recipient,
-            recipient: { ...target, accountId: custodian.id },
-            scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId,
-                destinationSessionId: destinationId, attachedAt: carrier.attachedAt },
+        const open = (destinationId: string) => openGuestFollowFixtureGrant({
+            grant: carrier, ...target, sessionId: destinationId,
+            installationPublicKey: keys.publicKey, destinationDataKey,
         });
         expect(await open(destinationSessionId)).toEqual(sourceDataKey);
         expect(await open(randomUUID())).toBeNull();

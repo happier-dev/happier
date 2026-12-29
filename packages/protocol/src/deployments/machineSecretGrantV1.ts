@@ -51,7 +51,12 @@ const connectorSubject = z.strictObject({ ...recipient, kind: z.literal('connect
  * (`startSkills`) and the person's own Project (`startProject`). `requesterSignIn` is the person's own sign-in for that
  * Machine, brought again after theirs there ended. A second Session gets its own subject.
  */
+const followSourceCredential = z.strictObject({
+    kind: z.literal('followSource'), sourceSessionId: id,
+    relation: z.enum(['follower', 'manager']), attachedAt: z.number().check(z.int(), z.nonnegative()),
+});
 const sessionCredential = z.discriminatedUnion('kind', [
+    followSourceCredential,
     z.strictObject({ kind: z.literal('savedSecret'), resourceId: id, resourceRevision: revision }),
     z.strictObject({ kind: z.literal('connectedService'),
         service: z.strictObject({ pluginId: id, localId: id }), accountId: id }),
@@ -79,6 +84,8 @@ export const MachineSessionSecretGrantSubjectV1Schema = sessionSubject;
 export type MachineSessionSecretGrantSubjectV1 = z.infer<typeof sessionSubject>;
 export const MachineSessionSecretGrantV1Schema = z.strictObject({ ...sessionSubject.shape, sealedContent: z.string().check(z.minLength(1)) });
 export type MachineSessionSecretGrantV1 = z.infer<typeof MachineSessionSecretGrantV1Schema>;
+export const MachineSessionFollowSourceGrantV1Schema = z.extend(MachineSessionSecretGrantV1Schema, { credential: followSourceCredential });
+export type MachineSessionFollowSourceGrantV1 = z.infer<typeof MachineSessionFollowSourceGrantV1Schema>;
 
 const sealedContent = z.string().check(z.minLength(1));
 /** One closed installation envelope for Saved Secrets, non-secret definitions and Machine connectors. */
@@ -110,6 +117,8 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
                 subject.credential.service.pluginId, subject.credential.service.localId, subject.credential.accountId]);
             case 'teamCredential': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
+            case 'followSource': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+                subject.credential.sourceSessionId, subject.credential.relation, subject.credential.attachedAt]);
             case 'startEnvironment': case 'startSkills': case 'startProject': case 'requesterSignIn': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
         }
     }

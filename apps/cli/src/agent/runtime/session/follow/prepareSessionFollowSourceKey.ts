@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { createSessionDataKeyCipher, encodeBase64 } from '@/api/encryption';
 import {
   SessionFollowSourceKeyPrepareResponseV1Schema,
   buildSessionFollowSourceKeyPrepareRequestV1,
@@ -9,7 +10,6 @@ import {
 import type { SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
-import { encodeBase64 } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { callExactMachineRpc, MachineRpcMachineKindMismatchError } from '@/session/transport/rpc/machineRpc';
 import { resolveExpectedRunnerMachineContentKeyBindingScope } from '@/api/machine/machineDataEncryptionKey';
@@ -35,6 +35,7 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
     requesterAccountId: string;
     relation: 'follower' | 'manager';
     sourceDataKey: Uint8Array | null;
+    openDestinationDataKey: () => Promise<Uint8Array | null>;
     request: (request: SessionFollowGuestSourceKeyRequestV1) => Promise<unknown>;
   }>;
   externalAction?: Readonly<{
@@ -86,6 +87,8 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
         sourceSessionId: input.sourceSessionId,
         destinationSessionId: input.destinationSessionId,
         sourceDataKey: guest.sourceDataKey,
+        openDestinationDataKey: guest.openDestinationDataKey,
+        createSessionCipher: createSessionDataKeyCipher,
         relation: guest.relation,
         requesterAccountId: guest.requesterAccountId,
         homeId: input.homeServerIdentityId,

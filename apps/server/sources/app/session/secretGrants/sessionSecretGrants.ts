@@ -165,7 +165,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (recipient.status !== 'available'
             || recipient.recipient.installationId !== target.installationId
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
-        if (issued.some(grant => !exactTarget(grant))) return failure('grant_invalid');
+        if (issued.some(grant => grant.credential.kind === 'followSource' || !exactTarget(grant))) return failure('grant_invalid');
         if (request.operation === 'set' && project !== undefined) {
             const placement = readStoredSessionMachineBinding(session);
             if (admission.custodianAccountId === actorAccountId || placement?.machineId !== target.machineId

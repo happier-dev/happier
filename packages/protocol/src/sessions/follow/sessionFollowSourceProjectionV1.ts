@@ -8,7 +8,8 @@ import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '../messages/sessionTranscri
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { TurnIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
-import { isGuestSessionSourceRelationV1, SessionFollowGuestSourceKeyValueV1Schema } from './sessionFollowSourceKeyPreparationV1.js';
+import { MachineSessionFollowSourceGrantV1Schema } from '../../deployments/machineSecretGrantV1.js';
+import { isGuestSessionSourceRelationV1 } from './sessionFollowSourceKeyPreparationV1.js';
 
 export const SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 = SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1;
 
@@ -72,7 +73,7 @@ export const SessionFollowSourceProjectionResponseV1Schema = lazyZodSchema(() =>
   source: SessionFollowSourceProjectionV1Schema,
   messages: z.array(SessionFollowSourceProjectionMessageV1Schema).check(z.maxLength(SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1)),
   hasMore: z.boolean(),
-  guestSourceKey: z.optional(SessionFollowGuestSourceKeyValueV1Schema),
+  guestSourceKey: z.optional(MachineSessionFollowSourceGrantV1Schema),
 }));
 
 export type SessionFollowSourceProjectionRequestV1 = z.infer<typeof SessionFollowSourceProjectionRequestV1Schema>;

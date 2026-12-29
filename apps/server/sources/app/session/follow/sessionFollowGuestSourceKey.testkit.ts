@@ -6,7 +6,10 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { MachineSessionFollowSourceGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { createSessionDataKeyCipher } from '../../../../../cli/src/api/encryption';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 export async function createGuestFollowPair() {
     const [requester, custodian] = await Promise.all([
@@ -38,4 +41,25 @@ export async function createGuestFollowPair() {
     } } });
     return { accountId: requester.id, requester, custodian, homeId, machine, keys, publicRecipient, grant: target,
         sourceSessionId, destinationSessionId };
+}
+
+export { createSessionDataKeyCipher };
+
+export async function openGuestFollowFixtureGrant(input: {
+    grant: MachineSessionFollowSourceGrantV1;
+    homeId: string;
+    accountId: string;
+    machineId: string;
+    installationId: string;
+    sessionId: string;
+    installationPublicKey: Uint8Array;
+    destinationDataKey: Uint8Array;
+}): Promise<Uint8Array | null> {
+    const { homeId, accountId, installationPublicKey, destinationDataKey, ...grantTarget } = input;
+    const content = await openMachineSessionSecretGrantV1({
+        ...grantTarget, issuer: { homeId, accountId },
+        installationXWingSeed: installationXWingSeedFixture(installationPublicKey),
+        sessionCipher: createSessionDataKeyCipher(destinationDataKey),
+    });
+    return content?.kind === 'followSource' ? decodeBase64(content.sourceDataEncryptionKeyBase64) : null;
 }

@@ -15,6 +15,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 
 import { encodeBase64 } from '@/encryption/base64';
+import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -49,7 +50,7 @@ type PreparationContext = Readonly<{
     accountId: string;
     homeId?: string;
     requestGuest: (request: SessionFollowGuestSourceKeyRequestV1) => Promise<unknown>;
-    resolveSourceCrypto: (sessionId: string) => Promise<SourceCryptoContext>;
+    resolveSourceCrypto: (sessionId: string, requireOwnBoundKey?: true) => Promise<SourceCryptoContext>;
     release: () => Promise<void>;
 }>;
 
@@ -116,13 +117,14 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
                     throw error;
                 }
             }),
-            resolveSourceCrypto: async (sessionId) => {
+            resolveSourceCrypto: async (sessionId, requireOwnBoundKey) => {
                 const crypto = await resolveScopedSessionCryptoContext({
                     serverId: context.targetServerId,
                     serverUrl: context.targetServerUrl,
                     ...homeTransportFields(context),
                     token: context.token,
                     sessionId,
+                    ...(requireOwnBoundKey ? { requireOwnBoundKey, credentials: context.credentials } : {}),
                     timeoutMs: context.timeoutMs,
                     readTransport: context.readTransport,
                     encryption,
@@ -136,7 +138,7 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
                         }),
                     } : {}),
                 });
-                if (crypto.encryptionMode === 'e2ee' && !await sessionDataKeyAgreesWithServedOwnerMetadata({
+                if (!requireOwnBoundKey && crypto.encryptionMode === 'e2ee' && !await sessionDataKeyAgreesWithServedOwnerMetadata({
                     envelope: crypto.ownerMetadata, credentials: context.credentials, encryption,
                     sessionId, dataKey: crypto.sessionDataKey, signal: options?.signal,
                     metadataLayoutVersion: crypto.metadataLayoutVersion, authoredBy: crypto.authoredBy,
@@ -235,6 +237,8 @@ export async function prepareSessionFollowSourceKey(
                     destinationSessionId: input.destinationSessionId,
                     relation: input.relation,
                     sourceDataKey: sourceCrypto.sessionDataKey,
+                    openDestinationDataKey: async () => (await context.resolveSourceCrypto(input.destinationSessionId, true)).sessionDataKey,
+                    createSessionCipher: createSessionDataKeyCipher,
                     requesterAccountId: context.accountId,
                     homeId: context.homeId,
                     machineId: destination.machineId,

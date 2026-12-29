@@ -1,5 +1,6 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { MachineSessionFollowSourceGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_FOLLOW_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -16,12 +17,12 @@ import {
   sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import {
-  SessionFollowGuestSourceKeyWriteV1Schema, SessionFollowSourceKeyPrepareAuthorizationV1Schema, SessionFollowSourceKeyPrepareRequestV1Schema,
+  SessionFollowSourceKeyPrepareAuthorizationV1Schema, SessionFollowSourceKeyPrepareRequestV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createRequesterEncryptionResolver, requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
+import { createSessionDataKeyCipher, decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -59,6 +60,7 @@ it.each([
   ['guest-older-home', 'waits when an older Home lacks guest key preparation'],
   ['guest-home-source-not-found', 'preserves the typed Home refusal when the source disappeared'],
   ['guest-foreign-source', 'does not forward a Session key owned by someone else'],
+  ['guest-destination-key-changed', 'waits when the served destination key differs from the owner record'],
   ['unrelated-key', 'leaves Follow waiting when the source row has a different Session key'],
   ['source-dispatch', 'prepares the source-dispatch admitted input through real Session/Runner resolution and installs only the standalone source key'],
   ['source-cost', 'measures 20 private rules and 200 encountered Sessions through semantic Pending admission'],
@@ -108,8 +110,15 @@ it.each([
     seq: id === destinationSessionId ? 0 : 7,
     ...(id === destinationSessionId ? {} : { latestTurnId: 'source-turn', latestTurnStatus: 'failed' as const }),
     encryptionMode: 'e2ee' as const, dataEncryptionKey: seal(key),
-    metadata: encodeBase64(encrypt(key, 'dataKey', { machineId: id === destinationSessionId ? machineId : 'source-machine',
-      path: '/workspace/project', host: 'host' })),
+    ...(id === destinationSessionId && mode.startsWith('guest-') ? { metadataLayoutVersion: 1 as const,
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        material: credentials.encryption, ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(id, destinationKey),
+          workspace: { machineId, path: '/workspace/project' } },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes,
+      }),
+    } : {}),
+    metadata: encodeBase64(encrypt(key, 'dataKey', id === destinationSessionId && mode.startsWith('guest-') ? { v: 1 }
+      : { machineId: id === destinationSessionId ? machineId : 'source-machine', path: '/workspace/project', host: 'host' })),
   });
   const sourceRow = mode === 'unrelated-key' ? {
     ...row(sourceSessionId, destinationKey),
@@ -128,7 +137,7 @@ it.each([
     activationId: '11111111-1111-4111-8111-111111111111', installationId: 'runner-installation',
     machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(runnerKey) };
   const hasGuestDestination = mode === 'guest-destination' || mode === 'guest-manager' || mode === 'guest-agent'
-    || mode === 'guest-older-home' || mode === 'guest-home-source-not-found' || mode === 'guest-foreign-source';
+    || mode === 'guest-older-home' || mode === 'guest-home-source-not-found' || mode === 'guest-foreign-source' || mode === 'guest-destination-key-changed';
   const guestInstallationId = 'guest-installation';
   const guestCustodian = 'other-account';
   const guestAttachedAt = 42;
@@ -175,7 +184,7 @@ it.each([
     const costSourceId = path.slice('/v2/sessions/'.length);
     if (path.startsWith('/v2/sessions/') && costSources.has(costSourceId)) return { status: 200,
       data: { session: row(costSourceId, sourceKey) } };
-    if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: row(destinationSessionId, destinationKey) } };
+    if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: row(destinationSessionId, mode === 'guest-destination-key-changed' ? sourceKey : destinationKey) } };
     if (hasGuestDestination && path === guestKeyPath) {
       if (mode === 'guest-older-home' || mode === 'guest-home-source-not-found') {
         throw new AxiosError('Not found', AxiosError.ERR_BAD_REQUEST, undefined, undefined, {
@@ -315,9 +324,9 @@ it.each([
         expect(writes).not.toHaveBeenCalled();
         return;
       }
-      if (mode === 'guest-older-home' || mode === 'guest-foreign-source') {
+      if (mode === 'guest-older-home' || mode === 'guest-foreign-source' || mode === 'guest-destination-key-changed') {
         expect(result).toEqual({ kind: 'waiting',
-          reason: mode === 'guest-older-home' ? 'runner_key_unavailable' : 'source_key_unavailable' });
+          reason: mode === 'guest-foreign-source' ? 'source_key_unavailable' : 'runner_key_unavailable' });
         expect(writes).not.toHaveBeenCalled();
         return;
       }
@@ -326,7 +335,7 @@ it.each([
       const [url, raw, options] = writes.mock.calls[0]!;
       expect(new URL(String(url)).pathname).toBe(guestKeyPath);
       expect(new URL(String(url)).searchParams.get('relation')).toBe(mode === 'guest-manager' ? 'manager' : null);
-      const body = SessionFollowGuestSourceKeyWriteV1Schema.parse(raw);
+      const body = MachineSessionFollowSourceGrantV1Schema.parse(raw);
       if (signedAuthorizationToken) {
         expect(options?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(SESSION_FOLLOW_SET_ACTION_ID_V1);
         expect(options?.headers?.Authorization).toBeUndefined();
@@ -336,13 +345,14 @@ it.each([
       } else {
         expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
       }
-      expect(body).toMatchObject({ installationId: guestInstallationId, attachedAt: guestAttachedAt });
-      expect(await openMachineInstallationDataKeyEnvelopeV1({
-        envelope: decodeBase64(body.envelope),
-        recipient: { homeId: 'home-one', accountId: guestCustodian, machineId, installationId: guestInstallationId },
-        installationXWing: installationXWingFixture(signing.secretKey).recipient,
-        scope: { purpose: 'session-follow-source', requesterAccountId: 'account-1', sourceSessionId, destinationSessionId, attachedAt: guestAttachedAt },
-      })).toEqual(sourceKey);
+      expect(body).toMatchObject({ installationId: guestInstallationId,
+        credential: { attachedAt: guestAttachedAt, relation: mode === 'guest-manager' ? 'manager' : 'follower' } });
+      const opened = await openMachineSessionSecretGrantV1({
+        grant: body, issuer: { homeId: 'home-one', accountId: 'account-1' },
+        machineId, installationId: guestInstallationId, sessionId: destinationSessionId,
+        installationXWingSeed: installationXWingSeedFixture(signing.publicKey), sessionCipher: createSessionDataKeyCipher(destinationKey),
+      });
+      expect(opened?.kind === 'followSource' && opened.sourceDataEncryptionKeyBase64 === encodeBase64(sourceKey)).toBe(true);
       return;
     }
     if (mode === 'direct' || mode === 'unrelated-key') {

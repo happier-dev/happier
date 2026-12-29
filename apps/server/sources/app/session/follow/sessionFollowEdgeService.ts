@@ -19,8 +19,10 @@ import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/mach
 import { type FollowSourceRelationV1, type ListSessionFollowSourcesQuery, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type SessionFollowSourceProjectionRequestV1, type SessionFollowSourceProjectionResponseV1, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { isGuestSessionSourceRelationV1, SessionFollowGuestSourceKeyValueV1Schema, type SessionFollowGuestSourceKeyRecipientResponseV1,
-    type SessionFollowGuestSourceKeyWriteV1, type SessionFollowGuestSourceKeyValueV1, type SessionFollowSourceKeyPrepareResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { MachineSessionFollowSourceGrantV1Schema, machineSecretGrantSubjectKey,
+    type MachineSessionFollowSourceGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { isGuestSessionSourceRelationV1, type SessionFollowGuestSourceKeyRecipientResponseV1,
+    type SessionFollowSourceKeyPrepareResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -295,15 +297,18 @@ async function admitSessionFollowSourceForRunnerInTx(
     }));
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
     // A warm guest cannot use cached key material through an edge which no longer has a carrier for this installation.
-    let guestSourceKey: SessionFollowGuestSourceKeyValueV1 | undefined;
+    let guestSourceKey: MachineSessionFollowSourceGrantV1 | undefined;
     if (guestRuntime) {
         const guestEdges = edge ? [edge] : guestOriginalEdges;
         if (!guestEdges.length || source.accountId !== accountId) return null;
         if (source.encryptionMode === 'e2ee') {
-            let stored: SessionFollowGuestSourceKeyValueV1 | undefined;
+            let stored: MachineSessionFollowSourceGrantV1 | undefined;
             for (const guestEdge of guestEdges) {
-                stored = readCurrentGuestSourceKey('guestSourceKey' in guestEdge ? guestEdge.guestSourceKey : undefined,
-                    guestRuntime.installationId, guestEdge.attachedAt.getTime());
+                if (!isGuestSessionSourceRelationV1(guestEdge.relation)) continue;
+                stored = readCurrentGuestSourceKey('guestSourceKey' in guestEdge ? guestEdge.guestSourceKey : undefined, {
+                    destinationSessionId: input.destinationSessionId, sourceSessionId: source.id,
+                    ...guestRuntime, relation: guestEdge.relation, attachedAt: guestEdge.attachedAt.getTime(),
+                });
                 if (stored) break;
             }
             if (!stored) return null;
@@ -1392,9 +1397,25 @@ export async function authorizeSessionFollowSourceKeyPreparer(
 
 type GuestSourceKeyPreparer = Omit<SessionFollowSourceKeyPreparerInput, 'localInputId'> & Readonly<{ relation: 'follower' | 'manager' }>;
 
-function readCurrentGuestSourceKey(value: unknown, installationId: string, attachedAt: number): SessionFollowGuestSourceKeyValueV1 | undefined {
-    const stored = SessionFollowGuestSourceKeyValueV1Schema.safeParse(value);
-    return stored.success && stored.data.installationId === installationId && stored.data.attachedAt === attachedAt ? stored.data : undefined;
+type GuestSourceKeyEdge = Readonly<{
+    destinationSessionId: string;
+    sourceSessionId: string;
+    machineId: string;
+    installationId: string;
+    relation: GuestSourceKeyPreparer['relation'];
+    attachedAt: number;
+}>;
+
+function guestSourceKeyMatchesEdge(grant: MachineSessionFollowSourceGrantV1, edge: GuestSourceKeyEdge): boolean {
+    return machineSecretGrantSubjectKey(grant) === machineSecretGrantSubjectKey({
+        v: 1, kind: 'session', sessionId: edge.destinationSessionId, machineId: edge.machineId, installationId: edge.installationId,
+        credential: { kind: 'followSource', sourceSessionId: edge.sourceSessionId, relation: edge.relation, attachedAt: edge.attachedAt },
+    });
+}
+
+function readCurrentGuestSourceKey(value: unknown, edge: GuestSourceKeyEdge): MachineSessionFollowSourceGrantV1 | undefined {
+    const stored = MachineSessionFollowSourceGrantV1Schema.safeParse(value);
+    return stored.success && guestSourceKeyMatchesEdge(stored.data, edge) ? stored.data : undefined;
 }
 
 async function admitSessionFollowGuestSourceKeyInTx(tx: Tx, input: GuestSourceKeyPreparer, operation: 'read' | 'write') {
@@ -1434,7 +1455,7 @@ export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourc
         if (!admitted.ok) return admitted;
         if (admitted.value.outcome === 'not_needed') return { ok: true, value: admitted.value };
         const { target, custodianAccountId, machine, attachedAt, stored } = admitted.value;
-        if (readCurrentGuestSourceKey(stored, target.installationId, attachedAt)) {
+        if (readCurrentGuestSourceKey(stored, { ...input, ...target, attachedAt })) {
             return { ok: true, value: { v: 1, outcome: 'installed' } };
         }
         const keys = projectMachineInstallationRecipient(machine);
@@ -1457,19 +1478,19 @@ export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourc
     });
 }
 
-export async function installSessionFollowGuestSourceKey(input: GuestSourceKeyPreparer & Readonly<{ write: SessionFollowGuestSourceKeyWriteV1 }>):
+export async function installSessionFollowGuestSourceKey(input: GuestSourceKeyPreparer & Readonly<{ write: MachineSessionFollowSourceGrantV1 }>):
     Promise<SessionFollowSourceResult<SessionFollowSourceKeyPrepareResponseV1>> {
     return await inTx(async tx => {
         await acquireSessionAccountCursorLocksInTx(tx, [input.sourceSessionId, input.destinationSessionId], [input.accountId]);
         const admission = await admitSessionFollowGuestSourceKeyInTx(tx, input, 'write');
         if (!admission.ok) return admission;
-        const { installationId, attachedAt, envelope } = input.write;
-        if (admission.value.outcome !== 'recipient' || admission.value.target.installationId !== installationId
-            || admission.value.attachedAt !== attachedAt) return { ok: false, error: 'session_follow_source_unavailable' };
+        if (admission.value.outcome !== 'recipient' || !guestSourceKeyMatchesEdge(input.write, {
+            ...input, ...admission.value.target, attachedAt: admission.value.attachedAt,
+        })) return { ok: false, error: 'session_follow_source_unavailable' };
         const written = await tx.sessionFollowEdge.updateMany({
             where: { destinationSessionId: input.destinationSessionId, sourceSessionId: input.sourceSessionId,
                 relation: input.relation },
-            data: { guestSourceKey: { installationId, attachedAt, envelope } },
+            data: { guestSourceKey: input.write },
         });
         if (written.count !== 1) return { ok: false, error: 'session_follow_source_unavailable' };
         await invalidateSessionFollowDestinationsInTx(tx, [input.destinationSessionId]);

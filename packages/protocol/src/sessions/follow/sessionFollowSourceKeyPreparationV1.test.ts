@@ -76,6 +76,8 @@ describe('Session Follow source-key preparation V1', () => {
       destinationSessionId: 'destination',
       requesterAccountId: 'requester',
       sourceDataKey: null,
+      openDestinationDataKey: async () => { throw new Error('Already sealed'); },
+      createSessionCipher: () => { throw new Error('Already sealed'); },
       randomBytes: () => { throw new Error('Already sealed'); },
       request: async request => {
         requests.push(request);

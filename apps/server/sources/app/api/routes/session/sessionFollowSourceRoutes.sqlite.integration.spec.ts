@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import nacl from 'tweetnacl';
-import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { createSessionDataKeyCipher, openGuestFollowFixtureGrant } from '@/app/session/follow/sessionFollowGuestSourceKey.testkit';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
@@ -1370,9 +1370,11 @@ describe('Session Follow source routes', () => {
                 expect(installationRecipient).not.toHaveProperty('custodianRecipient');
             }
             const sourceDataKey = nacl.randomBytes(32);
+            const destinationDataKey = nacl.randomBytes(32);
             const prepared = await prepareSessionFollowGuestSourceKeyV1({
                 sourceSessionId: source.id, destinationSessionId: destination.id, relation, requesterAccountId: owner.id, homeId,
-                sourceDataKey, randomBytes: nacl.randomBytes,
+                sourceDataKey, randomBytes: nacl.randomBytes, createSessionCipher: createSessionDataKeyCipher,
+                openDestinationDataKey: async () => destinationDataKey.slice(),
                 request: async request => (await app.inject({ method: request.method, url: request.path,
                     ...(request.method === 'PUT' ? { payload: request.body } : {}) })).json(),
             });
@@ -1393,12 +1395,10 @@ describe('Session Follow source routes', () => {
             expect(fromRuntime.statusCode, fromRuntime.body).toBe(200);
             const { guestSourceKey } = SessionFollowSourceProjectionResponseV1Schema.parse(fromRuntime.json());
             if (!guestSourceKey) throw new Error('Expected the prepared source key');
-            expect(await openMachineInstallationDataKeyEnvelopeV1({
-                envelope: decodeBase64(guestSourceKey.envelope),
-                recipient: { homeId, accountId: custodian.id, machineId: machine.id, installationId: recipient.installationId },
-                installationXWing: installationXWingFixture(keys.secretKey).recipient,
-                scope: { purpose: 'session-follow-source', requesterAccountId: owner.id, sourceSessionId: source.id,
-                    destinationSessionId: destination.id, attachedAt: guestSourceKey.attachedAt },
+            expect(await openGuestFollowFixtureGrant({
+                grant: guestSourceKey, homeId, accountId: owner.id, machineId: machine.id,
+                installationId: recipient.installationId, sessionId: destination.id,
+                installationPublicKey: keys.publicKey, destinationDataKey,
             })).toEqual(sourceDataKey);
             const forbidden = await custodianApp.inject({ method: 'GET', url });
             expect(forbidden.statusCode, forbidden.body).toBe(403);

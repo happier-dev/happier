@@ -32,6 +32,8 @@ type RestrictedDaemonSessionRead = Readonly<{
   sessionKeyDigest: string | undefined;
   signal?: AbortSignal;
   reportHomeReadFailure?: true;
+  /** A caller that already opened this installation's registration may reuse it. */
+  confirmedInstallation?: NonNullable<Awaited<ReturnType<typeof readConfirmedRestrictedMachineInstallation>>>;
   onRefusal?: (stage: string, httpStatus?: number) => void;
 }>;
 
@@ -47,9 +49,9 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
   const { machineId, installationId, serverIdentityId: homeId } = binding;
   const path = `/v2/sessions/${encodeURIComponent(sessionId)}`;
   const recipientPromise = binding.accountEncryptionMode === 'e2ee'
-    ? readConfirmedRestrictedMachineInstallation({
+    ? (input.confirmedInstallation ? Promise.resolve(input.confirmedInstallation) : readConfirmedRestrictedMachineInstallation({
         scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
-      }).then(
+      })).then(
         value => ({ ok: true as const, value }),
         error => ({ ok: false as const, error }),
       )

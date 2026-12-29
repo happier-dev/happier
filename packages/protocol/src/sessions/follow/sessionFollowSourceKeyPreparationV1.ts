@@ -3,11 +3,13 @@ import { z } from '../../zodRuntimePolicy.js';
 
 
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
-import { ENCRYPTED_DATA_KEY_V1_BYTES, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
+import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
+import type { MachineSessionFollowSourceGrantV1 } from '../../deployments/machineSecretGrantV1.js';
 import { ExternalActionInstallationRecipientV1Schema } from '../../actions/externalActionInstallationRecipientV1.js';
 import { SessionFollowSourcesErrorCodeV1Schema, SessionFollowSourcesErrorResponseSchema } from './sessionFollowSourcesApi.js';
 
@@ -213,18 +215,6 @@ export function decodeSessionFollowSourceDataEncryptionKeyV1(value: string): Uin
 }
 
 const GuestSourceKeyIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
-export const SessionFollowGuestSourceKeyValueV1Schema = lazyZodSchema(() => z.strictObject({
-  installationId: GuestSourceKeyIdSchema,
-  attachedAt: z.number().check(z.int(), z.nonnegative()),
-  envelope: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_OTHER_TAG)),
-}));
-export type SessionFollowGuestSourceKeyValueV1 = z.infer<typeof SessionFollowGuestSourceKeyValueV1Schema>;
-export const SessionFollowGuestSourceKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  ...SessionFollowGuestSourceKeyValueV1Schema.shape,
-}));
-export type SessionFollowGuestSourceKeyWriteV1 = z.infer<typeof SessionFollowGuestSourceKeyWriteV1Schema>;
-
 export const SessionFollowGuestSourceKeyRecipientResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
   z.strictObject({ v: z.literal(1), outcome: z.literal('not_needed') }),
   SessionFollowSourceKeyPrepareResponseV1Schema,
@@ -266,7 +256,7 @@ export function bindSessionFollowGuestSourceKeyPathV1(input: Readonly<{
 
 export type SessionFollowGuestSourceKeyRequestV1 =
   | Readonly<{ method: 'GET'; path: string }>
-  | Readonly<{ method: 'PUT'; path: string; body: SessionFollowGuestSourceKeyWriteV1 }>;
+  | Readonly<{ method: 'PUT'; path: string; body: MachineSessionFollowSourceGrantV1 }>;
 
 const GUEST_SOURCE_KEY_UNAVAILABLE = { kind: 'waiting', reason: 'runner_key_unavailable' } as const;
 
@@ -286,6 +276,8 @@ export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
   destinationSessionId: string;
   relation?: 'follower' | 'manager';
   sourceDataKey: Uint8Array | null;
+  openDestinationDataKey: () => Promise<Uint8Array | null>;
+  createSessionCipher: (dataKey: Uint8Array) => SessionDataKeyCipher;
   requesterAccountId: string;
   homeId?: string;
   machineId?: string;
@@ -303,25 +295,39 @@ export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
   if (requesterAccountId !== input.requesterAccountId || input.homeId !== undefined && homeId !== input.homeId
     || input.machineId !== undefined && machineId !== input.machineId) return GUEST_SOURCE_KEY_UNAVAILABLE;
 
-  if (input.sourceDataKey?.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
+  const sourceDataKey = input.sourceDataKey;
+  if (sourceDataKey?.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
     return { kind: 'waiting', reason: 'source_key_unavailable' };
   }
-  const { verifyGuestSessionInstallationRecipientV1 } = await import('../creation/sessionCreationAuthorizationV1.js');
+  const { loadInstallationRecipientV1, verifyGuestSessionInstallationRecipientV1 } = await import('../creation/sessionCreationAuthorizationV1.js');
   const verified = await verifyGuestSessionInstallationRecipientV1({
     binding: { accountId: requesterAccountId, custodianAccountId, machineId, installationId, serverIdentityId: homeId },
     installation: installationRecipient,
   });
   if (!verified) return GUEST_SOURCE_KEY_UNAVAILABLE;
-  const { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } = await import('../../machines/identity/machineInstallationDataKeyV1.js');
-  const envelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
-    installation: verified.expected,
-    dataKey: input.sourceDataKey,
-    scope: { purpose: 'session-follow-source', requesterAccountId, sourceSessionId: input.sourceSessionId,
-      destinationSessionId: input.destinationSessionId, attachedAt },
-    randomBytes: input.randomBytes,
-  });
-  if (!envelope) return GUEST_SOURCE_KEY_UNAVAILABLE;
-  const written = await input.request({ method: 'PUT', path, body: { v: 1, installationId, attachedAt, envelope: encodeBase64(envelope) } });
+  const destinationKey = await input.openDestinationDataKey();
+  if (!destinationKey) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  const credential = { kind: 'followSource', sourceSessionId: input.sourceSessionId,
+    attachedAt, relation: input.relation ?? 'follower' } as const;
+  const grant = await (async () => {
+    try {
+      if (destinationKey.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;
+      const { installationXWing } = await loadInstallationRecipientV1(verified);
+      const { sealMachineSessionSecretGrantV1 } = await import('../../deployments/machineSessionSecretGrantV1.js');
+      return await sealMachineSessionSecretGrantV1({
+        issuer: { homeId, accountId: requesterAccountId },
+        subject: { v: 1, kind: 'session', sessionId: input.destinationSessionId, machineId, installationId, credential },
+        installationXWingPublicKey: installationXWing.publicKey,
+        sessionCipher: input.createSessionCipher(destinationKey),
+        content: { kind: 'followSource', sourceDataEncryptionKeyBase64: encodeBase64(sourceDataKey) },
+        randomBytes: input.randomBytes,
+      });
+    } finally {
+      destinationKey.fill(0);
+    }
+  })();
+  if (!grant) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  const written = await input.request({ method: 'PUT', path, body: { ...grant, credential } });
   return SessionFollowSourceKeyPrepareResponseV1Schema.safeParse(written).success
     ? { kind: 'prepared' }
     : readGuestSourceKeyPreparationFailure(written);

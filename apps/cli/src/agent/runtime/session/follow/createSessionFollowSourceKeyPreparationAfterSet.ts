@@ -13,7 +13,7 @@ import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActio
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { openSessionDataEncryptionKey, sessionDataKeyAgreesWithServedOwnerMetadata } from '@/api/client/openSessionDataEncryptionKey';
+import { isSessionDataKeyNamedByOwner, openSessionDataEncryptionKey, sessionDataKeyAgreesWithServedOwnerMetadata } from '@/api/client/openSessionDataEncryptionKey';
 import { resolveSessionOwningMachineId } from '@/session/services/resolveSessionOwningMachine';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { isAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
@@ -235,6 +235,14 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
               requesterAccountId,
               relation: guestRelation,
               sourceDataKey: sourceKeyAgrees && source.rawSession.ownerAccountId === requesterAccountId ? sourceDataEncryptionKey : null,
+              openDestinationDataKey: async () => {
+                if (destination.mode !== 'e2ee' || destination.ctx.encryptionVariant !== 'dataKey'
+                  || !destination.rawSession.dataEncryptionKey || destination.rawSession.ownerAccountId !== requesterAccountId) return null;
+                const dataKey = destination.ctx.encryptionKey;
+                const bound = await isSessionDataKeyNamedByOwner({ credential: credentials,
+                  session: destination.rawSession, sessionId: destinationSessionId, dataKey });
+                return bound ? dataKey.slice() : null;
+              },
               request: requestGuestSourceKey,
             } } : {}),
           });

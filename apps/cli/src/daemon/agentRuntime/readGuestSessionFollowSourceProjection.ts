@@ -1,10 +1,12 @@
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { isGuestSessionSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import type { SessionFollowSourceProjectionRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { encodeBase64 } from '@/api/encryption';
-import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
+import { createSessionDataKeyCipher } from '@/api/encryption';
+import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { openRestrictedDaemonSession } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHomeCalls';
 import type { TrackedSession } from '@/daemon/types';
@@ -36,10 +38,15 @@ export async function readGuestSessionFollowSourceProjection(input: Readonly<{
     }));
     if (!response || response.source.id !== projection.sourceSessionId) return null;
 
-    // The installation envelope is consumed here, while the installation key stays with its custodian.
+    // Only the tracked Session's runner receives the opened source key.
     const { guestSourceKey, ...page } = response;
     const facts = { kind: 'guest_session_follow_source' as const, projection: page };
-    if (page.source.encryptionMode !== 'e2ee' || guestSourceKey?.installationId !== binding.installationId) return facts;
+    if (page.source.encryptionMode !== 'e2ee' || !guestSourceKey) return facts;
+    const { credential } = guestSourceKey;
+    // A materialized input can carry a Manager edge even when read through the follower projection.
+    if (credential.sourceSessionId !== projection.sourceSessionId
+      || (!projection.localInputId && credential.relation !== projection.relation)
+      || (projection.relation === 'manager' && credential.attachedAt !== projection.attachedAt)) return facts;
     const { serverIdentityId: homeId, installationId, machineId } = binding;
     const recipient = await readConfirmedRestrictedMachineInstallation({
       scope: { v: 1, homeId, machineId, installationId },
@@ -47,19 +54,22 @@ export async function readGuestSessionFollowSourceProjection(input: Readonly<{
       serverId: authority.projection.serverId,
     });
     if (!recipient || recipient.accountId !== binding.custodianAccountId) return facts;
-    const key = await openInstallationSealedDataKey({
-      envelope: guestSourceKey.envelope,
-      scope: { purpose: 'session-follow-source', requesterAccountId: binding.accountId,
-        sourceSessionId: projection.sourceSessionId, destinationSessionId, attachedAt: guestSourceKey.attachedAt },
-      homeServerIdentityId: homeId,
-      machineId,
-      ...recipient,
-    });
+    const destination = await openRestrictedDaemonSession({ sessionId: destinationSessionId, binding, authority,
+      token: home.token, sessionKeyDigest: requester.sessionKeyDigest, confirmedInstallation: recipient, signal });
+    if (destination?.material.mode !== 'e2ee') return facts;
+    const { dataEncryptionKey } = destination.material;
+    let seed: Uint8Array | undefined;
     try {
+      seed = await readOrCreateInstallationXWingSeed(recipient.installation);
+      const content = await openMachineSessionSecretGrantV1({
+        grant: guestSourceKey, issuer: { homeId, accountId: binding.accountId }, machineId, installationId,
+        sessionId: destinationSessionId, installationXWingSeed: seed, sessionCipher: createSessionDataKeyCipher(dataEncryptionKey),
+      });
       signal.throwIfAborted();
-      return key ? { ...facts, dataKey: encodeBase64(key) } : facts;
+      return content?.kind === 'followSource' ? { ...facts, dataKey: content.sourceDataEncryptionKeyBase64 } : facts;
     } finally {
-      key?.fill(0);
+      seed?.fill(0);
+      dataEncryptionKey.fill(0);
     }
   } catch {
     // Older Homes and unavailable source material leave the existing observation pending.

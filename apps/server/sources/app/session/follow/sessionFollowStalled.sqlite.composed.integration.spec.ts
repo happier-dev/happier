@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
-import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { createGuestFollowPair } from './sessionFollowGuestSourceKey.testkit';
+import { createGuestFollowPair, createSessionDataKeyCipher, openGuestFollowFixtureGrant } from './sessionFollowGuestSourceKey.testkit';
 import axios, { AxiosError } from 'axios';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -87,9 +85,9 @@ describe('session → Follow WorkerUpdate acceptance', () => {
     });
 
     it('reopens the prepared encrypted Follow at a cold guest turn without the sender and settles it once', async () => {
-        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient } = await createGuestFollowPair();
         const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
-        const edge = { accountId, sourceSessionId, destinationSessionId, authentication };
+        const edge = { accountId, sourceSessionId, destinationSessionId, authentication, relation: 'follower' as const };
         const principal = { kind: 'destination_runtime' as const, destinationRuntimeAccountId: accountId, authentication };
         const guestRuntime = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
             start: { id: destinationSessionId } };
@@ -137,6 +135,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             } | null>;
         }>('../../../../../cli/src/agent/runtime/session/follow/sessionFollowContextReconciler');
         const dataKey = nacl.randomBytes(32);
+        const destinationDataKey = nacl.randomBytes(32);
         const ctx = { encryptionKey: dataKey, encryptionVariant: 'dataKey' as const };
         const encrypt = (payload: unknown) => encryptSessionPayload({ ctx, payload });
         const marker = 'One encrypted update on the guest’s next turn';
@@ -162,11 +161,9 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                         destinationSessionId, request: { ...projection, includeGuestSourceKey: true } }));
                     if (!response) return null;
                     const { guestSourceKey, ...page } = response;
-                    const key = guestSourceKey && await openMachineInstallationDataKeyEnvelopeV1({
-                        envelope: decodeBase64(guestSourceKey.envelope), installationXWing: installationXWingFixture(keys.secretKey).recipient,
-                        recipient: { ...guestRuntime, accountId: custodian.id },
-                        scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId,
-                            destinationSessionId, attachedAt: guestSourceKey.attachedAt },
+                    const key = guestSourceKey && await openGuestFollowFixtureGrant({
+                        grant: guestSourceKey, ...guestRuntime, sessionId: destinationSessionId,
+                        installationPublicKey: keys.publicKey, destinationDataKey,
                     });
                     return { projection: page, ...(key ? { dataKey: key } : {}) };
                 },
@@ -176,7 +173,8 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect((await reopen().prepare({ signal }))?.workerUpdates ?? []).toEqual([]);
 
         expect(await prepareSessionFollowGuestSourceKeyV1({ ...edge, requesterAccountId: accountId, homeId, machineId: machine.id,
-            sourceDataKey: dataKey, randomBytes: nacl.randomBytes, request: async request => {
+            sourceDataKey: dataKey, randomBytes: nacl.randomBytes, createSessionCipher: createSessionDataKeyCipher,
+            openDestinationDataKey: async () => destinationDataKey.slice(), request: async request => {
                 const answer = request.method === 'GET' ? await readSessionFollowGuestSourceKeyRecipient(edge)
                     : await installSessionFollowGuestSourceKey({ ...edge, write: request.body });
                 return answer.ok ? answer.value : answer;
