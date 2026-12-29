@@ -120,30 +120,34 @@ export async function changeKeptPolarSubscription<T>(
     readSubscriptions: () => Promise<readonly Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>[]>,
 ): Promise<T> {
     const resumes = subscription.cancel_at_period_end === true;
-    if (resumes) await polar.resumeSubscription(subscription.id);
+    let changeRequested = false;
     try {
+        if (resumes) await polar.resumeSubscription(subscription.id);
+        changeRequested = true;
         return await change();
     } catch (error) {
-        // Without a clear refusal the change may have been made and charged, so the plan is kept.
-        const refused = error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500;
-        if (resumes && refused) {
+        const failedRequest = error instanceof PolarRequestError;
+        const refused = failedRequest && error.status !== null && error.status >= 400 && error.status < 500;
+        // An uncertain change may already be charged. An uncertain resume could only have turned renewal on.
+        const shouldRestore = changeRequested ? refused : failedRequest && !refused;
+        if (resumes && shouldRestore) {
             try {
                 await polar.cancelSubscriptionAtPeriodEnd(subscription.id);
             } catch (restoreError) {
                 if (!(restoreError instanceof PolarRequestError)) throw restoreError;
-                // A failed response can follow a successful restoration. Only report the refusal alone if Polar confirms it.
+                // A failed response can follow a successful restoration, so read back the scheduled end.
                 const current = await readSubscriptions().catch((readError: unknown) => {
                     if (!(readError instanceof PolarRequestError)) throw readError;
                     return [];
                 });
                 if (current.find(candidate => candidate.id === subscription.id)?.cancel_at_period_end !== true) {
                     log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
-                        'Could not confirm cancellation was restored after a refused plan change');
+                        'Could not confirm cancellation was restored after an interrupted subscription change');
                     throw new PolarChangeUnconfirmedError('Polar did not confirm restoration of the scheduled cancellation', null);
                 }
             }
         }
-        if (error instanceof PolarRequestError && !refused) throw new PolarChangeUnconfirmedError(error.message, error.status);
+        if (changeRequested && failedRequest && !refused) throw new PolarChangeUnconfirmedError(error.message, error.status);
         throw error;
     }
 }

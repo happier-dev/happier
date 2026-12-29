@@ -281,6 +281,7 @@ describe("Polar billing end to end on a real database", () => {
         let checkoutStatus = "open";
         const changes: Record<string, unknown>[] = [];
         let failedChange: 402 | 504 | null = null;
+        let loseResumeReply = false;
         let failedRestore: "refused" | "timeout" | "applied" | "unreadable" | null = null;
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
             const { pathname } = new URL(String(input));
@@ -298,6 +299,11 @@ describe("Polar billing end to end on a real database", () => {
                 if (change.cancel_at_period_end === true && failedRestore) {
                     if (failedRestore === "refused") return Response.json({}, { status: 403 });
                     if (failedRestore === "applied") sub.cancel_at_period_end = true;
+                    throw new DOMException("Test response timed out", "TimeoutError");
+                }
+                if (change.cancel_at_period_end === false && loseResumeReply) {
+                    loseResumeReply = false;
+                    sub.cancel_at_period_end = false;
                     throw new DOMException("Test response timed out", "TimeoutError");
                 }
                 if (typeof change.cancel_at_period_end === "boolean") sub.cancel_at_period_end = change.cancel_at_period_end;
@@ -432,13 +438,30 @@ describe("Polar billing end to end on a real database", () => {
             expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
             expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
             sub.cancel_at_period_end = true;
-            // Choosing a plan while the current one is ending keeps it going, and the difference is charged now.
+            // Polar can apply Keep but lose its reply before the plan change is sent.
             failedChange = null;
+            expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+            expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
+            changes.length = 0;
+            loseResumeReply = true;
+            failedRestore = "applied";
+            const interrupted = await switchTo("year", { renewalShown: true });
+            failedRestore = null;
+            expect(interrupted.statusCode, interrupted.body).toBe(503);
+            expect(interrupted.json()).toEqual({ error: "provider_unavailable" });
+            expect.soft(sub).toMatchObject({ product_id: monthlyId, cancel_at_period_end: true });
+            expect.soft(changes).toEqual([{ cancel_at_period_end: false }, { cancel_at_period_end: true }]);
+            expect.soft((await read()).plan).toMatchObject({ id: "plus", renews: false });
+            expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+            expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
+
+            // Retrying the authorized change keeps the plan going and charges the difference now.
             changes.length = 0;
             const seqBeforeYearly = await changeSeq();
             expect((await switchTo("year", { renewalShown: true })).statusCode).toBe(200);
             expect(await changeSeq()).toBe(seqBeforeYearly + 1);
             expect(changes).toEqual([{ cancel_at_period_end: false }, { product_id: yearlyId, proration_behavior: "invoice" }]);
+            expect(sub).toMatchObject({ product_id: yearlyId, cancel_at_period_end: false });
             expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });
             // Choosing the plan already held keeps it going too, as after a change whose answer was lost.
             sub.cancel_at_period_end = true;
