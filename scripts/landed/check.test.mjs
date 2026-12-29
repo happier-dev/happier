@@ -724,19 +724,19 @@ test('contracts of the Server with its database run through the command that sta
   write('packages/tests/scripts/run-extended-db-docker.mjs', `import { writeFileSync } from 'node:fs';
     const value = name => process.argv.flatMap((one, i) => one === name ? [process.argv[i + 1]] : []);
     const files = value('--contract-file');
-    const testResults = files.map(file => { if (file.includes('beside')) return { name: process.cwd() + '/apps/server/' + file, status: 'failed', message: 'Command failed: docker exec\\nThis probably means the server terminated abnormally', assertionResults: [] }; const status = file.includes('own') ? 'failed' : 'passed'; return { name: process.cwd() + '/apps/server/' + file, status, assertionResults: [{ status, fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke, 1 of ' + files.length] }] }; });
+    const testResults = files.map(file => { if (file.includes('beside')) return { name: process.cwd() + '/apps/server/' + file, status: 'failed', message: 'Command failed: docker exec\\n' + (file.includes('later') ? 'FATAL:  the database system is not yet accepting connections' : 'This probably means the server terminated abnormally'), assertionResults: [] }; const status = file.includes('own') ? 'failed' : 'passed'; return { name: process.cwd() + '/apps/server/' + file, status, assertionResults: [{ status, fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke, 1 of ' + files.length] }] }; });
     writeFileSync(value('--contract-report')[0], JSON.stringify({ numTotalTestSuites: 1, testResults }) + '\\n'); process.exit(1);\n`);
   write('apps/server/src/own.dbcontract.spec.ts', "import './own';\n");
   commit('test: add a contract', 'TWO');
   assert.deepEqual(Object.values((await tests()).failures).map(({ text }) => text), ['apps/server/src/own.dbcontract.spec.ts: postgres contract: broke, 1 of 1']);
   // One that breaks the server takes the files with it that run beside it. Nobody's change did that: they run again.
-  const crashed = 'apps/server/src/beside.dbcontract.spec.ts';
-  write(crashed, "import './own';\n");
-  commit('test: add one beside', 'BESIDE');
+  const crashed = ['beside', 'beside.later'].map(name => `apps/server/src/${name}.dbcontract.spec.ts`);
+  for (const file of crashed) write(file, "import './own';\n");
+  commit('test: add two beside', 'BESIDE');
   const { failures: rows, open } = await tests();
-  assert.deepEqual([Object.keys(rows).some(key => key.startsWith(crashed)), open[crashed]?.next], [false, 'round']);
-  rmSync(join(repo, crashed));
-  commit('test: remove it', 'BESIDE');
+  assert.deepEqual([Object.keys(rows).filter(key => key.includes('beside')), crashed.map(file => open[file]?.next)], [[], ['round', 'round']]);
+  for (const file of crashed) rmSync(join(repo, file));
+  commit('test: remove them', 'BESIDE');
   // Such a test reaches far more code than its name says: all of them run again once a night, in one run.
   const others = Array.from({ length: 6 }, (_, i) => `apps/server/src/other${i}.dbcontract.spec.ts`);
   for (const other of others) write(other, "import './own';\n");

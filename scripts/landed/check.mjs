@@ -906,7 +906,7 @@ const AGAIN = 'they run again, as each night or after a change beside them';
 const STACK_ONLY = 'needs the Node integration runner';
 const LEFT_OUT = 'the configuration leaves it out';
 const SKIPPED = 'skipped, no test of it ran';
-const NO_DATABASE = /the server terminated abnormally|terminating connection because of crash of another server process|the database system is in recovery mode/u;
+const NO_DATABASE = /the server terminated abnormally|terminating connection because of crash of another server process|the database system is (?:in recovery mode|not yet accepting connections|starting up|shutting down)/u;
 const IN_PART = 'ran in part, some of its cases did not run';
 const ELSEWHERE = {
   [STACK_ONLY]: 'GitHub runs them, workflow "CI — Tests", job "Stack Tests"',
