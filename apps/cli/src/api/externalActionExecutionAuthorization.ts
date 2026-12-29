@@ -40,6 +40,7 @@ import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/provi
 import { listRestrictedStartProviderSessionGrantsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -1096,6 +1097,8 @@ function signSessionActionSource(
 }
 
 type OriginalAccountActionInput = Readonly<{
+  readCrewLeadMemory?: (signal?: AbortSignal) =>
+    Promise<SessionBirthMemoryV1 | undefined>;
   scopedSessionSource?: ScopedSessionStartSource;
   resolvedSessionAgent?: import('@/session/creation/resolveSessionCreationAgentTarget').SessionCreationAgentTools;
   actionId: string;
@@ -2320,10 +2323,12 @@ async function prepareOriginalAccountAction(
   let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
   if (restrictedSpawn && sessionInput?.success) {
     try {
+      const readCrewLeadMemory = foreign ? input.readCrewLeadMemory : undefined;
       const { prepareRestrictedSessionStart } = await import('@/session/creation/restrictedSessionStart');
       const prepared = await phase('restricted_session_start', () => prepareRestrictedSessionStart({ credentials: input.credentials,
         serverHttpBaseUrl: homeUrl, serverIdentityId: input.serverIdentityId!, machineId: receiverMachineId,
         custodianAccountId: spawnInstallation?.access?.custodian.accountId, spawnInput: sessionInput.data,
+        ...(readCrewLeadMemory ? { readCrewLeadMemory: () => readCrewLeadMemory(input.signal) } : {}),
         admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent,
         toolServersServerId: input.serverIdentityId, resolvedSessionAgent: input.resolvedSessionAgent,
         bringsSignIn: encryptedRestrictedSpawn && foreign && spawnInstallation?.accessClass === 'full' && !input.startsWithoutSignIn,
@@ -2332,17 +2337,21 @@ async function prepareOriginalAccountAction(
       restrictedStart = input.copiesSession?.recap
         ? { ...prepared, startValues: { ...prepared.startValues, recap: input.copiesSession.recap } }
         : prepared;
+      const { crewBirthMemory } = prepared;
+      if (crewBirthMemory) {
+        restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, crewLeadMemoryEnabled: crewBirthMemory.memoryEnabled } };
+      }
       const agentStartWorkDepth = input.scopedSessionSource?.agentStartWorkDepth;
       if (agentStartWorkDepth !== undefined) {
         restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, agentStartWorkDepth } };
       }
-      if (sessionInput.data.memoryEnabled === undefined) {
+      if (!crewBirthMemory && sessionInput.data.memoryEnabled === undefined) {
         const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
         requesterMemoryDefault = (await prepared.readRequesterAccountSettings())?.[memorySetting];
       }
       // That Machine can't open this Account. An encrypted start seals its Roles further below.
       if (!encryptedRestrictedSpawn && sessionInput.data.roleId) {
-        restrictedStart = { ...prepared, startValues: { ...prepared.startValues, roles: await prepared.readRequesterRoles(sessionInput.data.roleId) } };
+        restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, roles: await prepared.readRequesterRoles(sessionInput.data.roleId) } };
       }
       startConnectedServices = prepared.connectedServices ?? startConnectedServices;
     } catch (error) {
@@ -2351,6 +2360,7 @@ async function prepareOriginalAccountAction(
     }
     if (!await isCurrent()) return fail('requester_account_material_unavailable');
   }
+  const crewBirthMemory = restrictedStart?.crewBirthMemory;
   const stepReplay = workflow?.context.approvedActionReplay;
   const answeredStepArtifactId = workflowCaller?.kind === 'workflowRun' && stepReplay?.artifactId
     && stepReplay.origin?.surface === 'agent' && stepReplay.origin.accountId === accountId
@@ -2613,6 +2623,7 @@ async function prepareOriginalAccountAction(
     // The Session's key and grants are published on the Machine's accepted receipt, so a scoped start always asks for it.
     const envelopeInput = restrictedStart
       ? projectNativeJsonValueForTransport({ ...readRecord(requestedInput), observeSessionCommit: true,
+        ...(!encryptedRestrictedSpawn && crewBirthMemory?.promptStack !== undefined ? { promptStack: crewBirthMemory.promptStack } : {}),
         ...(!encryptedRestrictedSpawn && requesterMemoryDefault !== undefined ? { memoryEnabled: requesterMemoryDefault } : {}),
         ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}),
         ...(restrictedStart.connectedServices ? { connectedServices: restrictedStart.connectedServices } : {}) })
@@ -3144,7 +3155,7 @@ async function prepareOriginalAccountAction(
           sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
             installationXWingPublicKey: installationRecipient.installationXWingPublicKey },
             restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
-          metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory,
+          metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory, directory: sessionSpawnAdmission.directory,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
             ...(requesterMemoryDefault === undefined ? {} : { memoryEnabled: requesterMemoryDefault }) }),
             // The person's own devices read here which accounts to lend again.

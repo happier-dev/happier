@@ -27,6 +27,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   /** The Session gets the requester's sign-in there, and with it their tool servers can start. */
   bringsSignIn?: boolean;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
+  readCrewLeadMemory?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['readCrewLeadMemory'];
   resolvedSessionAgent?: SessionCreationAgentTools;
   admittedPreset?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['admittedPreset'];
   signal?: AbortSignal;
@@ -44,6 +45,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   };
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
+    ...(input.readCrewLeadMemory ? { readCrewLeadMemory: input.readCrewLeadMemory } : {}),
     admittedPreset: input.admittedPreset,
     ...(machineId && toolServersServerId ? { toolServers: toolServers(agentTarget, toolServersServerId, input.bringsSignIn === true, input.resolvedSessionAgent) } : {}),
     readAgentDefinition,

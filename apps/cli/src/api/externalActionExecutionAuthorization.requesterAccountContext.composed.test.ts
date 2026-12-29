@@ -79,6 +79,7 @@ import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActio
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomBytes } from 'node:crypto';
+import { Server as SocketIoServer } from 'socket.io';
 import { createServer, type Server } from 'node:http';
 import { text } from 'node:stream/consumers';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -2206,6 +2207,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   refusedOtherComputerSignIn?: string;
   launchProfile?: Readonly<{ service: { pluginId: string; localId: string }; profileId: string;
     onRead(authorization: string | undefined): void }>;
+  prepareSessionDirectory?: (packet: unknown) => unknown;
   onRequestPath?: (path: string | undefined) => void;
   artifacts?: ReturnType<typeof fastify>;
   /** The requester's signed recipient, which Home returns when their encrypted Artifact is sealed. */
@@ -2850,6 +2852,16 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Home fixture did not listen');
+  if (options.prepareSessionDirectory) {
+    const prepareSessionDirectory = options.prepareSessionDirectory;
+    const socket = new SocketIoServer(server, { path: '/v1/updates' });
+    socket.on('connection', connection => {
+      connection.on(SOCKET_RPC_EVENTS.CALL, (packet, ack) => {
+        ack({ ok: true, result: prepareSessionDirectory(packet) });
+      });
+    });
+    onTestFinished(() => { socket.disconnectSockets(true); });
+  }
   return { url: `http://127.0.0.1:${address.port}`, readReceived: () => received, readRetiredRequests: () => retiredRequests,
     readSecurityPrincipals: () => securityPrincipals,
     readStopHold: () => stopSession ? readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
@@ -3472,6 +3484,141 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
     expect(events).toEqual([]);
   });
+
+  it.each(['CLI memory on', 'CLI memory off', 'Session Agent', 'another person’s lead',
+    'Session Agent without an owner view', 'unreadable Memory Doc'] as const)(
+    'carries the saved Crew row’s memory on a scoped CLI start (%s)', async scenario => {
+      const actionId = 'session.spawn_new' as const;
+      const missingOwnerView = scenario === 'Session Agent without an owner view';
+      const missingMemoryDoc = scenario === 'unreadable Memory Doc';
+      const isAgent = scenario === 'Session Agent' || missingOwnerView;
+      const otherLead = scenario === 'another person’s lead';
+      const memoryEnabled = scenario !== 'CLI memory off';
+      const leadId = 'crew-lead';
+      const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+      const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+      const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+      const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+      const { MemoryDocBodyV1Schema } = await import('@happier-dev/protocol/prompts/library/memoryDocV1');
+      const { SessionCreationTargetPreparationResultV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1');
+      const { artifactReadResponse } = await import('@/testkit/http/artifactHome');
+      const attachment = { id: 'crew-memory', ref: { kind: 'doc', artifactId: 'crew-memory' },
+        enabled: true, placement: 'system_append' } as const;
+      const memoryFact = 'Keep coverage for the parser.';
+      const metadata = createTestMetadata({ machineId: 'lead-machine', path: '/tmp',
+        work: { memoryEnabled, promptStack: [attachment], sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roles: {},
+          crew: { source: { kind: 'account' }, rows: [{
+            rowId: 'worker', as: 'session', label: 'Worker', job: 'Read the diff',
+            setup: { kind: 'custom', setup: { placement: { fixed: placement, directory: '/tmp' } } },
+          }] },
+        }) } });
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+        credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null });
+      const lead = { ...createSessionNotificationContextFixture(leadId), ownerAccountId: otherLead ? 'third-account' : 'bob',
+        active: true, encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+        ownerMetadata: fields.ownerMetadata, agentState: fields.agentState };
+      const artifact = { id: attachment.ref.artifactId, ownerAccountId: 'bob', access: 'owner', publicAudience: 'none',
+        encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, kindHint: 'memory_doc.v1',
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: 'Crew memory' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(MemoryDocBodyV1Schema.parse({
+          v: 1, index: [{ id: 'fact', text: memoryFact, createdAtMs: 1, sourceSessionRef: null }], topics: [],
+        })) }) };
+      const artifacts = fastify();
+      const memoryReads: (string | undefined)[] = [];
+      artifacts.get('/v1/artifacts', async request => artifactListResponse(request.url, []));
+      artifacts.get('/v1/artifacts/:artifactId', async request => {
+        memoryReads.push(request.headers.authorization);
+        return artifact;
+      });
+      artifacts.post('/v1/artifacts/read', async request => artifactReadResponse(request.body, id => {
+        if (id !== artifact.id) return null;
+        memoryReads.push(request.headers.authorization);
+        return missingMemoryDoc ? null : artifact;
+      }).data);
+      await artifacts.ready();
+      onTestFinished(() => artifacts.close());
+      const events: string[] = [];
+      const paths: (string | undefined)[] = [];
+      let directoryPrepared = false;
+      const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true,
+        publishedMachineContent: true, artifacts,
+        prepareSessionDirectory: packet => {
+          expect(packet).toMatchObject({ method: `${placement.machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}` });
+          directoryPrepared = true;
+          return SessionCreationTargetPreparationResultV1Schema.parse({ ok: true, directory: '/tmp',
+            directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+        },
+        onRequestPath: path => paths.push(path),
+        requesterPlainMemorySettings: { memoryUseInNewBots: !memoryEnabled, memoryUseInNewSessions: !memoryEnabled },
+        restrictedProfile: { installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(22), 'base64url'), observeGrants: async () => {},
+          read: url => {
+            if (url.pathname === `/v2/sessions/${leadId}`) {
+              return { session: missingOwnerView && directoryPrepared
+                ? { ...lead, effectiveAccess: undefined, share: { accessLevel: 'view', canApprovePermissions: false }, ownerMetadata: undefined }
+                : lead };
+            }
+            return url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'absent' } : undefined;
+          } },
+      });
+      await withConfiguredDaemonTestHome({ prefix: 'scoped-crew-memory-',
+        env: { HAPPIER_ACTIVE_SERVER_ID: homeIdentityId, HAPPIER_SERVER_URL: target.url },
+      }, async () => {
+        resetInMemoryAccountSettingsContextForTests();
+        onTestFinished(resetInMemoryAccountSettingsContextForTests);
+        const serverId = configuration.activeServerId;
+        const actionsSettingsProvider = {
+          getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+            approvalWaivedSurfaces: { [actionId]: ['cli', 'agent'] } }),
+          getAccountSettings: () => accountSettingsParse({}),
+          getAccountRoleOverrides: () => ({ status: 'ready' as const, overrides: {} }),
+        };
+        const executor = isAgent ? createCliActionExecutor({
+          token: credentials.token, credentials, serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url,
+          sessionId: leadId, mode: 'plain', ctx: null, actionsSettingsProvider,
+          getCurrentSessionMetadata: () => metadata, getCurrentSessionBackendTarget: () => backendTarget,
+          getCurrentAppliedChildSelection: () => ({ status: 'applied', backendTarget, modelId: null, connectedServices: null }),
+        }) : createCliActionExecutorFromCredentials({
+          credentials, serverId, serverIdentityId: homeIdentityId, serverApiUrl: target.url, actionsSettingsProvider,
+        });
+        const context: ActionExecutorContext = {
+          serverId, serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+          ...(isAgent ? { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'bob',
+            callerPermissionMode: 'default', defaultSessionId: leadId, defaultSessionMachineId: 'lead-machine',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            actionCaller: { kind: 'session', sessionId: leadId, starterDepth: 0, turnDepth: 0 } }
+            : { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }),
+        };
+        const result = await executor.execute(actionId, { creationKey: 'scoped-crew-memory', crewRowId: 'worker',
+          manager: { sessionId: leadId } }, context);
+        if (otherLead) {
+          expect(result, JSON.stringify(paths)).toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+          expect(target.readReceived()).toBeUndefined();
+          expect(events).toEqual([]);
+          expect(memoryReads).toEqual([]);
+          return;
+        }
+        if (missingOwnerView || missingMemoryDoc) {
+          expect(result, JSON.stringify({ result, events, paths })).toMatchObject(missingOwnerView
+            ? { ok: false, errorCode: 'context_source_unavailable' }
+            : { ok: false, errorCode: 'preparation_pending', details: { reason: 'unavailable' } });
+          expect(target.readReceived()).toBeUndefined();
+          expect(events).toEqual([]);
+          expect(memoryReads).toEqual(missingMemoryDoc ? [`Bearer ${credentials.token}`] : []);
+          return;
+        }
+        expect(result, JSON.stringify({ result, events, paths, memoryReads: memoryReads.length })).toMatchObject({ ok: true });
+        const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+        expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+        expect(delivered.envelope).toMatchObject({ v: 1, target: { machineId: placement.machineId },
+          startValues: { crewLeadMemoryEnabled: memoryEnabled },
+          input: { promptStack: [attachment] } });
+        const blocks = delivered.envelope.v === 1 ? delivered.envelope.startValues?.prompts?.sessionBlocks ?? [] : [];
+        expect(blocks.some(block => block.includes(memoryFact))).toBe(memoryEnabled);
+        expect(memoryReads.length).toBeGreaterThan(0);
+        expect(new Set(memoryReads)).toEqual(new Set([`Bearer ${credentials.token}`]));
+      });
+    });
 
   it.each(['classified', 'own computer', 'unclassified', 'observed', 'refused'] as const)('uses no requester credentials for a Restricted Session (%s)', async classification => {
     const events: string[] = [];

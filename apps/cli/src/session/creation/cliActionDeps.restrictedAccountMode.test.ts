@@ -101,8 +101,9 @@ describe("another person's Restricted start on this Machine", () => {
     { kind: 'an ordinary guest Session', crew: false, memoryEnabled: true, sameAccount: false },
     { kind: 'a guest Crew child', crew: true, memoryEnabled: true, sameAccount: false },
     { kind: 'a guest Crew child with memory off', crew: true, memoryEnabled: false, sameAccount: false },
+    { kind: 'a guest Crew child without manager', crew: true, memoryEnabled: false, sameAccount: false, implicitManager: true },
     { kind: 'an installed Account’s Session', crew: false, memoryEnabled: true, sameAccount: true },
-  ])('prepares attachments under the right Account for $kind', async ({ crew, memoryEnabled, sameAccount }) => {
+  ])('prepares attachments under the right Account for $kind', async ({ crew, memoryEnabled, sameAccount, implicitManager }) => {
     const serverId = configuration.activeServerId;
     const serverHttpBaseUrl = 'https://restricted-account-mode.test';
     const custodianAccountId = 'machine-owner';
@@ -176,13 +177,20 @@ describe("another person's Restricted start on this Machine", () => {
     } });
 
     const creationKey = SessionCreationKeyV1Schema.parse('guest-attached-start');
-    const input = SessionSpawnNewInputV2Schema.parse({ ...attachments, creationKey, executionTarget: { serverId, machineId },
+    const initialSessionRolesV1 = implicitManager ? {
+      inheritedFrom: 'crew-lead', overrides: {}, sessionRoles: {}, notes: '',
+      startedCrewRow: { rowId: 'worker', title: 'Worker', job: 'Run the saved Crew job' },
+    } : undefined;
+    const input = SessionSpawnNewInputV2Schema.parse({
+      ...(implicitManager ? { promptStack: attachments.promptStack } : attachments),
+      creationKey, executionTarget: { serverId, machineId },
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-      ...(crew ? { manager: { sessionId: 'crew-lead' } } : {}),
+      ...(crew && !implicitManager ? { manager: { sessionId: 'crew-lead' } } : {}),
       connectedServices: { v: 2, bindingsByServiceId: {} },
     });
     const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => deps.sessionSpawnNew!({
       ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      ...(initialSessionRolesV1 ? { initialSessionRolesV1 } : {}),
       invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
         { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
@@ -198,8 +206,12 @@ describe("another person's Restricted start on this Machine", () => {
     }
     expect(result, JSON.stringify({ result, installedArtifactReads })).toMatchObject({ type: 'success', sessionId: 'new-session' });
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({ promptStack: attachments.promptStack,
-      ...(crew ? { manager: { sessionId: 'crew-lead' }, memoryEnabled } : {}),
+      ...(crew ? { memoryEnabled } : {}),
+      ...(crew && !implicitManager ? { manager: { sessionId: 'crew-lead' } } : {}),
     });
+    if (implicitManager) {
+      expect(httpGet.mock.calls.some(([url]) => url.endsWith('/sessions/crew-lead'))).toBe(false);
+    }
     expect(installedArtifactReads).toEqual([]);
   });
 

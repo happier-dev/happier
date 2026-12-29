@@ -33,6 +33,7 @@ import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/li
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { AgentStartRefusalV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext, SessionSpawnNewResultV1, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
+import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -117,7 +118,7 @@ type SpawnIsolationContext = ActionExecutorContext & Readonly<{
 
 export function createCliSpawnActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, prepareSessionInitialAutomations }: Readonly<{
+  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readAdmittedCrewLeadMemory, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, prepareSessionInitialAutomations }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isSameActionHomeId: (serverId: string) => boolean;
     machineReferenceServerUrl: string;
@@ -132,6 +133,8 @@ export function createCliSpawnActionDeps(
   }>) => Promise<SessionFollowSourceKeyPreparationResultV1>;
     projectHomeId: string;
     readAccountRoleOverrides: () => AccountRoleOverridesReadV1 | Readonly<{ status: 'unavailable'; reason: string }>;
+    readAdmittedCrewLeadMemory: (context: ActionExecutorContext) =>
+      Promise<SessionBirthMemoryV1 | undefined>;
     readMachineAgentProjection: ReadMachineAgentProjection;
     readRecord: (value: unknown) => Record<string, unknown>;
     readRoleSources: RoleSourceReader;
@@ -484,7 +487,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           try {
             const { dispatchRequesterSessionSpawnNewRpc } = await import("@/session/transport/rpc/machineRpc");
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
-              context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+              context: input.context, readAdmittedCrewLeadMemory, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
               ...(needsTargetAction || copiesSession ? { requireTargetAction: true } : {}),
               ...(copiesSession ? { copiesSession } : {}),
               ...(scopedSessionSource ? { scopedSessionSource } : {}),
@@ -1011,7 +1014,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         try {
           const { dispatchRequesterSessionSpawnNewRpc } = await import('@/session/transport/rpc/machineRpc');
           const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: defaultsCredentials,
-            input: input.admittedInput, context, serverId: executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+            input: input.admittedInput, context, readAdmittedCrewLeadMemory, serverId: executionTarget.serverId, serverUrl: machineReferenceServerUrl,
             serverIdentityId: params.serverIdentityId ?? context?.serverIdentityId,
             poolAuthoring: { ...poolAuthoring, executionTarget, creationKey: input.creationKey,
               multiProviderPoolId: poolSelection.pool.id },
@@ -1697,7 +1700,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // The owner allowed this start. This computer makes the Session with its own sign-in. The call itself has no Account
         // keys: what it names was read without them above, or refused.
         const startCredentials = limitedToken && params.installedCredentials ? params.installedCredentials : requesterCredentials;
-        const crewLeadMemoryEnabled = manager && startsForAnotherAccount
+        const crewLeadMemoryEnabled = startsForAnotherAccount
           ? readAdmittedSessionStartValues(startAuthorization)?.crewLeadMemoryEnabled : undefined;
         const created = await createSpawnedSession({
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'

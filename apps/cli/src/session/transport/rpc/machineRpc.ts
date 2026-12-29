@@ -52,6 +52,7 @@ import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceData
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -197,6 +198,8 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     | 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
   externalActionMachineInstallationId?: string;
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
+  readAdmittedCrewLeadMemory?: (context: ActionExecutorContext) =>
+    Promise<SessionBirthMemoryV1 | undefined>;
   scopedSessionSource?: import('@/api/externalActionExecutionAuthorization').ScopedSessionStartSource;
   /** The target must admit the original Action input before it is lowered to a launch request. */
   requireTargetAction?: true;
@@ -274,6 +277,10 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       ? { ...invocation, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: false,
         // This person's new computer reads the same answer at the Home.
         ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk, actionId: 'session.spawn_new' as const } } : {}) } } : invocation } : {}),
+    ...(!root || root.binding.accountId === profile.id ? {
+      readCrewLeadMemory: params.context?.readCrewLeadMemory
+        ?? (async () => params.context && params.readAdmittedCrewLeadMemory?.(params.context)),
+    } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),

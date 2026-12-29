@@ -1200,10 +1200,64 @@ export function createCliActionDeps(params: CliActionDepsParams,
     return family.workflowTriggers.list(input, context);
   });
   const machineInventoryDeps = createCliMachineInventoryActionDeps(params, { callMachineAction, inventoryDeps });
+  const readOwnedCrewLead = async (sessionId: string, context: ActionExecutorContext) => {
+    const serverId = context.serverId ?? projectHomeId;
+    const denied = await admitAccountStorage(serverId, context);
+    if (denied) return { ...denied, effectAttempted: false };
+    const authorization = context.externalActionExecutionAuthorization;
+    const requester = readRequesterAccountActionTransportContext(authorization);
+    const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? todoHomeBaseUrl;
+    const credentials = authorization ? requester?.credentials : params.credentials;
+    if (!credentials) return { ...executionRunActionFailure('requester_account_context_unavailable'), effectAttempted: false };
+    const requesterAccountId = authorization?.binding.accountId ?? homeAccountId;
+    const [{ resolveSessionTransportContext }, { tryDecryptSessionOwnerMetadataView }] = await Promise.all([
+      import('@/session/services/resolveSessionTransportContext'),
+      import('@/session/transport/encryption/sessionEncryptionContext'),
+    ]);
+    const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
+    const transport = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+      resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId, exact: true,
+        usage: 'read', signal: context.signal, actionRequestId: context.actionRequestId ?? undefined, serverFeaturesSnapshot,
+        ...(authorization ? { resolveAuthorizationHeaders: request => resolveServerRequestHeaders(
+          context, authorization.binding.actionId, request) } : {}),
+      }));
+    if (!transport.ok) {
+      return transport.code === 'session_not_found' ? undefined
+        : { ...executionRunActionFailure(transport.code), effectAttempted: false };
+    }
+    const raw = transport.rawSession;
+    if (raw.effectiveAccess === undefined && raw.share === undefined
+      || readSessionAccessProjectionRoleV1(raw) !== 'owner'
+      || raw.ownerAccountId !== undefined && raw.ownerAccountId !== requesterAccountId) return undefined;
+    const metadata = tryDecryptSessionOwnerMetadataView({
+      credentials, accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: raw,
+    });
+    if (!metadata) return undefined;
+    const readCrewLeadMemory: NonNullable<ActionExecutorContext['readCrewLeadMemory']> = async signal => {
+      const { prepareSessionMemoryInheritance } = await import('@/agent/prompting/coding/sessionPromptStack');
+      return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareSessionMemoryInheritance({
+        metadata, credentials, serverId: credentials.requesterSessionCredentialScope?.serverId ?? projectHomeId, signal,
+      }));
+    };
+    return { raw, metadata, readCrewLeadMemory };
+  };
   let spawnActionDeps: Promise<ReturnType<typeof createCliSpawnActionDeps>> | undefined;
   const loadSpawnActionDeps = () => spawnActionDeps ??= import('@/session/creation/cliActionDeps')
     .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, prepareSessionInitialAutomations,
       readMachineAgentProjection: machineInventoryDeps.readMachineAgentProjection,
+      readAdmittedCrewLeadMemory: async context => {
+        // Agent starts and approval replays already carry the admitted Crew row. Read only its lead's content.
+        const roles = context.admittedSessionRolesV1;
+        if (!roles?.startedCrewRow || !roles.inheritedFrom) return undefined;
+        const lead = await readOwnedCrewLead(roles.inheritedFrom, context);
+        if (!lead || ('ok' in lead && lead.errorCode === 'encryption_material_unavailable')) {
+          throw createActionExecuteFailureError({
+            ...executionRunActionFailure('context_source_unavailable', 'Lead Context is unavailable'), effectAttempted: false,
+          });
+        }
+        if ('ok' in lead) throw createActionExecuteFailureError(lead);
+        return lead.readCrewLeadMemory(context.signal);
+      },
     }));
   const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody,
     createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,
@@ -2562,36 +2616,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     readReviewSessionSetup: createCliReviewSessionSetupReader(params, { callSessionRpcForTransport,
       readTransportSessionOwnerMetadata, resolveTransportForSession, resumeInactiveSessionTransport, readRoleSources, readReadyAccountRoleOverrides }),
     readPersonSessionCrewStart: async (sessionId, context) => {
+      const lead = await readOwnedCrewLead(sessionId, context);
+      if (!lead || 'ok' in lead) return lead;
+      const { raw, metadata, readCrewLeadMemory } = lead;
       const serverId = context.serverId ?? projectHomeId;
-      const denied = await admitAccountStorage(serverId, context);
-      if (denied) return { ...denied, effectAttempted: false };
-      const authorization = context.externalActionExecutionAuthorization;
-      const requester = readRequesterAccountActionTransportContext(authorization);
-      const credentials = authorization ? requester?.credentials : params.credentials;
-      if (!credentials) return { ...executionRunActionFailure('requester_account_context_unavailable'), effectAttempted: false };
-      const requesterAccountId = authorization?.binding.accountId ?? homeAccountId;
-      const [{ resolveSessionTransportContext }, { tryDecryptSessionOwnerMetadataView }] = await Promise.all([
-        import('@/session/services/resolveSessionTransportContext'),
-        import('@/session/transport/encryption/sessionEncryptionContext'),
-      ]);
-      const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
-      const transport = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? todoHomeBaseUrl, () =>
-        resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId, exact: true,
-          usage: 'read', signal: context.signal, actionRequestId: context.actionRequestId ?? undefined, serverFeaturesSnapshot,
-          ...(authorization ? { resolveAuthorizationHeaders: request => resolveServerRequestHeaders(
-            context, authorization.binding.actionId, request) } : {}),
-        }));
-      if (!transport.ok) {
-        return transport.code === 'session_not_found' ? undefined
-          : { ...executionRunActionFailure(transport.code), effectAttempted: false };
-      }
-      const raw = transport.rawSession;
-      if (raw.effectiveAccess === undefined && raw.share === undefined
-        || readSessionAccessProjectionRoleV1(raw) !== 'owner'
-        || raw.ownerAccountId !== undefined && raw.ownerAccountId !== requesterAccountId) return undefined;
-      const metadata = tryDecryptSessionOwnerMetadataView({
-        credentials, accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: raw,
-      });
       const roles = readSessionRolesV1(metadata);
       if (!roles?.crew) return undefined;
       const { resolveBackendTargetFromSessionMetadata } = await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata');
@@ -2600,7 +2628,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const machineId = normalizeStringValue(raw.machineId) ?? normalizeStringValue(metadata?.machineId);
       const modelSelection = agentTarget
         && resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
-      return { roles, parent: { agentTarget, modelSelection, ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
+      return { roles, readCrewLeadMemory, parent: { agentTarget, modelSelection, ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
     },
     prepareSessionSpawnProjectFilesReview: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnProjectFilesReview(...args),
     readCrewRecipientChoices: async (...args) => (await loadSpawnActionDeps()).readCrewRecipientChoices(...args),

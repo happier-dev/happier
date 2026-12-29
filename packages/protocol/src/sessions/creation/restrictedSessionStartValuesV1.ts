@@ -17,6 +17,7 @@ import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
 import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, readSecretReferenceOverlayV1Reference,
   type AdmittedPresetSecretBindingsV1, type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { mergeSessionBirthMemoryV1, type SessionBirthMemoryV1 } from '../context/sessionContextV1.js';
 import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
 import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
@@ -293,6 +294,7 @@ export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => 
 
 export type PreparedRestrictedSessionStartV1 = Readonly<{
   ok: true;
+  crewBirthMemory?: ReturnType<typeof mergeSessionBirthMemoryV1>;
   startValues?: RestrictedSessionStartValuesV1;
   /** The complete secret selection of this start, with the defaults its profile and Agent name. */
   secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -729,6 +731,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     /** Says whether the Agent runs in its vendor's cloud. */
     configuration?: SessionSpawnNewSelectionV2['configuration'];
   }>;
+  /** The admitted Crew lead's Memory Docs and memory choice, opened by the requester. */
+  readCrewLeadMemory?: () => Promise<SessionBirthMemoryV1 | undefined>;
   /** The references this start was admitted with. They name the Preset when it is a Crew row's. */
   admittedPreset?: AdmittedPresetSecretBindingsV1 | undefined;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
@@ -919,9 +923,13 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     projectFolder = prepared.project.rows.workspaceRefs[0];
   }
   let prompts: RestrictedStartPromptsV1 | undefined;
+  let crewBirthMemory: PreparedRestrictedSessionStartV1['crewBirthMemory'];
   try {
+    const inherited = await input.readCrewLeadMemory?.();
+    crewBirthMemory = inherited ? mergeSessionBirthMemoryV1(inherited, spawnInput) : undefined;
+    const { promptStack, memoryEnabled } = crewBirthMemory ?? spawnInput;
     prompts = await prepareRestrictedStartPromptsV1({ readAccountPrompts: input.readAccountPrompts, readProjectPrompts: input.readProjectPrompts,
-      renderPrompts: input.renderPrompts, promptStack: spawnInput.promptStack, memoryEnabled: spawnInput.memoryEnabled,
+      renderPrompts: input.renderPrompts, promptStack, memoryEnabled,
       ...(projectFolder ? { projectFolder: { machineId: resolveWorkspaceSyncExecutionMachineIdV1(projectFolder), path: projectFolder.rootPath } } : {}) });
   } catch (error) {
     if (!(error instanceof PromptStackPreparationError)) throw error;
@@ -933,6 +941,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   Object.assign(bindings, tools?.secrets);
 
   return { ok: true,
+    ...(crewBirthMemory ? { crewBirthMemory } : {}),
     ...(startSkills.length > 0 ? { startSkills } : {}),
     ...(startProject ? { startProject } : {}),
     ...(connectedServices ? { connectedServices } : {}),
