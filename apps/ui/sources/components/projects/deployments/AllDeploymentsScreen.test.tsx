@@ -856,6 +856,26 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       controller.retire();
     }
   });
+  it('leads from no databases to a new Environment that is saved without deploying, while Deployments is on', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const features = storage.getState().settings.featureToggles;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async () => ({ ok: true, value: { nextCursor: null, items: [] } }),
+    });
+    const screen = await renderScreen(<Page controller={controller} view="databases" />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('services.databases.empty')).not.toBeNull());
+      await screen.pressByTestIdAsync('services.databases.empty.newEnvironment');
+      expect(routerMock.spies.push.mock.lastCall?.[0]).toBe('/deployments/new?serverId=home&newDefinition=compose');
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...features, deployments: false } }); });
+      expect(screen.findByTestId('services.databases.empty')).not.toBeNull();
+      expect(screen.findByTestId('services.databases.empty.newEnvironment')).toBeNull();
+    } finally {
+      await screen.unmount();
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: features }); });
+      controller.retire();
+    }
+  });
   it('clears the Databases heading count when a definitive refusal drops populated rows', async () => {
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });

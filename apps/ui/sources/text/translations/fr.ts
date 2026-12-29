@@ -21973,7 +21973,7 @@ settingsSession: {
           databases: "Bases de données",
           domains: "Domaines",
           noDatabases: "Aucune base de données d’app",
-          noDatabasesBody: "Les bases de données déclarées par vos apps apparaissent ici, avec leur taille. Une base liée à un environnement apparaît sur la page de cet environnement.",
+          noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `Les bases de données déclarées par vos apps apparaissent ici, avec leur taille. Pour en ajouter ou en lier une, ouvrez un environnement sous ${apps} et choisissez « ${add} ». Une base liée apparaît sur la page de cet environnement.`,
           noDomains: "Aucun domaine",
           noDomainsBody: "Les adresses de vos apps apparaissent ici, avec leur état.",
           openEnvironment: "Ouvrir l’environnement",

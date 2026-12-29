@@ -21722,7 +21722,7 @@ settingsSession: {
           databases: "数据库",
           domains: "域名",
           noDatabases: "还没有应用数据库",
-          noDatabasesBody: "你的应用声明的数据库会显示在这里，并附带大小。关联到环境的数据库显示在该环境的页面上。",
+          noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `你的应用声明的数据库会显示在这里，并附带大小。要添加或关联数据库，请在“${apps}”中打开一个环境并选择“${add}”。关联的数据库显示在该环境的页面上。`,
           noDomains: "还没有域名",
           noDomainsBody: "你的应用地址会显示在这里，并附带状态。",
           openEnvironment: "打开环境",

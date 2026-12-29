@@ -22011,7 +22011,7 @@ settingsSession: {
           databases: "データベース",
           domains: "ドメイン",
           noDatabases: "アプリのデータベースはまだありません",
-          noDatabasesBody: "アプリが宣言したデータベースがサイズとともにここに表示されます。環境にリンクしたデータベースはその環境のページに表示されます。",
+          noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `アプリが宣言したデータベースがサイズとともにここに表示されます。追加またはリンクするには、${apps}で環境を開いて「${add}」を選んでください。リンクしたデータベースはその環境のページに表示されます。`,
           noDomains: "ドメインはまだありません",
           noDomainsBody: "アプリのアドレスが状態とともにここに表示されます。",
           openEnvironment: "環境を開く",

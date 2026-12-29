@@ -21910,7 +21910,7 @@ settingsSession: {
           databases: "Bazy danych",
           domains: "Domeny",
           noDatabases: "Brak baz danych aplikacji",
-          noDatabasesBody: "Bazy danych deklarowane przez twoje aplikacje pojawiają się tutaj wraz z rozmiarem. Baza połączona ze środowiskiem jest widoczna na stronie tego środowiska.",
+          noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `Bazy danych deklarowane przez twoje aplikacje pojawiają się tutaj wraz z rozmiarem. Aby dodać lub połączyć bazę, otwórz środowisko w sekcji ${apps} i wybierz „${add}”. Połączona baza jest widoczna na stronie tego środowiska.`,
           noDomains: "Brak domen",
           noDomainsBody: "Adresy twoich aplikacji pojawiają się tutaj wraz ze stanem.",
           openEnvironment: "Otwórz środowisko",

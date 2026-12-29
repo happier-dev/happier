@@ -24525,7 +24525,7 @@ const enProjects = {
         databases: "Databases",
         domains: "Domains",
         noDatabases: "No app databases here yet",
-        noDatabasesBody: "Databases your apps declare appear here, with their size. A database linked to an environment shows on that environment’s page.",
+        noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `Databases your apps declare appear here, with their size. To add or link one, open an environment under ${apps} and choose “${add}”. A linked database shows on that environment’s page.`,
         noDomains: "No domains yet",
         noDomainsBody: "Addresses you give your apps appear here, with their state.",
         openEnvironment: "Open environment",

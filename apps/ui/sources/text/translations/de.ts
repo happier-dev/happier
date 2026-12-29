@@ -22214,7 +22214,7 @@ settingsSession: {
               databases: "Datenbanken",
               domains: "Domains",
               noDatabases: "Noch keine App-Datenbanken",
-              noDatabasesBody: "Datenbanken, die deine Apps deklarieren, erscheinen hier mit ihrer Größe. Eine mit einer Umgebung verknüpfte Datenbank erscheint auf der Seite dieser Umgebung.",
+              noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `Datenbanken, die deine Apps deklarieren, erscheinen hier mit ihrer Größe. Um eine hinzuzufügen oder zu verknüpfen, öffne unter ${apps} eine Umgebung und wähle „${add}“. Eine verknüpfte Datenbank erscheint auf der Seite dieser Umgebung.`,
               noDomains: "Noch keine Domains",
               noDomainsBody: "Adressen deiner Apps erscheinen hier, mit ihrem Zustand.",
               openEnvironment: "Umgebung öffnen",

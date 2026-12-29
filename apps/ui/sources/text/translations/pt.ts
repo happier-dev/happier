@@ -22191,7 +22191,7 @@ settingsSession: {
           databases: "Bancos de dados",
           domains: "Domínios",
           noDatabases: "Nenhum banco de dados de app ainda",
-          noDatabasesBody: "Os bancos de dados que seus apps declaram aparecem aqui, com o tamanho. Um banco vinculado a um ambiente aparece na página desse ambiente.",
+          noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `Os bancos de dados que seus apps declaram aparecem aqui, com o tamanho. Para adicionar ou vincular um, abra um ambiente em ${apps} e escolha “${add}”. Um banco vinculado aparece na página desse ambiente.`,
           noDomains: "Nenhum domínio ainda",
           noDomainsBody: "Os endereços dos seus apps aparecem aqui, com o estado.",
           openEnvironment: "Abrir ambiente",

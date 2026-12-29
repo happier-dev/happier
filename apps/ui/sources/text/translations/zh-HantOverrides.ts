@@ -16844,6 +16844,8 @@ settingsSession: {
             domainTemporaryOriginStopped: "服務停止時，連結也已停止。",
             domainTemporaryAddressTaken: "此位址的連接埠已被該電腦上的另一個程式占用。",
             services: {
+                noDatabases: "還沒有應用程式資料庫",
+                noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `你的應用程式宣告的資料庫會顯示在這裡，並附上大小。若要新增或連結資料庫，請在「${apps}」中開啟一個環境並選擇「${add}」。連結的資料庫會顯示在該環境的頁面上。`,
                 deleteCheck: "刪除檢查",
                 checkEditUnavailableOnMachine: ({ machine }: { machine: string }) => `目前無法在 ${machine} 上編輯這項檢查。上方顯示已儲存的值。`,
                 causeAddressRemoved: "此位址已移除，因此無法檢查",

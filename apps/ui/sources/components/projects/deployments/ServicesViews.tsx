@@ -31,7 +31,7 @@ import { deploymentProjectBands } from './deploymentProjectGroups';
 import { SERVICES_ONE_SHEET, ServicesPageList } from './DeploymentEnvironmentRows';
 import { serviceBackupCoverage } from './deploymentBackupCoverage';
 import { useVisibleBackupCoverage } from './useVisibleBackupCoverage';
-import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import { buildDeploymentNewDefinitionHref, deploymentEnvironmentRoute } from './deploymentNavigation';
 import {
   useDeploymentDataServicePage,
   useDeploymentDomainPage,
@@ -147,6 +147,8 @@ export function ServicesDatabasesView(
     demand: DeploymentReadDemandV1;
     serverId: string;
     lifetime: ServerAccountScopeLifetime | null;
+    /** Whether this Account may start new deployment work here: the empty page then leads to a new Environment. */
+    canDeploy: boolean;
     onCount: (count: ServicesViewCount) => void;
   }>,
 ) {
@@ -267,7 +269,11 @@ export function ServicesDatabasesView(
         layout="page"
         scene="shipped"
         title={t('projects.deployments.services.noDatabases')}
-        subtitle={t('projects.deployments.services.noDatabasesBody')}
+        subtitle={t('projects.deployments.services.noDatabasesBody', { apps: t('projects.deployments.services.apps'),
+          add: t('projects.deployments.dataAdd') })}
+        // Without an app: the form that saves an Environment and deploys nothing; its Data then adds the database.
+        primaryAction={props.canDeploy ? { label: t('projects.deployments.newEnvironment'), testID: 'services.databases.empty.newEnvironment',
+          onPress: () => router.push(buildDeploymentNewDefinitionHref({ serverId, kind: 'compose' })) } : undefined}
       />
     );
   }

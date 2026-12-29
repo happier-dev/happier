@@ -276,7 +276,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   // Each view owns its read state; an empty or unavailable Apps page cannot withhold another view.
   const selectedView = view === 'databases' && props.controller && serverId ? (
     <ServicesDatabasesView controller={props.controller} demand={viewDemand} serverId={serverId}
-      lifetime={props.lifetime ?? null} onCount={setViewCount} />
+      lifetime={props.lifetime ?? null} canDeploy={canDeploy} onCount={setViewCount} />
   ) : view === 'domains' && props.controller && serverId ? (
     <ServicesDomainsView controller={props.controller} demand={viewDemand} serverId={serverId}
       accountId={props.lifetime?.scope.accountId ?? ''} phone={phone} onCount={setViewCount} />

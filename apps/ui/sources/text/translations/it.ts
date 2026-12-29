@@ -22096,7 +22096,7 @@ settingsSession: {
           databases: "Database",
           domains: "Domini",
           noDatabases: "Ancora nessun database delle app",
-          noDatabasesBody: "I database dichiarati dalle tue app appaiono qui, con la loro dimensione. Un database collegato a un ambiente appare nella pagina di quell’ambiente.",
+          noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `I database dichiarati dalle tue app appaiono qui, con la loro dimensione. Per aggiungerne o collegarne uno, apri un ambiente in ${apps} e scegli «${add}». Un database collegato appare nella pagina di quell’ambiente.`,
           noDomains: "Ancora nessun dominio",
           noDomainsBody: "Gli indirizzi delle tue app appaiono qui, con il loro stato.",
           openEnvironment: "Apri ambiente",
