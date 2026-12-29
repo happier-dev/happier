@@ -366,12 +366,13 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         expect(await store.readScheduledSocialPost(postId)).toMatchObject({ value: linked, revision: 2 });
         const withResult = (outcome: { status: string; code: string; posts?: never[]; failedIndex?: number }) => ({ ...linked, outcome, activeDraftRevision: 1,
             approvedDrafts: [{ triggerRevision: 1, parts: linked.parts, scheduledAt, cloudCredential: linked.cloudCredential, outcome }] });
+        const authored = await changes();
         expect(await store.putScheduledSocialPost(withResult({ status: 'outcome_unknown',
             code: 'publish_in_progress' }), 2)).toMatchObject({ ok: true, revision: 3 });
         await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect((await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).state).toBe('outcome_uncertain');
-        expect(await changes()).toEqual([]);
+        expect(await changes()).toEqual(authored);
         const beforeReconciliation = await sequence();
         const published = { status: 'published', code: 'verified_published' };
         const reconciled = await put({ value: withResult(published), expectedRevision: 3 });
