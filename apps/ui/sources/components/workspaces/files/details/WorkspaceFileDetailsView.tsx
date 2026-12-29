@@ -373,6 +373,8 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
     const receipt = input.stage({
         placement: input.selected.candidate.placement,
         targetKind: input.host.targetKind,
+        // Each file keeps its own tab: a singleton viewer would otherwise replace the one already open.
+        tabKey: input.originalBuiltinTab.key,
         scopedLaunchFacts: input.host.scopedLaunchFacts,
         input: pathSelected ? undefined : input.binding?.ref,
         binding: pathSelected ? Object.freeze({ openableWorkspaceFile: Object.freeze({
@@ -402,6 +404,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
         createPluginDetailsDestinationTab({
             destination: receipt.resource.destination,
             ...(receipt.resource.instanceKey === undefined ? {} : { instanceKey: receipt.resource.instanceKey }),
+            tabKey: receipt.tabKey,
             title: resolvePluginSurfaceDestinationLabel(
                 input.selected.candidate.placement,
                 input.localizePluginText,

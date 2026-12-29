@@ -15,6 +15,7 @@ import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTyp
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
+import type { PluginDetailsDestinationLaunchStageInput } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import type {
     PluginUiOpenableContentViewerProjection,
     PluginUiProjectionModel,
@@ -76,7 +77,7 @@ const openableContentViewerState = vi.hoisted(() => ({
 vi.mock('@/components/appShell/panes/details/surfaces/pluginDetailsDestination', () => ({
     PluginDetailsViewerChoiceChrome: (props: any) => React.createElement('PluginDetailsViewerChoiceChrome', props),
     createPluginDetailsDestinationTab: (input: any) => ({
-        key: `plugin-details:${input.destination.pluginId}:${input.destination.localId}`,
+        key: input.tabKey ?? `plugin-details:${input.destination.pluginId}:${input.destination.localId}`,
         kind: 'plugin-details-destination',
         title: input.title,
         resource: input.destination,
@@ -299,10 +300,10 @@ beforeEach(() => {
     editorState.editorHandleRef.current = null;
     editorState.isEditingFile = true;
     openableContentViewerState.stage.mockReset();
-    openableContentViewerState.stage.mockReturnValue({
+    openableContentViewerState.stage.mockImplementation((input: PluginDetailsDestinationLaunchStageInput) => ({
         resource: { destination: { pluginId: 'plugin.preview', localId: 'text-viewer' } },
-        tabKey: 'plugin-details:plugin.preview:text-viewer',
-    });
+        tabKey: input.tabKey ?? 'plugin-details:plugin.preview:text-viewer',
+    }));
     openableContentViewerState.createBinding.mockReset();
     openableContentViewerState.stat.mockReset();
     openableContentViewerState.stat.mockResolvedValue({
@@ -673,6 +674,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             expect(openableContentViewerState.stage).toHaveBeenCalledTimes(1);
             const stageInput = openableContentViewerState.stage.mock.calls[0]?.[0];
             expect(openableContentViewerState.stage).toHaveBeenCalledWith(expect.objectContaining({
+                tabKey: 'file:README.txt',
                 targetKind: 'project',
                 scopedLaunchFacts: {
                     serverId: 'srv1',
@@ -686,10 +688,10 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                     }),
                 }),
             }));
-            expect(JSON.stringify(stageInput)).not.toContain('README.txt');
             expect(openableContentViewerState.replaceTab).toHaveBeenCalledWith(
                 'file:README.txt',
                 expect.objectContaining({
+                    key: 'file:README.txt',
                     kind: 'plugin-details-destination',
                     resource: { pluginId: 'plugin.preview', localId: 'text-viewer' },
                 }),

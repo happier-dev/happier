@@ -4,6 +4,7 @@ import {
     applyCloseDetailsOverlay,
     applyOpenDetailsOverlay,
     applyOpenDetailsTab,
+    applyPinDetailsTab,
     applyReplaceDetailsTab,
     applySetMaximizedDetailsGroup,
     applySplitDetailsGroup,
@@ -312,7 +313,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
         expect(restored.tabState).toEqual({});
     });
 
-    it('restores the builtin workspace-file tab instead of persisting its selected plugin viewer without custody', () => {
+    it('restores a workspace-file source with the pin made while its plugin viewer was selected', () => {
         const builtinTab = {
             key: 'file:README.txt',
             kind: 'workspace-file',
@@ -353,9 +354,11 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
             restoreSourceOnRehydrate: true,
         });
 
-        const serialized = serializeDetailsWorkspaceState(selectedPluginViewer);
+        const pinnedViewer = applyPinDetailsTab(selectedPluginViewer, selectedPluginViewerTab.key);
+        const pinnedBuiltinTab = { ...builtinTab, isPinned: true, isPreview: false };
+        const serialized = serializeDetailsWorkspaceState(pinnedViewer);
         expect(serialized.tabsByKey).toEqual({
-            [builtinTab.key]: builtinTab,
+            [builtinTab.key]: pinnedBuiltinTab,
             'file:src/neighbor.ts': createFileTab('src/neighbor.ts'),
         });
         expect(serialized.groupsById['group:1']?.tabKeys).toEqual([builtinTab.key]);
@@ -372,7 +375,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
 
         const restored = migrateLegacyDetailsWorkspaceState(serialized);
         expect(restored.tabsByKey).toEqual({
-            [builtinTab.key]: builtinTab,
+            [builtinTab.key]: pinnedBuiltinTab,
             'file:src/neighbor.ts': createFileTab('src/neighbor.ts'),
         });
         expect(restored.groupsById['group:1']?.tabKeys).toEqual([builtinTab.key]);
@@ -383,7 +386,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
         expect(restored.tabState).toEqual({});
     });
 
-    it('keeps the original builtin rehydration fallback when one selected plugin viewer replaces another', () => {
+    it('restores the original builtin tab after switching from a legacy plugin key to the file key', () => {
         const builtinTab = {
             key: 'file:README.txt',
             kind: 'workspace-file',
@@ -404,7 +407,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
             },
         };
         const secondPluginViewerTab = {
-            key: 'plugin-details:plugin.preview:markdown-viewer',
+            key: builtinTab.key,
             kind: 'pluginDetailsDestination',
             title: 'Markdown preview',
             subtitle: null,

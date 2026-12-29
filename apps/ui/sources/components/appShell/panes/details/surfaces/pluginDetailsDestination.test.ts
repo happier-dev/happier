@@ -35,15 +35,27 @@ import type { PluginUiProjectionPhase } from '@/sync/domains/plugins/ui/usePlugi
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { DetailsSurfaceTabLifetimeScope } from '../workspace/detailsTabLifetime';
+import { createWorkspaceFileDetailsTab } from '../fileDetailsTab';
+import {
+    applyOpenDetailsTab,
+    applyPinDetailsTab,
+    applyReplaceDetailsTab,
+    applySetActiveDetailsTab,
+    createEmptyPaneDetailsState,
+} from '../workspace/detailsWorkspaceReducer';
+import { migrateLegacyDetailsWorkspaceState, serializeDetailsWorkspaceState } from '../workspace/migrateLegacyDetailsWorkspaceState';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 import {
     createPluginDetailsDestinationResource,
+    createPluginDetailsDestinationLaunchStore,
     createPluginDetailsDestinationSurfaceRenderer,
     createPluginDetailsDestinationTab,
     bindPluginDetailsDestinationOpenSurface,
     PluginDetailsDestinationLaunchScope,
+    resolvePluginDetailsDestinationLaunch,
     resolvePluginDetailsDestinationPlacement,
+    stagePluginDetailsDestinationLaunch,
     usePluginDetailsDestinationOpenSurfaceHandler,
     usePluginDetailsDestinationLaunchStaging,
     usePluginDetailsPaneLaunch,
@@ -406,6 +418,51 @@ describe('pluginDetailsDestination', () => {
                 instanceKey: 'file-instance-1',
             },
         });
+    });
+
+    it.each(['session', 'project'] as const)('keeps two pinned %s recordings open with their own singleton viewer inputs', targetKind => {
+        const { placement: template } = createDetailsTabProjection();
+        const binding = normalizePluginUiDestinationBindingV1({
+            pluginId: template.pluginId,
+            destinationId: template.descriptorId,
+            rendererId: 'workspace-file-renderer',
+            container: 'detailsTab',
+            target: targetKind === 'session' ? { kind: 'session', sessionIdPath: '/session/id' } : { kind: 'project' },
+            instancePolicy: 'singleton',
+        });
+        if (!binding) throw new Error('The recording viewer fixture must be admitted');
+        const placement = { ...template, binding, target: binding.target };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const authority = resolvePluginSurfaceLaunchAuthority({ placement, accountLifetime });
+        const store = createPluginDetailsDestinationLaunchStore();
+        const [first, second] = [createWorkspaceFileDetailsTab('a.cast'), createWorkspaceFileDetailsTab('b.cast')];
+        let details = createEmptyPaneDetailsState();
+
+        for (const [source, opaqueFileRef] of [[first, 'private-a'], [second, 'private-b']] as const) {
+            details = applyOpenDetailsTab(details, { tab: source, openAs: 'preview' });
+            const stageInput = { store, accountLifetime, placement, targetKind, tabKey: source.key, input: { opaqueFileRef } };
+            const receipt = stagePluginDetailsDestinationLaunch(stageInput);
+            if (!receipt) throw new Error('The recording launch must be staged');
+            const pluginTabInput = { destination: receipt.resource.destination, tabKey: receipt.tabKey, title: source.title };
+            const tab = createPluginDetailsDestinationTab(pluginTabInput);
+            details = applyReplaceDetailsTab(details, { tabKey: source.key, tab, restoreSourceOnRehydrate: true });
+            const launch = resolvePluginDetailsDestinationLaunch({ store, authority, targetKind, resource: receipt.resource, tabKey: source.key });
+            expect.soft(launch?.input).toEqual({ opaqueFileRef });
+            if (launch) store.settle(launch);
+            details = applyPinDetailsTab(details, source.key);
+        }
+
+        expect.soft(Object.keys(details.tabsByKey)).toEqual([first.key, second.key]);
+        const returnToFirst = applySetActiveDetailsTab(details, first.key);
+        expect(returnToFirst.groupsById[returnToFirst.focusedGroupId!]?.activeTabKey).toBe(first.key);
+
+        const restored = migrateLegacyDetailsWorkspaceState(serializeDetailsWorkspaceState(returnToFirst));
+        expect(restored.tabsByKey).toEqual({
+            [first.key]: expect.objectContaining({ ...first, isPinned: true, isPreview: false }),
+            [second.key]: expect.objectContaining({ ...second, isPinned: true, isPreview: false }),
+        });
+        expect(restored.groupsById[restored.focusedGroupId!]?.activeTabKey).toBe(first.key);
+        expect(restored.tabState).toEqual({});
     });
 
     it('adapts an exact current details-tab placement through the canonical details mount', async () => {

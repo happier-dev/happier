@@ -265,12 +265,13 @@ export type PluginDetailsPaneLaunchReceipt = Readonly<{
 
 /**
  * The caller supplies a current, normalized details placement. The staging
- * owner derives destination, tab identity, and launch authority from that one
- * record instead of accepting caller-assembled copies.
+ * owner derives destination and launch authority from that one record. File
+ * viewers can retain the Details tab identity of the file they replace.
  */
 export type PluginDetailsDestinationLaunchStageInput = Readonly<{
     placement: PluginUiSurfacePlacementProjection;
     targetKind: PluginDetailsDestinationTargetKind;
+    tabKey?: string;
     /** Current direct-scope facts for this Details owner. */
     scopedLaunchFacts?: PluginSurfaceScopedLaunchFacts | null;
     instanceKey?: PluginUiInstanceKeyV1;
@@ -350,7 +351,7 @@ export function stagePluginDetailsDestinationLaunch(input: Readonly<{
         destination: placement.binding.destination,
         ...(input.instanceKey === undefined ? {} : { instanceKey: input.instanceKey }),
     });
-    const tabKey = buildPluginDetailsDestinationTabKey(resource);
+    const tabKey = input.tabKey ?? buildPluginDetailsDestinationTabKey(resource);
     const staged = input.store.stage(Object.freeze({
         handoffKind: 'detailsTab',
         authority,

@@ -171,7 +171,7 @@ function resolveSerializedDetailsTabs(value: PaneDetailsState): Readonly<{
         const fallback = resolveDetailsTabRehydrationFallbackState(
             getOwnDetailsWorkspaceRecordEntry(value.tabState, tabKey),
         );
-        if (!fallback || hasOwnDetailsWorkspaceRecordEntry(value.tabsByKey, fallback.key)) continue;
+        if (!fallback || (fallback.key !== tabKey && hasOwnDetailsWorkspaceRecordEntry(value.tabsByKey, fallback.key))) continue;
         fallbackByCurrentKey.set(tabKey, fallback);
         fallbackKeyCounts.set(fallback.key, (fallbackKeyCounts.get(fallback.key) ?? 0) + 1);
     }
@@ -183,7 +183,12 @@ function resolveSerializedDetailsTabs(value: PaneDetailsState): Readonly<{
             const fallback = fallbackByCurrentKey.get(tabKey);
             const canRehydrate = fallback && fallbackKeyCounts.get(fallback.key) === 1;
             const persistedTab = canRehydrate
-                ? { ...fallback, ...(tab.presentation ? { presentation: tab.presentation } : {}) }
+                ? {
+                    ...fallback,
+                    isPinned: tab.isPinned,
+                    isPreview: tab.isPreview,
+                    ...(tab.presentation ? { presentation: tab.presentation } : {}),
+                }
                 : normalizePersistedDetailsTabState(tab);
             const persistedKey = canRehydrate ? fallback.key : tabKey;
             persistedKeyByCurrentKey.set(tabKey, persistedKey);
