@@ -16,8 +16,8 @@ function fontShorthandFamilies(nodes: valueParser.Node[]): valueParser.Node[] {
     const size = nodes.findIndex(node => {
         if (node.type !== 'word') return node.type === 'function' && /^(?:calc|min|max|clamp)$/iu.test(node.value);
         const dimension = valueParser.unit(node.value);
-        return Boolean(dimension && dimension.unit)
-            || /^(?:(?:xx?-)?small|medium|(?:xxx?-)?large|smaller|larger|0)$/iu.test(node.value);
+        return Boolean(dimension && dimension.unit && !/^(?:deg|grad|rad|turn)$/iu.test(dimension.unit))
+            || /^(?:(?:xx?-)?(?:small|large)|medium|smaller|larger|0)$/iu.test(node.value);
     });
     return nodes.slice(size + 1);
 }

@@ -12,7 +12,7 @@ import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js
 import { designFramePlacements } from '../ui/editor/designWorkProjection.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 
-it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', 'font-shorthand', 'font-shorthand-line-height', 'personal-width', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
+it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', 'font-shorthand', 'font-shorthand-line-height', 'font-x-large', 'font-oblique-angle', 'personal-width', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
     const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
     const unused = createDesignPackageAssetV1('image/png', Uint8Array.of(1, 2, 3));
@@ -29,7 +29,7 @@ it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', '
     const frameId = kind === 'image' || kind === 'image-src' ? 'checkout' : Object.keys(seed.frames)[0]!;
     const wantsImage = kind === 'image' || kind === 'image-src' || kind === 'both' || kind === 'missing';
     const shorthand = kind === 'font-shorthand' || kind === 'font-shorthand-line-height';
-    const wantsFont = shorthand || kind === 'font' || kind === 'font-token' || kind === 'font-token-mixed-style' || kind === 'both';
+    const wantsFont = kind === 'font-x-large' || kind === 'font-oblique-angle' || shorthand || kind === 'font' || kind === 'font-token' || kind === 'font-token-mixed-style' || kind === 'both';
     const inheritsWidth = kind === 'personal-width';
     const expectedIds = [...(wantsImage ? [image.assetId] : []), ...(wantsFont ? [font.assetId] : [])];
     const reads: unknown[] = [];
@@ -57,7 +57,9 @@ it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', '
     const family = kind === 'font-token' || kind === 'font-token-mixed-style'
         ? 'var(--sc-panel-font)' : '&quot;Brand Face&quot;';
     const extraStyle = kind === 'font-token-mixed-style' ? '; -webkit-font-smoothing: antialiased' : '';
-    const fontStyle = shorthand
+    const fontStyle = kind === 'font-x-large' ? 'font: x-large Brand Face'
+        : kind === 'font-oblique-angle' ? 'font: oblique 10deg 16px Brand Face'
+        : shorthand
         ? `--sc-size: 16px; font: 600 var(--sc-size)${kind === 'font-shorthand-line-height' ? '/1.2' : ''} Brand Face, sans-serif`
         : `font-family: ${family}${extraStyle}`;
     const html = `<section${wantsFont ? ` style="${fontStyle}"` : ''}>Hello${wantsImage ? `<img ${kind === 'image-src' ? 'src' : 'data-design-asset-id'}="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
