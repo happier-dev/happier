@@ -1,11 +1,9 @@
-import type { FeatureId } from '@happier-dev/protocol/features/catalog';
-
 import type { ServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { resolveMainSelectionFeatureDecision } from '@/sync/domains/features/featureDecisionRuntime';
 import {
+    CANONICAL_UI_FEATURE_IDS,
     shouldTrackUiFeatureEffective,
     shouldTrackUiFeaturePreference,
-    UI_FEATURE_REGISTRY,
 } from '@/sync/domains/features/registry/uiFeatureRegistry';
 import { resolveUiFeatureToggleEnabled } from '@/sync/domains/features/registry/uiFeatureToggles';
 import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
@@ -15,8 +13,7 @@ import type { SettingsAnalyticsSnapshot } from './types';
 export function buildFeaturePreferenceAnalyticsSnapshot(settings: FeatureLocalPolicySettings): SettingsAnalyticsSnapshot {
     const properties: SettingsAnalyticsSnapshot['properties'] = {};
 
-    for (const featureIdRaw of Object.keys(UI_FEATURE_REGISTRY)) {
-        const featureId = featureIdRaw as FeatureId;
+    for (const featureId of CANONICAL_UI_FEATURE_IDS) {
         if (!shouldTrackUiFeaturePreference(featureId)) continue;
         properties[`feature_pref__${featureId}`] = resolveUiFeatureToggleEnabled(settings, featureId);
     }
@@ -32,8 +29,7 @@ export function buildFeatureAnalyticsSnapshot(params: {
         ...buildFeaturePreferenceAnalyticsSnapshot(params.settings).properties,
     };
 
-    for (const featureIdRaw of Object.keys(UI_FEATURE_REGISTRY)) {
-        const featureId = featureIdRaw as FeatureId;
+    for (const featureId of CANONICAL_UI_FEATURE_IDS) {
         if (!shouldTrackUiFeatureEffective(featureId)) continue;
         const decision = resolveMainSelectionFeatureDecision({
             featureId,
