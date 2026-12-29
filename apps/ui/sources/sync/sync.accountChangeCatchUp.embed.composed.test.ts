@@ -136,8 +136,9 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         await host.encryption.initializeSessions(new Map([[sessionId, dataKey]]));
         const cipher = host.encryption.getSessionEncryption(sessionId);
         if (!cipher) throw new Error('Expected the runner Session key');
+        const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: decodeBase64(frame.embedPublicKey, 'base64url'),
+            purpose: 'session', suite: 'other', kem: await loadXWingDraft11(), dataKey, recipientPublicKey: decodeBase64(frame.embedPublicKey, 'base64url'),
             randomBytes: n => new Uint8Array(n).fill(5),
         }), 'base64');
         const metadata = await cipher.encryptRaw({ v: 1 });

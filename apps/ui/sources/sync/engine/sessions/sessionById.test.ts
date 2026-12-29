@@ -1,3 +1,4 @@
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -470,9 +471,10 @@ describe('fetchAndApplySessionById', () => {
   it('uses the embed envelope at the hydration producer and never opens the Account row envelope', async () => {
     const frame = await createEmbedEncryption();
     const otherFrame = await createEmbedEncryption();
+    const kem = await loadXWingDraft11();
     const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
-      suite: 'legacy',
+      suite: 'other', kem,
       dataKey: sessionDataKey(), recipientPublicKey: decodeBase64(publicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(5),
     }), 'base64');

@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import tweetnacl from 'tweetnacl';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -126,7 +127,6 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
         );
         let client: ReturnType<typeof connect> | undefined;
-        const frame = tweetnacl.box.keyPair();
         try {
             await getOrCreateServerIdentityId();
             const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -152,7 +152,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(issued.json());
             client = connect({ endpoint, token });
             const issuedChild = await client.embed.createCredential({ sessionId, expiresInSeconds: 900,
-                embedPublicKey: encodeBase64(frame.publicKey, 'base64url') });
+                embedPublicKey: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url') });
             const bridge = projectEmbedCredentialV1(issuedChild);
             expect(bridge.sessionKey).toBeUndefined();
             expect('sessionOptions' in bridge).toBe(false);
@@ -171,7 +171,6 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null, metadata: '{"v":1}',
             });
         } finally {
-            frame.secretKey.fill(0);
             try { await client?.close(); }
             finally { await app.close(); }
         }
@@ -340,7 +339,10 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
 
             const { client: embed, token: embedBearer, tokenId: embedParentId, recipientPublicKey, grant } = await issue('embed');
             if (!recipientPublicKey) throw new Error('Settings did not create an Embed recipient');
-            const frame = tweetnacl.box.keyPair();
+            const kem = await loadXWingDraft11();
+            const frameSeed = randomBytes(32);
+            keys.push(frameSeed);
+            const frame = await createXWingDraft11Recipient(frameSeed);
             keys.push(frame.secretKey);
             const frameInput = { embedPublicKey: encodeBase64(frame.publicKey, 'base64url'), expiresInSeconds: 900 };
             const input = { ...frameInput, sessionId: current };
@@ -440,7 +442,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 const bridge = projectEmbedCredentialV1(credential);
                 const frameKey = openEncryptedDataKeyEnvelopeV1({
                     envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(bridge.sessionKey)),
-                    recipientSecretKeyOrSeed: frame.secretKey,
+                    purpose: 'session', kem, recipient: frame,
                 });
                 if (!frameKey) throw new Error('Frame could not open the delivered key');
                 keys.push(frameKey);
@@ -458,7 +460,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const credential = projectEmbedCredentialV1(await embed.embed.createCredential(input));
             const frameKey = openEncryptedDataKeyEnvelopeV1({
                 envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(credential.sessionKey)),
-                recipientSecretKeyOrSeed: frame.secretKey,
+                purpose: 'session', kem, recipient: frame,
             });
             if (!frameKey) throw new Error('The frame could not open this Session');
             keys.push(frameKey);
@@ -584,7 +586,6 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 enrolledMachineId: guest!.id, controllerMachineId: controller!.id, controllerInstallationId: controller!.installationId!,
                 admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, launch: {}, retention: {},
                 wakeOnAcceptedMessage: false, allocation: 'bound' } });
-            const kem = await loadXWingDraft11();
             const ownerRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient;
             if (!ownerRecipient) throw new Error('Expected the owner’s current recipient');
             const ownerCopy = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: ownerRecipient, dataKey: managedKey, kem, purpose: 'session', randomBytes });
@@ -645,7 +646,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 expect(delivered.json()).toEqual({ appliedCount: 1 });
             }
             expect(await readDue()).toEqual({ items: [], embeds: [], nextCursor: null });
-            const managedFrameKey = openEncryptedDataKeyEnvelopeV1({ recipientSecretKeyOrSeed: frame.secretKey,
+            const managedFrameKey = openEncryptedDataKeyEnvelopeV1({ purpose: 'session', kem, recipient: frame,
                 envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(projectEmbedCredentialV1(await embed.embed.createCredential(managedInput)).sessionKey)) });
             expect(managedFrameKey).toEqual(managedKey);
             const readAsPerson = () => app.inject({ method: 'GET', url: '/v2/sessions/' + managed, headers: { ...bearer(personToken), ...contentHeaders } });

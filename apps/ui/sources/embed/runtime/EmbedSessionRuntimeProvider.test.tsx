@@ -5,7 +5,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { EmbedHostToFrameEnvelopeV1Schema, type EmbedStyleV1 } from '@happier-dev/protocol/embed';
+import { EmbedHostToFrameEnvelopeV1Schema, EmbedPublicKeyV1Schema, type EmbedStyleV1 } from '@happier-dev/protocol/embed';
 import { EmbedBridgeRuntime } from '@/embed/bridge/EmbedBridgeRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { darkTheme, lightTheme, type Theme } from '@/theme';
@@ -158,7 +158,7 @@ describe('frame-owned runtime mount', () => {
         try {
             await waitForTestEvent(screen.subscribe, () => observed.at(-1), value => value !== undefined);
             expect(observed.at(-1)).toMatchObject({ phase: 'loading', token: null, endpoint: 'https://home.example' });
-            expect(observed.at(-1)?.publicKey).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+            expect(EmbedPublicKeyV1Schema.safeParse(observed.at(-1)?.publicKey).success).toBe(true);
         } finally {
             await screen.unmount();
         }

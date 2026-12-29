@@ -1,3 +1,4 @@
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -4011,10 +4012,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(parent.statusCode, parent.body).toBe(200);
                 const host = connect({ endpoint: await targetApp.listen({ host: '127.0.0.1', port: 0 }),
                     token: AccountApiTokensCreateActionOutputV1Schema.parse(parent.json()).token });
-                const frame = tweetnacl.box.keyPair();
                 try {
                     const { token } = projectEmbedCredentialV1(await host.embed.createCredential({ sessionId, expiresInSeconds: 900,
-                        embedPublicKey: encodeBase64(frame.publicKey, 'base64url') }));
+                        embedPublicKey: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url') }));
                     const visitor = { authorization: `Bearer ${token}`, origin };
                     const idleMs = MachineGuardPolicyV1Schema.parse({}).idleSessions.afterMs;
                     // The resource guard's reclaim reaches the runtime as a lifecycle stop.
@@ -4041,7 +4041,6 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } });
                     await expect(readSession()).resolves.toMatchObject({ active: false });
                 } finally {
-                    frame.secretKey.fill(0);
                     await host.close();
                 }
                 return;

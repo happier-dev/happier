@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { Server } from "socket.io";
 import { io as ioClient } from "socket.io-client";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
@@ -90,7 +90,7 @@ describe("API-token Session viewer", () => {
         let token: Awaited<ReturnType<typeof parent.embed.createCredential>>;
         try {
             token = await parent.embed.createCredential({ sessionId: session.id,
-                embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString('base64url'), expiresInSeconds: 30 });
+                embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString('base64url'), expiresInSeconds: 30 });
             const child = connect({ endpoint, token: token.token });
             try {
                 const self = await child.apiTokens.self();

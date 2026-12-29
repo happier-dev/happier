@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import { io as ioClient } from "socket.io-client";
-import tweetnacl from "tweetnacl";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
@@ -102,7 +102,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                         permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig) });
                 const sdk = connect({ endpoint, token: parent.token });
                 return sdk.embed.createCredential({ sessionId: targetSessionId, expiresInSeconds: 600,
-                    embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString("base64url") }).finally(() => sdk.close());
+                    embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString("base64url") }).finally(() => sdk.close());
             };
             const visitor = await createVisitor(true, false);
             const approver = await createVisitor(false, true);

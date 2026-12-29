@@ -1779,12 +1779,12 @@ Embedding is an unreleased 0.3 Developer Preview contract; source-level key chec
 do not certify the composed browser flow. See [Embedded sessions](embed.md) for
 the authority, browser-origin and host-backend trust boundaries.
 
-The Embed frame generates an in-memory X25519 keypair. For an E2EE Session, the
+The Embed frame generates an in-memory X-Wing key pair. For an E2EE Session, the
 backend SDK opens only the Session copy addressed to that Embed. The recipient
 address leaves the sealer's identity unverified. The SDK seals the key to the
-frame with the 105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily transports
-the opaque envelope without reading the Session key. Plain Sessions carry no
-key material.
+frame using the X-Wing form of `EncryptedDataKeyEnvelopeV1`. The host page
+ordinarily transports the opaque envelope without reading the Session key. Plain
+Sessions carry no Session key material.
 
 A limited API token on an encrypted Account uses the same recipient address and the
 same delivery. Its record is version 2 of the Embed's binding and also carries the

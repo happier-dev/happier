@@ -177,8 +177,14 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       if (minted.apiToken.expiresAt === null) refuse('invalid_api_token_output');
       const credential = { token: minted.token, expiresAt: minted.apiToken.expiresAt, tokenId: minted.apiToken.tokenId };
       const sealToFrame = async (dataKey: Uint8Array) => {
-        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
+        const [{ sealXWingBoxV1 }, { loadXWingDraft11 }] = await Promise.all([
+          import('@happier-dev/protocol/crypto/xWingBoxV1'),
+          import('@happier-dev/protocol/crypto/xWingDraft11'),
+        ]);
+        return encodeBase64(sealXWingBoxV1({
+          purpose: 'session', plaintext: dataKey, recipientPublicKey: publicKey,
+          context: new Uint8Array(), kem: await loadXWingDraft11(), randomBytes,
+        }), 'base64');
       };
       const makeProof = async () => {
         if (!params.signChildToken) return undefined;

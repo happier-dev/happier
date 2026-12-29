@@ -11,7 +11,7 @@ import { openLimitedApiTokenRequestV1, prepareExternalActionResponseV2 } from '@
 import { deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { EmbedStateV1Schema } from '@happier-dev/protocol/embed';
 import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
@@ -263,8 +263,9 @@ describe('frame credential authority', () => {
             throw Object.assign(new Error('credential_rejected'), { code: 'credential_rejected' });
         }, sessionCreated: () => {} });
         try {
+            const kem = await loadXWingDraft11();
             const sealToFrame = (dataKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'session', suite: 'legacy', dataKey,
+                purpose: 'session', suite: 'other', dataKey, kem,
                 recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: getRandomBytes,
             }), 'base64');
             await runtime.initialize({ parentOrigin: 'https://allowed.example', ...(sessionId ? { sessionId } : {}),

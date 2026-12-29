@@ -1,3 +1,5 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -11,6 +13,8 @@ class Port {
   start() {}
   close() {}
 }
+const embedPublicKey = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
+
 const channels: { port1: Port; port2: Port }[] = [];
 beforeEach(() => {
   channels.length = 0;
@@ -52,7 +56,6 @@ it('opens New Chat in the same frame when a ready update from the previous sessi
     vi.spyOn(frame.contentWindow!, 'postMessage');
     const url = new URL(frame.src);
     const identity = { instanceId: url.searchParams.get('i')!, mountNonce: url.searchParams.get('n')! };
-    const embedPublicKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     await act(async () => { window.dispatchEvent(new MessageEvent('message', {
       origin: url.origin, source: frame.contentWindow, data: { kind: 'ready', bridgeVersion: 1, identity, embedPublicKey },
     })); });
@@ -95,7 +98,7 @@ it('remounts the adopted new-chat session without letting a later creation repla
   vi.spyOn(frame.contentWindow!, 'postMessage');
   const url = new URL(frame.src);
   const identity = { instanceId: url.searchParams.get('i')!, mountNonce: url.searchParams.get('n')! };
-  await act(async () => { window.dispatchEvent(new MessageEvent('message', { origin: url.origin, source: frame.contentWindow, data: { kind: 'ready', bridgeVersion: 1, identity, embedPublicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } })); });
+  await act(async () => { window.dispatchEvent(new MessageEvent('message', { origin: url.origin, source: frame.contentWindow, data: { kind: 'ready', bridgeVersion: 1, identity, embedPublicKey: embedPublicKey } })); });
   await act(async () => {
     channels[0].port1.onmessage?.({ data: { version: 1, identity, sequence: 1, payload: { kind: 'session.created', sessionId: 'N' } } });
     channels[0].port1.onmessage?.({ data: { version: 1, identity, sequence: 2, payload: { kind: 'state', sessionId: 'N', phase: 'ready' } } });
@@ -107,7 +110,7 @@ it('remounts the adopted new-chat session without letting a later creation repla
   vi.spyOn(nextFrame.contentWindow!, 'postMessage');
   const nextUrl = new URL(nextFrame.src);
   const nextIdentity = { instanceId: nextUrl.searchParams.get('i')!, mountNonce: nextUrl.searchParams.get('n')! };
-  await act(async () => { window.dispatchEvent(new MessageEvent('message', { origin: nextUrl.origin, source: nextFrame.contentWindow, data: { kind: 'ready', bridgeVersion: 1, identity: nextIdentity, embedPublicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } })); });
+  await act(async () => { window.dispatchEvent(new MessageEvent('message', { origin: nextUrl.origin, source: nextFrame.contentWindow, data: { kind: 'ready', bridgeVersion: 1, identity: nextIdentity, embedPublicKey: embedPublicKey } })); });
   await act(async () => { channels[1].port1.onmessage?.({ data: { version: 1, identity: nextIdentity, sequence: 1, payload: { kind: 'session.created', sessionId: 'Late' } } }); });
   expect(onSessionCreated.mock.calls).toEqual([[{ sessionId: 'N' }], [{ sessionId: 'Late' }]]);
   await act(async () => { root.render(<HappierSession happierUrl="https://third.happier.dev" sessionId="X" getCredential={getCredential} onSessionCreated={onSessionCreated} />); });

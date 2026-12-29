@@ -44,6 +44,7 @@ export async function validateBrowserConsumer({ loadOnly = false } = {}) {
   const inputs = Object.keys(bundle.metafile.inputs);
   assert.ok(inputs.every((path) => !/(?:^|\/)undici(?:\/|$)/u.test(path)), 'Browser bundle includes undici.');
   assert.ok(Object.values(bundle.metafile.outputs).every((output) => output.imports.every(({ path }) => !path.startsWith('node:'))), 'Browser bundle imports Node builtins.');
+  assert.ok(inputs.every((path) => !/(?:^|\/)apps\/ui\//u.test(path)), 'Browser SDK bundle includes App source.');
   const requests = [];
   let requestHandler;
   let responseBody = () => new Response(JSON.stringify({

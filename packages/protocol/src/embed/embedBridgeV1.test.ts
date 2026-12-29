@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '../crypto/base64.js';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import {
+  ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
+  ENCRYPTED_DATA_KEY_ENVELOPE_SUITES,
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  XWING_DRAFT11_PUBLIC_KEY_BYTES,
+} from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import {
   EmbedCredentialRequestV1Schema,
   EmbedCredentialV1Schema,
@@ -13,14 +18,14 @@ import {
 } from './embedBridgeV1.js';
 
 const identity = { instanceId: 'embed-a', mountNonce: 'load-a' };
-const embedPublicKey = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
+const embedPublicKey = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(7), 'base64url');
 const credential = { token: 'child-token', expiresAt: '2026-10-01T12:00:00.000Z' };
 
 describe('embed bridge V1', () => {
   it('admits public readiness and credential-backed initialization but rejects malformed or expanded authority', () => {
     const ready = { kind: 'ready', bridgeVersion: 1, identity, embedPublicKey };
     expect(EmbedReadyV1Schema.parse(ready)).toEqual(ready);
-    expect(EmbedReadyV1Schema.safeParse({ ...ready, embedPublicKey: encodeBase64(new Uint8Array(31), 'base64url') }).success).toBe(false);
+    expect(EmbedReadyV1Schema.safeParse({ ...ready, embedPublicKey: encodeBase64(new Uint8Array(32), 'base64url') }).success).toBe(false);
     expect(EmbedReadyV1Schema.safeParse({ ...ready, identity: { ...identity, accountId: 'account' } }).success).toBe(false);
     expect(EmbedReadyV1Schema.safeParse({ ...ready, token: 'leaked' }).success).toBe(false);
     expect(EmbedInitV1Schema.safeParse({ kind: 'init', identity }).success).toBe(false);
@@ -29,12 +34,11 @@ describe('embed bridge V1', () => {
   });
 
   it('validates canonical fixed-format key envelopes without accepting lenient base64', () => {
-    const envelope = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES);
-    envelope[0] = ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE;
-    const wrongVersion = envelope.slice();
-    wrongVersion[0] = ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE + 1;
+    const envelope = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_OTHER_TAG].bytes);
+    envelope[0] = ENCRYPTED_DATA_KEY_OTHER_TAG;
+    const legacyEnvelope = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES);
     expect(EmbedCredentialV1Schema.safeParse({ ...credential, sessionKey: encodeBase64(envelope) }).success).toBe(true);
-    for (const sessionKey of [encodeBase64(envelope.slice(1)), encodeBase64(wrongVersion), 'not-a-key', `${encodeBase64(envelope)}\n`]) {
+    for (const sessionKey of [encodeBase64(envelope.slice(1)), encodeBase64(legacyEnvelope), 'not-a-key', `${encodeBase64(envelope)}\n`]) {
       expect(EmbedCredentialV1Schema.safeParse({ ...credential, sessionKey }).success).toBe(false);
     }
     expect(EmbedCredentialV1Schema.safeParse({ ...credential, expiresAt: 'tomorrow' }).success).toBe(false);

@@ -161,10 +161,11 @@ keys it already received. Its settings page asks for a new key to receive any
 further delivery. Changing an Embed's targets needs the App or a computer that
 holds the Account's keys. Other clients receive `embed_session_binding_required`.
 
-The frame generates an X25519 pair in memory. The backend SDK opens the Session
-key with the Embed's recipient and seals it to the frame's public key in the
-105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily transports that
-opaque envelope without reading the key.
+The frame generates an X-Wing key pair in memory and sends its public key to the
+host. The backend SDK opens the Session key with the Embed's recipient, then seals
+the Session key and any child-token proof secret to the frame's public key. Both
+use the X-Wing form of `EncryptedDataKeyEnvelopeV1`. The host page ordinarily
+transports these opaque envelopes without opening them.
 
 The child grant controls whether the frame offers the model and permission
 selectors. For an encrypted Account, the frame uses the Session's resolved

@@ -1,3 +1,4 @@
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -40,10 +41,11 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { verifyApiTokenChildStatementV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createSessionEmbedRecipientContextV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { createSessionContentEncryption } from './live/openSessionDataKey.js';
 
+const FRAME_PUBLIC_KEY = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
 const TOKEN_ID = '123e4567-e89b-42d3-a456-426614174000';
 const TOKEN = `hap_v1_${TOKEN_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
 const config = { v: 1, ui: { attachments: true }, newChat: { enabled: true },
@@ -111,7 +113,7 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
       const created = await client.embed.createCredential({ sessionId: 'session-1',
-        embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw',
+        embedPublicKey: FRAME_PUBLIC_KEY,
         expiresInSeconds: 900, requireCreatedBy: TOKEN_ID });
       expect(created).toEqual({ token: expect.stringContaining('hap_v1_'), tokenId: expect.any(String),
         expiresAt: expect.any(String) });
@@ -123,7 +125,7 @@ describe('SDK embed helpers', () => {
         targets: { sessions: ['session-1'], machines: [] }, create: null });
       requests.length = 0;
       const newChat = await client.embed.createCredential({
-        embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900 });
+        embedPublicKey: FRAME_PUBLIC_KEY, expiresInSeconds: 900 });
       expect(newChat.tokenId).toEqual(expect.any(String));
       expect(requests.filter(request => request.path.endsWith('/self')).map(request => request.search))
         .toEqual(['']);
@@ -160,7 +162,7 @@ describe('SDK embed helpers', () => {
       throw new Error(`Unexpected Embed label request: ${path}`);
     }));
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
-    const input = { sessionId: plainSession.id, embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900 };
+    const input = { sessionId: plainSession.id, embedPublicKey: FRAME_PUBLIC_KEY, expiresInSeconds: 900 };
     try {
       const parentLookups = ['/v1/auth/api-tokens/self', '/v1/auth/api-tokens/self?recipient=embed-child-label'];
       // A plain Session carries no key, so its credential needs no encryption access.
@@ -330,7 +332,7 @@ describe('SDK embed helpers', () => {
     vi.stubGlobal('fetch', fetchBoundary);
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
-      const input = { embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900 };
+      const input = { embedPublicKey: FRAME_PUBLIC_KEY, expiresInSeconds: 900 };
       await expect(client.embed.createSession({})).rejects.toMatchObject({ code: 'create_not_granted' });
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'create_not_granted' });
       currentSelf = { ...self, embedConfig: { ...config, newChat: { enabled: false } } };
@@ -362,7 +364,7 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
       const outcome = await client.embed.createCredential({
-        embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900,
+        embedPublicKey: FRAME_PUBLIC_KEY, expiresInSeconds: 900,
       }).then(
         () => 'issued',
         (error: unknown) => error instanceof Error && 'code' in error ? error.code : 'unexpected_error',
@@ -372,23 +374,24 @@ describe('SDK embed helpers', () => {
     } finally { await client.close(); }
 
     // An Embed whose owner signed what it may do signs for its visitor. Only the visitor's page opens the secret.
-    const [wrappingSecret, frameSeed] = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(23)];
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const frame = await createXWingDraft11Recipient(new Uint8Array(32).fill(23));
     const key = (fill: number) => new Uint8Array(32).fill(fill);
     const signing = connect({ endpoint: 'https://happier.example', token: formatAccountApiTokenCredentialV1({ bearer: TOKEN,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId: 'srv_embed', accountId: self.accountId,
       contentPublicKey: encodeBase64(key(6), 'base64'), permissionPublicKey: encodeBase64(key(5), 'base64url') }) });
     try {
-      const issued = await signing.embed.createCredential({ embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameSeed), 'base64url'), expiresInSeconds: 900 });
+      const issued = await signing.embed.createCredential({ embedPublicKey: encodeBase64(frame.publicKey, 'base64url'), expiresInSeconds: 900 });
       const { proof, ...rest } = projectEmbedCredentialV1(issued);
       expect(rest).toEqual({ token: issued.token, expiresAt: issued.expiresAt });
       expect(proof!.permissionPublicKey).toBe(encodeBase64(key(5), 'base64url'));
-      const secret = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(proof!.secret, 'base64'), recipientSecretKeyOrSeed: frameSeed })!;
+      const secret = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(proof!.secret, 'base64'), purpose: 'session', recipient: frame, kem: await loadXWingDraft11() })!;
       const minted = JSON.parse(String(mint.mock.calls[0]![0].body)) as { grant: unknown; expiresAt: string };
       const stated = verifyApiTokenChildStatementV1({ statement: proof!.statement, tokenId: issued.tokenId, parent: { homeId: 'srv_embed',
         accountId: self.accountId, tokenId: TOKEN_ID, proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url') } });
       expect(stated).toEqual({ v: 1, homeId: 'srv_embed', accountId: self.accountId, parentTokenId: TOKEN_ID, tokenId: issued.tokenId,
         proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(secret).publicKey, 'base64url'), grant: minted.grant, expiresAt: minted.expiresAt });
-    } finally { await signing.close(); }
+    } finally { frame.secretKey.fill(0); await signing.close(); }
   });
 
   it('mints a plain Home Session credential for an encrypted Account without bootstrapping its key', async () => {
@@ -404,10 +407,9 @@ describe('SDK embed helpers', () => {
       throw new Error(`Unexpected request for a plain Home Session: ${url.pathname}`);
     }));
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
-    const frameKey = new Uint8Array(32).fill(25);
     try {
       const issuance = client.embed.createCredential({ sessionId: session.id, expiresInSeconds: 900,
-        embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameKey), 'base64url') });
+        embedPublicKey: FRAME_PUBLIC_KEY });
       await expect(issuance.then(
         () => 'issued',
         (error: unknown) => error instanceof Error && 'code' in error ? error.code : 'unexpected_error',
@@ -427,7 +429,7 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
       await expect(client.embed.createCredential({ sessionId: 'session-1',
-        embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw',
+        embedPublicKey: FRAME_PUBLIC_KEY,
         expiresInSeconds: 900, requireCreatedBy: TOKEN_ID })).rejects.toMatchObject({
         code: 'api_token_child_invalid', status: 400 });
       // The embed flow forwards its already-read Account mode to child creation without a second /self read.
@@ -438,7 +440,7 @@ describe('SDK embed helpers', () => {
   it('gives a frame the key of a Session sealed to its Embed, and nothing else of the Account', async () => {
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
     const accountSeed = new Uint8Array(32).fill(19);
-    const frameSeed = new Uint8Array(32).fill(23);
+    const frame = await createXWingDraft11Recipient(new Uint8Array(32).fill(23));
     const dataKey = new Uint8Array(32).fill(29);
     const wrappingSecret = new Uint8Array(32).fill(7);
     const context = { serverIdentityId: 'srv_embed', accountId: self.accountId, tokenId: TOKEN_ID,
@@ -497,7 +499,7 @@ describe('SDK embed helpers', () => {
     }));
     const client = connect({ endpoint: 'https://happier.example', token });
     const input = { sessionId: plainSession.id, expiresInSeconds: 900,
-      embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameSeed), 'base64url') };
+      embedPublicKey: encodeBase64(frame.publicKey, 'base64url') };
     try {
       const issuedTokenIds: string[] = [];
       for (let renewal = 0; renewal < 2; renewal++) {
@@ -521,7 +523,7 @@ describe('SDK embed helpers', () => {
           targets: { sessions: [plainSession.id], machines: [] }, create: null, permissionModes: ['default'],
           actions: { ids: ['session.model.set'] },
         });
-        const openedKey = openEncryptedDataKeyEnvelopeV1({ recipientSecretKeyOrSeed: frameSeed,
+        const openedKey = openEncryptedDataKeyEnvelopeV1({ purpose: 'session', recipient: frame, kem,
           envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(bridge.sessionKey), 'base64') });
         if (!openedKey) throw new Error('The frame could not open the bridge key');
         await expect(createSessionContentEncryption(openedKey).decryptRaw(ciphertext)).resolves.toEqual(message);
@@ -553,7 +555,7 @@ describe('SDK embed helpers', () => {
       // A call in the owner's name needs an Account key.
       await expect(client.sessions.list({}, { target: { kind: 'machine', machineId: 'machine-1' } }))
         .rejects.toMatchObject({ code: 'client_required' });
-    } finally { await client.close(); }
+    } finally { frame.secretKey.fill(0); await client.close(); }
   });
 
   it('fails unavailable E2EE key and credential material closed without treating the row as plain', async () => {
@@ -580,7 +582,7 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
       const input = { sessionId: 'session-1', expiresInSeconds: 900,
-        embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw' };
+        embedPublicKey: FRAME_PUBLIC_KEY };
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_not_transferable' });
       session = { ...plainSession, encryptionMode: 'e2ee', dataEncryptionKey: 'invalid-envelope' };
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_not_transferable' });

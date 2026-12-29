@@ -296,6 +296,13 @@ export class Encryption {
         return new Encryption('', null, null, false, undefined, params.readHistory, params.readContentRoot, params.contentKeyFingerprint);
     }
 
+    static createForEmbed(openSessionKey: (envelope: string) => Uint8Array | null): Encryption {
+        const encryption = new Encryption('', null, null);
+        encryption.openEmbedSessionKey = openSessionKey;
+        return encryption;
+    }
+
+    private openEmbedSessionKey?: (envelope: string) => Uint8Array | null;
     private readonly fallbackEncryption: (Encryptor & Decryptor) | null;
     // Automation templates must be decryptable by the daemon across credential modes.
     // We always seal them with secretbox using the master secret (legacy) or machine key (dataKey).
@@ -1304,6 +1311,16 @@ export class Encryption {
                     if (key) publish(index, key);
                 }
             };
+            const openEmbedSessionKey = this.openEmbedSessionKey;
+            if (openEmbedSessionKey) {
+                if (purpose === 'session') {
+                    const frameEnvelopes = entries.filter(({ tag }) => tag === ENCRYPTED_DATA_KEY_OTHER_TAG);
+                    scatter(frameEnvelopes, frameEnvelopes.map(({ encoded }) => openEmbedSessionKey(encoded)));
+                    publishCurrent(frameEnvelopes);
+                }
+                return opened;
+            }
+
             // A rotated runtime holds its legacy key only in scoped recovery history.
             const classic = entries.filter(({ tag }) => tag === ENCRYPTED_DATA_KEY_SELF_TAG
                 || (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG && !this.loadRotatedContentRoot));

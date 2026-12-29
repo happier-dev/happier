@@ -1,3 +1,5 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountHappierSession } from './index.js';
 import type { EmbedOptions } from './index.js';
@@ -19,7 +21,7 @@ class Port {
   receive(data: unknown) { this.onmessage?.({ data }); }
 }
 const channels: { port1: Port; port2: Port }[] = [];
-const publicKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const publicKey = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
 const credential = { token: 'hap_v1_test', expiresAt: '2030-01-01T00:00:00.000Z' };
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
 
@@ -362,7 +364,7 @@ describe('embed host', () => {
     const m = mount('A'); m.ready(); await flush();
     m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 100);
     const queued = channels[0].port1.onmessage;
-    const freshPublicKey = 'AQ' + 'A'.repeat(41);
+    const freshPublicKey = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(1), 'base64url');
     m.ready({}, { kind: 'ready', bridgeVersion: 1, identity: m.identity, embedPublicKey: freshPublicKey }); await flush();
     expect(channels[0].port1.close).toHaveBeenCalled();
     m.receive({ kind: 'credential.request', sessionId: 'A', embedPublicKey: freshPublicKey, reason: 'expiring' }, 0);
