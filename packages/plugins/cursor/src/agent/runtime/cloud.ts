@@ -26,7 +26,10 @@ import { readCursorCloudFrames } from './cloudStream.js';
 type CloudHttp = ReturnType<typeof createCursorCloudHttp>;
 type PoolCredential = Readonly<{ account: ConnectedAccountRef; client: CloudHttp }>;
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
-type Run = { path: string; id: string; turnId: string; agentId: string; text: string; ended: boolean | PluginDiagnosticData; streamFailure?: string };
+type Run = {
+  path: string; id: string; turnId: string; agentId: string; text: string;
+  ended: boolean | PluginDiagnosticData; streamFailure?: string; readUsage?: () => Promise<void>;
+};
 
 const agentId = AGENT_DEFINITION.id;
 const terminalStatuses = new Set(['FINISHED', 'ERROR', 'CANCELLED', 'EXPIRED']);
@@ -119,9 +122,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const { http, logger, connectedAccounts } = context.services;
   const { purpose } = CURSOR_CLOUD_SESSION_PURPOSE;
   const namedAccount = request.connectedAccounts?.find(selection => selection.purpose === purpose)?.account;
-  const { inputFiles, modes, observesTurnUsage } = context.session.services;
+  const { inputFiles, modes, observesTurnUsage, bindTurnUsage } = context.session.services;
   const cloudHttp = clientForAccount(namedAccount);
-  const turn = createCloudTurnRuntime(request, context.signal, observesTurnUsage ? 'supported' : 'unsupported', { inputFiles });
+  const turn = createCloudTurnRuntime(request, context.signal, observesTurnUsage || bindTurnUsage ? 'supported' : 'unsupported', { inputFiles });
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
   let running: { stream: AbortController; lastReadTextLength: number } | undefined;
@@ -246,7 +249,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         ? 'The Cursor Cloud run expired.'
         : failure || 'The Cursor Cloud run failed. Open the Agent in Cursor for details.'), ...scope });
     }
-    if (observesTurnUsage) void readRunUsage(run, credential);
+    if (observesTurnUsage === true) void readRunUsage(run, credential);
+    else if (run.readUsage) void run.readUsage().catch(() => {
+      if (!turn.signalFor().aborted) logger?.warn('Cursor Cloud run usage is unavailable.');
+    });
   }
 
   async function readRunUsage(run: Run, credential?: PoolCredential) {
@@ -456,6 +462,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         const scope = { turnId, agentTurnId: run.id };
         reachedBy = credential?.account.accountId ?? null;
         const observed = openRun(run.id, turnId, retainedId);
+        observed.readUsage = bindTurnUsage?.(() => readRunUsage(observed, credential));
         latestRun = observed;
         accepted = true;
         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);

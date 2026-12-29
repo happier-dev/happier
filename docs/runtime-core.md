@@ -1418,6 +1418,13 @@ A replay can recover the same answer by its vendor message ID after a publisher
 restart. An input without an attributed answer settles without a reply result.
 The CLI, Session-to-Session requests, and Workflow steps share that outcome.
 
+When a Cursor Cloud run ends, Home uses the same run-usage reader as the
+computer host and sends available token counts to Session usage ingest for
+its turn. The reply and ready state are published independently of the read.
+Home binds the read to the sender's invocation when Cursor accepts the run.
+A recovered run can publish its reply after restart. Home skips the usage read
+when the sender's invocation is unavailable.
+
 Stopping a Workflow Run withdraws its waiting input from a Home-hosted Cloud
 Session. If the input has started, Home targets the native turn linked to that
 input. The Run keeps Stop pending until that input is withdrawn or the turn

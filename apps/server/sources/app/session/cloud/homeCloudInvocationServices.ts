@@ -58,6 +58,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     protectProviderContent(content: unknown): unknown;
     readInvocation(): InvocationFacts | undefined;
     readAdmittedRequester(): HomeCloudRequester | undefined;
+    bindTurnUsage(read: () => Promise<void>): (() => Promise<void>) | undefined;
     run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>): Promise<T>;
 }> {
     const execution = new AsyncLocalStorage<Readonly<{
@@ -67,6 +68,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
         mask: TranscriptTextMask;
         facts: InvocationFacts;
         requester: HomeCloudRequester;
+        invocation: HomeCloudInvocation;
         signal: AbortSignal;
     }>>();
     const purposeHost = createConnectedAccountHttpPurposeHost<InvocationSeed, InvocationBinding>({
@@ -120,6 +122,13 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             const active = execution.getStore();
             return active && !active.signal.aborted ? active.requester : undefined;
         },
+        bindTurnUsage(read) {
+            const active = execution.getStore();
+            if (!active || active.signal.aborted) return;
+            const { invocation } = active;
+            // The terminal report can come from another invocation after the input effect ends.
+            return () => this.run(invocation, read);
+        },
         protectProviderContent(content) {
             const active = execution.getStore();
             if (!active || active.signal.aborted) {
@@ -154,6 +163,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             try {
                 return await execution.run({
                     requester,
+                    invocation,
                     http: host.bind(seed, { networkRevocationSignal: params.signal }),
                     materialize(purpose, request, options) {
                         if (options?.nativeService || request.kind !== 'httpHeaders') {

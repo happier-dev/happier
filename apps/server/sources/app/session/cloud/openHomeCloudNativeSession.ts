@@ -35,9 +35,11 @@ function bindHomeCloudSessionServices(
     publisher: PublisherFacets,
     features: AgentSessionHostServices['features'],
     publications: NonNullable<Parameters<typeof createNativeAgentSessionOperations>[0]['publications']>,
+    bindTurnUsage: AgentSessionHostServices['bindTurnUsage'],
 ): AgentSessionHostServices {
     return {
         ...publications.services,
+        bindTurnUsage,
         features,
         sessionHooks: {
             observeSessionHook: localSessionOperationUnavailable,
@@ -95,7 +97,8 @@ export async function openHomeCloudNativeSession(params: Readonly<{
             signal: params.signal,
             services: invocationServices.services,
             readInvocation: invocationServices.readInvocation,
-            sessionServices: bindHomeCloudSessionServices(publisher, params.features, publications),
+            sessionServices: bindHomeCloudSessionServices(publisher, params.features, publications,
+                params.operations.usagePublisher ? read => invocationServices.bindTurnUsage(read) : undefined),
             ui: createUnavailablePresentation(),
             protocols: { acp: { open: localSessionOperationUnavailable } },
             workState: { publisher: localSessionServiceUnavailable },

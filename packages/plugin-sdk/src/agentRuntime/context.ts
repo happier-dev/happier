@@ -749,6 +749,8 @@ export type AgentSessionHostServices = Readonly<{
   publishWorkStatus?(status: SessionRuntimeWorkStatusV1 | null): void;
   /** The host consumes turn usage observations for this Session. */
   observesTurnUsage?: true;
+  /** Called on run acceptance so a later usage read retains the sender's admission. */
+  bindTurnUsage?(read: () => Promise<void>): (() => Promise<void>) | undefined;
   nativeLaunch?: AgentNativeLaunchQualifier;
   /**
    * Present when the host starts this new Session under remote control: its first

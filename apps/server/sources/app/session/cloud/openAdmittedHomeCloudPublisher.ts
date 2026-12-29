@@ -4,6 +4,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { AgentSessionHostServices, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { ingestUsageEvent } from '@/app/usage/ingestUsageEvent';
+import { createEmptyUsageCost } from '@happier-dev/protocol/usage/usageAggregation';
+import { usageAccountingProjectionKey } from '@/app/usage/query/usageAccountingProjectionKey';
 
 import { createAdmittedHomeCloudInvocation } from './createAdmittedHomeCloudInvocation';
 import { createHomeCloudInvocationServices } from './homeCloudInvocationServices';
@@ -104,7 +107,36 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 agent, request, signal, openSignal: params.openSignal, invocationServices,
                 publications,
                 features: params.features,
-                operations: { ...params.operations, onProviderStopAccepted: metadataPublication.recordProviderStopAccepted },
+                operations: {
+                    ...params.operations,
+                    onProviderStopAccepted: metadataPublication.recordProviderStopAccepted,
+                    usagePublisher: {
+                        observe: isCurrent => (event, attribution) => {
+                            if (!isCurrent() || event.scope !== 'turn_delta' || !event.turnId || !event.tokens) return;
+                            void ingestUsageEvent(authority.accountId, {
+                                sessionId: authority.sessionId,
+                                turnId: event.turnId,
+                                agentId: identity.agentId,
+                                source: event.source,
+                                scope: event.scope,
+                                externalKey: usageAccountingProjectionKey([authority.sessionId, event.observationId]),
+                                observedAt: event.emittedAtMs,
+                                isCumulative: false,
+                                tokens: event.tokens,
+                                cost: event.cost ?? createEmptyUsageCost(),
+                                attribution,
+                                metadata: { usageAccounting: {
+                                    path: 'runtime',
+                                    status: 'unknown',
+                                    asOfMs: event.emittedAtMs,
+                                    inputIncludesCache: event.accounting?.inputIncludesCache,
+                                } },
+                            }, params.poolTransport).then(result => {
+                                if (result.status !== 200) params.reportCleanupFailure(new Error('Home turn usage could not be saved.'));
+                            }).catch(params.reportCleanupFailure);
+                        },
+                    },
+                },
                 publisher: publication,
                 reportCleanupFailure: params.reportCleanupFailure,
             });

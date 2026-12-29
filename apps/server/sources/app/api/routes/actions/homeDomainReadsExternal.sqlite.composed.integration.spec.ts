@@ -1962,6 +1962,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'closes the Home Session when Cursor refuses cancellation', branch: 'cancel_refused' },
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
+        { name: 'reads Cursor usage as the sender when another person observes completion', branch: 'usage_sender' },
         { name: 'uses the saved Memory preference when starting a Cloud Session', branch: 'saved_memory' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
         { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
@@ -2116,6 +2117,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const checksModels = branch === 'model_start' || branch === 'model_send';
         const selectedModelId = 'composer-2';
         const readsCursor = branch === 'read_refused';
+        const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
         const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed';
         const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
@@ -2169,6 +2171,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
         let holdTakeUpRead = false;
         const releaseTakeUpRead = Promise.withResolvers<void>();
         const releaseReplayOpen = Promise.withResolvers<void>();
+        const releaseCursorUsage = Promise.withResolvers<void>();
+        const vendorUsageRuns: (string | null)[] = [];
+        const readCursorCredentialUses = () => db.homeAdministrationEvent.findMany({
+            where: { action: 'hosted_worker.secret_used', targetId: owner.id },
+            select: { id: true, actorAccountId: true, summary: true },
+        });
+        let sendCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
+        let terminalCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
+        let usageCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
@@ -2203,6 +2214,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                     throw new TypeError('Fixture lost the first POST response');
                 }
+                if (watchesCursorUsage && vendorSubmissions.length === 2) sendCredentialUses = await readCursorCredentialUses();
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
             }
@@ -2232,10 +2244,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     ...(otherRowFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}) });
             }
             if (url.pathname === agentPath + '/runs/run-2') {
+                if (watchesCursorUsage) {
+                    if (lateReplyAvailable) terminalCredentialUses = await readCursorCredentialUses();
+                    return Response.json({ id: 'run-2', agentId: vendorAgentId,
+                        ...(lateReplyAvailable ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
+                }
                 if (readsCursor && !replyAfterReopening) return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'RUNNING' });
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
-            if (stream && (stopsCursor || readsCursor || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
+            if (stream && (stopsCursor || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
                 const { readable, writable } = new TransformStream<Uint8Array>();
                 const writer = writable.getWriter();
@@ -2257,12 +2274,27 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
             }
-            if (url.pathname === agentPath + '/usage') return Response.json({
-                runs: branch === 'startup' ? [{
-                    id: url.searchParams.get('runId'),
-                    usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10 },
-                }] : [],
-            });
+            if (url.pathname === agentPath + '/usage') {
+                const runId = url.searchParams.get('runId');
+                vendorUsageRuns.push(runId);
+                const isWatchedRun = watchesCursorUsage && runId === 'run-2';
+                if (isWatchedRun) {
+                    const priorUses = new Set(terminalCredentialUses.map(({ id }) => id));
+                    usageCredentialUses = (await readCursorCredentialUses()).filter(({ id }) => !priorUses.has(id));
+                }
+                if (branch === 'startup') {
+                    await releaseCursorUsage.promise;
+                    init?.signal?.throwIfAborted();
+                }
+                const reportsUsage = branch === 'startup' || isWatchedRun || branch === 'take_up'
+                    || (branch === 'reopen' && runId === 'run-2');
+                return Response.json({
+                    runs: reportsUsage ? [{
+                        id: runId,
+                        usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10 },
+                    }] : [],
+                });
+            }
             if (url.pathname === agentPath + '/runs') return Response.json({ runs: [] });
             if (url.pathname === agentPath) return Response.json({ id: vendorAgentId });
             return new Response(null, { status: 404 });
@@ -2663,10 +2695,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
                 return;
             }
-            if (stopsCursor || readsCursor) {
-                const turnWhere = { sessionId, agentTurnId: 'run-1' };
+            if (stopsCursor || readsCursor || watchesCursorUsage) {
+                if (watchesCursorUsage) {
+                    await vi.waitFor(() => expect(vendorUsageRuns).toEqual(['run-1']), { timeout: 30_000 });
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, reopenHeaders, targetApp);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                }
+                const agentTurnId = watchesCursorUsage ? 'run-2' : 'run-1';
+                const turnWhere = { sessionId, agentTurnId };
                 await vi.waitFor(async () => {
-                    expect(vendorRequests).toContain(agentPath + '/runs/run-1/stream');
+                    expect(vendorRequests).toContain(agentPath + '/runs/' + agentTurnId + '/stream');
                     const turn = await db.sessionTurn.findFirst({ where: turnWhere, select: { status: true } });
                     expect(turn).toMatchObject({ status: 'in_progress' });
                 }, { timeout: 30_000 });
@@ -2687,6 +2725,31 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     sessionPublisherPresence: presence, cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
                     observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
                 });
+                if (watchesCursorUsage) {
+                    const { turnId } = await db.sessionTurn.findFirstOrThrow({ where: turnWhere });
+                    lateReplyAvailable = true;
+                    const observation = vi.fn();
+                    await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+                    }, observation);
+                    expect(observation).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                    await expect(db.sessionTurn.findFirstOrThrow({ where: turnWhere, select: { status: true } }))
+                        .resolves.toEqual({ status: 'completed' });
+                    await vi.waitFor(async () => {
+                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: {
+                            turnId: true, inputTokens: true, outputTokens: true, totalTokens: true,
+                        } })).resolves.toEqual([{ turnId, inputTokens: 7, outputTokens: 3, totalTokens: 10 }]);
+                    });
+                    const priorUses = new Set(sendCredentialUses.map(({ id }) => id));
+                    expect(terminalCredentialUses.filter(({ id }) => !priorUses.has(id)))
+                        .toContainEqual(expect.objectContaining({ actorAccountId: owner.id }));
+                    expect(usageCredentialUses.map(({ actorAccountId }) => actorAccountId)).toEqual([requester.id]);
+                    expect(sendCredentialUses).toContainEqual(expect.objectContaining({
+                        actorAccountId: requester.id, summary: usageCredentialUses[0]?.summary,
+                    }));
+                    expect(vendorUsageRuns).toEqual(['run-1', 'run-2']);
+                    return;
+                }
                 if (readsCursor) {
                     const [{ turnId }] = await readTurns();
                     const refresh = async (result: object = { status: 'observed' }) => {
@@ -3106,6 +3169,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
                     { agentTurnId: 'run-1', status: firstStatus }, { agentTurnId: 'run-2', status: 'completed' },
                 ]), { timeout: 30_000 });
+                if (branch === 'take_up') {
+                    const nextTurn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-2' } });
+                    await vi.waitFor(async () => {
+                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: { turnId: true } }))
+                            .resolves.toEqual([{ turnId: nextTurn.turnId }]);
+                    });
+                    expect(vendorUsageRuns).toEqual(['run-2']);
+                }
                 const expectedReplies = ['"reply from run-1"', ...(takeUpFails ? [pullRequestUrl] : []), '"reply from run-2"'];
                 await vi.waitFor(async () => expect((await readReplies()).map(reply => JSON.stringify(reply)))
                     .toEqual(expectedReplies.map(reply => expect.stringContaining(reply))), { timeout: 5_000 });
@@ -3500,8 +3571,20 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             if (branch === 'startup' || branch === 'default' || branch === 'saved_default' || branch === 'empty_default') {
                 if (branch === 'startup') {
+                    const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-1' } });
                     await expect(db.usageEvent.count({ where: { sessionId } })).resolves.toBe(0);
-                    expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(0);
+                    await vi.waitFor(async () => {
+                        const session = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { latestReadyEventSeq: true } });
+                        expect(session.latestReadyEventSeq).toBeGreaterThan(0);
+                        expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(1);
+                    });
+                    releaseCursorUsage.resolve();
+                    await vi.waitFor(async () => {
+                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: {
+                            turnId: true, inputTokens: true, outputTokens: true, totalTokens: true,
+                        } })).resolves.toEqual([{ turnId: turn.turnId, inputTokens: 7, outputTokens: 3, totalTokens: 10 }]);
+                    });
+                    expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(1);
                 }
                 expect(vendorSubmissions).toHaveLength(1);
                 expect(usedOwnerCredential.length).toBeGreaterThan(0);
@@ -3699,6 +3782,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                 }, { timeout: 30_000 });
                 await waitForReply('reply from run-2');
+                const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-2' } });
+                await vi.waitFor(async () => {
+                    await expect(db.usageEvent.findMany({ where: { sessionId }, select: {
+                        accountId: true, turnId: true, totalTokens: true,
+                    } })).resolves.toEqual([{ accountId: owner.id, turnId: turn.turnId, totalTokens: 10 }]);
+                });
                 const requestsBeforeRefresh = [...vendorRequests];
                 expect(await observeTranscript(viewer.id)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                     ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
@@ -3773,6 +3862,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             releaseTakeUpRead.resolve();
             releaseReplayOpen.resolve();
             releaseCursorStream.resolve();
+            releaseCursorUsage.resolve();
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
         }
