@@ -2624,6 +2624,23 @@ export function createClaudeAgentSdkTurnOperations(
                         publishRuntimeEvent(nativeChildModelEvent(readRuntimeEventSessionId(), assistantSidechainId, childModelId));
                     }
                 }
+                if (publishSdkToolEvents && providerSessionId && messageSessionId === providerSessionId
+                    && isLiveMainMessage && message.type === 'user' && 'tool_use_result' in message) {
+                    // A fast foreground Agent can report its actual model only on the completed result.
+                    const metadata = message.tool_use_result;
+                    const modelId = isRecord(metadata) && metadata.status === 'completed'
+                        ? readClaudeProviderIdentityValue(metadata.resolvedModel) : null;
+                    if (modelId) {
+                        const [result, extraResult] = extractToolResultBlocksFromSdkMessage(message);
+                        if (result && !extraResult && result.isError !== true) {
+                            const child = toolCallsById.get(result.toolUseId);
+                            if (child && !child.observedModelId && isGenericSubagentToolName(child.name)) {
+                                child.observedModelId = modelId;
+                                publishRuntimeEvent(nativeChildModelEvent(readRuntimeEventSessionId(), result.toolUseId, modelId));
+                            }
+                        }
+                    }
+                }
                 let bashOutput: string | undefined;
                 if (publishSdkToolEvents && providerSessionId && isSdkSystemMessage(message)
                     && message.subtype === 'task_notification' && !isReplayClaudeAgentSdkMessage(message)) {

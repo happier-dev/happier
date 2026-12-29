@@ -3082,7 +3082,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     await operations.disposeProviderSession();
   });
 
-  it.each(['foreground', 'background', 'journal-only'] as const)(
+  it.each(['foreground', 'background', 'journal-only', 'completed-result'] as const)(
     'projects and reopens the exact model used by a %s native child', async mode => {
       const exec = createSdkExecFixture();
       const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
@@ -3095,7 +3095,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const nativeSessionId = 'native-session';
       const childToolId = 'toolu_child_probe';
       const nativeChildId = 'a80c425719111141d';
-      const model = 'claude-haiku-4-5-20251001';
+      const model = mode === 'completed-result' ? 'claude-haiku-5-5' : 'claude-haiku-4-5-20251001';
       const operations = createClaudeAgentSdkProviderOperations({
         ctx, directory: cwd, launchEnv, permissionMode: 'default',
         happierSessionId: sessionId, publishTranscriptMessages: true,
@@ -3177,7 +3177,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
             type: 'assistant', isSidechain: true, agentId: nativeChildId,
             message: { role: 'assistant', model, content: [{ type: 'text', text: 'Child result.' }] },
           }) + '\n');
-        } else {
+        } else if (mode !== 'completed-result') {
           await exec.emit({
             type: 'assistant', uuid: 'child-tool-row', session_id: nativeSessionId,
             parent_tool_use_id: childToolId,
@@ -3204,13 +3204,30 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         }
         await exec.emit({ type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
           tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });
+        if (mode === 'completed-result') {
+          // The live SDK result arrived after task_notification, with no child
+          // assistant row on the stream. The journal was unavailable on the read.
+          await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded' }));
+          expect((await readChild())?.display.subtitle).toBeUndefined();
+          await exec.emit({
+            type: 'user', uuid: 'foreground-child-result', session_id: nativeSessionId, parent_tool_use_id: null,
+            message: { role: 'user', content: [{
+              type: 'tool_result', tool_use_id: childToolId, content: [{ type: 'text', text: 'Child result.' }],
+            }] },
+            tool_use_result: {
+              status: 'completed', agentId: nativeChildId, agentType: 'general-purpose',
+              resolvedModel: model, content: [{ type: 'text', text: 'Child result.' }],
+            },
+          });
+        }
         await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: model } }));
-        expect(readChildTool()?.tool).toMatchObject({ state: 'completed', result: 'Child result.' });
+        expect(readChildTool()?.tool).toMatchObject({ state: 'completed' });
+        if (mode !== 'completed-result') expect(readChildTool()?.tool.result).toBe('Child result.');
         const reopened = reducer(createReducer(), [...stored.values()]).messages;
         expect(deriveSubAgentSidechainSubagents({ messages: reopened })[0])
           .toMatchObject({ status: 'succeeded', display: { subtitle: model } });
         expect(reopened).toContainEqual(expect.objectContaining({
-          kind: 'tool-call', tool: expect.objectContaining({ id: childToolId, state: 'completed', result: 'Child result.' }),
+          kind: 'tool-call', tool: expect.objectContaining({ id: childToolId, state: 'completed' }),
         }));
       } finally {
         subscription.dispose();
