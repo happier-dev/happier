@@ -46,6 +46,7 @@ export type ProjectExecutionActionInputById = {
             kind: 'named';
             name: string;
         } | ActionDtoShape_0d5744bc0e83314a;
+        environmentBindings?: ActionDtoShape_161712a45994bb6d;
         choice?: ActionDtoShape_b4fd80ccfa6fb9ac;
         expectedEffectDigest?: string | undefined;
         memoryDemand?: ActionDtoShape_bb415ea32b4e9a54;

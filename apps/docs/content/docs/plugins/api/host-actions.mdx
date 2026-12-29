@@ -12202,6 +12202,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `choice` (json): Choice
 - `workspace` (json): Workspace
 - `declaration` (json): Declaration
+- `environmentBindings` (json): Environment bindings
 - `expectedEffectDigest` (text): Expected effect digest
 - `setupReview` (json): Setup review
 
@@ -18271,6 +18272,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `choice` (json): Execution placement
 - `expectedEffectDigest` (text): Reviewed Script effect — Optional freshness precondition for this exact Script effect. Omit unless you have its reviewed Script digest; a setup or projects.prepare digest is a different value. This field does not grant approval.
 - `memoryDemand` (json): Memory demand
+- `environmentBindings` (json): Environment bindings
 - `successExitCodes` (json): Success exit codes
 
 ## `projects.service.placement.get`
@@ -24951,6 +24953,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `timeoutSeconds` (text): Timeout seconds (optional)
 - `structuredInput` (json): Structured input
 - `homePictureUploadIds` (text_list): Home picture upload ids
+- `sessionSelection` (json): Session selection
 - `messageMeta` (json): Message meta
 - `requestedAction` (json): Requested action
 - `localId` (text): Local id

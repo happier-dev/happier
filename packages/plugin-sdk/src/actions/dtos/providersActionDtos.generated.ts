@@ -75,14 +75,14 @@ export type ProvidersActionInputById = {
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
         deployment?: ActionDtoShape_8a38464082810d9b;
-        roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
         connectionId: string;
         action: 'createCustom';
-        savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
+        savedSecretId: null | string;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
         machineId?: string | undefined;
@@ -106,18 +106,18 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         connectionId: string;
         action: 'update';
-        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        roleModels?: Record<string, string> | null | undefined;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
-        expectedRevision: number;
         endpointTemplateId: string;
+        expectedRevision: number;
         connectionId: string;
         action: 'setEndpointOverride';
         baseUrl?: null | string | undefined;
