@@ -64,19 +64,19 @@ export function resolveObservedUsageTokenCategories(tokens: UsageAnalyticsTokens
   if (!hasMeasuredUsageInputTokenCategories(tokens)) return null;
   const { input, output, reasoning, cacheRead, cacheWrite, total } = tokens;
   if ((cacheRead > 0 || cacheWrite > 0) && accounting?.inputIncludesCache === undefined) return null;
-  if (reasoning !== null && reasoning > 0 && accounting?.outputIncludesReasoning === undefined) return null;
   if (accounting?.inputIncludesCache === true && cacheRead + cacheWrite > input
     || accounting?.outputIncludesReasoning === true && reasoning !== null && output !== null && reasoning > output) return null;
   const longCacheWrite = accounting?.longCacheWriteTokens ?? 0;
   if (longCacheWrite > cacheWrite) return null;
   // Without the split an output is whole only when it is declared to include reasoning. Otherwise some may be missing.
-  const disjointOutput = output === null ? null
+  const undeclaredSplit = reasoning !== null && reasoning > 0 && accounting?.outputIncludesReasoning === undefined;
+  const disjointOutput = output === null || undeclaredSplit ? null
     : reasoning === null ? accounting?.outputIncludesReasoning === true ? output : null
       : accounting?.outputIncludesReasoning === true ? Math.max(0, output - reasoning) : output;
   return {
     input: accounting?.inputIncludesCache === true ? Math.max(0, input - cacheRead - cacheWrite) : input,
     output: disjointOutput,
-    reasoning, cacheRead, cacheWrite, total,
+    reasoning: undeclaredSplit ? null : reasoning, cacheRead, cacheWrite, total,
     ...(longCacheWrite > 0 ? { longCacheWrite } : {}),
   };
 }
