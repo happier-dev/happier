@@ -529,7 +529,7 @@ describe('connectHomeAtAddress', () => {
         const delivered = vi.fn();
         const answer = await createMachineConnectionActionDeps({ homeAddressDelivery: {
             onResult: delivered, confirmCanonicalUrl: async () => false,
-        } }).homeConnect?.({ address: serverUrl, acceptInsecureHttp: false, acceptCanonicalUrl: false }, { surface: 'ui' });
+        } }).homeConnect?.({ address: serverUrl, acceptCanonicalUrl: false }, { surface: 'ui' });
         const { HomeConnectOutputSchema } = await import('@happier-dev/protocol');
         expect(HomeConnectOutputSchema.safeParse(answer).success).toBe(true);
         expect(delivered).toHaveBeenCalledWith(expected);

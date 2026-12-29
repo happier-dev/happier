@@ -1779,8 +1779,9 @@ describe('createDefaultActionExecutor approvals', () => {
             expect(queued).toEqual([]);
             const body = artifactStore.read(artifactId)?.body;
             if (typeof body !== 'string') throw new Error('Expected an inline encrypted approval body');
-            const stored = await codec.decryptBody(body);
-            expect(ApprovalRequestV2Schema.parse(JSON.parse(stored!.body!)).status).toBe('open');
+            const storedBody = (await codec.decryptBody(body))?.body;
+            if (typeof storedBody !== 'string') throw new Error('Expected retained approval text');
+            expect(ApprovalRequestV2Schema.parse(JSON.parse(storedBody)).status).toBe('open');
             return;
         } else {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed',
