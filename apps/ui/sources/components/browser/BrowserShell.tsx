@@ -82,6 +82,7 @@ import type { BrowserSurfaceLifecycleState } from './surfaces/browserSurfaceLife
 import { BrowserUrlField, type BrowserUrlFieldHandle } from './BrowserUrlField';
 import { useBrowserKeyboardShortcuts } from './useBrowserKeyboardShortcuts';
 import { BrowserLoadProgressBar } from './BrowserLoadProgressBar';
+import type { ReadBrowserAutomationTimeline } from './diagnostics/BrowserAutomationTimelinePanel';
 import {
     BrowserDiagnosticsDrawer,
     type BrowserDiagnosticsDrawerHandle,
@@ -337,6 +338,7 @@ export function BrowserShell(props: Readonly<{
     interactionEnabled?: boolean;
     onCommand: (command: BrowserCommandV1) => void | Promise<ActionExecuteResult>;
     onCheckAgain?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => Promise<ActionExecuteResult>;
+    readAutomationTimeline?: ReadBrowserAutomationTimeline;
     /** Allow the managed browser's sandbox on the Session's Machine; null when the person declined. */
     onAllowBrowserSandbox?: () => Promise<BrowserSandboxInstallOutcome | null>;
     onOpenInSystemBrowser?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => void | Promise<ActionExecuteResult>;
@@ -1141,6 +1143,7 @@ export function BrowserShell(props: Readonly<{
                     diagnosticsAvailability={browserDiagnostics?.diagnosticsAvailability}
                     daemonSnapshot={browserDiagnostics?.daemonSnapshot}
                     supplemental={activeDiagnostics ? props.supplementalDiagnostics : null}
+                    readAutomationTimeline={props.readAutomationTimeline}
                     interaction={browserDiagnostics?.interaction}
                     surfaceHeightPx={chromeDensity.containerHeightPx ?? undefined}
                     handleRef={diagnosticsDrawerRef}

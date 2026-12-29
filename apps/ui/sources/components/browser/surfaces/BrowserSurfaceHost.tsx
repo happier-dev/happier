@@ -19,6 +19,8 @@ import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 
 import { BrowserShell } from '@/components/browser/BrowserShell';
+import { BrowserAutomationTimelineV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import type { ReadBrowserAutomationTimeline } from '@/components/browser/diagnostics/BrowserAutomationTimelinePanel';
 import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -907,17 +909,20 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             machineId: browserMachineId, sessionId: presenceSessionId ?? undefined,
         }) : undefined), [executeBrowserAction, browserOperationScope, browserMachineId, presenceSessionId]);
 
-    const onCheckAgain = React.useCallback(async (target: Readonly<{ browserSessionId: string; viewId: string }>) => {
+    const readViewAutomation = React.useCallback(async (
+        target: Readonly<{ browserSessionId: string; viewId: string }>,
+        operation: 'snapshot' | 'timeline',
+    ) => {
         const view = runtimeControlAdapter.readState()?.viewsById[target.viewId];
         if (!view || view.browserSessionId !== target.browserSessionId) {
             return { ok: false as const, errorCode: 'runtime_action_disabled', error: 'browser_view_unavailable' };
         }
         const sessionId = props.pluginBrowserActionContext?.sessionId;
-        return await executeBrowserAction('browser.automation.snapshot', {
+        return await executeBrowserAction(operation === 'snapshot' ? 'browser.automation.snapshot' : 'browser.automation.timeline.get', {
             v: 1, ...target, automationRequestId: randomUUID(),
             navigationGeneration: view.navigationGeneration, requestedBy: 'user',
             requesterRef: sessionId ? { kind: 'session', id: sessionId } : { kind: 'browserView', id: view.viewId },
-            actionKind: 'snapshot',
+            actionKind: operation === 'snapshot' ? 'snapshot' : 'getActionTimeline',
         }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: browserActionAccountLifetime?.scope.serverId,
@@ -927,6 +932,18 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         });
     }, [executeBrowserAction, runtimeControlAdapter, browserActionAccountLifetime,
         props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
+
+    const onCheckAgain = React.useCallback((target: Readonly<{ browserSessionId: string; viewId: string }>) =>
+        readViewAutomation(target, 'snapshot'), [readViewAutomation]);
+    const readAutomationTimeline = React.useCallback<ReadBrowserAutomationTimeline>(async target => {
+        const result = await readViewAutomation(target, 'timeline');
+        if (!result.ok) return result;
+        const timeline = BrowserAutomationTimelineV1Schema.safeParse(result.result);
+        if (!timeline.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        // Present only the action and its outcome. Neither request details nor result details reach the drawer.
+        return { ok: true, entries: timeline.data.entries.map(({ timelineEntryId, actionKind, status, queuedAtMs }) =>
+            ({ timelineEntryId, actionKind, status, queuedAtMs })) };
+    }, [readViewAutomation]);
 
     // B-2 cause-2: in-app render engines (iframe / RN WebView / Wry-desktop child view) own their
     // own page-load lifecycle. They feed it back here through the SAME canonical
@@ -1114,6 +1131,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 interactionEnabled={interactionEnabled}
                 onCommand={onCommand}
                 onCheckAgain={onCheckAgain}
+                readAutomationTimeline={visible && hostActivelyViewed && policy.automationEnabled ? readAutomationTimeline : undefined}
                 onAllowBrowserSandbox={onAllowBrowserSandbox}
                 onOpenInSystemBrowser={onOpenInSystemBrowser}
                 onImportLogins={onImportLogins}

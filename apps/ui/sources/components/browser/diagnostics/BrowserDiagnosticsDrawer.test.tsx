@@ -113,6 +113,31 @@ function hostDiagnosticsFor(viewId: string): BrowserViewDiagnosticsProjection {
 }
 
 describe('BrowserDiagnosticsDrawer', () => {
+    it('shows ordered automation outcomes without rendering the event details', async () => {
+        const { BrowserDiagnosticsDrawer: Drawer } = await import('./BrowserDiagnosticsDrawer');
+        const handleRef = React.createRef<BrowserDiagnosticsDrawerHandle>();
+        const entries = [
+            { timelineEntryId: 'first', actionKind: 'type' as const, status: 'succeeded' as const,
+                queuedAtMs: 1, targetSummary: { value: 'typed-secret' } },
+            { timelineEntryId: 'second', actionKind: 'click' as const, status: 'failed' as const,
+                queuedAtMs: 2, resultSummary: { message: 'result-secret' } },
+        ];
+        const readAutomationTimeline = vi.fn(async () => ({ ok: true as const, entries }));
+        const screen = await renderScreen(<Drawer handleRef={handleRef} diagnostics={hostDiagnosticsFor('timeline_view')}
+            {...{ readAutomationTimeline }} testID="timeline-drawer" />);
+        expect(readAutomationTimeline).not.toHaveBeenCalled();
+        await act(async () => { handleRef.current?.open(); });
+        expect(readAutomationTimeline).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('timeline-drawer-tab:automation');
+        const output = screen.getTextContent();
+        expect(screen.findByTestId('timeline-drawer-body-first')).toBeTruthy();
+        expect(screen.findByTestId('timeline-drawer-body-second')).toBeTruthy();
+        expect(output).toContain('browserShell.devtools.automation.status.succeeded');
+        expect(output.indexOf('browserShell.devtools.automation.status.failed'))
+            .toBeGreaterThan(output.indexOf('browserShell.devtools.automation.status.succeeded'));
+        expect(output).not.toMatch(/typed-secret|result-secret/);
+        expect(readAutomationTimeline).toHaveBeenCalledTimes(1);
+    });
     it('lets the user enable and deliberately disable collector-backed embedded diagnostics', async () => {
         let nonce = 0;
         vi.stubGlobal('crypto', { randomUUID: () => `collector_nonce_${++nonce}` });

@@ -319,6 +319,7 @@ export default {
       lede: 'DevTools are built in: console, network, elements and more, for you and your agent. Find the failing request, and hand it over with one press.',
       html: xray.html + facts([
         ['Everything is there', 'Console, network with headers and timing, elements, storage, resources, performance and page info.'],
+        ['Follow automation', 'See recent Browser actions and their outcomes in the Diagnostics automation timeline.'],
         ['Try it on the page', 'Run JavaScript in the live console, or pick an element on the page.'],
         ['Hand it to your agent', 'Attach a console and network summary to your next message, with secrets removed.'],
       ]),

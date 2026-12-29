@@ -27,6 +27,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 
 import { BROWSER_DRAWER_MAX_HEIGHT_FRACTION } from '../browserChromeDensity';
 import { BrowserDiagnosticsPanel } from './BrowserDiagnosticsPanel';
+import { BrowserAutomationTimelinePanel, type ReadBrowserAutomationTimeline } from './BrowserAutomationTimelinePanel';
 import type { BrowserDiagnosticsAvailability } from '@/sync/domains/browser/adapters/capabilities';
 import { BrowserDiagnosticsRequestDetailSourceContext, type BrowserDiagnosticsRequestDetailSource } from './BrowserNetworkRequestExtras';
 import type {
@@ -58,7 +59,8 @@ type SectionFamily = (typeof SECTION_FAMILY_ORDER)[number];
  * title — two identical "Diagnostics" headers, one above the other. It is a section now.
  */
 const PREVIEW_PROXY_SECTION = 'previewProxy' as const;
-type SectionKey = SectionFamily | typeof PREVIEW_PROXY_SECTION;
+type DiagnosticsSectionKey = SectionFamily | typeof PREVIEW_PROXY_SECTION;
+type SectionKey = DiagnosticsSectionKey | 'automation';
 
 const SECTION_FAMILY_SET: ReadonlySet<BrowserDiagnosticFamilyProjection['family']> = new Set(SECTION_FAMILY_ORDER);
 
@@ -192,6 +194,8 @@ function sectionLabel(section: SectionKey): string {
             return t('browserShell.devtools.section.performance');
         case PREVIEW_PROXY_SECTION:
             return t('browserShell.origin.localPreview');
+        case 'automation':
+            return t('browserShell.devtools.automation.title');
     }
 }
 
@@ -224,7 +228,7 @@ function BrowserDiagnosticsDrawerBody(props: Readonly<{
     eventSource?: DiagnosticsEventSource;
     diagnosticsAvailability?: BrowserDiagnosticsAvailability;
     daemonSnapshot?: UseBrowserDiagnosticsDaemonSnapshotInput;
-    section: SectionKey | null;
+    section: DiagnosticsSectionKey | null;
     interaction?: BrowserDiagnosticsInteractionControls;
     interactionSurface?: BrowserDiagnosticsInteractionSurface;
     testID: string;
@@ -277,6 +281,7 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
      * do, and there was no way to tell them apart.
      */
     supplemental?: BrowserDiagnosticsPanelProjection | null;
+    readAutomationTimeline?: ReadBrowserAutomationTimeline;
     interaction?: BrowserDiagnosticsInteractionControls;
     /**
      * Height of the surface the drawer sits in. The drawer takes a fraction of it rather than a
@@ -310,6 +315,7 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
     }, [collapsedHeight, expandedHeight]);
 
     const isHost = props.diagnostics.sourceKind === 'browserDiagnostics';
+    const hasAutomationTimeline = isHost && props.readAutomationTimeline !== undefined;
     const sections = React.useMemo<readonly SectionKey[]>(() => {
         const hostSections: SectionKey[] = [];
         if (isHost) {
@@ -319,12 +325,13 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
                     .filter(isSectionFamily),
             );
             hostSections.push(...SECTION_FAMILY_ORDER.filter((family) => present.has(family)));
+            if (hasAutomationTimeline) hostSections.push('automation');
         }
         if (props.supplemental) {
             hostSections.push(PREVIEW_PROXY_SECTION);
         }
         return hostSections;
-    }, [isHost, props.diagnostics, props.supplemental]);
+    }, [hasAutomationTimeline, isHost, props.diagnostics, props.supplemental]);
 
     const persistenceKey = React.useMemo(() => diagnosticsViewKey(props.diagnostics), [props.diagnostics]);
     const persistedState = drawerStateByDiagnosticsViewKey.get(persistenceKey);
@@ -543,17 +550,28 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
             {bodyVisible ? (
                 <Animated.View testID={`${testID}-body-clip`} style={[stylesheet.bodyClip, bodyAnimatedStyle]}>
                     <ScrollView style={stylesheet.bodyScroll}>
-                        <BrowserDiagnosticsDrawerBody
-                            diagnostics={bodyDiagnostics}
-                            state={showingSupplemental ? undefined : props.state}
-                            eventSource={showingSupplemental ? undefined : props.eventSource}
-                            diagnosticsAvailability={showingSupplemental ? undefined : props.diagnosticsAvailability}
-                            daemonSnapshot={props.daemonSnapshot}
-                            section={activeSection}
-                            interaction={bodyInteraction}
-                            interactionSurface={bodyInteractionSurface}
-                            testID={bodyTestID}
-                        />
+                        {activeSection === 'automation' && props.readAutomationTimeline
+                            && props.diagnostics.sourceKind === 'browserDiagnostics' ? (
+                            <BrowserAutomationTimelinePanel
+                                key={persistenceKey}
+                                browserSessionId={props.diagnostics.browserSessionId}
+                                viewId={props.diagnostics.viewId}
+                                read={props.readAutomationTimeline}
+                                testID={bodyTestID}
+                            />
+                        ) : (
+                            <BrowserDiagnosticsDrawerBody
+                                diagnostics={bodyDiagnostics}
+                                state={showingSupplemental ? undefined : props.state}
+                                eventSource={showingSupplemental ? undefined : props.eventSource}
+                                diagnosticsAvailability={showingSupplemental ? undefined : props.diagnosticsAvailability}
+                                daemonSnapshot={props.daemonSnapshot}
+                                section={activeSection === 'automation' ? null : activeSection}
+                                interaction={bodyInteraction}
+                                interactionSurface={bodyInteractionSurface}
+                                testID={bodyTestID}
+                            />
+                        )}
                     </ScrollView>
                 </Animated.View>
             ) : null}
