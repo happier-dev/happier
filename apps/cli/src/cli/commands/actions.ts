@@ -51,6 +51,7 @@ import {
   ACTION_CLI_SERVER_ID_FLAG,
   readActionCliServerId,
   resolveActionCliCredentialTarget,
+  type ActionCliFixedServerTarget,
 } from '@/cli/actions/actionServerTarget';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
@@ -340,7 +341,7 @@ function unwrapOuterActionResult(result: ActionExecuteResult): unknown {
 async function execute(
   args: string[],
   deps: ActionsDeps,
-  onHomeResolved: (serverApiUrl: string | undefined) => void,
+  onHomeResolved: (home: ActionCliFixedServerTarget | null) => void,
   signal?: AbortSignal,
   requestId?: string,
 ): Promise<void> {
@@ -364,7 +365,7 @@ async function execute(
     const { credentials, fixedServer, serverIdentityId, canonicalServerUrl } = await resolveActionCliCredentialTarget({
       requestedServerId, requireServerIdentityId: true, signal, deps,
     });
-    onHomeResolved(fixedServer?.serverApiUrl);
+    onHomeResolved(fixedServer);
     if (!fixedServer || !serverIdentityId || !canonicalServerUrl) throw Object.assign(new Error('The selected Home identity is unavailable.'), {
       code: 'server_identity_unavailable',
     });
@@ -483,7 +484,7 @@ async function execute(
     signal,
     deps,
   });
-  onHomeResolved(fixedServer?.serverApiUrl);
+  onHomeResolved(fixedServer);
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && !credentials) throw Object.assign(new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`), { code: 'not_authenticated' });
   if (
@@ -906,9 +907,9 @@ export async function handleActionsCommand(
   // This producer supplies the same identity to dispatch and every failure,
   // including argument/authentication failures before an executor exists.
   const requestId = args[0] === 'invoke' ? readRawFlagValue(args, ACTION_CLI_REQUEST_ID_FLAG) ?? randomUUID() : undefined;
-  let serverApiUrl: string | undefined;
+  let home: ActionCliFixedServerTarget | undefined;
   try {
-    const run = () => execute(args, { ...DEFAULT_DEPS, ...deps }, url => { serverApiUrl = url; }, signal, requestId);
+    const run = () => execute(args, { ...DEFAULT_DEPS, ...deps }, target => { home = target ?? undefined; }, signal, requestId);
     if (requestId && parseQualifiedPluginActionId(args[1] ?? '')) {
       const { runWithCliPluginActionDiscovery } = await import('@/session/actions/cliPluginActionDiscoveryScope');
       await runWithCliPluginActionDiscovery(requestId, run);
@@ -925,12 +926,12 @@ export async function handleActionsCommand(
       ? { failure: { ...error.failure, errorMessage: error.message }, unexpected: false }
       : candidate?.expectedFailure ? { failure: { errorCode: String(candidate.code ?? 'action_failed'), errorMessage: candidate.message,
         ...(Array.isArray(candidate.candidates) ? { candidates: candidate.candidates.filter((value): value is string => typeof value === 'string') } : {}) }, unexpected: false }
-      : normalizeCliActionThrownError(error, { serverApiUrl });
+      : normalizeCliActionThrownError(error, home);
     const exitCode = hasInvokeOption(args, INVOKE_WAIT_FLAG) && supportsFiniteActionOutcome(await loadSignedRootActionSpecAsync(args[1] ?? ''))
       ? finiteActionExitCode(mapped.failure.errorCode, mapped.unexpected) : mapped.unexpected ? 2 : 1;
     const actionId = subcommand === 'invoke' ? args[1] : undefined;
     const failureCause = 'failureCause' in mapped.failure ? mapped.failure.failureCause : undefined;
-    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId, serverApiUrl }),
+    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId, ...home }),
       ...('automationNotices' in mapped.failure && mapped.failure.automationNotices
         ? { automationNotices: mapped.failure.automationNotices } : {}) }, { exitCode });
     else if (mapped.failure.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && failureCause && 'nativeErrorReason' in failureCause
@@ -943,7 +944,7 @@ export async function handleActionsCommand(
       console.error(webappUrl ? `${mapped.failure.errorMessage}\n${stripVTControlCharacters(webappUrl).replace(/\p{Cc}/gu, '')}` : mapped.failure.errorMessage);
       process.exitCode = exitCode;
     } else {
-      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId, serverApiUrl })));
+      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId, ...home })));
       if (mapped.failure.candidates?.length) {
         console.error(`Candidates: ${mapped.failure.candidates.join(', ')}`);
       }

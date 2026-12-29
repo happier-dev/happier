@@ -94,7 +94,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
 export function formatCliActionFailureText(
   message: string | undefined,
   failure: CliActionFailure,
-  options?: Pick<CliActionFailurePresentationOptions, 'actionId' | 'serverApiUrl'> & Readonly<{ requestId?: string; suffix?: string | null }>,
+  options?: Pick<CliActionFailurePresentationOptions, 'actionId' | 'serverApiUrl' | 'serverId'> & Readonly<{ requestId?: string; suffix?: string | null }>,
 ): string {
   const projected = projectCliActionFailure(failure, options?.requestId, options);
   const heading = projected.code === 'invalid_request' && projected.message === 'session_is_not_external'
@@ -154,7 +154,7 @@ export function formatCliActionFailureText(
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */
 export function normalizeCliActionThrownError(
   error: unknown,
-  options?: Pick<CliActionFailurePresentationOptions, 'serverApiUrl'>,
+  options?: Pick<CliActionFailurePresentationOptions, 'serverApiUrl' | 'serverId'>,
 ): Readonly<{ failure: CliActionFailure; unexpected: boolean }> {
   if (error instanceof CliActionFailureError) {
     const normalized = normalizeActionExecuteResult(error.actionFailure, options);

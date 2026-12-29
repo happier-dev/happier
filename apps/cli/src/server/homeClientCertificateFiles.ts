@@ -36,11 +36,11 @@ export function formatHomeCertificateFailureReason(reason: HomeClientCertificate
 /** The reason with the way to repair it. Some reasons already name theirs: a dropped connection says nothing against the files. */
 export function describeHomeCertificateFailure(
   reason: HomeClientCertificateFailureReason,
-  serverId: string,
+  serverId: string | undefined,
   options?: Readonly<{ restartServiceAfterChoosingFiles: boolean }>,
 ): string {
   const message = formatHomeCertificateFailureReason(reason);
-  if (reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
+  if (serverId === undefined || reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
   return `${message} Replace the certificate and key files, or choose others with `
     + `\`${readCliToolName()} server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\``
     + (options?.restartServiceAfterChoosingFiles ? ' and then restart the service.' : '.');
@@ -53,7 +53,7 @@ export function describeHomeGatewayRefusal(status: number): string {
     + 'Check this computer’s client certificate and ask the gateway operator to check its logs and confirm that it trusts yours.';
 }
 
-export function describeHomeCertificateActionFailure(cause: ActionFailureCauseV1 | undefined, serverId: string): string | undefined {
+export function describeHomeCertificateActionFailure(cause: ActionFailureCauseV1 | undefined, serverId: string | undefined): string | undefined {
   if (cause?.errorCode === 'home_readiness_refused' && 'nativeErrorReason' in cause
     && cause.nativeErrorReason === HOME_GATEWAY_REFUSAL_REASON && cause.httpStatus !== null) {
     return describeHomeGatewayRefusal(cause.httpStatus);

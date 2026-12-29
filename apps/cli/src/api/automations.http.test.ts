@@ -15,7 +15,12 @@ import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTrigg
 import { findCompiledActionCliCommandAsync } from '@/cli/actions/compiledCommands';
 import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import { handleActionsCommand } from '@/cli/commands/actions';
-import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
+import { setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -130,6 +135,97 @@ describe('Automation HTTP transport', () => {
       output.restore();
       process.exitCode = previousExitCode;
     }
+  });
+
+  it.each(['invoke', 'workflow'] as const)('reports missing certificate files for the Home used by %s', async commandKind => {
+    await withConfiguredDaemonTestHome({
+      prefix: 'action-home-certificate-',
+      env: {
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined,
+      },
+    }, async () => {
+      const activeId = 'active-home';
+      const selectedId = 'selected-home';
+      const activeUrl = 'https://active.example.test';
+      const selectedUrl = 'https://selected.example.test';
+      const unsavedUrl = 'https://unsaved.example.test';
+      await setServerProfileEndpointsById({ id: activeId, serverUrl: activeUrl, webappUrl: activeUrl, use: true });
+      await setServerProfileEndpointsById({ id: selectedId, serverUrl: selectedUrl, webappUrl: selectedUrl, use: false });
+      reloadConfiguration();
+      expect(configuration.activeServerId).toBe(activeId);
+      const credentials = { token: 'fixture-token', encryption: null };
+      const deps = {
+        readCredentialsFn: async () => credentials,
+        readCredentialsForServerIdFn: async id => id === selectedId ? credentials : null,
+        getServerProfileFn: async id => {
+          const url = id === activeId ? activeUrl : id === selectedId ? selectedUrl : undefined;
+          if (!url) throw Object.assign(new Error('No saved Home'), { code: 'invalid_arguments' });
+          const homeIdentity = id === activeId ? 'srv_active' : 'srv_selected';
+          return {
+            id, name: id, serverUrl: url, webappUrl: url, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+            homeConnectionDescriptorAuthority: 'exact', verifiedHomeIdentityId: homeIdentity,
+            homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({
+              v: 1, homeServerIdentityId: homeIdentity, revision: 1, canonicalServerUrl: url,
+              endpoints: [{ kind: 'https', url }],
+            }),
+          };
+        },
+        createExecutorFn: () => ({
+          execute: async () => new HomeClientCertificateUnavailableError('missing'),
+          resolveSessionTarget: async () => { throw new Error('Unexpected Session target'); },
+        }),
+      } satisfies Partial<ActionCliExecutionDeps>;
+      const input = {
+        workflow: 'd39e9177-9acf-4e20-b65c-7f7cf8c69c5a',
+        project: { machineId: '23ce14cd-644e-4be6-b014-b20a6a5991df', directory: '/work' },
+        trigger: { kind: 'schedule', enabled: false,
+          schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: 'UTC' } },
+      };
+      const command = await findCompiledActionCliCommandAsync(WORKFLOW_TRIGGER_ADD_ACTION_ID.split('.'));
+      if (!command) throw new Error('Missing workflow trigger add command');
+      const run = (flags: string[]) => commandKind === 'invoke'
+        ? handleActionsCommand(['invoke', WORKFLOW_TRIGGER_ADD_ACTION_ID, ...flags], deps)
+        : runCompiledActionCliCommand({ command, argv: [...command.path, ...flags], deps });
+      const assertOutput = async (targetFlags: string[], profileId?: string) => {
+        const flags = [...targetFlags, '--input-json', JSON.stringify(input)];
+        const stdout = captureStdoutJsonOutput<{ error: { message: string } }>();
+        const previousExitCode = process.exitCode;
+        try {
+          await run([...flags, '--json']);
+          const output = stdout.json();
+          expect(output).toMatchObject({ ok: false, error: {
+            code: 'client_certificate_unavailable',
+            failureCause: { errorCode: 'client_certificate_unavailable', nativeErrorReason: 'missing' },
+          } });
+          expect(process.exitCode).toBe(1);
+          stdout.restore();
+          const terminal = captureConsoleText();
+          try {
+            await run(flags);
+            expect(process.exitCode).toBe(1);
+            const messages = [output.error.message, terminal.text()];
+            for (const message of messages) {
+              expect(message).toContain('certificate or private key file is missing');
+              if (profileId) expect(message).toContain(`server set --server-id ${profileId} --client-certificate`);
+              else expect(message).not.toContain('server set');
+            }
+          } finally {
+            terminal.restore();
+          }
+        } finally {
+          stdout.restore();
+          process.exitCode = previousExitCode;
+        }
+      };
+      await assertOutput(['--server-id', selectedId], selectedId);
+      await assertOutput([], activeId);
+      await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', unsavedUrl]);
+      await assertOutput([]);
+    });
   });
 
   it('retains an unknown outcome when the Home receives a trigger-set write and drops the reply', async () => {

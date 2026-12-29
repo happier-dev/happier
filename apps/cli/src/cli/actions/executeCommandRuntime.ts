@@ -213,6 +213,7 @@ function requestTimedOut(signal: AbortSignal | undefined): boolean {
 async function reportFailure(params: Readonly<{
   actionId?: string;
   serverApiUrl?: string;
+  serverId?: string;
   json: boolean;
   kind: string;
   failure: ActionCliFailure;
@@ -231,7 +232,7 @@ async function reportFailure(params: Readonly<{
         ...(params.failure.automationNotices ? { automationNotices: params.failure.automationNotices } : {}),
         error: {
           ...(params.extraFields ?? {}),
-          ...projectCliActionFailure(params.failure, undefined, { actionId: params.actionId, serverApiUrl: params.serverApiUrl }),
+          ...projectCliActionFailure(params.failure, undefined, params),
         },
       },
       { exitCode: params.unexpected ? 2 : 1 },
@@ -240,7 +241,7 @@ async function reportFailure(params: Readonly<{
   }
   const { formatCliActionFailureText } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
   console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, {
-    actionId: params.actionId, serverApiUrl: params.serverApiUrl, suffix: params.humanSuffix,
+    ...params, suffix: params.humanSuffix,
   }));
   if (params.failure.candidates?.length) {
     console.error(`Candidates: ${params.failure.candidates.join(', ')}`);
@@ -340,7 +341,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
   let context: ActionCliPresentationContext = { command, json, input, callerInput };
 
   let result: ActionExecuteResult;
-  let serverApiUrl: string | undefined;
+  let fixedServer: ActionCliFixedServerTarget | null = null;
   let bridgeSessionId = params.agentBridgeSessionId;
   type FollowUpExecuteFn = (actionId: ActionId, actionInput: unknown, signal?: AbortSignal) => Promise<ActionExecuteResult>;
   let followUpExecute: FollowUpExecuteFn | null = null;
@@ -392,7 +393,6 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
   } else {
   let credentials: StoredCredentials | null;
-  let fixedServer: ActionCliFixedServerTarget | null = null;
   let serverIdentityId: string | undefined;
   let machineId: string | null;
   let executionTarget: ReturnType<typeof readActionCliExecutionTarget>;
@@ -414,7 +414,6 @@ export async function runParsedActionCliCommand(params: Readonly<{
       signal: params.signal,
       deps,
     }));
-    serverApiUrl = fixedServer?.serverApiUrl;
   } catch (error) {
     const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = normalizeCliActionThrownError(error);
@@ -564,7 +563,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         await reportFailure({
           json,
           kind,
-          serverApiUrl,
+          ...fixedServer,
           failure: { errorCode: resolvedWorkspace.errorCode, errorMessage: resolvedWorkspace.errorMessage },
           extraFields: null,
           humanSuffix: null,
@@ -726,20 +725,21 @@ export async function runParsedActionCliCommand(params: Readonly<{
       return;
     }
     if (error instanceof SavedSecretsInputFailure) {
-      await reportFailure({ json, kind, failure: error.failure, extraFields: null, humanSuffix: null,
+      await reportFailure({ json, kind, ...fixedServer, failure: error.failure, extraFields: null, humanSuffix: null,
         unexpected: false, help: null });
       return;
     }
     const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = requestTimedOut(requestSignal)
       ? { failure: { errorCode: REQUEST_TIMEOUT_FAILURE.errorCode, errorMessage: REQUEST_TIMEOUT_FAILURE.error }, unexpected: false }
-      : normalizeCliActionThrownError(error, { serverApiUrl });
+      : normalizeCliActionThrownError(error, fixedServer ?? undefined);
     const local = await tryLocalSessionControl(mapped.failure.errorCode, mapped.failure.effectAttempted);
     if (!local) {
       await reportFailure({
         json,
         kind,
         actionId: command.actionId,
+        ...fixedServer,
         failure: mapped.failure,
         extraFields: presentation?.failureFields?.(mapped.failure, context) ?? null,
         humanSuffix: null,
@@ -781,7 +781,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         json,
         kind,
         actionId: command.actionId,
-        serverApiUrl,
+        ...fixedServer,
         failure: { ...classified, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) },
         extraFields: presentation?.failureFields?.(classified, context) ?? null,
         data: json ? presentation?.failureData?.(classified, context) : null,
@@ -793,13 +793,14 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
   }
 
-  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId, serverApiUrl });
+  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId, ...fixedServer });
   if (!normalized.ok) {
     const failure: ActionCliFailure = normalized;
     await reportFailure({
       json,
       kind,
       actionId: command.actionId,
+      ...fixedServer,
       failure,
       extraFields: presentation?.failureFields?.(failure, context) ?? null,
       humanSuffix: presentation?.describeFailure?.(failure, context) ?? null,
@@ -1002,10 +1003,11 @@ export async function runParsedActionCliCommand(params: Readonly<{
           await drainAndPropagate();
         }
       } catch (error) {
-        const mapped = normalizeCliActionThrownError(error, { serverApiUrl });
+        const mapped = normalizeCliActionThrownError(error, fixedServer ?? undefined);
         await reportFailure({
           json: false,
           kind,
+          ...fixedServer,
           failure: mapped.failure,
           extraFields: null,
           humanSuffix: null,
@@ -1023,8 +1025,8 @@ export async function runParsedActionCliCommand(params: Readonly<{
     try {
       if (await params.consumeSuccess(payload)) return;
     } catch (error) {
-      const mapped = normalizeCliActionThrownError(error, { serverApiUrl });
-      await reportFailure({ json, kind,
+      const mapped = normalizeCliActionThrownError(error, fixedServer ?? undefined);
+      await reportFailure({ json, kind, ...fixedServer,
         failure: mapped.failure,
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
       return;

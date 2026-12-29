@@ -58,6 +58,7 @@ export type CliActionFailurePresentationOptions = Readonly<{
   reviewStart?: boolean;
   modelId?: string;
   serverApiUrl?: string;
+  serverId?: string;
 }>;
 
 /** The Agent itself refused the model once it had started; name the one that was asked for. */
@@ -125,7 +126,12 @@ export function resolveActionFailureMessage(
   }
   const sessionLookup = describeSessionIdLookupFailure(errorCode);
   if (sessionLookup) return sessionLookup;
-  const certificate = describeHomeCertificateActionFailure(failureCause, configuration.activeServerId);
+  const serverId = options?.serverId ?? (
+    options?.serverApiUrl === undefined && configuration.activeHomeIsSaved && !configuration.unboundHomeAddress
+      ? configuration.activeServerId
+      : undefined
+  );
+  const certificate = describeHomeCertificateActionFailure(failureCause, serverId);
   if (certificate) return certificate;
   if (errorCode === 'server_unreachable' && (!message || message === errorCode
     || /^Home identity probe failed: (?:network|timeout)$/u.test(message))) return describeUnreachableHome(options?.serverApiUrl ?? resolveServerHttpBaseUrl());
