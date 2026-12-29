@@ -27,6 +27,7 @@ export const designBackgroundRemovalActions = {
         surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
         // The picture changes in the person's own design and Undo brings it back: their press on Remove background is the answer.
         dangerLevel: 'writesLocal',
+        changesAccount: true,
         confirmation: { title: { key: 'plugins.design.text.removeImageBackgroundQuestion', fallback: 'Remove image background?' }, body: { key: 'plugins.design.text.saveTheCutoutInThisDesignWork', fallback: 'Save the cutout in this Design Work.' }, confirmLabel: { key: 'plugins.design.text.removeBackground', fallback: 'Remove background' } },
         confirmationWhen: { presentUserUi: false },
         operation: { version: 1, cancellation: 'supported', visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },

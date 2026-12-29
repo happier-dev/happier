@@ -423,7 +423,7 @@ export const designMixActions = {
                 saved = await save(context, basis, prepared.work);
             }
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
-        }, { invokingUi: true }),
+        }, { invokingUi: true, changesAccount: { op: 'not', predicate: { op: 'truthy', path: 'proposal.parentMessageRef' } } }),
         confirmVerb: { key: 'plugins.design.text.apply', fallback: 'Apply' },
         confirmation: { title: { key: 'plugins.design.text.applyThesePartsQuestion', fallback: 'Apply these parts?' }, body: { key: 'plugins.design.text.theDesignGetsANewRevisionIn', fallback: 'The design gets a new version.' }, confirmLabel: { key: 'plugins.design.text.apply', fallback: 'Apply' } },
     },
@@ -463,7 +463,7 @@ export const designMixActions = {
             });
             const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
             return projectNativeJsonValueForTransport(result);
-        }),
+        }, { changesAccount: false }),
         confirmVerb: { key: 'plugins.design.text.implement', fallback: 'Implement' },
         confirmation: { title: { key: 'plugins.design.text.implementThisDesignQuestion', fallback: 'Implement this design?' }, body: { key: 'plugins.design.text.thisSessionGetsTheDesignAndStarts', fallback: 'This session gets the design and starts building it.' }, confirmLabel: { key: 'plugins.design.text.implement', fallback: 'Implement' }, inputFields: implementFields,
             variant: { when: { op: 'truthy' as const, path: 'draftFrame' }, title: { key: 'plugins.design.text.implementThisUnsavedRoundQuestion', fallback: 'Implement this unsaved round?' },

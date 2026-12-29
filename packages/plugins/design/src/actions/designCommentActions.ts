@@ -372,6 +372,9 @@ async function writeComment(input: unknown, context: PluginAccountActionContext,
     return projectNativeJsonValueForTransport(result);
 }
 
+// A reply joins the open discussion; a new comment starts one in the Account.
+export const startsDesignDiscussion = { op: 'not', predicate: { op: 'truthy', path: 'parentMessageRef' } } as const;
+
 export const designCommentActions = {
     [ids.commentsList]: {
         ...defineDesignAccountAction(ids.commentsList, { key: 'plugins.design.actions.comments.list', fallback: 'List Design comments' }, CanvasCommentListInputV1Schema, false,
@@ -386,12 +389,13 @@ export const designCommentActions = {
             }, { invokingUi: true }),
     },
     [ids.commentsReply]: {
-        ...defineDesignAccountAction(ids.commentsReply, { key: 'plugins.design.actions.comments.reply', fallback: 'Post a Design comment' }, CanvasCommentReplyInputV1Schema, true, writeComment, { invokingUi: true }),
+        ...defineDesignAccountAction(ids.commentsReply, { key: 'plugins.design.actions.comments.reply', fallback: 'Post a Design comment' }, CanvasCommentReplyInputV1Schema, true, writeComment,
+            { invokingUi: true, changesAccount: startsDesignDiscussion }),
         confirmation: { title: { key: 'plugins.design.text.postThisCommentQuestion', fallback: 'Post this comment?' }, body: { key: 'plugins.design.text.shareItInTheDesignDiscussion', fallback: 'Share it in the Design discussion.' }, confirmLabel: { key: 'plugins.design.text.post', fallback: 'Post' } },
     },
     [ids.commentsAskAgent]: {
         ...defineDesignAccountAction(ids.commentsAskAgent, { key: 'plugins.design.actions.comments.ask-agent', fallback: 'Ask an agent about this Design' }, CanvasCommentAskAgentInputV1Schema, true,
-            ({ sessionId, ...input }, context) => writeComment(input, context, sessionId)),
+            ({ sessionId, ...input }, context) => writeComment(input, context, sessionId), { changesAccount: startsDesignDiscussion }),
         confirmation: { title: { key: 'plugins.design.text.askThisAgentQuestion', fallback: 'Ask this agent?' }, body: { key: 'plugins.design.text.sendTheCommentToTheSelectedSession', fallback: 'Send the comment to the selected Session.' }, confirmLabel: { key: 'plugins.design.text.ask', fallback: 'Ask' } },
     },
 };

@@ -18,7 +18,7 @@ import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
-    addRepoImage, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignArtifact, openDesignWorkContent,
+    addRepoImage, conflict, defineDesignAccountAction, designActionJsonSchema, designChangesAccount, designArtifactRef, designArtifactRevision, openDesignArtifact, openDesignWorkContent,
     openWork, saveDesignPackageContent,
 } from './designActions.js';
 import { DesignRepoCheckoutAddressSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, type DesignRepoRef } from './designRepoContracts.js';
@@ -150,6 +150,7 @@ const mutation = {
     surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
     // Choosing the files or the font in the person's own design is the answer.
     dangerLevel: 'writesLocal',
+    changesAccount: designChangesAccount,
     confirmationWhen: { presentUserUi: false },
 } as const;
 

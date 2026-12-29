@@ -504,6 +504,9 @@ type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { targe
     run(value: JsonValue, context: PluginAccountActionContext): JsonValue | Promise<JsonValue>;
 };
 
+/** A repository Design is saved as files in the checkout; every other one lives in the Account the Action runs as. */
+export const designChangesAccount: NonNullable<DesignAccountAction['changesAccount']> = { op: 'not', predicate: { op: 'eq', path: 'ref.kind', value: 'repo' } };
+
 export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: PluginActionDeclaration['title'], input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
     options: {
@@ -517,6 +520,8 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         confirmation?: DesignAccountAction['confirmation'];
         checkoutDestination?: 'ref' | 'target';
         editsRefArtifact?: true;
+        /** When a write changes the Account. By default, always except for a repository Design in `ref`. */
+        changesAccount?: DesignAccountAction['changesAccount'];
         /** The facts the usual question shows; the rest of the input stays in its details. */
         confirmationFields?: NonNullable<DesignAccountAction['confirmation']>['inputFields'];
         confirmVerb?: DesignAccountAction['confirmVerb'];
@@ -535,6 +540,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         execution: options.invokingUi ? { ...accountExecution, invokingUi: true } : accountExecution,
         scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
+        ...(write ? { changesAccount: options.changesAccount ?? designChangesAccount } : {}),
         ...(!write ? { returnsContent: options.returnsContent ?? 'none' } : {}),
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
         surfaces,
@@ -707,7 +713,7 @@ export const designActions = {
             ref: target, source: ref, ...(revision === undefined ? {} : { revision }), ...(title === undefined ? {} : { title }),
         }));
         return { ref: target, ...result };
-    }, { checkoutDestination: 'target' }),
+    }, { checkoutDestination: 'target', changesAccount: false }),
     [ids.copyToAccount]: action(ids.copyToAccount, { key: 'plugins.design.actions.work.copy-to-account', fallback: 'Save Design copy to Happier Home' }, z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
@@ -728,7 +734,7 @@ export const designActions = {
         }
         const saved = await createDesignWork(context, contents);
         return { ...saved, ref: { serverId, artifactId: saved.artifactId } };
-    }),
+    }, { changesAccount: true }),
     [ids.read]: {
         ...action(ids.read, { key: 'plugins.design.actions.work.read', fallback: 'Read Design work' }, z.strictObject({
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
@@ -1039,7 +1045,7 @@ export const designActions = {
     }, { invokingUi: true, settings: true, returnsContent: 'files' }),
     [ids.settings]: action(ids.settings, { key: 'plugins.design.actions.settings.read', fallback: 'Read Design preferences' }, z.strictObject({}), false,
         async (_, context) => ({ preferences: await readDesignSettings(context) }), { invokingUi: true, settings: true }),
-    [ids.updateSettings]: { changesAccount: true, ...action(ids.updateSettings, { key: 'plugins.design.actions.settings.update', fallback: 'Save Design preferences' }, z.strictObject({
+    [ids.updateSettings]: action(ids.updateSettings, { key: 'plugins.design.actions.settings.update', fallback: 'Save Design preferences' }, z.strictObject({
         breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)), alwaysIncludePersonalBreakpoints: z.boolean().optional(),
         redesignSessionId: DesignPreferencesSchema.shape.redesignSessionId.unwrap().nullable().optional(),
     }), true, async (input, context) => storage(context).transaction(async tx => {
@@ -1055,7 +1061,7 @@ export const designActions = {
             await tx.set(settingsKey, preferences, { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
         }
         return { preferences };
-    }, { signal: context.signal }), { invokingUi: true, settings: true }) },
+    }, { signal: context.signal }), { invokingUi: true, settings: true, changesAccount: true }),
     [ids.restore]: action(ids.restore, { key: 'plugins.design.actions.turn.restore', fallback: 'Restore Design version' }, z.union([
         z.strictObject({ ...artifactMutation, bodyVersion: positive }),
         z.strictObject({ ...artifactMutation, store: z.strictObject(storeDesign) }),

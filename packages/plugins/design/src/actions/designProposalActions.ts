@@ -8,7 +8,7 @@ import { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
-import { groupDesignProposalOperations } from './designCommentActions.js';
+import { groupDesignProposalOperations, startsDesignDiscussion } from './designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { DesignImprovementRoundIdentitySchema, type DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
@@ -109,7 +109,7 @@ export const designProposalActions = {
                 // Record the current Artifact revision because the proposal author only knows the design's body version.
                 const target = { ...input.target, baseRevision: artifact.revision };
                 return proposeCanvasEdit({ ...input, target }, context, { designName, round });
-            }, { invokingUi: true,
+            }, { invokingUi: true, changesAccount: startsDesignDiscussion,
                 description: 'Propose a change to a Design for a person to accept or decline. Read the Design work first for its revision, frame and layer ids. '
                     + 'The words of a heading or button are their own text layer inside it: set_text needs that layer’s id, set_styles the id of the box around it and CSS names like font-size.' }),
         confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: { key: 'plugins.design.text.propose', fallback: 'Propose' },

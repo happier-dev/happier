@@ -74,11 +74,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     channels: 'connection/list-v1 binding/list-v1 ingress/attention-v1 delivery/attention-v1 delivery/read-v1 connection/pairing-read-v1'
       + ' connection/prepare-v1 connection/retest-v1 binding/read-v1 binding/batch-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
     'database-workbench': 'rows/export-download statement/run statement/explain edits/apply activity/cancel stats/enable insights/findings/dismiss',
-    design: 'work/create store/adopt work/copy-to-repo work/copy-to-account work/update template/apply work/duplicate pages/update frame/put layout/update'
-      + ' viewports/update modes/update layers/edit tokens/set turn/restore assets/add assets/import-repo-folder assets/import fonts/add'
-      + ' assets/remove-background import/figma comments/reply comments/ask-agent proposals/decide proposals/create system/attach panel/save-variant'
-      + ' mix/apply mix/handoff screenshot system/blocks/put system/blocks/delete work/insert-block work/insert-image work/refresh-block panel/start'
-      + ' guide',
+    design: 'screenshot guide',
     devcontainer: 'prepare-build prepare-destroy acquire bootstrap resize power destroy rebuild exec stream put-file',
     'machine-lima': 'prepare-build prepare-destroy acquire bootstrap resize power destroy exec stream put-file',
     'machine-lume': 'prepare-build prepare-destroy acquire bootstrap power destroy',
