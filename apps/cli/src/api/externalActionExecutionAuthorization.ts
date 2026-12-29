@@ -1911,8 +1911,10 @@ async function prepareOriginalAccountAction(
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (workflowPlacementRequested && !workflow && input.target.kind === 'machine' && input.target.project) {
-    if (input.target.project.sessionPlacement?.kind !== 'preset'
-      || input.target.project.sessionPlacement.homeId !== input.serverIdentityId) return fail('server_target_mismatch');
+    const { sessionPlacement } = input.target.project;
+    if (sessionPlacement?.kind !== 'preset'
+      || sessionPlacement.homeId !== input.serverIdentityId) return fail('server_target_mismatch');
+    const serverIdentityId = sessionPlacement.homeId;
     workflowMode = await phase('account_mode', readAccountMode);
     if ('ok' in workflowMode) return workflowMode;
     const project = input.target.project;
@@ -1935,10 +1937,9 @@ async function prepareOriginalAccountAction(
         return fail('admission_unavailable');
       }
       const start = WorkflowRunStartRequestV1Schema.parse(input.input);
-      const serverIdentityId = project.sessionPlacement.homeId;
       const { project: authored, acquisition } = workflowPlacement.workflowPreparation;
       const { selection, controller } = acquisition;
-      const bound = { ...workflowPlacement, input: { ...acquisition, reuse: true } };
+      const bound = { ...workflowPlacement, input: { ...acquisition, reuse: true as const } };
       const requestId = deriveWorkflowReplacementId(['workflow.run.computer', start.runId,
         JSON.stringify(['preset', serverIdentityId, selection.id])]);
       const origin = input;
@@ -1949,7 +1950,7 @@ async function prepareOriginalAccountAction(
         const confirmation = origin.invocation?.presentUserConfirmation;
         const reviewed = confirmation?.actionId === origin.actionId && confirmation.requestId === origin.requestId
           && confirmation.accountId === accountId && confirmation.serverId === serverIdentityId
-          && externalActionTargetsEqualV1(confirmation.target, origin.target)
+          && confirmation.target && externalActionTargetsEqualV1(confirmation.target, origin.target)
           && confirmation.inputDigest === computeActionInputApprovalDigestV1(origin.actionId, origin.input);
         const acquired = await dispatchOriginalAccountAction({ ...scope, actionId: MANAGED_ACQUIRE_ACTION_ID_V1,
           input: bound.input, managedPresetOrigin: bound, requestId, target, authority: 'present_user',
