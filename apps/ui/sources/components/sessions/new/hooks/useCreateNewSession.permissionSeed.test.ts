@@ -880,14 +880,11 @@ describe('useCreateNewSession permission seeding', () => {
         const { useCreateNewSession, storage } = await setupUseCreateNewSessionHarness();
 
         let handleCreateSession: null | (() => Promise<void>) = null;
-        const settings = {
-            experiments: false,
-            lastUsedAgent: 'codex',
-        } as unknown as Settings;
-        storage.getState().applySettings(
-            { ...storage.getState().settings, ...settings },
-            (storage.getState().settingsVersion ?? 0) + 1,
-        );
+        const { readLastUsedBackendSelection, rememberLastUsedBackendSelection } =
+            await import('@/sync/domains/state/newSessionTargetUiState');
+        const scope = storage.getState().settingsScope;
+        expect(scope).not.toBeNull();
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'codex', lastUsedBackendTarget: null });
         const machineEnvPresence: UseMachineEnvPresenceResult = {
             isPreviewEnvSupported: false,
             isLoading: false,
@@ -933,8 +930,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         await vi.waitFor(() => expect(storage.getState().authoringMemory.recentMachinePaths).toEqual([{ machineId: 'm1', path: '/tmp' }]));
-        expect(storage.getState().settings.lastUsedAgent).toBe('codex');
-        expect(storage.getState().settings.lastUsedBackendTarget).toBeNull();
+        expect(readLastUsedBackendSelection(scope)).toEqual({ lastUsedAgent: 'codex', lastUsedBackendTarget: null });
     });
 
     it('passes resumeSessionId through without pre-spawn capability probing', async () => {
@@ -2684,7 +2680,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
         const patch = buildMachineTerminalHostSettingMutation(settings, 'm1', { tmux: change });
         expect(patch).not.toBeNull();
-        storage.getState().applySettingsLocal(settingsParse({ ...settings, ...patch }));
+        storage.getState().applySettings(settingsParse({ ...settings, ...patch }), (storage.getState().settingsVersion ?? 0) + 1);
 
         let handleCreateSession: ReturnType<typeof useCreateNewSession>['handleCreateSession'] | null = null;
         function Test() {
