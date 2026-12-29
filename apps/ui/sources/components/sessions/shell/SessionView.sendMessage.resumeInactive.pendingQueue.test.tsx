@@ -1832,6 +1832,40 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('lets the person send again once Home shows the queued text even while the Send reply is outstanding', async () => {
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
+        const firstReply = deferred<void>();
+        const secondReply = deferred<void>();
+        homeSendResult = async localId => {
+            await (homeSends.length === 1 ? firstReply.promise : secondReply.promise);
+            return { status: 'accepted', localId };
+        };
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'First queued message');
+            await send(screen);
+            const first = await expectHomeSend({ message: 'First queued message' });
+            expect(findAgentInput(screen).props.isSending).toBe(true);
+            await act(async () => {
+                storage.getState().applyPendingSnapshot('s1', { messages: [durablePendingRow(first, 'enqueue')], discarded: [] });
+            });
+            await waitForSubmittedDraft(screen);
+
+            await changeText(screen, 'Second queued message');
+            await send(screen);
+            await vi.waitFor(() => expect(homeSends).toHaveLength(2));
+            expect(homeSends[1]?.input.message).toBe('Second queued message');
+            await act(async () => { firstReply.resolve(); });
+            expect(findAgentInput(screen).props.isSending).toBe(true);
+            await act(async () => { secondReply.resolve(); });
+            await waitForSubmittedDraft(screen);
+        } finally {
+            firstReply.resolve();
+            secondReply.resolve();
+            await screen.unmount();
+        }
+    });
+
     it('empties the box at a forced immediate send and keeps the message and scroll until Home accepts', async () => {
         updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
         const handoff = deferred<void>();

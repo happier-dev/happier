@@ -402,6 +402,8 @@ export function createClaudeUnifiedUnrecognizedDialogNotice(): Extract<ClaudeUni
   };
 }
 
+export const CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID = 'claudeUnifiedTerminalModelPicker';
+
 export function resolveClaudeUnifiedVisibleDialog(state: ClaudeScreenState): ClaudeUnifiedVisibleDialog | null {
   for (const entry of CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY) {
     if (!isClaudeUnifiedRegisteredDialogVisible(state, entry)) continue;
@@ -418,6 +420,16 @@ export function resolveClaudeUnifiedVisibleDialog(state: ClaudeScreenState): Cla
       question: entry.question,
       options,
       sourceSignature: state.visibleNumberedDialog?.signature ?? null,
+    };
+  }
+  if (state.modelPickerVisible) {
+    return {
+      ...createClaudeUnifiedUnrecognizedDialogNotice(),
+      notice: 'provider',
+      questionId: CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID,
+      header: 'Claude’s model picker is open',
+      question: 'Close the model picker in the terminal to deliver queued messages.',
+      context: [CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID],
     };
   }
   if (state.autoModeSafetyDialogVisible) {

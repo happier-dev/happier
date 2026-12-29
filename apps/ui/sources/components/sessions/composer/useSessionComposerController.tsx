@@ -901,18 +901,22 @@ export function useSessionComposerController({
     }, [composerTextStore, modelAskFailure]);
     const sessionComposerAdmissionReservationsRef = React.useRef(new Set<string>());
     const runWithSessionComposerAdmissionReservation = React.useCallback(<T,>(
-        submit: () => Promise<T>,
+        submit: (release: () => void) => Promise<T>,
     ): Promise<T | undefined> => {
         const reservations = sessionComposerAdmissionReservationsRef.current;
         if (reservations.has(sessionId)) return Promise.resolve(undefined);
 
         reservations.add(sessionId);
-        try {
-            return submit().finally(() => {
-                reservations.delete(sessionId);
-            });
-        } catch (error) {
+        let held = true;
+        const release = () => {
+            if (!held) return;
+            held = false;
             reservations.delete(sessionId);
+        };
+        try {
+            return submit(release).finally(release);
+        } catch (error) {
+            release();
             throw error;
         }
     }, [sessionId]);
@@ -8239,7 +8243,7 @@ export function useSessionComposerController({
                         return feedback !== undefined || (!callerSignal.aborted && outboundAccountLifetime.isCurrent());
                     };
 
-                    await runWithSessionComposerAdmissionReservation(async () => {
+                    await runWithSessionComposerAdmissionReservation(async (releaseAdmissionReservation) => {
                     const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
                     let pendingModeWrite: Promise<boolean> | undefined;
                     try {
@@ -9857,6 +9861,17 @@ export function useSessionComposerController({
                             const admissionStructuredInputMetaOverrides = shouldUseComposerSubmissionCoordinator
                                 ? buildDetachedComposerSubmissionMetaOverrides(submittedSnapshot)
                                 : structuredInputMetaOverrides;
+                            let stopObservingHomeHandoff: (() => void) | undefined;
+                            let didAcceptHandoff = false;
+                            const acceptHandoff = () => {
+                                if (didAcceptHandoff) return;
+                                didAcceptHandoff = true;
+                                admissionHandoff.accept();
+                                if (!redirectTargets && !executionRunRecipient && outboundAccountLifetime.isCurrent()) {
+                                    pendingModeWrite = undefined;
+                                    releaseAdmissionReservation();
+                                }
+                            };
                             try {
                                 let outbound: {
                                     text: string;
@@ -10002,7 +10017,16 @@ export function useSessionComposerController({
                                     return { status: 'accepted' };
                                 }
                                 const sessionForSubmit = readLatestSessionForSubmit();
-                                if (!redirectTargets) showSentMessage(sentMessage, outbound);
+                                if (!redirectTargets) {
+                                    showSentMessage(sentMessage, outbound);
+                                    if (!executionRunRecipient) {
+                                        stopObservingHomeHandoff = observeSentMessageAtHome(sentMessage, () => {
+                                            outboundHandoffLocalId = sentMessage.localId;
+                                            acceptHandoff();
+                                            recordOutboundAccepted();
+                                        });
+                                    }
+                                }
                                 submissionStarted = true;
                                 const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
                                     ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
@@ -10057,7 +10081,7 @@ export function useSessionComposerController({
                                     callerSurface,
                                     onOutboundHandoff: (handoff) => {
                                         outboundHandoffLocalId = handoff.localId ?? outboundHandoffLocalId;
-                                        admissionHandoff.accept();
+                                        acceptHandoff();
                                         if (handoff.persistence === 'pending') {
                                             recordOutboundAccepted();
                                         }
@@ -10072,7 +10096,7 @@ export function useSessionComposerController({
 
                                 if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
                                 if (result.type === 'send_failed' || result.type === 'rejected') {
-                                    if (acceptCanonicalOutboundHandoff(submittedLocalId, () => admissionHandoff.accept())) {
+                                    if (didAcceptHandoff || acceptCanonicalOutboundHandoff(submittedLocalId, acceptHandoff)) {
                                         if (directSendAttempt) clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
                                             sessionId, localId: directSendAttempt.localId });
                                         if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode) && !isEmbedWindowContext()) alertComposerActionResultFailure(result);
@@ -10100,7 +10124,8 @@ export function useSessionComposerController({
 
                                 return { status: 'accepted' };
                             } finally {
-                                setIsComposerSending(false);
+                                stopObservingHomeHandoff?.();
+                                if (!didAcceptHandoff) setIsComposerSending(false);
                             }
                         };
                         const sessionAdmissionResult = await startSessionComposerAdmission(admit);

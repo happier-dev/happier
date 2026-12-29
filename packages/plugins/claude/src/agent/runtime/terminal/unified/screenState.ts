@@ -52,6 +52,7 @@ export type ClaudeScreenState = Readonly<{
   permissionPromptVisible: boolean;
   trustFolderPromptVisible: boolean;
   switchModelDialogVisible: boolean;
+  modelPickerVisible: boolean;
   /** Claude usage/session-limit prompt opened by `/rate-limit-options`; provider is unavailable. */
   usageLimitDialogVisible: boolean;
   /** Provider-owned automatic continuation wait; an empty composer still accepts new prompts. */
@@ -136,6 +137,7 @@ const ESC_TO_INTERRUPT = /(?:^|[(\u00b7])[^\S\n]*esc to interrupt[^\S\n]*(?:$|[)
 // (`✳ Crunched for 6s`) have no parenthesized group and must NOT match.
 const GENERATING_SPINNER_LINE = /(?:^|\n)[^\S\n]*[\u2736\u273b\u273d\u2733\u00B7\u2217*][^\S\n]+\S+\u2026[^\S\n]*\(/u;
 const QUEUED_MESSAGE_BANNER = /press up to edit queued messages/i;
+const MODEL_PICKER = /^[^\S\n]*Select model[^\S\n]*\n[^\S\n]*Your pick is the default for new sessions\. For other models, use --model\.[^\S\n]*$/m;
 const SWITCH_MODEL_DIALOG = /^[^\S\n]*switch model\?[^\S\n]*$/im;
 // Claude renders the focused-row cursor according to terminal capabilities. Real captures include
 // Unicode `❯`, narrow Unicode `›`, and ASCII `>`; treat them as one terminal presentation detail
@@ -937,6 +939,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     && hasComposerLeadingBorder(text, lastComposerMatch));
   const activeComposerOwnsInput = hasComposer && composerState.cursorRelation !== null
     && (visibleDialogSelection?.kind !== 'focused' || composerHasLeadingBorder);
+  const modelPickerVisible = !activeComposerOwnsInput && MODEL_PICKER.test(selectionTail);
   const composerHasSlash = hasComposer && composerContent.startsWith('/');
   const slashPickerOpen = composerHasSlash && SLASH_SUGGESTION_LINE.test(text);
   const userDraftPresent = hasComposer
@@ -969,6 +972,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const anyDialog =
     nativeQuestionPresentation !== null
     || switchModelDialogVisible
+    || modelPickerVisible
     || usageLimitDialogVisible
     || resumeChoiceDialogVisible
     || safeguardPauseDialogVisible
@@ -1004,6 +1008,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     permissionPromptVisible,
     trustFolderPromptVisible,
     switchModelDialogVisible,
+    modelPickerVisible,
     usageLimitDialogVisible,
     usageLimitWaitVisible,
     resumeChoiceDialogVisible,
@@ -1055,6 +1060,7 @@ function hasBlockingOverlay(state: ClaudeScreenState, options: Readonly<{
     || state.permissionPromptVisible
     || state.trustFolderPromptVisible
     || state.switchModelDialogVisible
+    || state.modelPickerVisible
     || state.usageLimitDialogVisible
     || state.resumeChoiceDialogVisible
     || state.safeguardPauseDialogVisible
@@ -1128,7 +1134,7 @@ export function resolveClaudeScreenInFlightSteerVeto(state: ClaudeScreenState): 
   if (state.resumeChoiceDialogVisible) return 'resume_choice_dialog';
   if (state.safeguardPauseDialogVisible) return 'safeguard_pause_dialog';
   if (state.effortChangeDialogVisible) return 'effort_change_dialog';
-  if (state.unrecognizedConfirmationDialogVisible) return 'unrecognized_confirmation_dialog';
+  if (state.modelPickerVisible || state.unrecognizedConfirmationDialogVisible) return 'unrecognized_confirmation_dialog';
   if (state.permissionEditorOpen) return 'permission_editor';
   if (state.slashPickerOpen) return 'slash_picker';
   if (state.selectionListVisible) return 'selection_list';

@@ -92,6 +92,7 @@ type TerminalVendor = SimulatedVendor & {
   readModeChanges(): readonly string[];
   replayNextModePaint(frames: 'late' | 'without-plan'): void;
   writeDraft(text: string): void;
+  showModelPicker(visible: boolean): void;
   setGenerating(generating: boolean): void;
   readQueuedAppPrompt(): string | null;
   enterCopyMode(exitFails?: boolean): void;
@@ -193,6 +194,7 @@ const withTerminal = (
   let questionViewport: readonly string[] = [];
   let questionFocus = 0;
   let permissionScreen: string | undefined;
+  let modelPickerScreen: string | undefined;
   let submitQuestion: (() => Promise<void>) | undefined;
   let questionSubmissions = 0;
   const terminalModes = ['default', 'acceptEdits', 'plan', 'auto'];
@@ -245,12 +247,12 @@ const withTerminal = (
       const screen = captureComposer(staleModePaint);
       staleModePaint = undefined;
       const text = appliedEffort === null ? screen : `Set effort level to ${appliedEffort}\n${screen}`;
-      return { ...result, capture: { ...result.capture, text: permissionScreen ?? questionScreen ?? text } };
+      return { ...result, capture: { ...result.capture, text: modelPickerScreen ?? permissionScreen ?? questionScreen ?? text } };
     },
   } : null);
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
     stable: !generating,
-    currentInput: permissionScreen ?? (generating
+    currentInput: modelPickerScreen ?? permissionScreen ?? (generating
       ? (queuedAppPrompt ? `❯ ${queuedAppPrompt}\n   ⎿  Queued · ctrl+x ctrl+s to send now\n` : '')
         + '✶ Forging… (10s · esc to interrupt)\n' + captureComposer() + (queuedAppPrompt ? '\nPress up to edit queued messages' : '')
       : captureComposer()),
@@ -459,6 +461,21 @@ const withTerminal = (
       readQueuedAppPrompt: () => queuedAppPrompt,
       enterCopyMode(exitFails = false) { copyMode = true; copyModeExitFails = exitFails; },
       readDraft: () => draft,
+      showModelPicker(visible) {
+        modelPickerScreen = visible ? [
+          ' Select model',
+          ' Your pick is the default for new sessions. For other models, use --model.',
+          '',
+          ' 1. Default (recommended)  Use the default model (currently Opus 5.5) · $4/$20 per Mtok',
+          ' 2. Opus          Opus 5.5 · For complex work and everyday tasks · $4/$20 per Mtok',
+          ' 3. Fable         Fable 5.2 · For your toughest challenges · $8/$40 per Mtok',
+          ' 4. Sonnet        Sonnet 5.5 · Most efficient for simpler tasks · $2/$10 per Mtok',
+          ' 5. Haiku 4.5     Custom Haiku model (claude-haiku-4-5-20251001)',
+          ' 6. Haiku 4.5     Fastest for quick answers (claude-haiku-4-5)',
+          '',
+          ' Effort not supported for Haiku 4.5',
+        ].join('\n') : undefined;
+      },
       readDraftCaptures: () => draftCaptures,
       readAppliedEffort: () => appliedEffort,
       failNextSettingSubmit() { failSettingSubmit = true; },
@@ -1550,6 +1567,50 @@ describe('protected terminal input', () => {
     // The runtime requires four observations and a draft episode of at least 15 seconds.
     await vi.advanceTimersByTimeAsync(20_000);
   }
+
+  it('names Claude’s model picker while App input is queued and delivers after Escape', () =>
+    withTerminal(async engine => {
+      const fixture = await home.createSession('Start the session', { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+      try {
+        const { vendor } = engine;
+        const session = await openSession(engine, null, undefined, undefined, fixture);
+        const waitingNotices = () => Object.values(session.readAppTranscriptSources().agentState.requests ?? {})
+          .filter(request => request.tool === 'AskUserQuestion');
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+          await vendor.finishTurn();
+          await vi.waitFor(async () => {
+            expect((await fixture.client.readSessionTurnsProjection())?.turns)
+              .toEqual([expect.objectContaining({ status: 'completed' })]);
+          });
+
+          vendor.showModelPicker(true);
+          const text = 'Continue after choosing a model';
+          const localId = await fixture.enqueueOwnerInput(text);
+          await vi.waitFor(() => {
+            expect(waitingNotices()).toEqual([expect.objectContaining({ arguments: expect.objectContaining({
+              happierDialog: expect.objectContaining({ mode: 'notice', action: 'open_terminal' }),
+              questions: [expect.objectContaining({ id: 'claudeUnifiedTerminalModelPicker' })],
+            }) })]);
+          }, { timeout: 5_000 });
+          expect((await fixture.readPending()).some(row => row.localId === localId)).toBe(true);
+          expect(vendor.prompts).toHaveLength(1);
+
+          vendor.showModelPicker(false);
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['Start the session', text]), { timeout: 5_000 });
+          await vendor.finishTurn();
+          await vi.waitFor(async () => {
+            expect(waitingNotices()).toHaveLength(0);
+            expect((await fixture.readPending()).some(row => row.localId === localId)).toBe(false);
+          }, { timeout: 5_000 });
+        } finally {
+          fixture.client.prepareForClose();
+          await session.dispose();
+        }
+      } finally {
+        await fixture.close();
+      }
+    }, true), 30_000);
 
   it('waits with one draft notice and removes the App pending row when Claude accepts the input', () =>
     withTerminal(async engine => {

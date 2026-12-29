@@ -40,6 +40,7 @@ import {
   resolveClaudeUnifiedDialogSelectedOption,
   resolveClaudeUnifiedRegisteredDialogOption,
   resolveClaudeUnifiedVisibleDialog,
+  CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID,
   createClaudeUnifiedUnrecognizedDialogNotice,
   type ClaudeUnifiedVisibleNativeToolDialog,
   type ClaudeUnifiedDialogOption,
@@ -632,7 +633,9 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       }
     });
     pendingRequest = task;
-    if (!pendingUserActionNotified) {
+    // The picker is dismissed in Claude and emits no decision hook. Keep the existing
+    // pending-input readiness observation running so it sees the composer reappear.
+    if (!pendingUserActionNotified && dialog.questionId !== CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID) {
       pendingUserActionNotified = true;
       params.onPendingUserActionChange?.(true);
     }
@@ -758,7 +761,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
   return Object.freeze({
     handle: handleScreen,
     hasPendingUserAction() {
-      return pendingRequest !== null;
+      return pendingUserActionNotified;
     },
     hasNativePrompt: () => nativePrompt !== null,
     resolveToolUseId,
