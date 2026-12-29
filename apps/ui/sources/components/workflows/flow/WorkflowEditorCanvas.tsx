@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
 import { useWheelZoom } from '@/components/ui/media/zoom/useWheelZoom';
 import { useZoomableViewport, type ZoomableViewportPlace } from '@/components/ui/media/zoom/useZoomableViewport';
+import { useNativeMultiTouchCancellation } from '@/components/ui/media/zoom/useNativeMultiTouchCancellation';
 import type { ZoomSize } from '@/components/ui/media/zoom/zoomGeometry';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -596,6 +597,7 @@ function WorkflowCanvasScrollViewport({
   const scaled = zoom !== 1 && width !== null;
   const scrollRef = React.useRef<ScrollView | null>(null);
   useCanvasPan(scrollRef);
+  const cancelNativePresses = useNativeMultiTouchCancellation(true);
   const fit = () => {
     if (viewportHeight === null || mapHeight === null || mapHeight === 0) {
       setZoom(1);
@@ -606,6 +608,31 @@ function WorkflowCanvasScrollViewport({
     }
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
+  const frame = (
+    <View
+      ref={dropDom}
+      onLayout={onFrameLayout}
+      style={[
+        styles.frame,
+        scaled && mapHeight !== null ? [styles.frameScaled, { height: mapHeight * zoom }] : null,
+      ]}
+    >
+      <View
+        onLayout={onMapLayout}
+        style={
+          scaled
+            ? {
+                width: width / zoom,
+                transform: [{ scale: zoom }],
+                transformOrigin: 'top left',
+              }
+            : null
+        }
+      >
+        {content}
+      </View>
+    </View>
+  );
 
   return (
     <View style={style} testID={`${testIDPrefix}-canvas-surface`}>
@@ -617,29 +644,7 @@ function WorkflowCanvasScrollViewport({
         contentContainerStyle={styles.canvasScrollContent}
         keyboardShouldPersistTaps="handled"
       >
-        <View
-          ref={dropDom}
-          onLayout={onFrameLayout}
-          style={[
-            styles.frame,
-            scaled && mapHeight !== null ? [styles.frameScaled, { height: mapHeight * zoom }] : null,
-          ]}
-        >
-          <View
-            onLayout={onMapLayout}
-            style={
-              scaled
-                ? {
-                    width: width / zoom,
-                    transform: [{ scale: zoom }],
-                    transformOrigin: 'top left',
-                  }
-                : null
-            }
-          >
-            {content}
-          </View>
-        </View>
+        {cancelNativePresses ? <GestureDetector gesture={cancelNativePresses}>{frame}</GestureDetector> : frame}
       </ScrollView>
       <View style={styles.scrollToolbar} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
         <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} zoom={zoom} fit={fit} runTitle={runTitle}

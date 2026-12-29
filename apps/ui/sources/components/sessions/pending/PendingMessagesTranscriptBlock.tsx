@@ -34,7 +34,7 @@ import { executePendingRecovery as runPendingRecovery, type PendingRecoveryActio
 import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
-import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { isTranscriptRowBodyTap } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -1079,6 +1079,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             <Pressable
                                 disabled={!presentation.canMutate}
                                 onPress={(event) => {
+                                    if (isWeb && !isTranscriptRowBodyTap(event?.target, event?.currentTarget)) return;
                                     if (menuOpen) {
                                         closeMenu();
                                         return;
@@ -1103,11 +1104,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 ) : isHostFollowInput ? (
                                     <PendingHostInputRow localId={message.localId} text={text}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
-                                ) : referenceSource !== null ? (
-                                    <PendingMessageMarkdown text={referenceSource} meta={readPendingMessageMeta(message)}
-                                        sessionId={props.sessionId} serverId={props.serverId} textStyle={transcriptTextStyle} />
                                 ) : isExpanded ? (
-                                    <MarkdownView markdown={text} profile="user" textStyle={transcriptTextStyle} />
+                                    <PendingMessageMarkdown text={text}
+                                        referenceSource={referenceSource === null ? null : { text: referenceSource, meta: readPendingMessageMeta(message) }}
+                                        sessionId={props.sessionId} serverId={props.serverId} workspacePath={props.workspacePath}
+                                        canOpenFiles={canOpenFiles} textStyle={transcriptTextStyle} />
                                 ) : (
                                     <Text
                                         numberOfLines={collapsedLines}

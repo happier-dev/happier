@@ -51,6 +51,34 @@ describe('zoom gesture arbitration', () => {
         await screen.unmount();
     });
 
+    it('publishes the fitted state when an enlarged viewport catches up to user zoom', async () => {
+        const onZoomSettled = vi.fn();
+        const onDismiss = vi.fn();
+        let current: ReturnType<typeof useZoomableViewport> | undefined;
+        function Harness({ size }: { size: number }) {
+            current = useZoomableViewport({
+                imageSize: { width: 1000, height: 1000 }, viewportSize: { width: size, height: size },
+                devicePixelRatio: 1, reducedMotion: true, onZoomSettled, onDismiss,
+            });
+            return null;
+        }
+        const screen = await renderScreen(<Harness size={500} />);
+        await act(async () => current!.zoomIn());
+        expect(onZoomSettled).toHaveBeenLastCalledWith(true);
+
+        await screen.update(<Harness size={990} />);
+        expect(current!.scale.value).toBeCloseTo(0.99);
+        expect(onZoomSettled.mock.calls).toEqual([[true], [false]]);
+        const pan = recognizer(current!.gesture, 'media-pan').__handlers!;
+        await act(async () => {
+            pan.onStart({ translationX: 0, translationY: 0 });
+            pan.onUpdate({ translationX: 0, translationY: 300, numberOfPointers: 1 });
+            pan.onEnd({ translationX: 0, translationY: 300, velocityX: 0, velocityY: 1000 });
+        });
+        expect(onDismiss).toHaveBeenCalledWith(1000);
+        await screen.unmount();
+    });
+
     it('opens interactive content from its top and returns to the place it was left at', async () => {
         const keptView = React.createRef<ZoomableViewportPlace>() as React.RefObject<ZoomableViewportPlace | null>;
         let current: ReturnType<typeof useZoomableViewport> | undefined;

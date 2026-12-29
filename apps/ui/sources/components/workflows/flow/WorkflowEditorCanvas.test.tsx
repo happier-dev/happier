@@ -21,6 +21,7 @@ import { projectWorkflowFlow } from './workflowFlowProjection';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Platform: { get OS() { return nativeCanvas.active ? 'android' : 'web'; } },
     useWindowDimensions: () => ({ width: 1200, height: 1000, scale: 1, fontScale: 1 }),
   }),
 );
@@ -51,6 +52,8 @@ const definition = createWorkflowDefinitionFixture({
 
 const dragScope = { serverId: 'home-a', accountId: 'account-a' } as const;
 
+const nativeCanvas = vi.hoisted(() => ({ active: false }));
+
 async function renderCanvas(
   selectedBlockId: string | null,
   inspectedRun?: NonNullable<React.ComponentProps<typeof WorkflowEditorCanvas>['runId']>,
@@ -77,6 +80,7 @@ async function renderCanvas(
   const screen = await renderScreen(
     <WorkflowEditorCanvas
       touchViewport={touchViewport}
+      editable={nativeCanvas.active && inspectedRun !== undefined ? false : undefined}
       highlightedBlockIds={highlightedBlockIds}
       draftStore={store}
       projection={projectWorkflowFlow(draftDefinition, {}, {}, projectionOptions)}
@@ -135,6 +139,46 @@ describe('workflow canvas authoring', () => {
     expect(canvas.changes).toHaveLength(0);
     expect(canvas.screen.findByTestId('canvas-grip-fetch')).toBeNull();
     await canvas.screen.unmount();
+  });
+
+  it.each([false, true])('cancels the native card responder as soon as the second finger lands (editable: %s)', async (editable) => {
+    nativeCanvas.active = true;
+    try {
+      const canvas = await renderCanvas(null, editable ? undefined : 'run-1', undefined, undefined,
+        definition, { editableLists: editable }, true);
+      type TouchHandler = (event: { numberOfTouches: number; state: number },
+        manager: { activate: () => void; end: () => void; fail: () => void }) => void;
+      type GestureFixture = { gestures?: GestureFixture[]; __config?: { testId?: string };
+        __handlers?: Record<string, TouchHandler> };
+      const find = (gesture: GestureFixture): GestureFixture | undefined =>
+        gesture.__config?.testId === 'media-native-multitouch' ? gesture
+          : gesture.gestures?.map(find).find(Boolean);
+      const recognizer = canvas.screen.root.findAll(node => typeof node.props.gesture === 'object')
+        .map(node => find(node.props.gesture)).find(Boolean);
+      expect(recognizer?.__config).toMatchObject({ cancelsTouchesInView: true });
+      const { State } = await import('react-native-gesture-handler');
+      const manager = { activate: vi.fn(), end: vi.fn(), fail: vi.fn() };
+      const callbacks = recognizer!.__handlers!;
+      callbacks.onTouchesDown({ numberOfTouches: 1, state: State.BEGAN }, manager);
+      expect(manager.activate).not.toHaveBeenCalled();
+      callbacks.onTouchesDown({ numberOfTouches: 2, state: State.BEGAN }, manager);
+      expect(manager.activate).toHaveBeenCalledOnce();
+      callbacks.onTouchesUp({ numberOfTouches: 1, state: State.ACTIVE }, manager);
+      expect(manager.end).not.toHaveBeenCalled();
+      callbacks.onTouchesUp({ numberOfTouches: 0, state: State.ACTIVE }, manager);
+      expect(manager.end).toHaveBeenCalledOnce();
+      callbacks.onTouchesDown({ numberOfTouches: 1, state: State.BEGAN }, manager);
+      callbacks.onTouchesUp({ numberOfTouches: 0, state: State.BEGAN }, manager);
+      expect(manager.activate).toHaveBeenCalledOnce();
+      expect(manager.fail).toHaveBeenCalledOnce();
+      expect(canvas.changes).toHaveLength(0);
+      expect(canvas.onEditStep).not.toHaveBeenCalled();
+      await canvas.press('canvas-node-fetch');
+      expect(canvas.onEditStep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ blockId: 'fetch' }));
+      await canvas.screen.unmount();
+    } finally {
+      nativeCanvas.active = false;
+    }
   });
 
   it('moves an authored step by choosing a connection without dragging', async () => {

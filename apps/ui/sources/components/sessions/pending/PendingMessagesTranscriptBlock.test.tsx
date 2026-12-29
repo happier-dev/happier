@@ -153,7 +153,7 @@ let sessionValue: any = null;
 let settingValues: Record<string, unknown> = {};
 
 /** Publish inputs through the store before mounting or updating the real consumer. */
-async function renderScreen(element: Parameters<typeof renderFixtureScreen>[0]) {
+async function renderScreen(element: Parameters<typeof renderFixtureScreen>[0], wrap = (child: typeof element) => child) {
     async function publishInputs(next: typeof element) {
         const visit = (node: React.ReactNode): void => {
             if (!React.isValidElement(node)) return;
@@ -179,13 +179,13 @@ async function renderScreen(element: Parameters<typeof renderFixtureScreen>[0]) 
         });
     }
     await publishInputs(element);
-    const screen = await renderFixtureScreen(element);
+    const screen = await renderFixtureScreen(wrap(element));
     return {
         ...screen,
         get root() { return screen.root; },
         async update(next: typeof element) {
             await publishInputs(next);
-            await screen.update(next);
+            await screen.update(wrap(next));
         },
     };
 }
@@ -1243,8 +1243,14 @@ describe('PendingMessagesTranscriptBlock', () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { resolveCompactAppDestinations, hrefForDestinationRef, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const openedPaths = new Set<string>();
         const token = formatInlineReferenceTokenV1({ label: 'notes.txt', ref: 'attachment:a1' });
-        const text = `${token} What does the file say?`;
+        const text = `${token} What does the file say? [a.txt](a.txt)`;
+        storage.setState({ isDataReady: true });
         const screen = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider, { sessionId: 's1',
             children: React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', discardedMessages: [], canOpenFiles: true, workspacePath: '/repo',
                 pendingMessages: [{ id: 'p1', text, displayText: text, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {
@@ -1252,15 +1258,47 @@ describe('PendingMessagesTranscriptBlock', () => {
                     meta: { happier: { kind: 'attachments.v1', payload: { attachments: [
                         { id: 'a1', name: 'notes.txt', path: '.happier/uploads/u1/notes.txt', mimeType: 'text/plain', sizeBytes: 36 },
                     ] } } },
-                } }] }) }));
+                } }] }) }), child => (
+            <AppPaneProvider>
+                <WorkspaceProvider enabled catalog={catalog}>{owner => {
+                    for (const tab of Object.values(owner.state.tabs)) {
+                        const href = hrefForDestinationRef(catalog, tab.target);
+                        const destination = href ? resolveDestinationRefFromHref(catalog, href) : null;
+                        const path = destination ? new URLSearchParams(destination.params).get('path') : null;
+                        if (path) openedPaths.add(path);
+                    }
+                    return child;
+                }}</WorkspaceProvider>
+            </AppPaneProvider>
+        ));
         const words = screen.findByType('MarkdownView' as never);
         expect(words.props.markdown).toBe(text);
         expect(words.props.inlineReferences?.resolve('attachment:a1', token)).toMatchObject({ label: 'notes.txt', glyph: 'file' });
-        // The words are the message's own button: a chip in them is not a second one.
-        expect(words.props.inlineReferences?.onPress).toBeUndefined();
+        // The Markdown host delegates the chip's pointer and keyboard activation to the same callback.
+        await act(async () => words.props.inlineReferences?.onPress?.('attachment:a1'));
+        await vi.waitFor(() => expect(openedPaths.has('.happier/uploads/u1/notes.txt')).toBe(true));
+        await act(async () => words.props.onLinkPress?.('a.txt'));
+        await vi.waitFor(() => expect(openedPaths.has('a.txt')).toBe(true));
+
+        // RN Web also delivers the anchor's click to the queue bubble.
+        const { JSDOM } = await import('jsdom');
+        const { window } = new JSDOM('<div role="button"><a href="a.txt"><span>a.txt</span></a></div>');
+        vi.stubGlobal('Element', window.Element);
+        try {
+            await act(async () => screen.findByTestId('pendingMessages.message:p1')?.props.onPress({
+                target: window.document.querySelector('span'),
+                currentTarget: window.document.querySelector('div'),
+            }));
+        } finally {
+            vi.unstubAllGlobals();
+            window.close();
+        }
+        expect(screen.findByTestId('pendingMessages.menu.copy:p1')).toBeNull();
+        await screen.pressByTestIdAsync('pendingMessages.message:p1');
+        expect(screen.findByTestId('pendingMessages.menu.copy:p1')).toBeTruthy();
         expect(screen.findByTestId('message-attachments-row')).toBeTruthy();
         // Heard and copied, the reference keeps its readable marker.
-        expect(screen.findByTestId('pendingMessages.message:p1')?.props.accessibilityLabel).toBe('[File: notes.txt] What does the file say?');
+        expect(screen.findByTestId('pendingMessages.message:p1')?.props.accessibilityLabel).toBe('[File: notes.txt] What does the file say? [a.txt](a.txt)');
     });
 
     it('renders a per-message pending affordance label', async () => {

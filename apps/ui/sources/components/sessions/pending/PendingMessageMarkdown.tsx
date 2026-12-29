@@ -1,31 +1,46 @@
 import * as React from 'react';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
-import type { MarkdownInlineReferences } from '@/components/markdown/markdownInlineReferences';
 import { useMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
 import { useMessageInlineReferences } from '@/components/sessions/transcript/references/useMessageInlineReferences';
+import { useTranscriptFileLinks } from '@/components/sessions/transcript/useTranscriptFileLinks';
 
 const NO_PICTURES: Parameters<typeof useMessageInlineReferences>[0]['pictures'] = [];
-const opensNothing = () => false;
 
-/**
- * A queued utterance whose words place references: the committed row's own chips. The words are the
- * message's button, so a chip here is drawn but not pressed; the file itself opens from the row below.
- */
 export function PendingMessageMarkdown(props: Readonly<{
-    /** The prompt as sent, with its reference tokens. */
     text: string;
+    referenceSource: Readonly<{ text: string; meta: unknown }> | null;
+    sessionId: string;
+    serverId?: string | null;
+    workspacePath?: string | null;
+    canOpenFiles: boolean;
+    textStyle: React.ComponentProps<typeof MarkdownView>['textStyle'];
+}>) {
+    const { sessionId, serverId, workspacePath, canOpenFiles } = props;
+    const { canOpen, onMarkdownLinkPress, openPath } = useTranscriptFileLinks({ sessionId, serverId, workspacePath, canOpenFiles });
+    const markdown = {
+        markdown: props.referenceSource?.text ?? props.text,
+        profile: 'user' as const,
+        textStyle: props.textStyle,
+        workspaceFileLinks: canOpen,
+        onLinkPress: onMarkdownLinkPress,
+    };
+    return props.referenceSource
+        ? <PendingReferenceMarkdown markdown={markdown} meta={props.referenceSource.meta} sessionId={sessionId}
+            serverId={serverId} openPath={openPath} />
+        : <MarkdownView {...markdown} />;
+}
+
+function PendingReferenceMarkdown(props: Readonly<{
+    markdown: React.ComponentProps<typeof MarkdownView>;
     meta: unknown;
     sessionId: string;
     serverId?: string | null;
-    textStyle: React.ComponentProps<typeof MarkdownView>['textStyle'];
+    openPath: ReturnType<typeof useTranscriptFileLinks>['openPath'];
 }>) {
-    const projection = useMessageStructuredReferences({ meta: props.meta, text: props.text, ownSessionId: props.sessionId });
+    const projection = useMessageStructuredReferences({ meta: props.meta, text: props.markdown.markdown, ownSessionId: props.sessionId });
     const { inlineReferences } = useMessageInlineReferences({
-        projection, pictures: NO_PICTURES, serverId: props.serverId, openPath: opensNothing,
+        projection, pictures: NO_PICTURES, serverId: props.serverId, openPath: props.openPath,
     });
-    const drawn = React.useMemo<MarkdownInlineReferences | undefined>(
-        () => inlineReferences && { resolve: inlineReferences.resolve }, [inlineReferences],
-    );
-    return <MarkdownView markdown={props.text} profile="user" textStyle={props.textStyle} inlineReferences={drawn} />;
+    return <MarkdownView {...props.markdown} inlineReferences={inlineReferences} />;
 }
