@@ -467,8 +467,10 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     const thresholds = props.readingFacts?.thresholds;
     return (
         <View testID={props.testID} accessible accessibilityLabel={describeMachineSummary(props.instruments, shown)}
-            style={[props.readings ? styles.readings : styles.columns, sized && !props.readings ? styles.sizeColumns : null]}>
-            {shown.map(metric => {
+            style={[props.readings ? styles.readings : styles.columns,
+                sized && !props.readings ? styles.sizeColumns : null, props.labelled ? styles.labelledColumns : null]}>
+            {columnMetrics.map(metric => {
+                if (props.labelled && !shown.includes(metric)) return <View key={metric} style={styles.labelledColumn} />;
                 const instrument = props.instruments?.[metric] ?? null;
                 const tone = instrument?.tone ?? 'calm';
                 const toneColor = resolveMachineResourceToneColor(tone, theme.colors);
@@ -486,9 +488,9 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
                         ? <MachineSummaryLine line={instrument?.line ?? []} color={meterColor} width={SIZE_COLUMN_WIDTH} height={LINE_HEIGHT.under} />
                         : null;
                     return (
-                        <Tooltip key={metric} label={instrument?.exact ?? ''}>
-                            <View style={[styles.column, wide ? styles.sizeColumn : null]}>
-                                {props.labelled ? <Text numberOfLines={1} style={styles.label}>{machineSummaryMetricTitle(metric)}</Text> : null}
+                        <Tooltip key={metric} label={instrument?.exact ?? ''} style={props.labelled ? styles.labelledColumn : undefined}>
+                            <View style={[styles.column, props.labelled ? styles.labelledColumnContent : wide ? styles.sizeColumn : null]}>
+                                {props.labelled ? <Text style={[styles.label, styles.labelledCaption]}>{machineSummaryMetricTitle(metric)}</Text> : null}
                                 <Text numberOfLines={1} style={[styles.columnFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
                                 {chart ?? (instrument?.used == null ? <View style={[styles.columnMeterSlot, wide ? styles.sizeColumn : null]} /> : meter)}
                             </View>
@@ -686,6 +688,22 @@ const stylesheet = StyleSheet.create((theme) => ({
         width: COLUMN_WIDTH,
         alignItems: 'flex-end',
         gap: theme.space.s4,
+    },
+    labelledColumns: {
+        alignSelf: 'stretch',
+        alignItems: 'stretch',
+    },
+    labelledColumn: {
+        flex: 1,
+        minWidth: 0,
+        justifyContent: 'flex-end',
+    },
+    labelledColumnContent: {
+        width: '100%',
+    },
+    labelledCaption: {
+        alignSelf: 'stretch',
+        textAlign: 'right',
     },
     columnFigure: {
         ...Typography.variant('meta'),

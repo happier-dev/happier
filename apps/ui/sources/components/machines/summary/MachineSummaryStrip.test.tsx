@@ -8,13 +8,34 @@ import { MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vi
 
 import { renderScreen } from '@/dev/testkit';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 
 import { MachineSizeColumns, MachineSummaryStrip } from './MachineSummaryStrip';
 import { MACHINE_SUMMARY_METRICS } from './machineSummaryStripModel';
 import { MACHINE_SUMMARY_PREVIEW } from './machineSummaryPreview';
 
 describe('MachineSummaryStrip', () => {
+    it.each([
+        { language: 'en', labels: ['Memory', 'Disk'] },
+        { language: 'de', labels: ['RAM', 'Speicherplatz'] },
+    ])('allows the sidebar meter captions to wrap in $language', async ({ language, labels }) => {
+        const previous = getPreferredLanguage();
+        await preloadTranslationsForSettings(language);
+        setPreferredLanguageFromSettings(language);
+        try {
+            const screen = await renderScreen(<MachineSummaryStrip availability={MACHINE_SUMMARY_PREVIEW.calm}
+                style="bars" metrics={['memory', 'disk']} layout="labelled-columns" />);
+            for (const label of labels) {
+                const captions = screen.findAll(node => typeof node.type === 'string' && node.props.children === label);
+                expect(captions.length).toBeGreaterThan(0);
+                expect(captions.map(node => node.props.numberOfLines)).not.toContain(1);
+            }
+            await screen.unmount();
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it.each([
         { layout: 'under', source: 'kernel_level', key: 'kernel' },
         { layout: 'inline', source: 'psi', key: 'estimated' },
