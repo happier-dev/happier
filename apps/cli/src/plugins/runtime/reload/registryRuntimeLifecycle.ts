@@ -261,6 +261,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   openWorktreeCheckout?: import('../invocation/services/worktreeCheckout').OpenWorktreeCheckout;
   resolveRequesterWorkspaceReader?: import('@/workspaces/projectSetup/projectSetupReadiness').ResolveRequesterWorkspaceReader;
   resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
+  executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
   worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
   /** Fresh server/machine identity; never a retained feature snapshot. */
   resolveCurrentMachineExecutionOriginContext?: (
@@ -570,6 +571,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
           ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
           ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
+          ...(params.executeNativeReviewCount ? { executeNativeReviewCount: params.executeNativeReviewCount } : {}),
           ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
           ...(params.resolveCurrentMachineExecutionOriginContext
             ? {

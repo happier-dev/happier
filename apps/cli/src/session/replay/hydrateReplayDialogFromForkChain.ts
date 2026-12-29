@@ -322,7 +322,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
 
   const { opened } = params;
   const readAccountEncryptionMode = async () => {
-    const currentnessAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
+    const currentnessAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({
       method: 'GET', path: '/v1/account/encryption/currentness',
     });
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
