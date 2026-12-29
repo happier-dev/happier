@@ -110,13 +110,14 @@ const DESTINATIONS: readonly Readonly<{
     destination: 'oneSessionForAllEntries',
     labelKey: 'plugins.triage.surface.bulk.oneSession',
     fallback: 'One session for all',
-    glyph: 'send',
+    // A phone shows the icons alone, so the two starts must differ in them.
+    glyph: 'chat',
   },
   {
     destination: 'oneSessionPerEntry',
     labelKey: 'plugins.triage.surface.bulk.sessionPerEntry',
     fallback: 'A session each',
-    glyph: 'send',
+    glyph: 'conversations',
   },
   {
     destination: 'attachAllToNewSession',
