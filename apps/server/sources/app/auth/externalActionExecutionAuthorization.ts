@@ -1,7 +1,7 @@
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readForeignOwnSessionReviewCountTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { AutomationRunNowBodyV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -555,6 +555,7 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         workflowAdmission?: WorkflowExternalActionAdmission;
         managedCreationAdmission?: ManagedCreationChildAdmission;
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
+        ownSessionReviewCountInstallationId?: string;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
         /** The select route verified the fresh start. A replay takes the signed result from its execution binding. */
@@ -881,6 +882,11 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         const admitted = await readAdmittedExternalActionMachineInTx(reader, native, native.machineId, native.installationId);
         return admitted ? { ...admitted, role: native.admittedMachineRole } : { kind: 'denied', code: 'machine_unavailable' };
     }
+    if (native && native.admittedMachineRole === 'use' && readForeignOwnSessionReviewCountTargetV1(native)
+        && input.actionId === native.actionId && input.actorAccountId === native.accountId && input.machineId === native.machineId) {
+        const admitted = await readAdmittedExternalActionMachineInTx(reader, native, native.machineId, native.installationId);
+        return admitted ? { ...admitted, role: native.admittedMachineRole } : { kind: 'denied', code: 'machine_unavailable' };
+    }
     if (native && (isManagedControlAdmissionActionIdV1(native.actionId)
         || isExternalActionManagedResourceAction(native.actionId) && native.actionId !== 'machines.managed.credentials.install')
         && native.managedAdmission?.actionId === native.actionId && input.actionId === native.actionId
@@ -934,7 +940,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         && !input.sessionActionOrigin && !native?.sessionActionOrigin && !native?.workflowActionOrigin
         && (native ? 'authentication' in native && native.authentication.kind === 'account'
             : input.authentication?.authenticationAuthority === 'present_user');
-    let contributedMachineRole: ReturnType<typeof readContributedActionMachineAdmissionV1>;
+    let contributedMachineRole: ReturnType<typeof readContributedActionMachineAdmissionV1> =
+        input.ownSessionReviewCountInstallationId ? 'use' : undefined;
     if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.envelope?.target?.kind === 'machine'
         && input.envelope.target.machineId === input.machineId) {
         try {

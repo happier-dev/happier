@@ -73,7 +73,13 @@ export type PrepareRequesterNativeOperationInput = Readonly<{
   signal: AbortSignal;
   /** A status read consumes an existing native binding without provisioning. */
   allowMemberPreparation?: false;
+  /** Guest review Count runs only as an already prepared member. */
+  requirePreparedMember?: true;
 }>;
+
+function memberOperationRequiresManage() {
+  return new PluginError({ code: 'machine_manage_required', message: 'This Action needs Manage on this Machine.', retryable: false });
+}
 
 /** Finite native effects consume admitted requester custody. Shared-user
  * readiness belongs to setup/own-status; operations consume the admitted native
@@ -94,10 +100,11 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   input.signal.throwIfAborted();
   const selected = input.requesterIdentity;
   const { homeServerIdentityId } = host;
+  const mayPrepareMember = !input.requirePreparedMember && input.allowMemberPreparation !== false;
   const machine = input.preparedIdentity && host.machine
-    ? { ...host.machine, ...(input.allowMemberPreparation === false ? { prepareMember: undefined } : {}),
+    ? { ...host.machine, ...(!mayPrepareMember ? { prepareMember: undefined } : {}),
       read: () => input.preparedIdentity!.snapshot }
-    : input.allowMemberPreparation === false && host.machine
+    : !mayPrepareMember && host.machine
       ? { ...host.machine, prepareMember: undefined } : host.machine;
   if (selected.kind !== 'isolated'
     || !machine || !homeServerIdentityId || selected.requester.machineId !== host.machineId
@@ -114,14 +121,15 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   if (!input.preparedIdentity && snapshot && isHostAgentIsolationPolicyUnread(snapshot)) {
     refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
   }
+  let placement = input.preparedIdentity?.kind ?? resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
+  if (input.requirePreparedMember && placement !== 'member') throw memberOperationRequiresManage();
   // Checking sets nobody up, so it also runs when this operation may not prepare a member.
   // A member's own binding is checked below, independently of the shared user.
-  if (!input.preparedIdentity && machine.qualifyNativeReadiness
-    && resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot }) === 'sharedAgent') {
+  if (!input.preparedIdentity && machine.qualifyNativeReadiness && placement === 'sharedAgent') {
     await machine.qualifyNativeReadiness({ requesterIdentity: selected, signal: input.signal });
     snapshot = machine.read();
+    placement = resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
   }
-  const placement = input.preparedIdentity?.kind ?? resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
   if (placement === 'daemon') throw unavailable();
   const operation = { machine, requesterIdentity, signal: input.signal,
     managedHappierBinaryPath: machine.managedHappierBinaryPath ?? resolveInstalledMachineEffectCli(),
@@ -132,10 +140,17 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   let target: AgentLaunchMaterialization | undefined;
   let agentIsolation: HostAgentIsolationLaunchContext;
   if (placement === 'member') {
-    if (!input.preparedIdentity && !machine.readMember) throw unavailable();
+    if (!input.preparedIdentity && !machine.readMember) {
+      throw input.requirePreparedMember ? memberOperationRequiresManage() : unavailable();
+    }
     const memberInput = { requesterIdentity, rpcContext: input.ingress, signal: input.signal };
     const native = input.preparedIdentity?.kind === 'member' ? input.preparedIdentity
-      : await readOrPrepareAgentIsolationMember(machine, memberInput);
+      : await readOrPrepareAgentIsolationMember(machine, memberInput).catch(error => {
+        if (input.requirePreparedMember && error instanceof PluginError && error.code === 'member_not_prepared') {
+          throw memberOperationRequiresManage();
+        }
+        throw error;
+      });
     // This operation consumes a committed member binding. Global shared-user
     // readiness is independent and is not republished by native operations.
     const memberSnapshot = projectMemberNativeOperationSnapshot(snapshot);

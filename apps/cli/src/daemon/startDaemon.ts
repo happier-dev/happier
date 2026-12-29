@@ -2360,6 +2360,10 @@ export async function startDaemon(
         if (!apiMachineForSessions) throw (await import('@/workspaces/source/workspaceSource')).workspaceTargetUnavailable();
         return await apiMachineForSessions.resolveRequesterSessionFile(input);
       },
+      async executeNativeReviewCount(input) {
+        if (!apiMachineForSessions) throw new PluginError({ code: 'agent_isolation_unavailable' });
+        return apiMachineForSessions.executeNativeReviewCount(input);
+      },
       worktreeReadTransfers: {
         read: (context, input) => {
           if (!apiMachineForSessions) throw new PluginError({ code: 'source_unavailable' });

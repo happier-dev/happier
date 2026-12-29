@@ -1,6 +1,7 @@
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
@@ -1525,6 +1526,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                                 account, actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, machineId,
                                 authority: 'present_user', signal,
                                 input: { action, requiredReadOnly: true, input },
+                                ...(props.sessionId && isOwnSessionReviewCountActionV1(action) ? { reviewCountSessionId: props.sessionId } : {}),
                                 onTransportIssued: () => { issued = true; },
                             })).finally(() => account.dispose());
                             if (!result.ok) {
@@ -1541,7 +1543,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     },
                 }];
             }));
-    }, [intent, accountLifetime, machineId, reviewDirectory, actionInput.reviewers, actionInput.steps, options.backendChoices,
+    }, [intent, accountLifetime, machineId, props.sessionId, reviewDirectory, actionInput.reviewers, actionInput.steps, options.backendChoices,
         options.profileChoices, reviewEngineInventory, reviewInheritedModel, rememberableReviewOptions]);
 
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):

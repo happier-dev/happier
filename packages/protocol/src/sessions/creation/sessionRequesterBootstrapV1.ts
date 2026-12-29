@@ -47,7 +47,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedCont
   type ExternalActionExecutionAuthorizationV1, type ExternalActionManagedAdmissionV1, type ReviewedActionChildHttpProofV1,
   type ExternalActionRequestEnvelope, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
-import { isOriginalSessionInputAccountActionCustody, readRestrictedSessionShellTargetV1, readExternalActionBindingAuthority } from '../../actions/externalActionBindingAuthority.js';
+import { isOriginalSessionInputAccountActionCustody, readSessionTargetForInstalledControllerCodecV1, readExternalActionBindingAuthority } from '../../actions/externalActionBindingAuthority.js';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { ManagedAcquireInputV1Schema, ManagedEnrollmentInstallationV1Schema } from '../../machines/managed/actionsV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
@@ -1091,7 +1091,7 @@ export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionA
   return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
     || isRestrictedWorkflowStartBindingV1(binding) && binding.accountEncryptionMode === 'e2ee'
     || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentCarrierCodecV1(binding)
-    || readRestrictedSessionShellTargetV1(binding) !== undefined
+    || readSessionTargetForInstalledControllerCodecV1(binding) !== undefined
     || isManagedControllerCodecActionV1(binding)
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }
@@ -1259,9 +1259,9 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
         error: 'requester_account_material_unavailable', effectAttempted: false });
     }
   }
-  const restrictedSessionShell = readRestrictedSessionShellTargetV1(authorization.binding);
+  const sessionTarget = readSessionTargetForInstalledControllerCodecV1(authorization.binding);
   if (!(providerDescribeCodec || isManagedControllerCodecRootV1(authorization.binding))
-    || (!restrictedSessionShell
+    || (!sessionTarget
       && (authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== authorization.binding.machineId)))
     throw new Error('managed_controller_codec_root_mismatch');
   assertEnvironmentKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
@@ -1680,7 +1680,7 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
 export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput & Readonly<{ includeInvocation?: boolean }>): ManagedControllerOpenedActionCodec | ManagedControllerCodecMaterial | null {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   if (!parsed.success || !(parsed.data.providerDescribeCodec || isManagedControllerCodecRootV1(parsed.data.binding))
-    || (!readRestrictedSessionShellTargetV1(parsed.data.binding)
+    || (!readSessionTargetForInstalledControllerCodecV1(parsed.data.binding)
       && (parsed.data.binding.target.kind !== 'machine' || parsed.data.binding.target.machineId !== input.machineId))) return null;
   const plaintext = openInstallationContext({ ...input, purpose: { kind: 'managed_controller_codec' } });
   if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_controller_codec')) return null;

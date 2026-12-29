@@ -22,7 +22,9 @@ import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
-import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -67,7 +69,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1213,7 +1215,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     const prepareSessionShellCodec = foreignGuest && custody.accessClass === 'restricted'
         && isSessionShellTargetV1(binding.actionId, binding.target);
-    const prepareManagedControllerCodec = prepareSessionShellCodec || encryptedRestrictedSpawn || encryptedForeignReview
+    const prepareReviewCountCodec = foreignGuest && binding.target.kind === 'session'
+        && isReviewCountInvocation(binding.actionId, params.input);
+    const prepareManagedControllerCodec = prepareSessionShellCodec || prepareReviewCountCodec || encryptedRestrictedSpawn || encryptedForeignReview
         || restrictedWorkflowCandidate && custody.accountMode === 'e2ee' || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
     if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead && !deploymentReadCarrier) return failure('admission_unavailable');
@@ -2151,9 +2155,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const controllerCodecMaterial = codecMaterial
             ?? (restrictedDeploymentCarrier || encryptedRestrictedWorkflow ? transportMaterial
                 : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
-        const restrictedSessionShell = readRestrictedSessionShellTargetV1(root) !== undefined;
-        const managedControllerCodec = restrictedSessionShell || restrictedDeploymentCarrier || encryptedRestrictedWorkflow || encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true
-            || foreignGuest && (isManagedControllerCodecActionV1(root) || isDelegatedPresetStartV1(root));
+        const installedControllerSession = readSessionTargetForInstalledControllerCodecV1(root) !== undefined;
+        const managedControllerCodec = usesManagedControllerExternalActionCodecV1(root);
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         if (managedControllerCodec && controllerCodecMaterial) {
             if (!wake && !startRecipient && !installationRecipient) {
@@ -2178,7 +2181,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
-                    ...(!restrictedSessionShell ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
+                    ...(!installedControllerSession ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
@@ -2576,6 +2579,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
 }
 
+function isReviewCountInvocation(actionId: string, input: unknown): boolean {
+    if (actionId !== ACTION_INVOKE_ACTION_ID_V1) return false;
+    const parsed = ActionInvokeInputSchema.safeParse(input);
+    return parsed.success && isOwnSessionReviewCountActionV1(parsed.data.action);
+}
+
 type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
     foregroundCreationSetup?: ForegroundManagedCreationSetup;
     acquiredWorkflowComputer?: true;
@@ -2586,6 +2595,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     machineTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'machine' }>;
     sessionTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'session' }>;
     restrictedShellSessionId?: string;
+    reviewCountSessionId?: string;
     input: unknown;
     authority?: ActionRequiredAuthority;
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
@@ -2842,6 +2852,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refusal;
     }
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
+    const reviewCountSession = foreignCustody && params.reviewCountSessionId && isReviewCountInvocation(params.actionId, params.input)
+        ? { kind: 'session' as const, sessionId: params.reviewCountSessionId } : undefined;
+    if (reviewCountSession) target = reviewCountSession;
     const acquiredWorkflowComputer = pressedWorkflow && params.acquiredWorkflowComputer;
     if (acquiredWorkflowComputer && foreignCustody) workflowMode ??= await account.resolveAccountMode(params.signal);
     if (needsAccessClass && foreignCustody && custody.accessClass === undefined
@@ -2864,7 +2877,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         target = requestedShellTarget;
     }
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
-    if (actsOnSession && foreignCustody && custody.sessionStart === 'scoped'
+    if (actsOnSession && !reviewCountSession && foreignCustody && custody.sessionStart === 'scoped'
         && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
         && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface })) {

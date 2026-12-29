@@ -1,4 +1,4 @@
-import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readRestrictedSessionShellTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
@@ -1066,6 +1066,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         : resolveExternalActionAccountInvocationSurface(accountPrincipal?.authentication.kind, ownInvocation?.surface ?? input.surface);
   const placementContext = { actionCaller: sessionActionOrigin?.caller ?? invocation?.caller, surface: actionSurface };
   const admittedSessionShell = managedControllerCodec && root ? readRestrictedSessionShellTargetV1(root) : undefined;
+  const admittedControllerSession = managedControllerCodec && root ? readSessionTargetForInstalledControllerCodecV1(root) : undefined;
   const reconciliation = reconcileExternalActionTarget({
     actionId: actionId.data,
     rawInput: decodedInput,
@@ -1168,7 +1169,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let sharedSession = false;
   trace('target_resolution.begin');
   try {
-    target = admittedSessionShell ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+    target = admittedControllerSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,
@@ -1231,7 +1232,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
   }
 
-  if (admittedSessionShell || signedRestartTarget || signedResumeTarget) expectedSessionMachineId = input.currentMachineId;
+  if (admittedControllerSession || signedRestartTarget || signedResumeTarget) expectedSessionMachineId = input.currentMachineId;
 
   let admittedAuthorization: ExternalActionExecutionAuthorizationV1 | undefined = executionAuthorization?.success
     ? { ...(requesterContext?.authorization ?? executionAuthorization.data) } : undefined;

@@ -60,6 +60,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { readForeignOwnSessionReviewCountTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import {
     createPluginRuntimeOccurrenceId,
@@ -622,6 +624,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** Decides under which system user this Machine opens files an admitted requester names. */
         resolveRequesterWorkspaceReader?: ResolveRequesterWorkspaceReader;
         resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
+        executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
         worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
@@ -5797,7 +5800,39 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;
     targetActionInvocations = buildTargetActionInvocationRegistry({
-        ...(designRender ? { bindNativeDaemonAction: identity => bindDaemonDesignRenderAction(designRender, identity) } : {}),
+        bindNativeDaemonAction(identity, invokeDefault) {
+            if (!isOwnSessionReviewCountActionV1(identity)) {
+                return designRender && bindDaemonDesignRenderAction(designRender, identity);
+            }
+            return async (input, context, admitted) => {
+                const binding = admitted?.externalActionExecutionAuthorization?.binding;
+                if (!binding || binding.accountId === binding.custodianAccountId || binding.admittedMachineRole !== 'use') {
+                    return invokeDefault(input, context, admitted);
+                }
+                if (!params?.executeNativeReviewCount || !admitted || !readForeignOwnSessionReviewCountTargetV1(binding)) {
+                    throw new PluginError({ code: 'machine_manage_required', message: 'This Action needs Manage on this Machine.' });
+                }
+                const [plugin] = resolvedRuntimeRegistry.readAdmittedBackgroundServicePlugins?.([identity.pluginId]) ?? [];
+                if (!plugin) throw new PluginError({ code: 'action_unavailable' });
+                const dependency = plugin.target.manifest.contributes.managedDependencies[0];
+                return params.executeNativeReviewCount({
+                    context: admitted, input, signal: context.signal,
+                    count: { generation: resolvedRuntimeRegistry.generation, plugin, localId: identity.localId,
+                        requesterAccountId: binding.accountId, correlationId: context.invocationId ?? randomUUID() },
+                    ...(dependency ? { readManagedTool: async () => {
+                        try {
+                            return await resolveAgentPreflightManagedExecutable({ pluginId: identity.pluginId,
+                                executable: { kind: 'managedDependency', id: dependency.id },
+                                isCurrent: () => isCurrentPluginOccurrence(identity.pluginId, plugin.occurrenceId) });
+                        } catch (error) {
+                            if (!isPluginError(error) || error.code !== 'plugin_managed_dependency_executable_unavailable') throw error;
+                            throw new PluginError({ code: error.code,
+                                message: 'Ask someone with Manage access to install the review tool on this Machine.' });
+                        }
+                    } } : {}),
+                });
+            };
+        },
         ...(params?.resolveSessionResourceAccess ? {
             resourceSessionHomeServerId: sessionCredentialsHomeServerIdentityId ?? sessionCredentialsServerId,
         } : {}),

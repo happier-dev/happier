@@ -1,6 +1,8 @@
 import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
@@ -41,6 +43,19 @@ export function readRestrictedSessionShellTargetV1(binding: ExternalActionExecut
     && 'authentication' in binding && binding.authentication.kind === 'account'
     && isOriginalExternalActionCustody(binding) && !binding.nativeCredentialSpawnChild
     && isSessionShellTargetV1(binding.actionId, binding.target)) return binding.target;
+}
+
+export function readForeignOwnSessionReviewCountTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || binding.target.kind !== 'session'
+    || binding.accountId === binding.custodianAccountId || !binding.admittedMachineRole
+    || !('authentication' in binding) || binding.authentication.kind !== 'account'
+    || !isOriginalExternalActionCustody(binding) || binding.nativeCredentialSpawnChild) return undefined;
+  const action = parseQualifiedPluginActionId(binding.contributedActionId);
+  return action && isOwnSessionReviewCountActionV1(action) ? binding.target : undefined;
+}
+
+export function readSessionTargetForInstalledControllerCodecV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  return readRestrictedSessionShellTargetV1(binding) ?? readForeignOwnSessionReviewCountTargetV1(binding);
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */

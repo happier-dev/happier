@@ -1362,6 +1362,41 @@ export class ApiMachineClient {
         } finally { await closeFilesystemEffectAfterResult(requester.dispose, context.actionRequestId); }
     }
 
+    async executeNativeReviewCount(request: Readonly<{
+        context: RpcActionExecutorContext;
+        count: import('@/plugins/runtime/invocation/actions/nativeReviewCount').NativeReviewCountConfiguration;
+        input: import('@happier-dev/protocol/json/strictJsonValue').JsonValue;
+        signal: AbortSignal;
+        readManagedTool?: () => Promise<import('@/plugins/runtime/invocation/services/exec').ResolvedPluginExecutable>;
+    }>) {
+        const { context, signal, count } = request;
+        const requester = await this.filesystemEffectAdmission.resolveActionRequester?.({ ...context, signal });
+        if (!requester) throw new PluginError({ code: 'agent_isolation_unavailable' });
+        let channel: Awaited<ReturnType<typeof prepareNativeFilesystemEffect>> | undefined;
+        let tool: Awaited<ReturnType<NonNullable<typeof request.readManagedTool>>> | undefined;
+        try {
+            if (requester.identity.kind !== 'isolated' || requester.identity.requester.accountId !== count.requesterAccountId) {
+                throw new PluginError({ code: 'agent_isolation_unavailable' });
+            }
+            channel = await prepareNativeFilesystemEffect({ prepareNativeOperation: args => this.prepareNativeOperation(args),
+                identity: requester.identity, operationKey: count.correlationId, signal, reviewCount: count,
+                ingress: { ...context, signal, callerAuthority: context.authority,
+                    callerInputAuthorization: context.externalActionExecutionAuthorization },
+            });
+            tool = await request.readManagedTool?.();
+            const { NativeReviewCountResultSchema } = await import('@/plugins/runtime/invocation/actions/nativeReviewCount');
+            const result = NativeReviewCountResultSchema.parse(await channel.request({ input: request.input,
+                ...(tool ? { managedTool: { command: tool.command, args: tool.args } } : {}) }));
+            if (!result.ok) throw new PluginError({ code: result.code, message: result.message });
+            const { projectNativeJsonValueForTransport } = await import('@happier-dev/protocol/json/strictJsonValue');
+            return projectNativeJsonValueForTransport(result.value);
+        } finally {
+            await closeFilesystemEffectAfterResult(async () => { tool?.release?.(); }, context.actionRequestId);
+            await closeFilesystemEffectAfterResult(channel?.dispose, context.actionRequestId);
+            await closeFilesystemEffectAfterResult(requester.dispose, context.actionRequestId);
+        }
+    }
+
     /** Session preparation retains the exact requester/native fact selected at
      * birth. The incumbent filesystem owner supplies its existing policy. */
     prepareNativeSessionFilesystemEffect(input: Readonly<{

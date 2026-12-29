@@ -143,7 +143,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     admitContributedSessionReadSet?: Parameters<typeof createTargetActionInvocationRegistry>[0]['admitContributedSessionReadSet'];
     resourceSessionHomeServerId?: string;
     executionRealm?: 'account';
-    bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>):
+    bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>,
+        invokeDefault: TargetActionInvocationRegistration['handler']):
         TargetActionInvocationRegistration['handler'] | undefined;
     /** Authenticated scope captured by the Account runtime; absent is unavailable. */
     readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
@@ -284,6 +285,16 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             if (occurrenceId == null || occurrenceId !== entry.occurrenceId || sourceCustody == null) {
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' lacks host-stamped occurrence or source custody`);
             }
+            const invokeDefault: TargetActionInvocationRegistration['handler'] = async (input, context, admitted) => {
+                const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
+                const sent = readRequestPluginData(authorization, bootstrap)
+                    .find(({ pluginId }) => pluginId === entry.pluginId);
+                return sent?.result !== undefined ? sent.result : await invokeCapturedActionHandler(
+                    capturedHandler, input, context, actionDefinition.execution.target === 'account',
+                    params.readAccountScope, actionDefinition.execution.target === 'account' && admitted
+                        ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
+                );
+            };
             expectedActionKeys.delete(`${entry.pluginId}\u0000${entry.registration.localId}`);
             return [{
                 family: 'actions',
@@ -305,20 +316,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         ? createAccountInvocationContext(context, await params.readAccountScope?.(context.signal)) : context])) satisfies NonNullable<TargetActionInvocationRegistration['observeRead']> }),
                 handler: (actionDefinition.execution.target === 'daemon' ? params.bindNativeDaemonAction?.({
                     pluginId: entry.pluginId, localId: entry.registration.localId, sourceCustody,
-                }) : undefined) ?? (async (input, context, admitted) => {
-                    const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
-                    const sent = readRequestPluginData(authorization, bootstrap)
-                        .find(({ pluginId }) => pluginId === entry.pluginId);
-                    return sent?.result !== undefined ? sent.result : await invokeCapturedActionHandler(
-                        capturedHandler,
-                        input,
-                        context,
-                        actionDefinition.execution.target === 'account',
-                        params.readAccountScope,
-                        actionDefinition.execution.target === 'account' && admitted
-                            ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
-                    );
-                }),
+                }, invokeDefault) : undefined) ?? invokeDefault,
             }];
         });
         const missing = expectedActionKeys.values().next().value;
