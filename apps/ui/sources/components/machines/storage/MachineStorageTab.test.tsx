@@ -20,6 +20,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
+import { formatStorageDay } from './storageCategoryText';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -521,12 +522,12 @@ describe('MachineStorageTab', () => {
         const cleanupId = 'local-history-retention-pi-native-cleanup';
 
         /** The machine as this page meets it: its lists, pile and Trash; what a test adds is answered first. */
-        async function mountLogs(input: Readonly<{ sources: LocalHistoryStatusResultV1['sources']; rows: LocalHistorySessionRowV1[]; answer?: (rpc: Rpc) => unknown }>) {
+        async function mountLogs(input: Readonly<{ sources: LocalHistoryStatusResultV1['sources']; rows: LocalHistorySessionRowV1[]; answer?: (rpc: Rpc) => unknown; deferMove?: Promise<void>; pileFreesBytes?: number }>) {
             const calls: Rpc[] = [];
             let pile: Array<Record<string, unknown>> = [];
             let trashed: string[] = [];
             let revision = 1;
-            const pileSummary = () => ({ count: pile.length, freesBytes: pile.length * 64, droppedSinceLastView: [] });
+            const pileSummary = () => ({ count: pile.length, freesBytes: input.pileFreesBytes ?? pile.length * 64, droppedSinceLastView: [] });
             viewport.count = 20;
             const mounted = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
                 calls.push(rpc);
@@ -553,8 +554,9 @@ describe('MachineStorageTab', () => {
                     case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: {
                         trashed = (rpc.payload?.items as Array<{ ref: { itemId: string } }>).map(entry => entry.ref.itemId);
                         pile = pile.filter(entry => !trashed.includes(String(entry.itemId)));
-                        return { batchId: 'batch-logs', mode: 'trash', inTrashBytes: trashed.length * 64, freedBytes: 0,
+                        const result = { batchId: 'batch-logs', mode: 'trash', inTrashBytes: trashed.length * 64, freedBytes: 0,
                             trashEntryIds: trashed.map(id => `e-${id}`), outcomes: trashed.map(itemId => ({ itemId, status: 'moved' })) };
+                        return input.deferMove ? input.deferMove.then(() => result) : result;
                     }
                     case RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE: {
                         const back = trashed;
@@ -569,8 +571,10 @@ describe('MachineStorageTab', () => {
         const seen = (assert: () => void) => vi.waitFor(async () => { await act(async () => {}); assert(); }, { timeout: 5_000 });
         afterEach(() => { viewport.count = 3; });
 
-        it('ticks two Sessions, reviews them, moves them to Trash and puts them back', async () => {
-            const { screen, calls } = await mountLogs({ sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows() });
+        it('opens directly ticked Session logs selected and names their loss', async () => {
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(), pileFreesBytes: 0,
+            });
             for (const id of ['old-one', 'old-two']) {
                 await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)?.props.accessibilityLabel)
                     .toBe(t('machineStorage.pile.collectLabel', { title: id })));
@@ -578,27 +582,98 @@ describe('MachineStorageTab', () => {
             }
             await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
             await seen(() => expect(calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET)).toHaveLength(2));
+            expect.soft(screen.getTextContent()).not.toContain(t('machineStorage.pile.frees', { amount: formatMachineBytes(0, 'storage') }));
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-two')).not.toBeNull());
+            expect.soft(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: t('machineStorage.review.title', { count: 2 }) });
+            expect(sheet.findByTestId('machine-storage-review-row-old-one')?.props.accessibilityState?.checked).toBe(true);
+            expect(sheet.getTextContent()).toContain(t('machineStorage.reasons.not_rebuildable'));
+        });
+
+        async function openLogReview(screen: Awaited<ReturnType<typeof mountLogs>>['screen']) {
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
             await act(async () => { screen.pressByTestId('machine-storage-pile-review'); });
             const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
             const Sheet = shown.component;
             const setChrome = vi.fn();
             const sheet = await renderScreen(<Sheet {...shown.props} onClose={vi.fn()} setChrome={setChrome} />);
-            for (const id of ['old-one', 'old-two']) {
-                await seen(() => expect(sheet.findByTestId(`machine-storage-review-row-${id}`)).not.toBeNull());
-                await act(async () => { sheet.pressByTestId(`machine-storage-review-row-${id}`); });
-            }
-            // Once all are ticked, the title no longer says that some stay.
-            expect.soft(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: t('machineStorage.review.title', { count: 2 }) });
-            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
-            await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+            return { sheet, setChrome };
+        }
 
-            // The list follows the Trash both ways without being left and opened again.
+        it('follows the Session move receipt while the Storage refresh is still held', async () => {
+            let finishMove!: () => void;
+            const deferMove = new Promise<void>(resolve => { finishMove = resolve; });
+            let finishSummary!: () => void;
+            const deferSummary = new Promise<void>(resolve => { finishSummary = resolve; });
+            let holdSummary = false;
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(), deferMove,
+                answer: rpc => holdSummary && rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
+                    ? deferSummary.then(() => ({ ...SUMMARY, agentSessionsAvailable: true })) : undefined,
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one-collect')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('local-history-session-old-one-collect'); });
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-one')).not.toBeNull());
+            const row = sheet.findByTestId('machine-storage-review-row-old-one');
+            if (!row?.props.accessibilityState?.checked) {
+                await act(async () => { sheet.pressByTestId('machine-storage-review-row-old-one'); });
+            }
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
+            const pileReads = calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET).length;
+            const summaryReads = calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET).length;
+            holdSummary = true;
+            try {
+                await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+                expect.soft(screen.getTextContent()).toContain('Moving to Trash…');
+                expect.soft(screen.findByTestId('machine-storage-pile-review') === null).toBe(true);
+                finishMove();
+                await seen(() => expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(summaryReads + 1));
+                expect.soft(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull();
+                expect.soft(screen.findByTestId('machine-storage-pile-review') === null).toBe(true);
+                expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET)).toHaveLength(pileReads);
+                expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1);
+                expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toMatchObject([
+                    { payload: { items: [{ ref: { itemId: 'old-one' }, claimedVerdict: 'caution' }] } },
+                ]);
+            } finally {
+                holdSummary = false;
+                finishMove();
+                finishSummary();
+            }
             await seen(() => expect(screen.findByTestId('local-history-session-old-one')).toBeNull());
-            expect(calls.find(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)?.payload)
-                .toMatchObject({ items: [{ ref: { itemId: 'old-one' }, claimedVerdict: 'caution' }, { ref: { itemId: 'old-two' }, claimedVerdict: 'caution' }] });
-            await seen(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull());
             await act(async () => { screen.pressByTestId('machine-storage-pile-undo'); });
-            await seen(() => expect(screen.findByTestId('local-history-session-old-two')).not.toBeNull());
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
+        });
+
+        it('describes an overdue log as leaving at the next cleanup and still gives future dates', async () => {
+            const past = new Date(2020, 6, 12).getTime();
+            const future = Date.now() + 14 * 86400_000;
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }],
+                rows: [logRow('overdue', pi, 'caution', 'not_rebuildable', { leavesAtMs: past }),
+                    logRow('future', pi, 'caution', 'not_rebuildable', { leavesAtMs: future })],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-future')).not.toBeNull());
+            expect.soft(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(past) }));
+            expect.soft(screen.getTextContent()).toContain('Leaves at the Agent’s next cleanup');
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(future) }));
+        });
+
+        it('gives compact Session activity its own line and makes the linked reason the link', async () => {
+            const project = 'Very long project path that can fill the whole subtitle at 390 pixels';
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }],
+                rows: [logRow('linked', pi, 'forbidden', 'facts_unavailable', { linkedSessionId: 'happier-1', project })],
+            });
+            await act(async () => {
+                screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 390 } } });
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-linked')).not.toBeNull());
+            expect.soft(screen.getTextContent()).not.toContain(`${project} · ${formatStorageDay(SUMMARY.sizedAt)}`);
+            expect.soft(screen.getTextContent()).not.toMatch(/Linked, so it stays\s*Linked/);
+            expect(screen.getTextContent()).toContain(formatStorageDay(SUMMARY.sizedAt));
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.staysLinked'));
         });
 
         it('gives a Session that stays no box and says why, and offers Codex and database Agents no control', async () => {

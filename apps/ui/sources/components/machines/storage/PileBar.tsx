@@ -118,18 +118,20 @@ export const PileBar = React.memo(function PileBar(
         ? t('machineStorage.pile.freed', { amount: amount(bar.freedBytes) })
         : bar.kind === 'checking'
           ? t('machineStorage.pile.checking', { count: bar.count })
-          : bar.kind === 'ready'
-            ? t('machineStorage.pile.items', { count: bar.count })
-            : bar.kind === 'dropped'
-              ? t('machineStorage.pile.items', { count: 0 })
-              : '';
+          : bar.kind === 'applying'
+            ? t(bar.mode === 'trash' ? 'machineStorage.pile.movingToTrash' : 'machineStorage.pile.deleting')
+            : bar.kind === 'ready'
+              ? t('machineStorage.pile.items', { count: bar.count })
+              : bar.kind === 'dropped'
+                ? t('machineStorage.pile.items', { count: 0 })
+                : '';
   const total =
     bar.kind === 'held'
       ? bar.inTrashBytes === null ? t('machineStorage.pile.sizeUnknown') : amount(bar.inTrashBytes)
       : bar.kind === 'checking'
-        ? amount(bar.freesBytes)
+        ? bar.freesBytes > 0 ? amount(bar.freesBytes) : ''
         : bar.kind === 'ready'
-          ? bar.freesBytes === null ? t('machineStorage.sizing') : t('machineStorage.pile.frees', { amount: amount(bar.freesBytes) })
+          ? bar.freesBytes === null ? t('machineStorage.sizing') : bar.freesBytes === undefined ? '' : t('machineStorage.pile.frees', { amount: amount(bar.freesBytes) })
           : bar.kind === 'freed'
             ? t('machineStorage.pile.goneForGood', { count: bar.count })
             : '';
@@ -206,7 +208,7 @@ export const PileBar = React.memo(function PileBar(
   const content = bar.kind === 'hidden' ? null : (
     <View style={styles.row}>
       <View style={styles.glyph}>
-        {bar.kind === 'checking' ? (
+        {bar.kind === 'checking' || bar.kind === 'applying' ? (
           <ActivitySpinner size="small" color={theme.colors.text.secondary} />
         ) : (
           <Icon

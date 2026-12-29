@@ -278,19 +278,18 @@ function AgentSessionRow(props: Readonly<{
     const title = row.title || row.remoteSessionId;
     const activity = formatStorageDay(row.updatedAtMs);
     const size = row.sizeBytes === null ? '—' : formatMachineBytes(row.sizeBytes, 'storage');
-    const leaves = describeLocalHistoryStay(row, props.removable);
+    const leaves = describeLocalHistoryStay(row, props.removable, props.compact);
     const onOpenLinked = row.linkedSessionId ? () => {
         router.push(buildScopedSessionRouteHref({ sessionId: row.linkedSessionId!, serverId: props.serverId }));
     } : undefined;
-    const links = (
+    const links = leaves || props.onKeep ? (
         <View style={[styles.links, props.compact ? null : styles.leaves]}>
-            <Text style={[styles.meta, props.compact ? null : styles.stay]} numberOfLines={2}>{leaves}</Text>
+            {leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay]} numberOfLines={2}>{leaves}</Text> : null}
             {props.onKeep ? <View><TextLinkButton size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
         </View>
-    );
-    const linked = onOpenLinked ? <TextLinkButton label={t('machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
-    const subtitle = [source?.label ?? row.source.agentId, row.project, props.compact ? activity : row.remoteSessionId,
-        props.compact && row.subagentTranscripts ? t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts }) : null]
+    ) : null;
+    const linked = onOpenLinked ? <TextLinkButton label={t(leaves === null ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
+    const subtitle = [source?.label ?? row.source.agentId, row.project, props.compact ? null : row.remoteSessionId]
         .filter(Boolean).join(' · ');
     return (
         <Item testID={`local-history-session-${row.remoteSessionId}`} title={title} subtitle={subtitle} subtitleLines={1}
@@ -310,8 +309,13 @@ function AgentSessionRow(props: Readonly<{
                     {links}
                 </View>
             )}
+            bottomElementInset="text"
             bottomElement={props.compact ? (
-                <View style={styles.figures}>{props.collect === undefined ? null : <TickSpace />}{links}{linked}</View>
+                <View style={styles.compactDetails}>
+                    <Text style={styles.meta}>{activity}{row.subagentTranscripts ? ` · ${t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts })}` : null}</Text>
+                    {links}
+                    {linked}
+                </View>
             ) : undefined} />
     );
 }
@@ -322,6 +326,7 @@ const styles = StyleSheet.create((theme) => ({
     tableHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8,
         borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.subtle },
     tickSpace: { marginRight: HAPPIER_PAGE_METRICS.rowLeadingGapPx - theme.space.s8 },
+    compactDetails: { alignItems: 'flex-start', gap: theme.space.s4 },
     figures: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     title: { flex: 1 },
     activity: { width: 85 },

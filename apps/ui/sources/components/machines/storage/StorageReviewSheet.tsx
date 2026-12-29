@@ -37,6 +37,7 @@ import type {
   MachineStorageFailure,
   MachineStorageResult,
 } from '@/sync/domains/machines/storage/machineRpc';
+import type { MachineStoragePileRef } from '@/sync/domains/machines/storage/machineStorageStore';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -76,7 +77,7 @@ export type StorageReviewSheetInput = Readonly<{
   machineName: string;
   homeDir: string | undefined;
   summary: StorageSummary;
-  refs: readonly Readonly<StorageItemRefV1>[];
+  refs: readonly MachineStoragePileRef[];
   trashEmptyAfterDays: number | null;
   nearlyFullThreshold: MachineVitalsAttentionInputV1['nearlyFull'];
   check: (refs: StorageItemRefV1[]) => Promise<MachineStorageResult<PileReviewV1>>;
@@ -165,7 +166,7 @@ function StorageReviewBody(props: ReviewProps) {
       }
       const model = buildStorageReview(result.value, props.summary.volumes);
       setReview(model);
-      setSelected(selectStorageReviewTicks(model));
+      setSelected(selectStorageReviewTicks(model, undefined, refs));
     });
   }, [
     check,
@@ -220,7 +221,7 @@ function StorageReviewBody(props: ReviewProps) {
       const next = selectStorageReviewApplyAfterStop(review, selected, nextReview, mode);
       if (!next) {
         setApplying(false);
-        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }));
+        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }, refs));
         return;
       }
       setSelected(new Set(next.items.map((item) => item.ref.itemId)));

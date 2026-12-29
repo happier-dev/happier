@@ -11,6 +11,7 @@ import { resolveMachineDiskAttentionKindV1, type MachineVitalsAttentionInputV1 }
 
 import { storagePathContains } from './storagePileModel';
 import { selectStorageHeadlineVolume, type StorageSummary, type StorageVolume } from './storageViewModel';
+import type { MachineStoragePileRef } from '@/sync/domains/machines/storage/machineStorageStore';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 
 /**
@@ -155,12 +156,14 @@ export function buildStorageReview(
 export function selectStorageReviewTicks(
   review: StorageReview,
   previous?: Readonly<{ review: StorageReview; selected: ReadonlySet<string> }>,
+  refs: readonly MachineStoragePileRef[] = [],
 ): ReadonlySet<string> {
   const before = new Map(previous?.review.going.map((row) => [row.itemId, row.verdict]));
+  const picked = new Set(refs.filter(ref => ref.explicitlyPicked).map(ref => ref.itemId));
   return new Set(review.going.filter((row) =>
     previous && before.get(row.itemId) === row.verdict
       ? previous.selected.has(row.itemId)
-      : storageVerdictStartsTicked(row.verdict),
+      : storageVerdictStartsTicked(row.verdict, picked.has(row.itemId)),
   ).map((row) => row.itemId));
 }
 

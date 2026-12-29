@@ -87,15 +87,17 @@ export function describeAgentRetention(row: LocalHistorySourceStatus): string {
 }
 
 /** When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. */
-export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean): string {
+export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean, linkedReasonInLink: boolean): string | null {
     const held = row.item?.verdict === 'forbidden' ? row.item.reason.code : null;
     if (held === 'in_use') return t('machineStorage.localHistory.inUse');
     if (row.leavesAtMs !== null) {
+        if (!row.kept && row.leavesAtMs <= Date.now()) return t('machineStorage.localHistory.leavesNextCleanup');
         return t(row.kept ? 'machineStorage.localHistory.keptUntil' : 'machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) });
     }
     if (removable && held === 'always_kept') return t('machineStorage.localHistory.staysKept');
     if (removable && held === 'facts_unavailable') {
-        return t(row.linkedSessionId ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.staysUnchecked');
+        if (row.linkedSessionId) return linkedReasonInLink ? null : t('machineStorage.localHistory.staysLinked');
+        return t('machineStorage.localHistory.staysUnchecked');
     }
     return t('machineStorage.localHistory.stays');
 }

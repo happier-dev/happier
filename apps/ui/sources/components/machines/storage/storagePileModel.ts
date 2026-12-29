@@ -53,8 +53,9 @@ export type StoragePileReceipt =
 
 export type StoragePileBar =
   | Readonly<{ kind: 'hidden' }>
-  /** `freesBytes` is null while the machine has not yet measured the pile as it now stands. */
-  | Readonly<{ kind: 'ready'; count: number; freesBytes: number | null }>
+  | Readonly<{ kind: 'applying'; mode: PileApplyResultV1['mode'] }>
+  /** A pending estimate is null. A pile without a byte estimate omits it. */
+  | Readonly<{ kind: 'ready'; count: number; freesBytes?: number | null }>
   | Readonly<{ kind: 'checking'; count: number; freesBytes: number }>
   /** Moved to Happier's Trash: the space is not back yet (R25). */
   | Readonly<{
@@ -212,14 +213,21 @@ export function describeStoragePileBar(
   input: Readonly<{
     pile: PileSummaryV1 | null;
     receipt: StoragePileReceipt | null;
+    applying?: PileApplyResultV1['mode'] | null;
     checking: Readonly<{ count: number; freesBytes: number }> | null;
     /** A collect or put-back is still on its way: the count is optimistic, the bytes are not yet the daemon's. */
     measuring?: boolean;
+    estimateChecked?: boolean;
   }>,
 ): StoragePileBar {
+  if (input.applying) return { kind: 'applying', mode: input.applying };
   if (input.checking) return { kind: 'checking', ...input.checking };
   const { pile, receipt } = input;
-  if (pile && pile.count > 0) return { kind: 'ready', count: pile.count, freesBytes: input.measuring ? null : pile.freesBytes };
+  if (pile && pile.count > 0) {
+    // The daemon's pre-review summary uses zero when it has no reclaimable-byte estimate.
+    const freesBytes = input.measuring ? null : pile.freesBytes || (input.estimateChecked ? 0 : undefined);
+    return { kind: 'ready', count: pile.count, freesBytes };
+  }
   if (receipt?.kind === 'emptied')
     return {
       kind: 'freed',
