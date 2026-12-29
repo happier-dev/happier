@@ -224,10 +224,9 @@ it.each([0, 1])('reconciles Home activity with %i input pending when ready follo
   // with retained input, then the final ready invalidates it.
   await push(2, { t: 'pending-changed', sid: sessionId, pendingVersion: 2, pendingCount: 1 });
   await push(3, { t: 'update-session', id: sessionId, latestTurnStatus: 'in_progress' });
-  await ready(4);
-  await push(5, { t: 'update-session', id: sessionId, latestTurnStatus: 'completed' });
+  await push(4, { t: 'update-session', id: sessionId, latestTurnStatus: 'completed' });
   expect(readTurnActivity).toHaveBeenCalledTimes(1);
-  await ready(6);
+  await ready(5);
   terminalRead.resolve({ pendingUserTurns: 0, activeTaskInFlight: false, turnInFlight: false, pendingInputCount: 0 });
   await vi.advanceTimersByTimeAsync(1_000);
 
