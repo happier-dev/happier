@@ -8,7 +8,7 @@ import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/Wor
 import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { KeyboardCommandPaletteBridge } from './KeyboardCommandPaletteBridge';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
-import { buildSessionCommands, setSessionCommandPalettePresented, type SessionCommandDemand } from './sessionCommands';
+import { buildBoardCommands, buildSessionCommands, setSessionCommandPalettePresented, type SessionCommandDemand } from './sessionCommands';
 import type { KeyboardCommandControls } from './buildCommandPaletteCommands';
 export { useCommandPalettePluginActionPresentation, type CommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
@@ -424,6 +424,10 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             shortcutLabels,
             keyboardCommandId,
             ...(keyboardCommandsRef.current ? { keyboardCommands: keyboardCommandsRef.current } : {}),
+            boardCommands: exactSessionContext && !requestedActiveSessionId && !keyboardCommandId
+                ? buildBoardCommands({ reader: currentUiContextReader,
+                    execute: (actionId, input) => actionExecutor.execute(actionId, input, { surface: 'ui' }) })
+                : [],
             sessionCommands: exactSessionContext ? buildSessionCommands({ reader: currentUiContextReader, shortcutLabels,
                 navigateToSession,
                 targetCommandIds: !requestedActiveSessionId ? derivedKeyboardCommands.filter(command => command.id.startsWith('session.action:')).map(command => command.id) : [],
@@ -701,6 +705,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const universalSearchRuntime = useMemo<UniversalSearchRuntime>(() => ({
         open: showCommandPalette,
         buildCommands: buildRuntimeCommands,
+        ownsOpenModal: modalId => openUniversalSearchModalRef.current?.id === modalId,
         subscribeSavedWorkflowCommands,
         subscribeModelFavorites: subscribeRuntimeModelFavorites,
         get routeSymbols() { return routeSymbolsRef.current; },

@@ -28,7 +28,13 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { ModalProvider } from '@/modal/ModalProvider';
+import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -47,11 +53,16 @@ vi.mock('react-native', async () => ({
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/boards/qa43-board' }).module);
 
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
+// jsdom cannot measure the native recycler. Render its rows through the real palette.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
 // Saving a file is the platform's own effect.
 vi.mock('@/sync/runtime/files/saveFileBytes', () => ({ saveFileBytes: vi.fn(async () => 'saved') }));
 
 // The Account fixture's real readiness graph belongs to collection, not a UI interaction deadline.
 await import('@/sync/syncEngine');
+await import('@/components/appShell/search/UniversalSearchModal');
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
@@ -68,7 +79,7 @@ afterEach(async () => {
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
     sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false,
-    commandContext?: Readonly<{ sideChat: React.ContextType<typeof SideChatContext> }>) {
+    commandContext?: Readonly<{ sideChat: React.ContextType<typeof SideChatContext>; palette?: true }>) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -130,7 +141,13 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
             </AppPaneProvider>
         );
         root.render(<InjectedAuthProvider credentials={credentials}>
-            {commandContext ? <CurrentUiContextCommandsProvider authority={authority ?? null}>
+            {commandContext?.palette ? <ModalProvider><MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost />
+                <CommandPaletteProvider><SideChatContext.Provider value={commandContext.sideChat}>
+                    {boardPanes}
+                </SideChatContext.Provider></CommandPaletteProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider></ModalProvider>
+            : commandContext ? <CurrentUiContextCommandsProvider authority={authority ?? null}>
                 <SideChatContext.Provider value={commandContext.sideChat}>{boardPanes}</SideChatContext.Provider>
             </CurrentUiContextCommandsProvider> : boardPanes}
         </InjectedAuthProvider>);
@@ -368,6 +385,84 @@ describe('What a person may do on a Board somebody shared with them', () => {
             expect(commandKeys()).not.toContain('board.askAgent');
             expect(commandKeys()).not.toContain('board.scheduleDigest');
         } finally { await screen.dispose(); }
+    });
+
+    it.each(['en', 'de'] as const)('opens the current Board commands from Ctrl+K in %s', async language => {
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslations(language);
+        const openDraft = vi.fn();
+        const sideChat = { openDraft } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
+        const screen = await mountBoard(undefined, () => storage.getState().applySettingsLocal({ preferredLanguage: language }),
+            undefined, true, sharedTextWidget(), 'view', board => board, undefined, false, { sideChat, palette: true });
+        const host = () => screen.find('universal-search-host');
+        const row = (key: string) => host()?.querySelector<HTMLElement>(`[data-testid="command-palette:option:${key}"]`) ?? null;
+        const keyDown = async (target: EventTarget, key: string, shortcut = false) => {
+            const meta = ['macos', 'ios'].includes(resolveKeyboardPlatform());
+            await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', {
+                key, code: shortcut ? 'KeyK' : key, bubbles: true, cancelable: true,
+                metaKey: shortcut && meta, ctrlKey: shortcut && !meta,
+            })));
+        };
+        const search = async (title: string) => {
+            if (!host()) await keyDown(document, 'k', true);
+            await screen.expectReady('universal-search-host');
+            await waitForHomeGovernance(() => expect(host()?.querySelector('input')).toBeTruthy());
+            const input = host()!.querySelector('input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, title);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        const changeAccess = async (access: 'view' | 'edit') => {
+            home!.boundary.seedAccountGrant('qa43-board', 'viewer', access);
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { await account.workflowArtifacts.read('qa43-board', { fresh: true }); });
+            } finally { account.dispose(); }
+        };
+        try {
+            await screen.expectReady('board-header.view-only');
+            expect(getPreferredLanguage()).toBe(language);
+            await screen.press('board-header.ask-agent');
+            const headerCall = openDraft.mock.calls[0];
+            expect(headerCall).toBeDefined();
+            openDraft.mockClear();
+
+            await search(t('sideChat.new'));
+            await waitForHomeGovernance(() => expect(row('board.askAgent')?.textContent ?? '').toContain(t('sideChat.new')));
+            await act(async () => { row('board.askAgent')!.click(); });
+            await screen.expectReady('universal-search-host', false);
+            await waitForHomeGovernance(() => expect(openDraft).toHaveBeenCalledExactlyOnceWith(...headerCall!));
+
+            await search(t('boards.digest.menu'));
+            expect(row('board.scheduleDigest')).toBeNull();
+            await keyDown(host()!.querySelector('input')!, 'Escape');
+            await screen.expectReady('universal-search-host', false);
+
+            await changeAccess('edit');
+            await screen.expectReady('board-header.settings');
+            await search(t('boards.digest.menu'));
+            await waitForHomeGovernance(() => expect(row('board.scheduleDigest')?.textContent ?? '').toContain(t('boards.digest.menu')));
+            await act(async () => { row('board.scheduleDigest')!.click(); });
+            await screen.expectReady('board-digest-sheet');
+            expect(screen.find('board-digest-sheet')?.textContent).toContain(t('boards.digest.title', { board: 'QA43 Board' }));
+            await keyDown(document.activeElement ?? document, 'Escape');
+            await screen.expectReady('board-digest-sheet', false);
+
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.schedule-digest');
+            await changeAccess('view');
+            await screen.expectReady('board-header.view-only');
+            await search(t('boards.digest.menu'));
+            expect(row('board.scheduleDigest')).toBeNull();
+
+            await screen.setFocus('filtered');
+            await search(t('sideChat.new'));
+            expect(row('board.askAgent')).toBeNull();
+        } finally {
+            await screen.dispose();
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
     });
 
     it('lets an editor change it, without the Share and Delete only its owner has', async () => {

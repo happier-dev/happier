@@ -10,6 +10,9 @@ import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFil
 import { normalizeWidgetSizeForSurfaceV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
 
+import { useOptionalUniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+import { useVisibleModalId } from '@/modal/ModalProvider';
+import { BOARD_PALETTE_COMMAND_IDS } from './boardPaletteCommandIds';
 import { useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -440,18 +443,23 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const hasArrivals = arrivals.pending.length > 0;
     const askAgentControl = sideChat && boardContext ? askAgent : undefined;
     const showSettings = canEdit || settingsOpen;
-    const scheduleDigestControl = showSettings && boardContext ? sendDigest : undefined;
+    const scheduleDigestControl = canEdit && boardContext ? sendDigest : undefined;
+    const search = useOptionalUniversalSearchRuntime();
+    const modalId = useVisibleModalId();
+    const paletteModalId = modalId && search?.ownsOpenModal?.(modalId) ? modalId : undefined;
     useCurrentUiContextLocalCommands([
         ...(hasArrivals ? [{
             key: 'board.arrivals.dismiss', title: t('boards.widgets.dismiss'), invoke: arrivals.dismiss,
         }] : []),
+    ], { contextKey: board.id });
+    useCurrentUiContextLocalCommands([
         ...(askAgentControl ? [{
-            key: 'board.askAgent', title: t('sideChat.new'), invoke: askAgentControl,
+            key: BOARD_PALETTE_COMMAND_IDS.askAgent, title: t('sideChat.new'), invoke: askAgentControl,
         }] : []),
         ...(scheduleDigestControl ? [{
-            key: 'board.scheduleDigest', title: t('boards.digest.menu'), invoke: scheduleDigestControl,
+            key: BOARD_PALETTE_COMMAND_IDS.scheduleDigest, title: t('boards.digest.menu'), invoke: scheduleDigestControl,
         }] : []),
-    ], { contextKey: board.id });
+    ], { contextKey: board.id, foregroundModalId: paletteModalId });
     const renderWidget = React.useCallback<BoardCanvasWidgetRender>((widget, state) => (
         <BoardWidgetCard
             boardId={board.id}

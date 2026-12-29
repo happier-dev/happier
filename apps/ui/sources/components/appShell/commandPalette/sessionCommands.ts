@@ -6,6 +6,8 @@ import { resolveSessionActionTitle } from '@/components/sessions/actions/session
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { openSessionCommandTarget } from '@/components/sessions/actions/openSessionCommandTarget';
 import { readSessionActionCommandIdentity } from '@/components/sessions/actions/sessionMenuCommands';
+import { isBoardPaletteCommandId } from '@/components/boards/boardPaletteCommandIds';
+import type { CurrentUiContextHostCommand } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { getKeyboardCommand } from '@/keyboard/commands';
 import type { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { t } from '@/text';
@@ -22,6 +24,43 @@ type SessionCommandParams = Readonly<{
     pickerContext?: InputTypePickerHostContext;
     navigateToSession?: ReturnType<typeof useNavigateToSession>;
 }>;
+
+async function invokeAfterPaletteCloses(
+    reader: CurrentUiContextReader,
+    command: CurrentUiContextHostCommand,
+    execute: SessionCommandParams['execute'],
+    waitForPage = false,
+) {
+    // Search dismisses before activation. Follow the current-context owner's push until
+    // this same mounted declaration returns to the page, or its presenter retires.
+    await new Promise<void>(resolve => {
+        let unsubscribe = () => {};
+        const check = () => {
+            const snapshot = reader.readCurrentUiContext();
+            const available = snapshot?.commands.some(candidate => reader.resolveCurrentUiCommand(candidate.id)?.command === command);
+            if ((!waitForPage && available) || command.isMounted?.() === false || snapshot?.navigation.area !== 'modal') { unsubscribe(); resolve(); }
+        };
+        unsubscribe = reader.subscribe(check);
+        check();
+    });
+    return executeMountedCurrentUiContextCommand({ reader, command, execute });
+}
+
+export function buildBoardCommands({ reader, execute }: Pick<SessionCommandParams, 'reader' | 'execute'>): Command[] {
+    if (!reader) return [];
+    return reader.readCurrentUiContext()?.commands.flatMap(descriptor => {
+        const resolved = reader.resolveCurrentUiCommand(descriptor.id);
+        const command = resolved?.command;
+        if (resolved?.retirementSignal.aborted || command?.kind !== 'hostLocal' || !isBoardPaletteCommandId(command.key)) return [];
+        return [{
+            id: command.key,
+            title: descriptor.title,
+            actionSpecId: 'ui.current_context.command.invoke',
+            category: t('commandPalette.commands.actionsCategory'),
+            action: async () => { presentActionExecutionResult(await invokeAfterPaletteCloses(reader, command, execute, true)); },
+        }];
+    }) ?? [];
+}
 
 export function buildSessionCommands(params: SessionCommandParams): Command[] {
     const reader = params.reader;
@@ -43,27 +82,12 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
         const identity = readSessionActionCommandIdentity(command.key);
         if (!identity) return [];
         const { id, metadata } = identity;
-        const invoke = async (execute: SessionCommandParams['execute']) => {
-            // Search dismisses before activation. Follow the current-context owner's push until
-            // this same mounted declaration returns to the page, or its presenter retires.
-            await new Promise<void>(resolve => {
-                let unsubscribe = () => {};
-                const check = () => {
-                    const snapshot = reader.readCurrentUiContext();
-                    const available = snapshot?.commands.some(candidate => reader.resolveCurrentUiCommand(candidate.id)?.command === command);
-                    if (available || command.isMounted?.() === false || snapshot?.navigation.area !== 'modal') { unsubscribe(); resolve(); }
-                };
-                unsubscribe = reader.subscribe(check);
-                check();
-            });
-            return executeMountedCurrentUiContextCommand({ reader, command, execute });
-        };
         const commandKey = command.key;
         return [{ id, chooseTarget: () => openTarget(commandKey, descriptor.title), actionSpecId: 'ui.current_context.command.invoke',
             title: descriptor.title, subtitle: descriptor.description, icon: metadata.icon,
             shortcut: params.shortcutLabels?.[id], category: t('commandPalette.commands.actionsCategory'),
             ...(params.contextCategory ? { contextCategory: params.contextCategory } : {}),
-            action: async () => { presentActionExecutionResult(await invoke(params.execute)); },
+            action: async () => { presentActionExecutionResult(await invokeAfterPaletteCloses(reader, command, params.execute)); },
         }];
     });
     const grouped = new Map<string, typeof commands>();
