@@ -37,10 +37,14 @@ function startsAgent(args: readonly string[]): boolean {
   return root === undefined || isRootPromptFlag(root) || root === 'resume' || (AGENT_IDS as readonly string[]).includes(root);
 }
 
+export function shouldShowAgentStartupProgress(args: readonly string[]): boolean {
+  return startsAgent(args) && [0, 1, 2].every(fd => isatty(fd))
+    && !argvBeforeOptionTerminator(args).some(arg => arg === '-p' || arg === '--print' || arg.startsWith('--prompt'));
+}
+
 /** One line at once in a person's terminal. Commands whose output another program reads stay as they are. */
 export function announceAgentStart(args: readonly string[]): void {
-  if (!startsAgent(args) || ![0, 1, 2].every(fd => isatty(fd))) return;
-  if (argvBeforeOptionTerminator(args).some(arg => arg === '-p' || arg === '--print' || arg.startsWith('--prompt'))) return;
+  if (!shouldShowAgentStartupProgress(args)) return;
   process.stderr.write(`Starting ${args[0] === undefined || args[0] === 'resume' ? 'Happier' : args[0]}…\n`);
 }
 

@@ -1,3 +1,5 @@
+import { readCliProcessArgs } from '@/cli/processArgs';
+import { parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
 import { logger } from '@/ui/logger';
 import { warn } from '@happier-dev/cli-common/output';
 export {
@@ -67,10 +69,17 @@ async function startDaemonForSessionCommand(): Promise<void> {
   };
   const isAnyStartInProgress = async () => await readStatus() === 'starting';
   // Sign-in may have started the daemon already. A second start would only find it and end.
-  const daemonProcess = await isAnyStartInProgress() ? null : await spawnDetachedDaemonStartSync();
+  const alreadyStarting = await isAnyStartInProgress();
+  const daemonProcess = alreadyStarting ? null : await spawnDetachedDaemonStartSync();
   if (daemonProcess) {
     logger.debug('Starting Happier background service...');
     daemonProcess.unref();
+  }
+  if (alreadyStarting || daemonProcess) {
+    const { shouldShowAgentStartupProgress } = await import('@/terminal/lent/lender');
+    if (shouldShowAgentStartupProgress(parseRuntimeContextPrefixArgs(readCliProcessArgs()).args)) {
+      process.stderr.write('Waiting for the Happier background service…\n');
+    }
   }
   const isStillStarting = async () => (daemonProcess !== null && hasObservableDaemonStartProcessRunning(daemonProcess))
     || await isAnyStartInProgress();
