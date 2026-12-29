@@ -1406,6 +1406,31 @@ test('runs with an installed copy do not wait for the installation of another ru
   assert.deepEqual(places, [], 'the lists of the files are gone');
 });
 
+test('runs that waited for the same installation run side by side once it is there', { skip, timeout: 60_000 }, async t => {
+  const { run, base, worker, repo, env, launcher } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 2 }] }));
+  assert.equal(run('--target=w', '--', 'cat', 'gone.txt').stdout, 'here');
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  const mirror = join(mirrors, readdirSync(mirrors)[0]);
+  const mark = join(mirror, readdirSync(mirror).find(name => name.endsWith('.ok')));
+  // A run that still reads the installation, whose mark is gone.
+  const lock = openSync(mark.replace(/ok$/u, 'lock'), 'r');
+  execFileSync('flock', ['-s', '3'], { stdio: ['ignore', 'inherit', 'inherit', lock] });
+  rmSync(mark);
+  const runs = ['one', 'two'].map((name, i) => {
+    const child = spawn(launcher, ['--target=w', '--', 'sh', '-c',
+      `touch ${base}/${name}; for i in $(seq 100); do [ ! -e ${base}/${['two', 'one'][i]} ] || exit 0; sleep 0.1; done; exit 9`], { cwd: repo, env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let said = '';
+    child.stderr.on('data', chunk => { said += chunk; });
+    return { waits: () => said.includes('another run is installing'), ended: new Promise(resolve => child.once('close', resolve)) };
+  });
+  for (let i = 0; i < 300 && !runs.every(one => one.waits()); i++) await sleep(100);
+  assert.ok(runs.every(one => one.waits()));
+  writeFileSync(mark, '');
+  closeSync(lock);
+  assert.deepEqual(await Promise.all(runs.map(one => one.ended)), [0, 0]);
+});
+
 test('runs send each content once, side by side', { skip, timeout: 90_000 }, async t => {
   const { base, run, write, worker } = checkout(t);
   const files = join(worker, '.happier-stack/run/files');

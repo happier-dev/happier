@@ -602,7 +602,8 @@ serve() { # checkout-id folder wait size places needs command...
     lock -n 7 && first=1 || first=''
     if [ -z "$first" ]; then
       say 'another run is installing the same dependencies; waiting'
-      lock -s 7; [ -f "$installed.ok" ] || lock 7
+      # Whoever got the lock alone would keep it through its run, and those behind it would go one after another.
+      until [ -f "$installed.ok" ] || lock -n 7; do sleep 1; done
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
