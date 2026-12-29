@@ -1,5 +1,5 @@
 import { AGENTS } from '../data/agents';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
@@ -332,17 +332,17 @@ export function R11AgentsIndexPage() {
                     </div>
                 </section>
 
-                <section className="ed-sec" style={{ paddingBottom: 96 }} aria-label="Install Happier">
+                <section className="ed-sec" style={{ paddingBottom: 96 }} aria-label="Get Happier">
                     <div className="wrap" style={{ textAlign: 'center' }}>
                         <h2 style={{ fontSize: 'var(--fs-h2)', marginBottom: 16 }}>
-                            One install, every coding agent on your machine.
+                            One app, every coding agent on your computer.
                         </h2>
                         <p style={{ color: 'var(--fg-2)', maxWidth: '52ch', margin: '0 auto 28px', fontSize: 17 }}>
-                            Install the CLI on your computer, pick any agent you have signed in, and follow the session
-                            from desktop, browser, or phone.
+                            Connect your computer, pick any agent you have signed in, and follow the session from desktop,
+                            browser or phone.
                         </p>
                         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 20 }}>
-                            <Island name="install-command" component={InstallCommand} />
+                            <R11GetHappier waitlist="agents" />
                         </div>
                     </div>
                 </section>

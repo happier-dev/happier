@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { COMPARISON_ROWS, RC_SCOPE_LIMIT, RC_SECTION, RC_STRENGTHS } from '../data/comparison';
 import { PAGE_PROSE } from '../data/pageProse';
@@ -418,7 +418,7 @@ export function R11VsRemoteControlPage() {
                                 {rich(PAGE_PROSE.vsRemoteControlPage.p7)}
                             </p>
                             <div data-cta-location="call-to-action" style={{ marginTop: 6, width: '100%', minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-                                <Island name="install-command" component={InstallCommand} />
+                                <R11GetHappier waitlist="vs-remote-control" />
                             </div>
                             <p style={{ maxWidth: '58ch', fontSize: 15, lineHeight: 1.6, color: 'var(--fg-2)' }}>
                                 Then <code className="mono">happier claude</code> in a repository, or{' '}

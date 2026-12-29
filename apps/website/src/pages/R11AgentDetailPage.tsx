@@ -1,6 +1,6 @@
 import { AGENTS, setupLinkFor, type AgentRecord, type ConnectedServiceId } from '../data/agents';
 import { DOCS_URL } from '../data/downloads';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
@@ -237,14 +237,14 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                     </section>
                 ) : null}
 
-                <section className="ed-sec" style={{ paddingBottom: 88 }} aria-label="Install and explore other agents">
+                <section className="ed-sec" style={{ paddingBottom: 88 }} aria-label="Get Happier and explore other agents">
                     <div className="wrap">
                         <div style={{ textAlign: 'center', marginBottom: 48 }}>
                             <h2 style={{ fontSize: 'var(--fs-stop)', marginBottom: 16 }}>
                                 Ready to run {agent.name} from anywhere?
                             </h2>
                             <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                <Island name="install-command" component={InstallCommand} />
+                                <R11GetHappier waitlist={`agent-${agent.slug}`} />
                             </div>
                         </div>
                         <div style={{ borderTop: '1px solid var(--line)', paddingTop: 28, display: 'flex', flexWrap: 'wrap', gap: '10px 20px', alignItems: 'center', justifyContent: 'center' }}>

@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { CODEX_COMPARISON_ROWS, CODEX_SCOPE_LIMIT, CODEX_SECTION } from '../data/codexRemote';
 import { PAGE_PROSE } from '../data/pageProse';
@@ -416,7 +416,7 @@ export function R11CodexRemotePage() {
                                 {rich(PAGE_PROSE.codexRemotePage.p7)}
                             </p>
                             <div data-cta-location="call-to-action" style={{ marginTop: 6, maxWidth: '100%', minWidth: 0 }}>
-                                <Island name="install-command" component={InstallCommand} />
+                                <R11GetHappier waitlist="vs-codex-remote" />
                             </div>
                             <p style={{ maxWidth: '58ch', fontSize: 15, lineHeight: 1.6, color: 'var(--fg-2)' }}>
                                 {rich(PAGE_PROSE.codexRemotePage.p8, {
