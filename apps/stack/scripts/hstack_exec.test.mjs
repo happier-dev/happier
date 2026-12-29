@@ -725,23 +725,28 @@ case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${ba
 });
 
 test('a worker keeps 10 GB free beyond what a run needs, and takes none while its load is far above its cores', { skip, timeout: 60_000 }, async t => {
-  const { base, repo, env, launcher } = checkout(t);
+  const { base, repo, env, launcher, worker } = checkout(t);
   const has = (free, cores) => {
     writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
     writeFileSync(join(base, 'worker-bin/nproc'), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
   };
-  has(17, 1000);
+  // Where a large run waits for memory, a small one leaves it the 12 GB it needs. Otherwise 8 are enough.
+  const large = join(worker, '.happier-stack/run/places/large.waits-0');
+  mkdirSync(dirname(large), { recursive: true });
+  writeFileSync(large, '');
+  has(21, 1000);
   const child = spawn(launcher, ['--worker', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
   const says = async text => { while (!said.includes(text)) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); } };
-  await says('w: 7 GB of memory free beyond the 10 that stay free, needs 8');
+  await says('w: 11 GB of memory free beyond the 10 that stay free, needs 12');
+  rmSync(large);
   has(18, 0);
   await says('takes runs below 0');
-  has(22, 1000);
+  has(18, 1000);
   assert.deepEqual(await once(child, 'close'), [0, null], said);
 });
 
@@ -1316,7 +1321,8 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   free(16);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
   free(13);
-  execFileSync('touch', ['-d', '130 seconds ago', join(worker, '.happier-stack/run/places/small-1.start')]);
+  // The place of the run that has just ended can still be held for a moment.
+  execFileSync('touch', ['-d', '130 seconds ago', ...[1, 2].map(place => join(worker, `.happier-stack/run/places/small-${place}.start`))]);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
 });
 

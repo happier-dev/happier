@@ -503,8 +503,11 @@ emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}
 
 # What has to be free beyond that, in GB, before a run starts. Half of the 200 large runs measured on 29 December 2026 never
 # had more than 7 GB, the largest kind 13, and that with files the system gives up when memory gets short. A small run cannot
-# use more than its limit of 8: with 12 for these too, 260 waited that day while each running one had 2 GB on average.
-needed_memory() { if [ "$1" = small ]; then echo 8; else echo 12; fi; } # size
+# use more than its limit of 8: with 12 for these too, 260 waited that day while each running one had 2 GB on average. But
+# where a large run waits, small ones that start with less would never leave it 12: it then waited for 41 minutes.
+needed_memory() { # size
+  if [ "$1" = small ] && [ -z "$(find "$HOME/.happier-stack/run/places" -name 'large.waits-*' -mmin -0.5 2>/dev/null)" ]; then echo 8; else echo 12; fi
+}
 
 # What has to be free on the disk, in GB: 8.6 always stay free, and each start looks again.
 needed_disk() { echo 10; }
@@ -557,7 +560,7 @@ probe_worker() { # caller size needs places
   free_memory "$(emergency_memory)"
   if [ "${memory:-0}" -lt "$(needed_memory "$2")" ]; then
     # It waits for memory: the others hold back for it, but not on a small computer, where it would hardly ever get so much.
-    [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory "$2"))) ] || gives_way "$2"
+    [ "${4:-1}" = 0 ] || [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory "$2"))) ] || gives_way "$2"
     echo "$memory GB $what, needs $(needed_memory "$2")"; return
   fi
   count_room "$2" "${4:-$(default_places)}"
@@ -599,10 +602,10 @@ serve() { # checkout-id folder wait size places needs command...
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache 12e9 cache
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
-  places=${places:-$(default_places)} needed=$(needed_memory "$size")
+  places=${places:-$(default_places)}
   said=''
   while :; do
-    free_memory "$(emergency_memory)"; count_room "$size" "$places"
+    needed=$(needed_memory "$size"); free_memory "$(emergency_memory)"; count_room "$size" "$places"
     if ! { gives_way "$size" && [ "$fit" -le 1 ]; } && [ "${memory:-$needed}" -ge "$needed" ]; then
       for place in $(seq "$places"); do
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
