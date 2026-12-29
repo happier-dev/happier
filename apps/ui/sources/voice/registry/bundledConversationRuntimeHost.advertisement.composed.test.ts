@@ -118,7 +118,8 @@ describe('realtime Voice tool advertisement cost', () => {
       const advertisement = await measure(tools);
       expect(advertisement.count).toBe(tools.length);
       expect(tools.filter(tool => tool.name === 'media_annotation_apply')).toHaveLength(1);
-      expect(advertisement.count).toBeLessThanOrEqual(34);
+      // Hanging up, asking what is watched and stopping one watch are said mid-call, so each is offered directly.
+      expect(advertisement.count).toBeLessThanOrEqual(37);
       expect(advertisement.bytes).toBeLessThan(previousBytes);
       console.info(JSON.stringify({ family, ...advertisement }));
     } finally {
