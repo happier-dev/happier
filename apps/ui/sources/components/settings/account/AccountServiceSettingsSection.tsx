@@ -484,7 +484,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         try {
             const launchInput = {
                 authority: createVerifiedAccountServiceAuthority(discovery),
-                intent: { kind: 'refresh' },
+                intent: { kind: 'refresh' as const },
                 returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
                 accountEntryReturnTo: '/settings/account',
                 transport: entry.transport,
