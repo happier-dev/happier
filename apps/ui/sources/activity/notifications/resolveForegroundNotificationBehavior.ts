@@ -31,7 +31,8 @@ type ForegroundNotificationArrival = Readonly<{
     sessionId: string | null;
     event: ActivityAttentionDeliveryEventKind;
     channel: ActivityAttentionDeliveryChannel;
-    personalEvent: ActivityAlertEventKind;
+    accountId?: string;
+    personalEvent?: ActivityAlertEventKind;
     eventIdentity?: string;
     committedLocalId?: string;
 }>;
@@ -143,6 +144,14 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
         return home.kind !== 'resolved' ? 'off' : await resolveWatchedNoticeBehavior({ serverId: home.profile.id,
             accountId: route.data.accountId, event: 'service_health', localSettings: params.localSettings, now: params.now });
     }
+    let providerNotice: ForegroundNotificationArrival | null = null;
+    if (route !== 'malformed' && route?.topic === 'connected_service_credential_health') {
+        const { homeServerIdentityId, serverUrl, accountId, sessionId } = route.data;
+        const home = resolveNotificationSavedHome({ serverId: null, serverUrl: serverUrl ?? '', homeServerIdentityId });
+        if (!home || (!sessionId && !accountId)) return 'off';
+        providerNotice = { serverId: home.id, sessionId: sessionId ?? null, event: 'connected_service_account_switch',
+            channel: 'expo_push', accountId };
+    }
     const remoteAlert = resolveRemoteAlertForegroundPresentation({
         data: params.content.data,
         isSessionVisible: params.isSessionVisible,
@@ -158,7 +167,7 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
             personalEvent: target.event,
             eventIdentity: target.eventIdentity,
         }
-        : resolveArrival(params.content);
+        : providerNotice ?? resolveArrival(params.content);
     if (!arrival) return 'off';
     // Same-Session suppression is exact-Home: the same Session id visible on
     // another Home never hides this one.
@@ -169,7 +178,8 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
     const resolution = await resolveServerCredentialAccountScope(arrival.serverId);
     // A Home alert names its recipient Account. When this device now holds a
     // different Account for that Home, the alert is not this Account's to present.
-    if (target && resolution.kind === 'bound' && resolution.scope.accountId !== target.alert.accountId) return 'off';
+    const recipient = target?.alert.accountId ?? arrival.accountId;
+    if (recipient && resolution.kind === 'bound' && resolution.scope.accountId !== recipient) return 'off';
     let accountSettings = resolution.kind === 'bound'
         ? readExactHomeAccountSettings(resolution.scope)
         : null;
@@ -202,7 +212,7 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
         : (plan.delivery === 'silent' || plan.sound.kind === 'none') && plan.foregroundBehavior === 'full'
             ? 'silent'
             : plan.foregroundBehavior;
-    if (arrival.sessionId && arrival.eventIdentity && behavior !== 'off') {
+    if (arrival.sessionId && arrival.personalEvent && arrival.eventIdentity && behavior !== 'off') {
         const presentation = {
             address: { serverId: resolution.scope.serverId, sessionId: arrival.sessionId },
             accountId: resolution.scope.accountId,

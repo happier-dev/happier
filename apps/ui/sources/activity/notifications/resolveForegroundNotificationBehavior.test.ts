@@ -181,6 +181,33 @@ describe('resolveForegroundNotificationBehavior', () => {
         })).resolves.toBe('full');
     });
 
+    it('presents a provider reconnect notice using the named Home Account’s policy for that event', async () => {
+        const home = await enrollHome('provider-health', {
+            attentionDeliveryPolicyV1: {
+                v: 1,
+                foregroundBehavior: 'full',
+                events: { ready: { enabled: false }, connected_service_account_switch: { enabled: true } },
+            },
+        });
+        const arrival = (accountId: string) => ({
+            content: { data: {
+                topic: 'connected_service_credential_health',
+                homeServerIdentityId: home.portableId,
+                registrationId: 'health-phone',
+                accountId,
+                serviceId: 'happier.scm.forge.github/github-account',
+                profileId: 'work',
+                status: 'reconnect_required',
+            } },
+            localSettings: {},
+            now: NOON,
+            isSessionVisible: nothingVisible,
+        });
+
+        await expect(resolveForegroundNotificationBehavior(arrival(home.scope.accountId))).resolves.toBe('full');
+        await expect(resolveForegroundNotificationBehavior(arrival('another-account'))).resolves.toBe('off');
+    });
+
     it('fails closed for a URL-only push whose Home this device cannot name exactly', async () => {
         await enrollHome('bravo', { attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full' } });
 
