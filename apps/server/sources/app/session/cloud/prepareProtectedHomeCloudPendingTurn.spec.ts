@@ -85,10 +85,12 @@ describe('a message in a cloud Session that runs in yolo', () => {
         expect(admitted.kind).toBe('admit');
         if (admitted.kind !== 'admit') return;
 
-        const replay = prepareProtectedHomeCloudPendingTurn({
+        const replayClaim = {
             ...scopedClaim,
             message: { ...scopedClaim.message, content: admitted.finalContent },
-        }, 'yolo', 'automatic');
-        expect(replay).toEqual(admitted);
+        };
+        expect(prepareProtectedHomeCloudPendingTurn(replayClaim, 'default', modelRef)).toEqual(admitted);
+        expect(prepareProtectedHomeCloudPendingTurn(replayClaim, 'default', 'automatic'))
+            .toEqual({ kind: 'reject', code: 'model_not_granted' });
     });
 });

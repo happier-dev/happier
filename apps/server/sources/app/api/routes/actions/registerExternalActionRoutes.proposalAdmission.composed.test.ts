@@ -598,22 +598,25 @@ describe('installed Session proposal admission at the Home mint route', () => {
             await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method: `machine:${method}`, params: {} }, reply);
             return reply;
         };
+        const missingRequesterIsolation = {
+            ok: false,
+            errorCode: 'target_unavailable',
+            effectAttempted: false,
+            failureCause: expect.objectContaining({ phase: 'rpc.admission.machine', errorCode: 'machine_unavailable' }),
+            machineAvailabilityDiagnostic: expect.objectContaining({ requiredFact: 'machine_operation_capability' }),
+        };
         // Driving a Machine unattended needs the computer the sign-in belongs to; every other call is decided by role.
         for (const accountId of drivesMachine ? ['other-account', 'account'] : ['other-account']) {
-            expect(await call(accountId, 'account_automation')).toHaveBeenCalledWith(expect.objectContaining({ ok: false,
-                errorCode: drivesMachine ? RPC_ERROR_CODES.MACHINE_REACH_DENIED : RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
-            }));
+            expect(await call(accountId, 'account_automation')).toHaveBeenCalledWith(expect.objectContaining(drivesMachine
+                ? { ok: false, errorCode: RPC_ERROR_CODES.MACHINE_REACH_DENIED, effectAttempted: false }
+                : missingRequesterIsolation));
         }
         expect(emitWithAck).not.toHaveBeenCalled();
         if (reviewWithdrawal) {
-            expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining({
-                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            }));
+            expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining(missingRequesterIsolation));
             expect(emitWithAck).not.toHaveBeenCalled();
             storage.state.accountGrants[0].accessLevel = 'view';
-            expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining({
-                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            }));
+            expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining(missingRequesterIsolation));
             expect(emitWithAck).not.toHaveBeenCalled();
             storage.state.operationProtocolCapabilities = { requesterExecutionIsolation: { protocolVersions: [1] } };
             storage.state.operationProtocolCapabilitiesRevision = 1;
@@ -628,9 +631,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(withdrawBeforeDispatch).toBe(false);
             expect(emitWithAck).toHaveBeenCalledTimes(1);
             emitWithAck.mockClear();
-            expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining({
-                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            }));
+            expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining(missingRequesterIsolation));
             expect(emitWithAck).not.toHaveBeenCalled();
         }
         expect(await call('account', 'account_automation', drivesMachine ? 'machine' : undefined)).toHaveBeenCalledWith({ ok: true,
