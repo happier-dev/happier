@@ -2,6 +2,7 @@ import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
 
 import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
 import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
+import { stringifyWellFormedJson } from '@/utils/text';
 import { takePreparsedAcpFrame } from './createAcpFilteredStdoutReadable';
 
 export class AcpNdJsonProtocolError extends Error {
@@ -173,7 +174,7 @@ export function createAcpNdJsonStream(
         options?.onMessageWritten?.(original);
         return;
       }
-      const content = JSON.stringify(message) + '\n';
+      const content = stringifyWellFormedJson(message) + '\n';
       options?.onMessageWriting?.(message);
       await getOutputWriter().write(textEncoder.encode(content));
       options?.onMessageWritten?.(original);

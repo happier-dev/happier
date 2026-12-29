@@ -23,6 +23,27 @@ it.each([['Session', openSession], ['Run', startRun]] as const)(
   }),
 );
 
+it.each([['Session', openSession], ['Run', startRun]] as const)(
+  'answers a text that was cut inside an emoji, and the message after it, in a %s',
+  (_surface, open) => withCodexEngine(async engine => {
+    const conversation = await open(engine, 'Summarize this: \ud83d');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      expect(engine.vendor.prompts[0]!.text).toContain('Summarize this: \ufffd');
+      await engine.vendor.say('A short summary.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+
+      await conversation.send('And a whole one: \u{1f600}');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      expect(engine.vendor.prompts[1]!.text).toContain('And a whole one: \u{1f600}');
+      await engine.vendor.say('The second summary.');
+      await engine.vendor.finishTurn();
+      await vi.waitFor(() => expect(conversation.shown()).toContain('The second summary.'));
+    } finally { await conversation.dispose(); }
+  }),
+);
+
 it('completes a Codex turn that delivered only a tool result', () => withCodexEngine(async engine => {
   const session = await openSession(engine, 'Run a command.');
   try {

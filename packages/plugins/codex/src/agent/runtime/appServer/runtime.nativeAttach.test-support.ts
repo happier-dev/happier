@@ -230,6 +230,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     // Independent Codex 0.162.1 control processes do not inherit the runtime's extra roots.
     let extraRoots: readonly string[] = [];
     socket.on('message', async (payload) => {
+      // Codex drops a frame with half a surrogate pair and answers nothing.
+      if (/\\ud[89a-f]/i.test(payload.toString())) return;
       const message = JSON.parse(payload.toString()) as {
         id?: number; method: string; params?: Record<string, unknown>;
       };
