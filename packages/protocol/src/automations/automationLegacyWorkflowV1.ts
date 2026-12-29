@@ -42,17 +42,22 @@ function storedTemplateSelection(params: LegacyStoredTemplate, machineId: string
   });
 }
 
+function buildLegacyWorkflowDefinition(template: LegacyStoredTemplate['template'], defaults: WorkflowDefinitionV1['defaults']): WorkflowDefinitionV1 {
+  const text = template.prompt?.trim() ? template.prompt : '';
+  return { version: 1, inputs: [], defaults, blocks: [{ kind: 'step', id: LEGACY_AUTOMATION_WORKFLOW_STEP_ID,
+    ...(text ? {} : { inputMode: 'none' as const }),
+    document: { text,
+      ...(template.displayText === undefined ? {} : { displayText: template.displayText }),
+      references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+}
+
 /** A presentation-only view of retained 0.2 content, never conversion/admission authority. */
 export function projectLegacyAutomationTemplateToWorkflowDefinitionV1(params: LegacyStoredTemplate & Readonly<{ machineId: string | null }>): WorkflowDefinitionV1 {
   const selection = storedTemplateSelection(params, params.machineId);
-  return { version: 1, inputs: [], defaults: selection?.success ? selection.data : {
+  return buildLegacyWorkflowDefinition(params.template, selection?.success ? selection.data : {
     ...(params.targetType === 'existing_session' && params.machineId !== null ? { conversation: { kind: 'existing_session' as const,
       sessionId: params.template.existingSessionId!, machineId: params.machineId } } : {}),
-  }, blocks: [{ kind: 'step', id: LEGACY_AUTOMATION_WORKFLOW_STEP_ID,
-    ...(params.template.prompt?.trim() ? {} : { inputMode: 'none' as const }),
-    document: { text: params.template.prompt?.trim() ? params.template.prompt : '',
-      ...(params.template.displayText === undefined ? {} : { displayText: params.template.displayText }),
-      references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+  });
 }
 
 function convertStoredTemplate(params: LegacyStoredTemplate, machineId: string | null,
@@ -82,7 +87,7 @@ function convertStoredTemplate(params: LegacyStoredTemplate, machineId: string |
   }) : incoming;
   if (!selection?.success || !selection.data.agentTarget) return refuse(params.template.runtimeDescriptorV1
     ? 'runtime_descriptor_unsupported' : 'settings_unrepresentable');
-  const definition = { ...projectLegacyAutomationTemplateToWorkflowDefinitionV1({ ...params, machineId }), defaults: selection.data };
+  const definition = buildLegacyWorkflowDefinition(params.template, selection.data);
   const validated = validateWorkflowDefinition(definition);
   const project = lazyZodSchema(() => z.extend(z.omit(WorkflowProjectTargetV1Schema, { machineId: true }), {
     machineId: z.optional(WorkflowProjectTargetV1Schema.shape.machineId),
