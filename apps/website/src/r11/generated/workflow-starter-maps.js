@@ -1828,6 +1828,24 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Leave the Task for review"
   },
   {
+   "nodeId": "resolve-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Resolve a linked issue or pull request"
+  },
+  {
+   "nodeId": "read-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Read the linked GitHub conversation"
+  },
+  {
+   "nodeId": "post-task-result",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Post the Task result on GitHub"
+  },
+  {
    "nodeId": "check-pr#otherwise",
    "kind": "otherwiseBranch",
    "parentNodeId": "check-pr",
@@ -1972,6 +1990,24 @@ export const WORKFLOW_STARTER_MAPS = {
    "kind": "action",
    "parentNodeId": "check-pr#then",
    "label": "Leave the Task for review"
+  },
+  {
+   "nodeId": "resolve-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Resolve a linked issue or pull request"
+  },
+  {
+   "nodeId": "read-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Read the linked GitHub conversation"
+  },
+  {
+   "nodeId": "post-task-result",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Post the Task result on GitHub"
   },
   {
    "nodeId": "check-pr#otherwise",

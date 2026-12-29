@@ -390,7 +390,7 @@ export const WORKFLOW_STARTERS = [
    "note": "event"
   },
   "agentSteps": 2,
-  "actions": 7,
+  "actions": 10,
   "waitsForYou": false
  },
  {
@@ -404,7 +404,7 @@ export const WORKFLOW_STARTERS = [
    "note": "or add a trigger"
   },
   "agentSteps": 3,
-  "actions": 12,
+  "actions": 15,
   "waitsForYou": false
  },
  {
