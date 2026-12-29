@@ -54,6 +54,7 @@ export const english = {
             attention: 'Needs attention',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'The Environment’s computer changed. The event’s author must choose the new computer in Edit Event and save.',
             credentialMissing: 'Credential required',
             credentialRevoked: 'Credential revoked',
             rateLimited: 'Rate limited',

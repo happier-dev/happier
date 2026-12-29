@@ -7062,6 +7062,7 @@ const es = {
             attention: 'Requiere atención',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'El ordenador del entorno ha cambiado. Quien configuró el evento debe elegir el nuevo ordenador en Editar evento y guardar.',
             credentialMissing: 'Se requieren credenciales',
             credentialRevoked: 'Credencial revocada',
             rateLimited: 'Límite de solicitudes alcanzado',

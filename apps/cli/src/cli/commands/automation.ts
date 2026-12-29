@@ -242,7 +242,9 @@ export async function handleAutomationCommand(
       for (const automation of result.automations) {
         const state = automation.enabled ? chalk.green('active') : chalk.yellow('paused');
         const name = 'displayUnavailable' in automation ? '(display unavailable)' : automation.name || '(unnamed)';
-        console.log(`${automation.id}\t${name}\t${state}`);
+        const needsSetup = automation.triggers.some(trigger => trigger.kind === 'pluginEvent' && trigger.sourceSetupRequired);
+        const setup = needsSetup ? chalk.yellow('needs setup (Environment computer changed)') : null;
+        console.log([automation.id, name, state, ...(setup ? [setup] : [])].join('\t'));
       }
     }
     if (result.nextCursor) {

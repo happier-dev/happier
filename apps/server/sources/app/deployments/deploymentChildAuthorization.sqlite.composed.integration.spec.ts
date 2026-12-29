@@ -7198,15 +7198,46 @@ describe('deployment children retain their controller Action authority', () => {
                             serverHttpBaseUrl: origin, attribution: { serverId: receiverServerId, accountId: f.account.id,
                                 machineId: f.controller.id, installationId: f.controller.installationId } })
                             .retain({ scopeId: triggerId, machineId: f.controller.id, automationId });
-                        const added = await fetch(`${origin}/v3/automations`, { method: 'POST',
-                            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                        const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+                        const trigger = { ...input.trigger, eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded,
+                            displayLabel: 'After a deploy', sourceInstanceId: 'deployments:environment',
+                            sourceConfig: { v: 1, serverId, environmentId: f.environment.id, observingSince: 1 } };
+                        const added = await fetch(`${origin}/v3/automations`, { method: 'POST', headers,
                             body: JSON.stringify({ automationId, name: 'After a deploy', enabled: true, assignments: [{ machineId: f.controller.id }],
                                 executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Check it' }),
                                     deploymentEnvironment: input.observationOnly.deploymentEnvironment },
-                                triggers: [{ triggerId, trigger: { ...input.trigger, eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded, displayLabel: 'After a deploy',
-                                    sourceInstanceId: 'deployments:environment',
-                                    sourceConfig: { v: 1, serverId, environmentId: f.environment.id, observingSince: 1 } } }] }) });
+                                triggers: [{ triggerId, trigger }] }) });
                         expect(added.status, await added.clone().text()).toBe(200);
+                        if (contentMode === 'plain') {
+                            // Seed an existing watch on the retired installation. Only the replacement daemon runs here.
+                            const retired = f.outsider;
+                            const before = await db.deploymentEnvironment.update({ where: { id: f.environment.id },
+                                data: { controllerMachineId: retired.id }, select: { revision: true } });
+                            const saved = await db.automationTrigger.update({ where: { id: triggerId },
+                                data: { watcherMachineId: retired.id, watcherMachineInstallationId: retired.installationId },
+                                select: { revision: true } });
+                            await db.machine.update({ where: { id: retired.id }, data: { active: false } });
+                            const manager = f.controller.accountId;
+                            await db.teamMembership.updateMany({ where: { teamId: f.team!.id, accountId: manager },
+                                data: { role: 'admin' } });
+                            await db.machineGrant.updateMany({ where: { teamId: f.team!.id, machineId: { in: [f.member.id, f.builder.id] } },
+                                data: { accessLevel: 'admin' } });
+                            const moved = await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, manager, {
+                                serverId, environmentId: f.environment.id, controllerMachineId: f.controller.id,
+                                expectedRevision: before.revision,
+                            }));
+                            expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true });
+                            const url = `${origin}/v3/automations/${automationId}`;
+                            const detail = await fetch(url, { headers });
+                            expect(detail.status).toBe(200);
+                            expect(await detail.json()).toMatchObject({ triggers: [{ id: triggerId,
+                                sourceSetupRequired: 'deploymentControllerChanged', observation: { watcher: { machineId: retired.id } } }] });
+                            const { enabled, ...replacementTrigger } = trigger;
+                            const restored = await fetch(`${url}/triggers`, { method: 'PATCH', headers,
+                                body: JSON.stringify({ triggerId, expectedRevision: saved.revision, enabled, trigger: replacementTrigger }) });
+                            expect(restored.status, await restored.clone().text()).toBe(200);
+                            expect((await restored.json()).triggers[0]).not.toHaveProperty('sourceSetupRequired');
+                        }
                         const row = await db.automationTrigger.findFirstOrThrow({ where: { id: triggerId, automationId },
                             select: { automationId: true, revision: true, sourceSelectorId: true, watcherMachineId: true } });
                         expect(row.watcherMachineId).toBe(f.controller.id);

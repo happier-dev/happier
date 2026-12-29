@@ -11,7 +11,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from '@/components/automations/editor/PluginEventAutomationEditor';
-import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceRemoval, formatAutomationSourceSetupWarning } from '@/components/automations/list/automationListFormatting';
 import { Item } from '@/components/ui/lists/Item';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -105,7 +105,8 @@ export function TriggerPluginEventRows(props: Readonly<{
         && (props.accountLifetime === undefined || seedRead.lifetime === props.accountLifetime)
         && seedRead.lifetime?.isCurrent() === true ? seedRead : null;
     const removal = formatAutomationSourceRemoval(props.when.sourceStatus);
-    const sourceLabel = removal?.label ?? props.when.value?.displayLabel
+    const sourceLabel = formatAutomationSourceSetupWarning(props.when.sourceSetupRequired)
+        ?? removal?.label ?? props.when.value?.displayLabel
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;

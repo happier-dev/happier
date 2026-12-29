@@ -7085,6 +7085,7 @@ const zhHant = {
             attention: '需要注意',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: '環境的電腦已更換。設定此事件的人需要在「編輯事件」中選擇新電腦並儲存。',
             credentialMissing: '需要憑證',
             credentialRevoked: '憑證已撤銷',
             rateLimited: '已達速率限制',

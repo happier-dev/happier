@@ -7202,6 +7202,7 @@ const eventAutomationComposerTranslations = { fr: {
             attention: 'Nécessite ton attention',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'L’ordinateur de l’environnement a changé. La personne qui a configuré l’événement doit choisir le nouvel ordinateur dans Modifier l’événement, puis enregistrer.',
             credentialMissing: 'Identifiants requis',
             credentialRevoked: 'Identifiants révoqués',
             rateLimited: 'Limite de débit atteinte',

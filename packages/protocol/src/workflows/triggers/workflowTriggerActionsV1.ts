@@ -78,7 +78,7 @@ export const WorkflowTriggerSummaryInputV1Schema = lazyZodSchema(() => {
       nextRunAt: zMini.optional(AutomationScheduleTriggerProjectionSchema.shape.nextRunAt),
       remainingOccurrences: AutomationScheduleTriggerProjectionSchema.shape.remainingOccurrences,
     }),
-    zMini.extend(zMini.pick(AutomationPluginEventTriggerProjectionSchema, { kind: true, eventRef: true }), historyIdentity),
+    zMini.extend(zMini.pick(AutomationPluginEventTriggerProjectionSchema, { kind: true, eventRef: true, sourceSetupRequired: true }), historyIdentity),
     zMini.extend(zMini.pick(AutomationSessionLifecycleTriggerProjectionSchema, { kind: true, events: true, filter: true }), historyIdentity),
     zMini.extend(zMini.pick(AutomationRunLifecycleTriggerSchema, { kind: true, condition: true }), historyIdentity),
     z.strictObject({ kind: z.literal('prComment'), ...historyIdentity }),
@@ -158,6 +158,7 @@ export type WorkflowTriggerSummarySourceTriggerV1 =
   | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
       kind: 'pluginEvent';
       eventRef: Extract<WorkflowTriggerSummaryInputV1, { kind: 'pluginEvent' }>['eventRef'];
+      sourceSetupRequired?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'pluginEvent' }>['sourceSetupRequired'];
       sourceContractVersion?: number | null;
       sourceSelectorId?: string | null;
     }>)
@@ -202,7 +203,10 @@ export function summarizeWorkflowTriggerInputsV1(row: Readonly<{
           break;
         }
         case 'pluginEvent':
-          if (!isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)) summary.triggers.push({ ...historyIdentity, kind: trigger.kind, eventRef: trigger.eventRef });
+          if (!isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)) summary.triggers.push({
+            ...historyIdentity, kind: trigger.kind, eventRef: trigger.eventRef,
+            ...(trigger.sourceSetupRequired === undefined ? {} : { sourceSetupRequired: trigger.sourceSetupRequired }),
+          });
           break;
         case 'sessionLifecycle': summary.triggers.push({
           ...historyIdentity,

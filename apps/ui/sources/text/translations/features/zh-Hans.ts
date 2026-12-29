@@ -7064,6 +7064,7 @@ const zhHans = {
             attention: '需要注意',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: '环境的电脑已更换。设置此事件的人需要在「编辑事件」中选择新电脑并保存。',
             credentialMissing: '需要凭证',
             credentialRevoked: '凭证已撤销',
             rateLimited: '已达到速率限制',

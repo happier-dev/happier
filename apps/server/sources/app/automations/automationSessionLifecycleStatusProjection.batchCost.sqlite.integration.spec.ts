@@ -120,6 +120,7 @@ describe('loadAutomationSessionLifecycleStatusProjections SQL cost contract (SQL
             id: automation.id,
             accountId: account.id,
             enabled: true,
+            deploymentEnvironmentId: null,
             triggers: triggers as AutomationTriggerSummarySource['triggers'],
         }];
 
@@ -212,6 +213,7 @@ describe('loadAutomationSessionLifecycleStatusProjections SQL cost contract (SQL
             id: automation.id,
             accountId: account.id,
             enabled: true,
+            deploymentEnvironmentId: null,
             triggers: triggers as AutomationTriggerSummarySource['triggers'],
         }];
 

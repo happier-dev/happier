@@ -11,7 +11,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { AutomationTriggerDetailSchema } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { AutomationTriggerDetailSchema, AutomationTriggerListItemSchema } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 // Configuration is the process/environment Home boundary; the Action owner stays real.
@@ -141,7 +141,14 @@ describe('handleAutomationCommand', () => {
     }, expect.objectContaining({ surface: 'cli', authority: 'present_user' }));
   });
 
-  it('lists automations with stable ids in human and JSON output', async () => {
+  it('lists stable ids and shows a deployment Event needs setup in human and JSON output', async () => {
+    const trigger = AutomationTriggerListItemSchema.parse({
+      id: 'saved-trigger', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+      eventRef: { pluginId: 'happier.deployments', localId: 'deployment-succeeded' },
+      sourceSelectorId: '6a5a55a0-e128-4cfd-a50c-abfe29b0b8d7', sourceContractVersion: 1,
+      observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+      sourceSetupRequired: 'deploymentControllerChanged',
+    });
     const listAutomationDefinitionsFn = vi.fn(async () => ({
       automations: [{
         id: 'automation-2',
@@ -155,7 +162,7 @@ describe('handleAutomationCommand', () => {
         createdAt: 1,
         updatedAt: 2,
         assignments: [],
-        triggers: [],
+        triggers: [trigger],
       }],
       nextCursor: null,
     }));
@@ -171,6 +178,7 @@ describe('handleAutomationCommand', () => {
       expect(humanOutput.text()).toContain('automation-2');
       expect(humanOutput.text()).toContain('Nightly review');
       expect(humanOutput.text()).toContain('paused');
+      expect(humanOutput.text()).toContain('needs setup');
     } finally {
       humanOutput.restore();
     }
@@ -182,7 +190,8 @@ describe('handleAutomationCommand', () => {
         ok: true,
         kind: 'automation_list',
         data: {
-          automations: [{ id: 'automation-2', name: 'Nightly review', enabled: false }],
+          automations: [{ id: 'automation-2', name: 'Nightly review', enabled: false,
+            triggers: [{ id: trigger.id, sourceSetupRequired: 'deploymentControllerChanged' }] }],
           nextCursor: null,
         },
       });

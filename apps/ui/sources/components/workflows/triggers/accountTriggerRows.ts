@@ -7,7 +7,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
-import { formatAutomationSourceRemoval, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceRemoval, formatAutomationSourceSetupWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
 
 import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
@@ -88,6 +88,9 @@ export function projectAccountTriggerRows(params: Readonly<{
                 : attachment.workflowDefinitionId ? { kind: 'workflow' as const, ref: attachment.workflowDefinitionId } : undefined;
             // The page only lists an automation that holds its own steps: unread steps never make it a deleted workflow.
             const ownStepsUnread = !set && !target;
+            const sourceWarning = attachment.summary.kind === 'pluginEvent'
+                ? formatAutomationSourceSetupWarning(attachment.summary.sourceSetupRequired)
+                : null;
             return {
                 automationId: attachment.automationId,
                 triggerId: attachment.triggerId,
@@ -103,6 +106,7 @@ export function projectAccountTriggerRows(params: Readonly<{
                 ...(set?.turnOffPending ? { turnOffPending: true as const } : {}),
                 ...(set && isWorkflowTriggerSourceGone(set) ? { sourceGone: true as const } : {}),
                 ...(legacy ? { legacy } : {}),
+                ...(sourceWarning ? { sourceWarning } : {}),
                 attachment,
                 relation: attachment.summary.kind === 'action' ? attachment.summary.phase
                     : attachment.summary.kind === 'schedule' ? 'schedule' : 'event',
@@ -125,7 +129,8 @@ export function projectAccountTriggerRows(params: Readonly<{
         const leadsWithThen = trigger === null && !legacy;
         const off = set.turnOffPending !== true && (!set.enabled || trigger?.enabled === false);
         const sourceWarning = trigger?.kind === 'pluginEvent'
-            ? (off ? null : formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason))
+            ? formatAutomationSourceSetupWarning(trigger.sourceSetupRequired)
+                ?? (off ? null : formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason))
                 ?? formatAutomationSourceRemoval(trigger.sourceStatus)?.label
             : null;
         return {

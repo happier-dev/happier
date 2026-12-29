@@ -77,14 +77,15 @@ export type SessionLifecycleWhen = {
     }>;
 }[keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1];
 
-type PluginEventSourceStatus = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'pluginEvent' }>['sourceStatus'];
+type SavedPluginEventTrigger = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'pluginEvent' }>;
 
 export type TriggerWhenValue =
     | AutomationRunLifecycleTrigger
     | AutomationActionTrigger
     | Readonly<{ kind: 'pluginEvent'; value: PluginEventTriggerInput | null; eventRef?: Readonly<{ pluginId: string; localId: string }>;
         observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null;
-        sourceStatus?: PluginEventSourceStatus;
+        sourceSetupRequired?: SavedPluginEventTrigger['sourceSetupRequired'];
+        sourceStatus?: SavedPluginEventTrigger['sourceStatus'];
         /** The Machine a saved source is watched from; a new one names its own in `value`. */
         watcherMachineId?: string }>
     | SessionLifecycleWhen
@@ -566,6 +567,7 @@ export function readTriggerWhen(
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
+        ...('sourceSetupRequired' in trigger && trigger.sourceSetupRequired ? { sourceSetupRequired: trigger.sourceSetupRequired } : {}),
         ...('sourceStatus' in trigger && trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
         ...('observation' in trigger && trigger.observation.kind !== 'durablePush' && trigger.observation.watcher
             ? { watcherMachineId: trigger.observation.watcher.machineId } : {}),

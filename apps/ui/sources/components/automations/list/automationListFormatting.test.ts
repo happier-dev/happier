@@ -25,6 +25,7 @@ import {
     formatAutomationScheduleLabel,
     formatAutomationSourceStatusWarning,
     formatAutomationTriggerLabel,
+    formatAutomationTriggerObservationWarning,
     formatAutomationTriggerStatusLabel,
 } from './automationListFormatting';
 
@@ -178,6 +179,18 @@ describe('formatAutomationTriggerLabel', () => {
             },
             sourceCatalogStatus: null,
         }))).toBe('Waiting to retry');
+    });
+
+    it('shows a saved deployment Event needs setup even while the Automation is paused', () => {
+        const trigger = AutomationTriggerListItemSchema.parse({
+            id: 'moved-event', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+            eventRef: { pluginId: 'happier.deployments', localId: 'deployment-succeeded' }, sourceSelectorId,
+            sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+            sourceStatus: null, sourceCatalogStatus: null, sourceSetupRequired: 'deploymentControllerChanged',
+        });
+        expect(formatAutomationTriggerStatusLabel(trigger)).toBe(t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'));
+        expect(formatAutomationTriggerObservationWarning(trigger, false))
+            .toBe(t('settingsPlugins.eventAutomationComposer.sourceStatusCode.deploymentControllerChanged'));
     });
 
     it('presents Deployment refusal codes in source status warnings using canonical Deployment refusal copy (H3)', () => {

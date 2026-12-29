@@ -68,6 +68,7 @@ export function formatAutomationTriggerStatusLabel(
     if (!automationEnabled) return t('automations.detail.status.paused');
     if (!trigger.enabled) return t('automations.detail.status.paused');
     if (trigger.kind === 'pluginEvent') {
+        if (trigger.sourceSetupRequired) return t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention');
         return trigger.sourceStatus === null
             ? t('automations.detail.event.sourceStatusUnreported')
             : t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${trigger.sourceStatus.state}`);
@@ -81,7 +82,10 @@ export function formatAutomationTriggerObservationWarning(
     automationEnabled = true,
     renewalMachineName?: string,
 ): string | null {
-    if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
+    if (trigger?.kind !== 'pluginEvent') return null;
+    const setupWarning = formatAutomationSourceSetupWarning(trigger.sourceSetupRequired);
+    if (setupWarning) return setupWarning;
+    if (!automationEnabled || !trigger.enabled) return null;
     const deliveryWarning = trigger.webhookDeliveryAttention === 'terminated'
         ? formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason) ?? t('automations.detail.event.webhookTerminated')
         : trigger.webhookDeliveryAttention === 'historyGap'
@@ -114,6 +118,12 @@ const SOURCE_STATUS_CODE_PREFIX = 'settingsPlugins.eventAutomationComposer.sourc
 export function formatAutomationSourceStatusCode(code: string): string | null {
     const key = `${SOURCE_STATUS_CODE_PREFIX}${code}`;
     return hasTranslation(key) ? tLoose(key) : null;
+}
+
+export function formatAutomationSourceSetupWarning(
+    reason: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceSetupRequired'],
+): string | null {
+    return reason === undefined ? null : t(`${SOURCE_STATUS_CODE_PREFIX}${reason}`);
 }
 
 export function formatAutomationWebhookTerminationReason(reason: AutomationWebhookTerminationReasonV1 | undefined): string | null {

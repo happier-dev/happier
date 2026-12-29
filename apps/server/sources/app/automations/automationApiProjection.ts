@@ -149,6 +149,7 @@ function triggerProjection(
         sourceSelectorId: required(trigger.sourceSelectorId, "sourceSelectorId"),
         sourceContractVersion: required(trigger.sourceContractVersion, "sourceContractVersion"),
         observation,
+        ...(status?.sourceSetupRequired ? { sourceSetupRequired: status.sourceSetupRequired } : {}),
         sourceStatus: status?.sourceStatus ?? null,
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
         ...(status?.webhookRenewalWarning ? { webhookRenewalWarning: status.webhookRenewalWarning } : {}),

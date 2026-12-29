@@ -422,6 +422,12 @@ matching 0.3 App and Home sources because older development clients validate
 the selected rows strictly. The persisted Automation shape and the V3
 withdrawal receipt stay the same.
 
+Deployment succeeded triggers on an Environment may carry the optional
+`sourceSetupRequired: 'deploymentControllerChanged'` reason in the V3 Event
+projection and its attached Workflow summary. The saved watcher stays in place
+until its author edits the Event. Match 0.3 readers and the Home for the
+strict V3 projection and Action result.
+
 ## Requester Asks on another person's Machine (unreleased 0.3)
 
 Installation-sealed requester credentials can carry `accountXWingPublicKey`, the

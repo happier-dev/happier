@@ -370,7 +370,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
         if (selected.length === 0) return { page: { attached: [], nextCursor: null, skippedNotSharedCount }, actorReferences: [] };
         const ids = selected.map(row => row.id);
         const rows = await tx.automation.findMany({ where: { id: { in: [...new Set(selected.map(row => row.automation.id))] } },
-            select: { id: true, accountId: true, workflowDefinitionId: true, enabled: true,
+            select: { id: true, accountId: true, workflowDefinitionId: true, enabled: true, deploymentEnvironmentId: true,
                 triggers: { where: { deletedAt: null, id: { in: ids } },
                     select: { ...summaryTriggerSelect, ...automationActionTriggerConfigurationSelect } },
                 account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });

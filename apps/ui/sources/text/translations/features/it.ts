@@ -7175,6 +7175,7 @@ const it = {
             attention: 'Richiede attenzione',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'Il computer dell’ambiente è cambiato. Chi ha configurato l’evento deve scegliere il nuovo computer in Modifica evento e salvare.',
             credentialMissing: 'Credenziali richieste',
             credentialRevoked: 'Credenziali revocate',
             rateLimited: 'Limite di frequenza raggiunto',

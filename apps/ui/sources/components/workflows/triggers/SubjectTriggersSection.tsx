@@ -561,7 +561,9 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
   return (
     <View ref={anchorRef} collapsable={false}>
       <Item testID={`subject-triggers-read-only:${row.automationId}:${row.triggerId ?? 'manual'}`}
-        title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle} subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author)} dimmed={row.off}
+        title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle}
+        subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author, row.sourceWarning)}
+        dimmed={row.off}
         icon={<Icon name={row.glyph} color={theme.colors.text.secondary} />}
         onPress={canOpen ? handlePress : undefined} rightElementOutsidePressable rightElement={menu} />
     </View>
@@ -611,8 +613,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const failedRunId = outcome?.failedRunId;
   // A watcher that cannot observe (its typed source status) is said on its row, where a stuck start is looked for;
   // pressing the row opens the trigger to fix it (DEPLOY-AUDIT-1123).
-  const sourceWarning = row.off ? null : formatAutomationWebhookTerminationReason(row.attachment?.webhookTerminationReason)
-    ?? formatAutomationSourceStatusWarning(row.attachment?.sourceStatus);
+  const sourceWarning = row.sourceWarning ?? (row.off ? null : formatAutomationWebhookTerminationReason(row.attachment?.webhookTerminationReason)
+    ?? formatAutomationSourceStatusWarning(row.attachment?.sourceStatus));
   // A failed last Run ends its outcome line with the way to it (lab session-orchestration-1126 A1).
   const { onOpenRun } = props;
   const outcomeAction = React.useMemo(() => failedRunId && onOpenRun ? {

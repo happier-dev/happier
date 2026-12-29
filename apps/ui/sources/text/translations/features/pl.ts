@@ -7191,6 +7191,7 @@ const pl = {
             attention: 'Wymaga uwagi',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'Komputer środowiska się zmienił. Osoba, która skonfigurowała zdarzenie, musi wybrać nowy komputer w opcji „Edytuj zdarzenie” i zapisać zmiany.',
             credentialMissing: 'Wymagane dane uwierzytelniające',
             credentialRevoked: 'Dane uwierzytelniające unieważnione',
             rateLimited: 'Ograniczenie liczby żądań',

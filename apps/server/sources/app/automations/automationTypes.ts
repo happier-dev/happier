@@ -263,7 +263,7 @@ export type AutomationListItem = Readonly<{
 }>;
 
 /** Batched status projection needs identity and public trigger facts, never recipe content. */
-export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled'> & Readonly<{
+export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled' | 'deploymentEnvironmentId'> & Readonly<{
     triggers: readonly Omit<AutomationTriggerItem, 'definitionEnvelope'>[];
 }>;
 

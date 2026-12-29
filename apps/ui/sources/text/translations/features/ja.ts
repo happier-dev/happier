@@ -7124,6 +7124,7 @@ const ja = {
             attention: '確認が必要',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: '環境のコンピューターが変わりました。イベントを設定した人が「イベントを編集」で新しいコンピューターを選び、保存してください。',
             credentialMissing: '認証情報が必要',
             credentialRevoked: '認証情報は取り消されました',
             rateLimited: 'レート制限中',

@@ -1171,6 +1171,7 @@ describe('Account Workflow Library and settings', () => {
     });
     it('renders the selected facts: own rows switch, others and broader rows read-only with their author, a counted not-shared line and Show more', async () => {
         const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
+        const { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
         const { WorkflowAttachedTriggerPageV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
@@ -1181,11 +1182,14 @@ describe('Account Workflow Library and settings', () => {
         const page = WorkflowAttachedTriggerPageV1Schema.parse({ attached: [
             row('own', 'direct', 'account-a', 'Owner'), row('mara', 'direct', 'member', 'Mara'), row('broader', 'context', 'account-a', 'Owner'),
             { ...row('private-schedule', 'direct', 'member', 'Mara'), workflowDefinitionId: null },
+            { ...row('after-deploy', 'direct', 'member', 'Mara'), workflowDefinitionId: null,
+                summary: { kind: 'pluginEvent', eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded,
+                    sourceSetupRequired: 'deploymentControllerChanged' } },
         ], nextCursor: 'more', skippedNotSharedCount: 1 });
         home.answer(serverId, 'POST /v3/automations/query', { select: () => ({
             body: AutomationDefinitionListResponseSchema.parse({ automations: [], ...page }) }) });
         const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active><ListPresentationProvider value="page">
-            <SubjectTriggersSection subject={{ kind: 'machine', machineId: project.machineId }} serverId={serverId} subjectName="Studio" />
+            <SubjectTriggersSection subject={{ kind: 'environment', serverId, environmentId: 'environment' }} serverId={serverId} subjectName="Studio" />
         </ListPresentationProvider></PluginSurfaceFocusEligibilityProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers:own:own')).not.toBeNull());
         // The viewer's own trigger keeps its switch; another person's and a broader trigger are read here, changed in their workflow.
@@ -1195,6 +1199,11 @@ describe('Account Workflow Library and settings', () => {
         const privateSchedule = screen.findByTestId('subject-triggers-read-only:private-schedule:private-schedule');
         expect(privateSchedule).not.toBeNull();
         expect(privateSchedule?.props.onPress).toBeUndefined();
+        const moved = screen.findByTestId('subject-triggers-read-only:after-deploy:after-deploy');
+        expect(moved).not.toBeNull();
+        expect(screen.getTextContent(moved!)).toContain('settingsPlugins.eventAutomationComposer.sourceStatusCode.deploymentControllerChanged');
+        expect(screen.getTextContent(moved!)).toContain('workflows.triggers.section.setUpBy');
+        expect(moved?.props.onPress).toBeUndefined();
         expect(screen.findByTestId('subject-triggers-also')).not.toBeNull();
         expect(screen.findByTestId('subject-triggers-read-only:broader:broader')).not.toBeNull();
         expect(screen.getTextContent()).toContain('workflows.triggers.section.setUpBy');

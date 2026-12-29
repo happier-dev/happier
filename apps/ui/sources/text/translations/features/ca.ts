@@ -7167,6 +7167,7 @@ const ca = {
             attention: 'Requereix atenció',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'L’ordinador de l’entorn ha canviat. La persona que va configurar l’esdeveniment ha de triar el nou ordinador a Edita l’esdeveniment i desar.',
             credentialMissing: 'Calen credencials',
             credentialRevoked: 'Credencial revocada',
             rateLimited: 'Límit de freqüència assolit',

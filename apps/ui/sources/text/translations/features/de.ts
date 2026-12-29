@@ -7178,6 +7178,7 @@ const eventAutomationComposerTranslations = { de: {
             attention: 'Braucht Aufmerksamkeit',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'Der Computer der Umgebung hat gewechselt. Wer das Ereignis eingerichtet hat, muss unter „Ereignis bearbeiten“ den neuen Computer auswählen und speichern.',
             credentialMissing: 'Zugangsdaten erforderlich',
             credentialRevoked: 'Zugangsdaten widerrufen',
             rateLimited: 'Rate-limitiert',
