@@ -99,8 +99,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         setManagedState(null);
         setManagedBusy(null);
     }, []);
-    const workflowDecision = useFeatureDecision('workflows', props.targetServerId
-        ? { scopeKind: 'spawn', serverId: props.targetServerId } : { scopeKind: 'runtime' });
+    const workflowEnabled = useFeatureDecision('workflows', props.targetServerId
+        ? { scopeKind: 'spawn', serverId: props.targetServerId } : { scopeKind: 'runtime' })?.state === 'enabled';
     const [selected, setSelection] = React.useState<Readonly<{
         value: WorkflowStartSelection;
         lifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>;
@@ -208,7 +208,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const submit = useEventCallback(async (review: ReviewedRunValues,
         recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>): Promise<void> => {
         const { inputs, roleOverrides, visibleTeamId, directory } = review;
-        if (!selection || workflowDecision?.state !== 'enabled' || !targetIsCurrent || managedAbort.current) return;
+        if (!selection || !workflowEnabled || !targetIsCurrent || managedAbort.current) return;
         const managed = props.managedMachineDraft;
         const draft = selection.repositoryProject ? undefined : managed?.selection;
         // Try again re-sends the retained request; today's machine and folder belong to the next start.
@@ -415,7 +415,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         serverId={props.targetServerId} onRun={(inputs, roleOverrides, visibleTeamId, directory) => { void submit({ inputs, roleOverrides, visibleTeamId, directory }); }} onCancel={remove}
         startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
             ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId)) || props.isCreating
-            || !targetIsCurrent || workflowDecision?.state !== 'enabled'}
+            || !targetIsCurrent || !workflowEnabled}
         startNeedsFolder={!selection.repositoryProject && !props.managedMachineDraft?.selection && Boolean(props.selectedMachineId) && !props.selectedPath}
         pending={managedBusy !== null || runNow.isPending(pendingRunId.current ?? '')}
         pendingApproval={runNow.pendingApproval}
@@ -433,5 +433,5 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         // The host's own status row (a docked draft's status, new draft, collapse and close) stays in every mode.
         statusBadges={props.statusBadges} statusTrailingActions={props.statusTrailingActions}
         statusCard={managedRun ? <NewSessionManagedRunSlot presentation={managedRun} /> : undefined} />} />;
-    return { chip, composer, managedMachineDraft, managedRun };
+    return { chip, composer, managedMachineDraft, managedRun, workflowEnabled };
 }

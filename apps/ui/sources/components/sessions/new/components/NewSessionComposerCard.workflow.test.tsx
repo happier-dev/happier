@@ -10,6 +10,7 @@ import { createConnectedServicesAuthActionChip } from '@/components/sessions/age
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
@@ -43,15 +44,26 @@ const floatingTintSettings = {
     glassSurfaceMaterials: { ...glassPresetMaterials('everywhere'), floating: { blur: 'off' as const, opacity: 0.2 } },
 };
 
+let workflowEnabledOnHome = true;
 const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'android', width: 1440 }));
 let home: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 let serverId = '';
 let CurrentContextWrapper: React.ComponentType<React.PropsWithChildren>;
 
 beforeEach(async () => {
+    workflowEnabledOnHome = true;
     home = await serveActionHomes({
-        homes: [{ key: 'workflow', serverUrl: 'https://new-workflow.test', accountId: 'account-a' }],
-        route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined,
+        homes: [
+            { key: 'disabled', serverUrl: 'https://no-workflow.test', accountId: 'account-b' },
+            { key: 'workflow', serverUrl: 'https://new-workflow.test', accountId: 'account-a' },
+        ],
+        route: request => {
+            if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: workflowEnabledOnHome && request.home === 'workflow' } } }));
+            }
+            return undefined;
+        },
     });
     serverId = home.homes.workflow!.id;
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -125,6 +137,9 @@ const workflowPopoverOptions = {
 };
 
 async function openWorkflowPicker(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await vi.waitFor(() => expect(screen.findByType(AgentInput).props.extraActionChips).toContainEqual(
+        expect.objectContaining({ key: 'workflow-start-definition' }),
+    ));
     await screen.pressByTestIdAsync('agent-input-action-menu-button');
     await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
     const actions: React.ComponentProps<typeof AgentInputActionMenuPopoverContent>['actionMenuActions'] =
@@ -193,7 +208,7 @@ describe('New workflow entry', () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const startWorkflow = vi.fn();
-        const launcher: SessionAgentLauncher = { unavailableReason: null, intents: [], agentIds: [], providerLaunch: null,
+        const launcher: SessionAgentLauncher = { unavailableReason: null, intents: ['delegate'], agentIds: [], providerLaunch: null,
             openConversation: vi.fn(), openRun: vi.fn(), openDetails: vi.fn(), openStartDraft: vi.fn(),
             startBuiltinWorkflow: vi.fn(), startPluginWorkflow: vi.fn(), startWorkflow };
         await withPopoverWebGlobals(async () => {
@@ -287,6 +302,21 @@ describe('New workflow entry', () => {
             await page.unmount();
             await sideChat.unmount();
         }
+    });
+    it('offers Workflow only for the selected Home and updates when that Home changes', async () => {
+        const disabledHome = home!.homes.disabled!.id;
+        const composer = (targetServerId: string) => <NewSessionComposerCard
+            panelProps={{ ...panelProps(), targetServerId }} layout="embedded" attachments={false} voiceAffordance="none" />;
+        const screen = await renderScreen(composer(disabledHome), { wrapper: CurrentContextWrapper });
+        const hasWorkflow = () => screen.findByType(AgentInput).props.extraActionChips
+            .some((chip: { key: string }) => chip.key === 'workflow-start-definition');
+        try {
+            expect(hasWorkflow()).toBe(false);
+            await screen.update(composer(serverId));
+            await vi.waitFor(() => expect(hasWorkflow()).toBe(true));
+            await screen.update(composer(disabledHome));
+            await vi.waitFor(() => expect(hasWorkflow()).toBe(false));
+        } finally { await screen.unmount(); }
     });
     it('offers a visitor none of the owner\'s tools in an embed\'s new chat', async () => {
         const host = { params: {}, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {},
@@ -756,7 +786,13 @@ describe('New workflow entry', () => {
         // The native host reads SecureStore rather than the browser's credential storage.
         const nativeHome = await serveActionHomes({
             homes: [{ key: 'workflow', serverUrl: 'https://new-workflow.test', accountId: 'account-a', currentAccount: true }],
-            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined,
+            route: request => {
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                    return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+                }
+                return undefined;
+            },
         });
         try {
             const NativeContextWrapper = await createMountedCurrentUiContextWrapper();
@@ -785,6 +821,10 @@ describe('New workflow entry', () => {
     });
     it('keeps typed text as the first text input, then withdraws that private draft on Account change', async () => {
         getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        workflowEnabledOnHome = false;
+        primeServerFeaturesSnapshot({ serverId, snapshot: {
+            status: 'ready', features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }),
+        } });
         const props = { ...panelProps(), selectedMachineId: 'machine-1', targetServerId: serverId };
         const hook = await renderHook(() => useNewSessionWorkflowStart({ panelProps: props, prompt: 'Keep this brief' }));
         const content = hook.getCurrent().chip.collapsedContentPopover?.renderContent;
@@ -797,7 +837,7 @@ describe('New workflow entry', () => {
         if (composer === null) throw new Error('Selected workflow composer is missing');
         const screen = await renderScreen(composer);
         expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe('Keep this brief');
-        // No Home feature snapshot has advertised Workflow support in this fixture.
+        // The selected Home has disabled Workflow support.
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
         await act(async () => { await home!.switchAccount('workflow', 'account-b'); });
         expect(hook.getCurrent().composer).toBeNull();

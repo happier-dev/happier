@@ -219,8 +219,8 @@ export function NewSessionComposerCard(input: Readonly<{
     });
 
     const extraActionChips = React.useMemo(
-        () => offersOwnerTools ? [workflowStart.chip, ...actionChips] : actionChips,
-        [offersOwnerTools, workflowStart.chip, actionChips],
+        () => offersOwnerTools && workflowStart.workflowEnabled ? [workflowStart.chip, ...actionChips] : actionChips,
+        [offersOwnerTools, workflowStart.chip, workflowStart.workflowEnabled, actionChips],
     );
 
     return (
