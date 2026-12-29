@@ -97,7 +97,7 @@ type Answer = (
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
 async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres',
-  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void) {
+  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void, keptByRestore?: true) {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
     name: 'Restore',
@@ -206,13 +206,16 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'pos
     transport: createDeploymentReadTransport(account.accountLifetime),
   });
   const observed: RestoreInput[] = [];
-  if (engine === 'mysql') {
+  if (engine === 'mysql' || keptByRestore) {
     await answerExternalActionAccountForHome(homes, serverId, {
       actionId: DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1,
       machineId: targetLink.members[0]!.machineId,
       installationId: targetLink.members[0]!.installationId,
       tokenEpoch: 0,
-      execute: createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
+      execute: keptByRestore ? () => ({ kind: 'inventory', environmentId, configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [{
+        snapshot: manifest(environmentId, '9'.repeat(64), '2026-11-02T12:00:00Z').snapshot, source: { sourceId: 'database', kind: 'dump' },
+        verification: { kind: 'verified', backupOperationId: 'earlier-restore', configRevision: 1, fromRestore: true } }] })
+        : createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
     });
   }
   await answerExternalActionAccountForHome(homes, serverId, {
@@ -1163,6 +1166,23 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(view.screen.getTextContent()).toContain("The database isn't running, so Happier can't save its current data first.");
       await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
       expect(copyLatestBackup).toHaveBeenCalledExactlyOnceWith(expect.anything(), { service: 'postgres', snapshotId });
+    } finally { view.dispose(); }
+  });
+
+  it('does not offer a new copy from the data an earlier restore kept', async () => {
+    const view = await renderRestore(() => ({ ok: false, errorCode: 'restore_destination_not_running' }),
+      'postgres', undefined, vi.fn(), true);
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = `project-deployments.restore.choice.${'9'.repeat(64)}`;
+      await view.until(choice);
+      await vi.waitFor(() => expect(view.screen.getTextContent()).toContain('Kept before a restore'));
+      await view.screen.pressByTestIdAsync(choice);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.refused');
+      expect(view.screen.findByTestId('project-deployments.restore.refused-action')).toBeNull();
     } finally { view.dispose(); }
   });
 

@@ -964,6 +964,8 @@ describe('Environment draft Machine Home', () => {
         await waitForHomeGovernance(() => expect(capture()).toBeDefined());
         expect(inventoryReads).toBe(1);
         expect(screen.getTextContent()).toContain('files starts empty.');
+        // The copy a restore kept is only the way back from that restore, never what a new Environment starts with.
+        expect(capture()!.props.items.map((item: Readonly<{ id: string }>) => item.id)).toEqual([snapshotId, 'e'.repeat(64)]);
         if (latest) await waitForHomeGovernance(() => expect(capture()!.props.selectedId).toBe(snapshotId));
         else await act(async () => capture()!.props.onSelect(snapshotId));
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());

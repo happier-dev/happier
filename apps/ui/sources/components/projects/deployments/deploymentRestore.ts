@@ -188,7 +188,8 @@ export function deploymentBackupCaptureChoices(input: DeploymentRestoreChoiceInp
     const verification = entry.verification.kind === 'verified' ? entry.verification : null;
     const run = verification?.backupOperationId;
     const capture = verification?.capture;
-    const copyFrom = !capture && run && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
+    // The copy a restore kept is only the way back from that restore, so nothing new starts from it.
+    const copyFrom = !capture && run && !verification?.fromRestore && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
       environmentId: input.target.environmentId, targetLinkId: input.target.targetLinkId,
       deploymentId: input.deploymentId, snapshotId, backupOperationId: run,
     } : null;

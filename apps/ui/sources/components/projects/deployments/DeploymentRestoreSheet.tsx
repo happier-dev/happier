@@ -185,7 +185,7 @@ function DeploymentRestoreSheet(
 ) {
   const [step, setStep] = React.useState<Step>({ kind: props.loadChoices ? 'choose' : 'check' });
   const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup; operands: DeploymentRestoreOperands;
-    source?: DeploymentBackupSourceV1 }> | null>(
+    source?: DeploymentBackupSourceV1; keptByRestore?: boolean }> | null>(
     props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null);
   const freshRestore = target?.operands.destination?.kind === 'freshDatabase';
   const uploadTarget = props.uploadTarget ?? null;
@@ -456,7 +456,7 @@ function DeploymentRestoreSheet(
     if (!failure) return null;
     const databaseDown = failure.errorCode === 'restore_destination_not_running';
     const service = databaseDown ? target?.backup?.service : undefined;
-    const restoreInCopy = service ? props.onRestoreInCopy?.(service, target?.backup?.restoreBackupId) : null;
+    const restoreInCopy = service && !target?.keptByRestore ? props.onRestoreInCopy?.(service, target?.backup?.restoreBackupId) : null;
     const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy) }, undefined,
       { failureCause: failure.failureCause, machine: props.machine });
     if (!recovery) return null;
@@ -520,7 +520,7 @@ function DeploymentRestoreSheet(
                   title={formatAsOfTime(choice.takenAtMs)}
                   subtitle={chosen ? description : t('projects.deployments.restorePointNotYet', { kind: label })}
                   disabled={!chosen}
-                  {...(chosen ? { onPress: () => { setTarget({ ...chosen, source }); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
+                  {...(chosen ? { onPress: () => { setTarget({ ...chosen, source, keptByRestore: choice.kind === 'beforeRestore' }); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
                 />
               );
             })}
