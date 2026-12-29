@@ -1,16 +1,15 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionHandoffPrepareTargetResumeResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 
 it.each(['unavailable', 'cancelled', 'unexpected'] as const)(
   'settles a restarted managed Prepare before a worker can start (%s)', async mode => {
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-resume-placement-'));
+    const activeServerDir = await createTempDir('handoff-resume-placement-');
     const handoffId = 'interrupted-handoff';
     const jobId = `prepare_${handoffId}`;
     const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
@@ -59,7 +58,7 @@ it.each(['unavailable', 'cancelled', 'unexpected'] as const)(
       expect(acquirePayloadTransport).not.toHaveBeenCalled();
     } finally {
       finishPlacement.resolve();
-      await rm(activeServerDir, { recursive: true, force: true });
+      await removeTempDir(activeServerDir);
     }
   },
 );

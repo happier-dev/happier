@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { readPluginManifest } from '@/plugins/manifest/read';
@@ -16,6 +16,7 @@ import {
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
 import { loadRetainedAgentRuntimeLeaf } from './runner/loadRetainedAgentRuntimeLeaf';
@@ -45,32 +46,6 @@ function readPublicRunnerFixtureState(counterKey: string): PublicRunnerFixtureSt
         throw new Error(`Missing public runner fixture state '${counterKey}'`);
     }
     return state;
-}
-
-function createRuntimePlacementSessionClient(sessionId: string) {
-    let metadata: Record<string, unknown> = {
-        path: '/tmp/public-external-runner',
-        host: 'test',
-        homeDir: '/tmp',
-        happyHomeDir: '/tmp/.happier',
-        happyLibDir: '/tmp/.happier/lib',
-        happyToolsDir: '/tmp/.happier/tools',
-    };
-    return {
-        sessionId,
-        rpcHandlerManager: { registerHandler: () => {} },
-        updateAgentState: async () => {},
-        updateMetadata: async (
-            updater: (state: Record<string, unknown>) => Record<string, unknown>,
-        ) => {
-            metadata = updater(metadata);
-        },
-        getMetadataSnapshot: () => metadata,
-        getAgentStateSnapshot: () => ({}),
-        readSessionTurnsProjection: async () => null,
-        on: () => {},
-        off: () => {},
-    };
 }
 
 async function createDevelopmentRunnerFixture(input: Readonly<{
@@ -595,7 +570,18 @@ describe('production registry session runner factory resolution', () => {
             }
             expect(state.factoryCalls).toBe(0);
 
-            const session = createRuntimePlacementSessionClient(sessionId);
+            const session = createMutableApiSessionClientFixture({
+                sessionId,
+                metadata: {
+                    path: '/tmp/public-external-runner',
+                    host: 'test',
+                    homeDir: '/tmp',
+                    happyHomeDir: '/tmp/.happier',
+                    happyLibDir: '/tmp/.happier/lib',
+                    happyToolsDir: '/tmp/.happier/tools',
+                },
+            });
+            onTestFinished(() => session.close());
             const created = await plan.config.createSessionRuntime({
                 directory: '/tmp/public-external-runner',
                 metadata: {},

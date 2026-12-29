@@ -7377,11 +7377,11 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it.each([
-        ['EACCES', 'EACCES'],
-        ['ETIMEDOUT', 'ETIMEDOUT'],
-        ['plugin_managed_server_process_identity_unavailable', 'helper_missing'],
-        ['plugin_managed_server_process_exited', '23'],
-    ])('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason) => {
+        ['EACCES', 'EACCES', 'EACCES'],
+        ['ETIMEDOUT', 'ETIMEDOUT', 'ETIMEDOUT'],
+        ['plugin_managed_server_process_identity_unavailable', 'helper_missing', 'plugin_managed_server_process_identity_unavailable'],
+        ['plugin_managed_server_process_exited', '23', 23],
+    ] as const)('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason, providerErrorCode) => {
         const terminal = deferred<PluginProcessResult>();
         const process = Object.freeze({
             ...createLifecycleProcess(4_242, () => terminal.resolve(MANAGED_SERVICE_CLEAN_EXIT)),
@@ -7423,7 +7423,7 @@ describe('managed-services SVC09 owner', () => {
             const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
                 error: sanitizeNativeAgentSessionBoundaryError(failure, true) });
             const published = projectRuntimeIssueForServer(issue);
-            expect(published.failureCause).toMatchObject({ providerErrorCode: code, actionCause: { errorCode: code } });
+            expect(published.failureCause).toMatchObject({ providerErrorCode, actionCause: { errorCode: code } });
             expect(readNativeFailureReason(issue, published)?.line).toContain(visibleReason);
             expect(JSON.stringify({ issue, published })).not.toContain('private launch context');
         } finally {
