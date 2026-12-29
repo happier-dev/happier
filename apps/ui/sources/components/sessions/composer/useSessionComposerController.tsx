@@ -164,6 +164,7 @@ import { findMachineAgentInventoryItemForTargetV1 } from "@happier-dev/protocol/
 import { V2SessionRecordSchema, type V2SessionRecord } from "@happier-dev/protocol/sessions/control/contract";
 import { SPAWN_SESSION_ERROR_CODES } from "@happier-dev/protocol/spawnSession";
 import { useEventCallback } from "@/hooks/ui/useEventCallback";
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
 import { openMachinePairingHelp } from "@/components/machines/add/openMachinePairingHelp";
@@ -461,6 +462,7 @@ import { type SessionAuthSurfaceState } from "@/components/sessions/shell/sessio
 import { selectSessionViewShellSessionForRouteState } from "@/components/sessions/shell/sessionViewStableSession";
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
+import { readHandOverHelpers, showHandOver } from "@/components/sessions/stayInCharge/HandOverSheet";
 import { AgentPickerHelpersNote } from "@/components/sessions/agentPicker/AgentPickerHelpersNote";
 import { UsageLimitAccountFlow } from "@/components/sessions/usageLimitRecovery/UsageLimitAccountFlow";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
@@ -2114,9 +2116,15 @@ export function useSessionComposerController({
     const workSummary = workProjection?.summary;
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
     const helperSessionCount = workProjection?.sessions.length ?? 0;
+    const canHandOver = sessionAccountLifetime !== null && session.owner === undefined && readHandOverHelpers(workProjection).length > 0;
+    const openHandOver = useEventCallback(() => {
+        if (sessionAccountLifetime) showHandOver({ sessionId, title: getSessionName(session, sessionRouteServerId), agentId: readSessionPresentationAgentId(session),
+            helpers: readHandOverHelpers(workProjection), lifetime: sessionAccountLifetime });
+    });
     const agentPickerFooter = React.useMemo(
-        () => !embedded && agentSwitchingDecision?.state === 'enabled' && helperSessionCount > 0 ? <AgentPickerHelpersNote count={helperSessionCount} /> : undefined,
-        [agentSwitchingDecision, embedded, helperSessionCount]);
+        () => !embedded && agentSwitchingDecision?.state === 'enabled' && helperSessionCount > 0
+            ? <AgentPickerHelpersNote count={helperSessionCount} onHandOver={canHandOver ? openHandOver : undefined} /> : undefined,
+        [agentSwitchingDecision, canHandOver, embedded, helperSessionCount, openHandOver]);
     // The popover names the workers as Work groups them.
     const workWorkers = React.useMemo(() => {
         if (!workProjection) return NO_WORK_WORKERS;

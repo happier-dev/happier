@@ -1,0 +1,28 @@
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+
+/** Tells a Session that it leads something now. Null when it was accepted, or when a person is asked to allow it first. */
+export async function sendNoteToLead(input: Readonly<{
+    sessionId: string; message: string; serverId: string; expectedAccountId: string;
+}>): Promise<Readonly<{ title: string; message?: string }> | null> {
+    const title = t('sessionWork.putUnder.noteDeliveryUnconfirmed');
+    try {
+        const sent = await createFrontDoorActionExecute()('session.message.send', { sessionId: input.sessionId, message: input.message, reply: 'none' }, {
+            surface: 'ui', serverId: input.serverId, expectedAccountId: input.expectedAccountId,
+        });
+        if (!sent.ok) return { title, message: resolveActionExecutionFailureMessage(sent, t('transcript.selection.sendTo.sendFailed')) };
+        if (ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) return null;
+        const receipt = SessionMessageSendResultV1Schema.safeParse(sent.result);
+        if (!receipt.success) return { title };
+        const { status } = receipt.data;
+        if (status !== 'rejected' && status !== 'failed' && status !== 'cancelled' && status !== 'outcomeUnknown') return null;
+        return 'code' in receipt.data
+            ? { title, message: resolveActionExecutionFailureMessage({ ok: false, errorCode: receipt.data.code }, title) } : { title };
+    } catch {
+        return { title };
+    }
+}

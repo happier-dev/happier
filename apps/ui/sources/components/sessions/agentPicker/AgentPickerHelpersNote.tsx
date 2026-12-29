@@ -2,14 +2,20 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 /** The agent window's last line in a chat with helpers: another agent takes this chat, and the helpers stay with it. */
-export const AgentPickerHelpersNote = React.memo(function AgentPickerHelpersNote({ count }: Readonly<{ count: number }>) {
+export const AgentPickerHelpersNote = React.memo(function AgentPickerHelpersNote({ count, onHandOver }: Readonly<{
+    count: number;
+    /** The other way: another chat takes the helpers. Absent where the person can't give them away. */
+    onHandOver?: () => void;
+}>) {
     return <View testID="agent-picker-helpers-note" style={styles.row}>
         <Text style={styles.text}>{t('stayInCharge.helpersStay', { count })}</Text>
+        {onHandOver ? <RoundButton testID="agent-picker-hand-over" size="small" display="secondary" title={t('stayInCharge.handOverInstead')} onPress={onHandOver} /> : null}
     </View>;
 });
 

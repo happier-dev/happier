@@ -1,8 +1,6 @@
 import * as React from 'react';
 import { SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -14,8 +12,6 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { getStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { t } from '@/text';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -25,6 +21,7 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { loadSessionManagerEligibility, type SessionManagerEligibilitySnapshot } from '@/sync/ops/relations/sessionManagerEligibility';
 
 import { describeManagerRefusal } from './putSessionUnderLead';
+import { sendNoteToLead } from './sendNoteToLead';
 import { buildPutUnderChooserSections, PUT_UNDER_TOP_LEVEL_OPTION_ID } from './putUnderChooser';
 import type { PutUnderCandidatePresentation } from './putUnderPresentation';
 import { resolvePutUnderEligibility } from './putUnderCandidates';
@@ -230,30 +227,11 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
             // An Action may create an approval request without committing a relation.
             const relation = noteForLead ? SessionManagerSetResultV1Schema.safeParse(result.result) : null;
             if (noteForLead && relation?.success && relation.data.ok && relation.data.managerSessionId) {
-                const failureTitle = t('sessionWork.putUnder.noteDeliveryUnconfirmed');
-                let failureMessage: string | null = null;
-                try {
-                    const execute = createFrontDoorActionExecute();
-                    const sent = await execute('session.message.send', { sessionId: relation.data.managerSessionId, message: noteForLead, reply: 'none' }, {
-                        surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: accountId,
-                    });
-                    if (!sent.ok) {
-                        failureMessage = resolveActionExecutionFailureMessage(sent, t('transcript.selection.sendTo.sendFailed'));
-                    } else if (!ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) {
-                        const receipt = SessionMessageSendResultV1Schema.safeParse(sent.result);
-                        if (!receipt.success || receipt.data.status === 'rejected' || receipt.data.status === 'failed'
-                            || receipt.data.status === 'cancelled' || receipt.data.status === 'outcomeUnknown') {
-                            failureMessage = receipt.success && 'code' in receipt.data
-                                ? resolveActionExecutionFailureMessage({ ok: false, errorCode: receipt.data.code }, failureTitle)
-                                : failureTitle;
-                        }
-                    }
-                } catch {
-                    failureMessage = failureTitle;
-                }
+                const failure = await sendNoteToLead({ sessionId: relation.data.managerSessionId, message: noteForLead,
+                    serverId: lifetime.scope.serverId, expectedAccountId: accountId });
                 if (!lifetime.isCurrent()) return;
                 onClose();
-                if (failureMessage) Modal.alert(failureTitle, failureMessage === failureTitle ? undefined : failureMessage);
+                if (failure) Modal.alert(failure.title, failure.message);
                 return;
             }
             onClose();
