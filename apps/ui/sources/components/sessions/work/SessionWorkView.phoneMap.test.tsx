@@ -1067,8 +1067,8 @@ describe('phone Work List → Map', () => {
                 readSessionPresentationAdapterAtAddress({ serverId, sessionId: 'lead' })?.apply(workIntents.map);
             });
             expect(screen.findHostByTestId('session-work-map-node-session:mapped-child')).not.toBeNull();
-            // The view switch and its shared pane-header publication each commit once.
-            expect(counts.read().commits).toBe(2);
+            // The switch stands in the pane itself, so another view publishes nothing to the pane's header.
+            expect(counts.read().commits).toBe(1);
             // Count the real Map subtree: other Work leaves have independent lifecycle updates.
             mapCounts.reset();
             for (let index = 0; index < 100; index++) {
