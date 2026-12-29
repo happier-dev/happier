@@ -456,6 +456,7 @@ describe('Session placement on a managed target at spawn', () => {
         await writeFile(join(hostRoot, 'uncommitted.txt'), 'host sentinel');
         const execFile = promisify(execFileCallback);
         const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home,
+            helperPath: resolveProcessCustodySupportExecutable()!,
             exec: async (command: string, signal: AbortSignal) => {
                 try { const result = await execFile('sh', ['-c', command], { signal }); return { status: 0, ...result }; }
                 catch (error) { const result = error as { code?: number; stdout?: string; stderr?: string };
@@ -478,6 +479,7 @@ describe('Session placement on a managed target at spawn', () => {
         await writeFile(join(hostRoot, 'work.txt'), 'initial source');
         const execFile = promisify(execFileCallback);
         const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home,
+            helperPath: resolveProcessCustodySupportExecutable()!,
             exec: async (command: string, signal: AbortSignal) => {
                 try { return { status: 0, ...await execFile('sh', ['-c', command], { signal }) }; }
                 catch (error) { const result = error as { code?: number; stdout?: string; stderr?: string };
