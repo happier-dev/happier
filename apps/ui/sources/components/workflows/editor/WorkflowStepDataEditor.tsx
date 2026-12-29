@@ -23,6 +23,8 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -163,6 +165,8 @@ export function WorkflowActionFieldTextValue(props: Readonly<{ draft: WorkflowEd
     );
 }
 
+export type WorkflowBindingRowHandle = Readonly<{ focus: () => void }>;
+
 /**
  * One label/value row of a typed step's card (lab `.uwe-kr`): an Action field or a child workflow's
  * input. The label column says what it is (and "Required" while it is unset); the value reads as the
@@ -210,10 +214,19 @@ export function WorkflowBindingRow(props: Readonly<{
     issue?: string | null;
     /** A bound literal in the field's own option words ("Acme reviewer"), when it has options. */
     formatLiteral?: (value: JsonValue) => React.ReactNode;
+    /** Takes the person to this field: its entry on the web, the field in view elsewhere. */
+    focusRef?: React.Ref<WorkflowBindingRowHandle>;
     testID: string;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const { binding } = props;
+    const rowRef = React.useRef<View>(null);
+    const scrollSource = usePopoverScrollSourceRef();
+    React.useImperativeHandle(props.focusRef, () => ({ focus: () => {
+        const node: unknown = rowRef.current;
+        if (Platform.OS !== 'web') revealInScrollSource(node, scrollSource, { reducedMotion: true });
+        else if (typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) focusFirstEntryWithin(node);
+    } }), [scrollSource]);
     const editing = props.editable && props.editing !== false;
     // "+ Set" unmounts the control that had focus; its value editor takes it, so focus never drops
     // to the page body (DESIGN-9 N5). Web only: native focus has no body to fall to.
@@ -285,7 +298,7 @@ export function WorkflowBindingRow(props: Readonly<{
     }
     if (editing && binding !== undefined && props.renderEditor !== undefined && props.editorOwnsLabel === true) {
         return (
-            <View testID={props.testID} ref={valueRef} style={workflowEditorStyles.actionFieldStacked}>
+            <View testID={props.testID} ref={(node) => { valueRef.current = node; rowRef.current = node; }} style={workflowEditorStyles.actionFieldStacked}>
                 {value}
                 {props.note === undefined ? null
                     : <Text testID={`${props.testID}-note`} style={workflowEditorStyles.kindCardNote}>{props.note}</Text>}
@@ -317,7 +330,7 @@ export function WorkflowBindingRow(props: Readonly<{
         </WorkflowFieldPair>
     );
     return (
-        <View testID={props.testID}>
+        <View testID={props.testID} ref={rowRef}>
             {rowAction === null ? <View style={workflowEditorStyles.actionFieldRow}>{pair}</View> : (
                 <HappierPressable testID={rowAction.testID} accessibilityRole="button"
                     accessibilityLabel={rowAction.accessibilityLabel} onPress={rowAction.onPress}

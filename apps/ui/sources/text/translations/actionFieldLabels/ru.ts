@@ -468,4 +468,12 @@ export const actionFieldLabelsRu = {
     "Replace the ingest token; the old one stops working": "Заменить токен приёма данных; старый перестанет работать",
     "Take every item out of the pile": "Убрать все элементы из стопки",
     "Delete it even though the service that runs it can’t be told": "Удалить, даже если сервис, который это запускает, нельзя уведомить",
+    "Which question?": "Какой вопрос?",
+    "Which request?": "Какой запрос?",
+    "Which turn?": "Какой ход?",
+    "When was it asked?": "Когда его задали?",
+    "Asked at": "Время вопроса",
+    "One of the agent’s own answers": "Один из ответов, предложенных агентом",
+    "Instead of answering": "Вместо ответа",
+    "Pass the question on": "Передать вопрос дальше",
 } satisfies ActionFieldLabels;

@@ -468,4 +468,12 @@ export const actionFieldLabelsZhHant = {
     "Replace the ingest token; the old one stops working": "更換接收權杖；舊權杖將失效",
     "Take every item out of the pile": "從清理堆中移出所有項目",
     "Delete it even though the service that runs it can’t be told": "即使無法通知執行它的服務也刪除",
+    "Which question?": "哪個問題？",
+    "Which request?": "哪個要求？",
+    "Which turn?": "哪個回合？",
+    "When was it asked?": "什麼時候提出的？",
+    "Asked at": "提問時間",
+    "One of the agent’s own answers": "代理程式提供的答案之一",
+    "Instead of answering": "不回答，改為",
+    "Pass the question on": "轉交問題",
 } satisfies ActionFieldLabels;

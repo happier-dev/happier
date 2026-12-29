@@ -1045,7 +1045,7 @@ export const zhHant = {
     session_user_action_remote_answer: "回應遠端協調的使用者操作要求",
     session_permission_remote_grants_list: "列出遠端協調的權限授予",
     session_permission_remote_grants_revoke: "撤銷遠端協調的權限授予",
-    session_user_action_answer: "回應使用者操作要求",
+    session_user_action_answer: "回答問題",
     session_mode_set: "設定工作階段模式",
     session_config_option_set: "設定工作階段組態選項",
     session_connected_services_auth_set: "設定工作階段已連線帳號路由",

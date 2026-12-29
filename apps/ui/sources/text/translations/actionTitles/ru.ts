@@ -1045,7 +1045,7 @@ export const ru = {
     session_user_action_remote_answer: "Ответить на запрос действия пользователя через удалённого посредника",
     session_permission_remote_grants_list: "Показать разрешения, выданные через удалённого посредника",
     session_permission_remote_grants_revoke: "Отозвать разрешение, выданное через удалённого посредника",
-    session_user_action_answer: "Ответить на запрос действия пользователя",
+    session_user_action_answer: "Ответить на вопрос",
     session_mode_set: "Задать режим сессии",
     session_config_option_set: "Задать параметр конфигурации сессии",
     session_connected_services_auth_set: "Задать маршрутизацию подключённых аккаунтов сессии",

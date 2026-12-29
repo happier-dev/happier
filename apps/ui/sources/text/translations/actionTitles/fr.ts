@@ -1045,7 +1045,7 @@ export const fr = {
     session_user_action_remote_answer: "Répondre à une demande d’action utilisateur relayée à distance",
     session_permission_remote_grants_list: "Lister les autorisations accordées à distance",
     session_permission_remote_grants_revoke: "Révoquer une autorisation accordée à distance",
-    session_user_action_answer: "Répondre à une demande d’action utilisateur",
+    session_user_action_answer: "Répondre à la question",
     session_mode_set: "Définir le mode de la session",
     session_config_option_set: "Définir une option de configuration de la session",
     session_connected_services_auth_set: "Définir le routage des comptes connectés de la session",

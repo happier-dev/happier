@@ -101,6 +101,7 @@ import { EMPTY_WORKFLOW_ANNOUNCEMENT_STATE } from '../accessibility/workflowAnno
 import { announceWorkflowCommandRefused, useWorkflowAnnouncements } from '../accessibility/useWorkflowAnnouncements';
 import { WorkflowBlockListEditor, type WorkflowDocumentPresentation } from '../editor/WorkflowBlockListEditor';
 import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorComposerCustody';
+import { useWorkflowPromptFocus } from '../editor/useWorkflowPromptFocus';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { WorkflowInspector } from '../editor/WorkflowInspector';
 import { WorkflowResultFoot } from '../editor/WorkflowResultFoot';
@@ -714,7 +715,7 @@ export function validateWorkflowEditorPage(draft: WorkflowEditorDraft, input: Re
 }
 
 /** The page commands' readiness, as the facts the header and its controls show. */
-function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation: WorkflowDraftValidation, input: Readonly<{
+export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation: WorkflowDraftValidation, input: Readonly<{
     documentEditable: boolean; targetResolved: boolean; runPending: boolean | undefined;
 }>) {
     const blockingIssue = firstBlockingWorkflowIssue(validation);
@@ -1167,7 +1168,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         tab: WorkflowStepIoTab;
     }> | null>(null);
     const [stepIoExpanded, setStepIoExpanded] = React.useState(false);
-    const [promptFocusByBlockId] = React.useState(() => ({ current: new Map<string, () => void>() }));
     /**
      * The one prompt being edited. Every other prompt is its static picture, so a long workflow
      * mounts one live composer, not one per step; pressing, tabbing into or focusing a prompt
@@ -1175,26 +1175,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
      * exact references and caret across the switch.
      */
     const [editingBlockId, setEditingBlockId] = React.useState<string | null>(null);
-    const pendingPromptFocusId = React.useRef<string | null>(null);
-    const registerPromptRef = React.useCallback((blockId: string, focus: (() => void) | null) => {
-        if (focus === null) {
-            promptFocusByBlockId.current.delete(blockId);
-            return;
-        }
-        promptFocusByBlockId.current.set(blockId, focus);
-        if (pendingPromptFocusId.current === blockId) {
-            pendingPromptFocusId.current = null;
-            focus();
-        }
-    }, []);
-    const requestPromptFocus = React.useCallback((blockId: string) => {
-        const focus = promptFocusByBlockId.current.get(blockId);
-        if (focus !== undefined) {
-            focus();
-            return;
-        }
-        pendingPromptFocusId.current = blockId;
-    }, []);
+    const { registerPromptRef, requestPromptFocus } = useWorkflowPromptFocus();
 
     const { blockIds, showsWorkflowAgent, hasSteps, usesApprovalProfile } = useWorkflowEditorSelector(draftStore, readWorkflowBlockShape, sameRetainedValue);
     /**

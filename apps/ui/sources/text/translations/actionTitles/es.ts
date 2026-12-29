@@ -1045,7 +1045,7 @@ export const es = {
     session_user_action_remote_answer: "Responder a una solicitud de acción del usuario mediada remotamente",
     session_permission_remote_grants_list: "Listar permisos concedidos mediante mediación remota",
     session_permission_remote_grants_revoke: "Revocar un permiso concedido mediante mediación remota",
-    session_user_action_answer: "Responder a solicitud de acción del usuario",
+    session_user_action_answer: "Responder a la pregunta",
     session_mode_set: "Establecer modo de la sesión",
     session_config_option_set: "Establecer opción de configuración de la sesión",
     session_connected_services_auth_set: "Establecer enrutamiento de cuentas conectadas de la sesión",

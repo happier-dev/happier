@@ -166,7 +166,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         if (savingRef.current) return { status: 'refused', reason: 'save_pending' };
         const incomplete = incompleteRef.current;
         if (triggers.hasExpiredOnceTime() || Object.keys(incomplete.edits).length > 0 || incomplete.pending.some(row => !isPendingWorkflowNativeTrigger(row))) {
-            setFailed(t('workflows.save.failedBody'));
+            setFailed(t('workflows.triggers.card.incomplete'));
             return { status: 'refused', reason: 'invalid_workflow' };
         }
         const draft = source.store.get();

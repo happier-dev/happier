@@ -468,4 +468,12 @@ export const actionFieldLabelsFr = {
     "Replace the ingest token; the old one stops working": "Remplacer le jeton d’ingestion ; l’ancien ne fonctionne plus",
     "Take every item out of the pile": "Retirer tous les éléments de la pile",
     "Delete it even though the service that runs it can’t be told": "Le supprimer même si le service qui l’exécute ne peut pas être prévenu",
+    "Which question?": "Quelle question ?",
+    "Which request?": "Quelle demande ?",
+    "Which turn?": "Quel tour ?",
+    "When was it asked?": "Quand a-t-elle été posée ?",
+    "Asked at": "Heure de la question",
+    "One of the agent’s own answers": "Une des réponses proposées par l’agent",
+    "Instead of answering": "Au lieu de répondre",
+    "Pass the question on": "Transmettre la question",
 } satisfies ActionFieldLabels;

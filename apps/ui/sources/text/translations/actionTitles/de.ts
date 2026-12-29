@@ -1045,7 +1045,7 @@ export const de = {
     session_user_action_remote_answer: "Fernvermittelte Handlungsanfrage beantworten",
     session_permission_remote_grants_list: "Fernvermittelte Berechtigungsfreigaben auflisten",
     session_permission_remote_grants_revoke: "Fernvermittelte Berechtigungsfreigabe widerrufen",
-    session_user_action_answer: "Handlungsanfrage beantworten",
+    session_user_action_answer: "Frage beantworten",
     session_mode_set: "Session-Modus festlegen",
     session_config_option_set: "Session-Konfigurationsoption festlegen",
     session_connected_services_auth_set: "Kontozuordnung der Session festlegen",

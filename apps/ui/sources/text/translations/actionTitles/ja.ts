@@ -1045,7 +1045,7 @@ export const ja = {
     session_user_action_remote_answer: "リモート仲介のユーザー操作リクエストに回答",
     session_permission_remote_grants_list: "リモート仲介で付与した権限の一覧を表示",
     session_permission_remote_grants_revoke: "リモート仲介で付与した権限を取り消す",
-    session_user_action_answer: "ユーザー操作リクエストに応答",
+    session_user_action_answer: "質問に回答",
     session_mode_set: "セッションのモードを設定",
     session_config_option_set: "セッションの設定項目を変更",
     session_connected_services_auth_set: "セッションの接続アカウントの振り分けを設定",

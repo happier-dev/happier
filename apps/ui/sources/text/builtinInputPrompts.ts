@@ -13,6 +13,12 @@ const BUILTIN_PROMPT_KEYS = {
   'Which checkout?': 'widgetAdd.prompts.checkout',
   'Which machine?': 'widgetAdd.prompts.machine',
   'Which check?': 'projects.deployments.monitoring.widgetWhichCheck',
+  'Which question?': 'actionPresentation.fieldLabels.Which question?',
+  'Instead of answering': 'actionPresentation.fieldLabels.Instead of answering',
+  'Which request?': 'actionPresentation.fieldLabels.Which request?',
+  'Which turn?': 'actionPresentation.fieldLabels.Which turn?',
+  'When was it asked?': 'actionPresentation.fieldLabels.When was it asked?',
+  'One of the agent’s own answers': 'actionPresentation.fieldLabels.One of the agent’s own answers',
 } as const satisfies Record<string, TranslationKeyNoParams>;
 
 /**
@@ -157,6 +163,10 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Where to keep it": "sessionCoordinator.make.keepTitle",
   "Account id": "settingsAccount.accountIdLabel",
   "Action": "approvals.fieldAction",
+  "Allow": "notifications.actions.allow",
+  "Approve": "approvals.approve",
+  "Reject": "approvals.reject",
+  "Request changes": "tools.exitPlanMode.requestChanges",
   "Action approval": "approvals.title",
   "Actions": "common.actions",
   "Active": "common.active",
@@ -518,7 +528,8 @@ export function localizeBuiltinInputHints(hints: InputHints): InputHints {
         : {
             options: field.options.map((option) => ({
               ...option,
-              label: localized(BUILTIN_LABEL_KEYS, option.label),
+              label: Object.hasOwn(BUILTIN_LABEL_KEYS, option.label) ? localized(BUILTIN_LABEL_KEYS, option.label)
+                : localizeBuiltinInputFieldTitle(option.label),
             })),
           }),
     })),

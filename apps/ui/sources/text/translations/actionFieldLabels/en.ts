@@ -466,5 +466,13 @@ export const actionFieldLabelsEn = {
     "Replace the ingest token; the old one stops working": "Replace the ingest token; the old one stops working",
     "Take every item out of the pile": "Take every item out of the pile",
     "Delete it even though the service that runs it can’t be told": "Delete it even though the service that runs it can’t be told",
+    "Which question?": "Which question?",
+    "Which request?": "Which request?",
+    "Which turn?": "Which turn?",
+    "When was it asked?": "When was it asked?",
+    "Asked at": "Asked at",
+    "One of the agent’s own answers": "One of the agent’s own answers",
+    "Instead of answering": "Instead of answering",
+    "Pass the question on": "Pass the question on",
 } as const;
 export type ActionFieldLabels = Readonly<Record<keyof typeof actionFieldLabelsEn, string>>;

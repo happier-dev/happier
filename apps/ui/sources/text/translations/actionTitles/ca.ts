@@ -1045,7 +1045,7 @@ export const ca = {
     session_user_action_remote_answer: "Respon a una sol·licitud d'acció d'usuari amb mediació remota",
     session_permission_remote_grants_list: "Llista les autoritzacions amb mediació remota",
     session_permission_remote_grants_revoke: "Revoca una autorització amb mediació remota",
-    session_user_action_answer: "Respon a una sol·licitud d'acció d'usuari",
+    session_user_action_answer: "Respon a la pregunta",
     session_mode_set: "Defineix el mode de la sessió",
     session_config_option_set: "Defineix una opció de configuració de la sessió",
     session_connected_services_auth_set: "Defineix l'encaminament de comptes connectats de la sessió",

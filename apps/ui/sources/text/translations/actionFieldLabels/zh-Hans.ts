@@ -468,4 +468,12 @@ export const actionFieldLabelsZhHans = {
     "Replace the ingest token; the old one stops working": "更换接收令牌；旧令牌将失效",
     "Take every item out of the pile": "从清理堆中移出所有项目",
     "Delete it even though the service that runs it can’t be told": "即使无法通知运行它的服务也删除",
+    "Which question?": "哪个问题？",
+    "Which request?": "哪个请求？",
+    "Which turn?": "哪个轮次？",
+    "When was it asked?": "什么时候提出的？",
+    "Asked at": "提问时间",
+    "One of the agent’s own answers": "智能体给出的答案之一",
+    "Instead of answering": "不回答，而是",
+    "Pass the question on": "转交问题",
 } satisfies ActionFieldLabels;

@@ -1045,7 +1045,7 @@ export const pt = {
     session_user_action_remote_answer: "Responder à solicitação de ação do usuário mediada remotamente",
     session_permission_remote_grants_list: "Listar concessões de permissão mediadas remotamente",
     session_permission_remote_grants_revoke: "Revogar concessão de permissão mediada remotamente",
-    session_user_action_answer: "Responder à solicitação de ação do usuário",
+    session_user_action_answer: "Responder à pergunta",
     session_mode_set: "Definir modo da sessão",
     session_config_option_set: "Definir opção de configuração da sessão",
     session_connected_services_auth_set: "Definir roteamento de contas conectadas da sessão",

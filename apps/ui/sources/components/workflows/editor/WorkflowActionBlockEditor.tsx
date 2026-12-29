@@ -6,6 +6,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectReviewRunnerOptionContextV1, readReviewEngineOptionsV1, ReviewEngineInputSchema, ReviewEngineInputsSchema,
     ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema,
@@ -47,7 +48,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowKindCard } from './WorkflowKindCard';
 import { workflowValueHoldsSeveral } from './workflowConditionValueOptions';
 import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
-import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
+import { WorkflowActionFieldTextValue, WorkflowBindingRow, type WorkflowBindingRowHandle, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
 import { readNotificationSendTo, writeNotificationSendTo, type NotificationSendTo } from '../triggers/sessionTriggerForm';
 import { formatNotificationSendTo, useNotificationSendToChoice } from '../triggers/useNotificationSendToChoice';
@@ -158,6 +159,13 @@ function resolveActionFieldRows(
         rows.push({ key, label: formatWorkflowFieldLabel(key), required: false, hint: null });
     }
     return rows;
+}
+
+/** Which Session, request or turn the step is about, already answered by what started the Run: nothing left to ask the person. */
+function isFilledByTrigger(block: WorkflowActionLeafV1, key: string): boolean {
+    const kind = block.input[key]?.kind;
+    if (kind !== 'origin_session_id' && kind !== 'trigger_event') return false;
+    return key === 'sessionId' || findActionSpec(block.actionId)?.approvalPresentation?.technicalInputPaths?.includes(key) === true;
 }
 
 function WorkflowReviewOptionFields({ block, scope, editable, onChange }: Readonly<{
@@ -334,9 +342,16 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
         !isSavedQueryField(row.key) &&
         shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required
-        && !isDatabaseTargetField(row) && props.fieldIssues?.[row.key] === undefined);
+        && !isDatabaseTargetField(row) && props.fieldIssues?.[row.key] === undefined
+        || isFilledByTrigger(block, row.key) && props.fieldIssues?.[row.key] === undefined);
     const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
     const moreSettingsShown = quietRows.length > 0 && props.selected === true;
+    // Taking focus leads to the first field to fix; a step with none takes it on its name.
+    const issueFieldKey = shownRows.find((row) => props.fieldIssues?.[row.key] !== undefined)?.key;
+    const issueFieldRef = React.useRef<WorkflowBindingRowHandle>(null);
+    const { focusRegistration } = props;
+    const registerFocus = React.useMemo(() => focusRegistration === undefined ? undefined : (focusName: (() => void) | null) =>
+        focusRegistration(focusName === null ? null : () => (issueFieldRef.current?.focus ?? focusName)()), [focusRegistration]);
 
     const setBinding = (key: string, binding: WorkflowActionFieldBindingV1 | undefined) => {
         // Send to is one field over two inputs: clearing or binding it leaves no recipients of an earlier choice behind.
@@ -377,7 +392,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 selected={props.selected}
                 unnamed={resolveWorkflowUnnamedHeading(block)}
                 visibleOrdinal={props.visibleOrdinal ?? null}
-                {...(props.focusRegistration === undefined ? {} : { focusRegistration: props.focusRegistration })}
+                {...(registerFocus === undefined ? {} : { focusRegistration: registerFocus })}
                 displayName={displayName}
                 {...(headingCarriesCard && actionSource !== undefined ? { sourceLabel: actionSource } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
@@ -464,6 +479,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 return (
                     <WorkflowBindingRow
                         key={row.key}
+                        {...(row.key === issueFieldKey ? { focusRef: issueFieldRef } : {})}
                         testID={fieldId}
                         label={row.label}
                         required={row.required}

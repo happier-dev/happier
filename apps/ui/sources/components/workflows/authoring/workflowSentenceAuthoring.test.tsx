@@ -325,7 +325,11 @@ it.each(['question', 'permission'] as const)('saves the starting request binding
             await act(async () => { findAction()!.onSelect?.(); });
             const editor = screen.findAllByType(WorkflowActionBlockEditor)[0]!;
             expect(editor.props.block.input).toMatchObject({ requestId: expected.input.requestId });
-            const insert = `${editor.props.testIDPrefix}-action-${editor.props.block.id}-field-requestId-insert`;
+            // The trigger answers it, so it waits under more settings.
+            const card = `${editor.props.testIDPrefix}-action-${editor.props.block.id}`;
+            expect(screen.findHostByTestId(`${card}-field-requestId`)).toBeNull();
+            await screen.pressByTestIdAsync(`${card}-more-settings`);
+            const insert = `${card}-field-requestId-insert`;
             const choices = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${insert}-list`)!;
             expect(choices.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(
                 ['sourceSessionId', 'sourceTurnId', 'requestId', 'requestKind', 'occurredAt'].map(field =>
@@ -989,6 +993,86 @@ it('saves and hands over the place the sentence chose, not the place it started 
     expect(JSON.stringify(home.automations.creates[0])).not.toContain('machine-a');
 });
 
+/** The sentence builder on wide web, with every element that was asked to take focus. */
+async function withBuilder(
+    home: Awaited<ReturnType<typeof sourceHome>>,
+    intent: Parameters<typeof authoring.useWorkflowSentenceDraft>[0],
+    run: (screen: Awaited<ReturnType<typeof renderScreen>>, focused: unknown[]) => Promise<void>,
+) {
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const focused: unknown[] = [];
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={intent} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => ({
+                addEventListener() {}, removeEventListener() {}, focus: () => { focused.push(element.props); },
+                measureInWindow: (callback: (...box: number[]) => void) => callback(0, 0, 300, 40),
+            }),
+        });
+        try { await run(screen, focused); } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
+}
+
+it('names the empty Wait on its own card and goes there when Save is pressed', async () => {
+    const home = await sourceHome();
+    const { WorkflowAddBlockMenu } = await import('../editor/WorkflowAddBlockMenu');
+    const { WorkflowWaitBlockEditor } = await import('../editor/WorkflowWaitBlockEditor');
+    await withBuilder(home, { name: 'Ask me', trigger, project: { machineId: 'machine-a', directory: '/repo' } }, async (screen, focused) => {
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        // Nothing is chosen yet, so there is no card to say it on.
+        expect(screen.findHostByTestId('workflow-builder-failed')?.props.children).toBe(t('workflows.editor.stepsRequired'));
+
+        await act(async () => screen.findAllByType(WorkflowAddBlockMenu)[0]!.props.onAdd({ kind: 'wait' }));
+        const id = screen.findAllByType(WorkflowWaitBlockEditor)[0]!.props.block.id as string;
+        const issue = `workflow-builder-wait-${id}-issue`;
+        expect(screen.findHostByTestId('workflow-builder-failed')).toBeNull();
+        expect(screen.findHostByTestId(issue)).toBeNull();
+
+        focused.length = 0;
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(screen.findHostByTestId(issue)).not.toBeNull();
+        expect(focused).toEqual([expect.objectContaining({ placeholder: t('workflows.page.blocks.waitPlaceholder') })]);
+        expect(screen.findHostByTestId('workflow-builder-failed')).toBeNull();
+        expect(home.creates).toEqual([]);
+
+        await act(async () => {
+            const editor = screen.findAllByType(WorkflowWaitBlockEditor)[0]!.props;
+            editor.onChangeBlock({ ...editor.block, document: { ...editor.block.document, text: 'Is this ready to merge?' } });
+        });
+        expect(screen.findHostByTestId(issue)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(home.creates).toHaveLength(1);
+    });
+});
+
+it('opens the folded field a step still needs when Save is pressed', async () => {
+    const home = await sourceHome();
+    const step: WorkflowActionLeafV1 = { kind: 'action', id: 'answer', actionId: 'session.user_action.answer',
+        input: { sessionId: { kind: 'literal', value: 'lifetime-session' } } };
+    await withBuilder(home, { name: 'Answer it', step, trigger, project: { machineId: 'machine-a', directory: '/repo' } }, async (screen) => {
+        const field = 'workflow-builder-action-answer-field-decision';
+        expect(screen.findHostByTestId(field)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(screen.findHostByTestId(field)).not.toBeNull();
+        expect(home.creates).toEqual([]);
+    });
+});
+
+it('asks for the missing name in the foot and puts focus in its field', async () => {
+    const home = await sourceHome();
+    await withBuilder(home, { name: 'Notify', step: message, trigger, project: { machineId: 'machine-a', directory: '/repo' } }, async (screen, focused) => {
+        await act(async () => screen.changeTextByTestId('workflow-builder-name', ' '));
+        focused.length = 0;
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(screen.findHostByTestId('workflow-builder-failed')?.props.children).toBe(t('workflows.save.nameRequired'));
+        expect(focused).toEqual([expect.objectContaining({ testID: 'workflow-builder-name' })]);
+        await act(async () => screen.changeTextByTestId('workflow-builder-name', 'Notify'));
+        expect(screen.findHostByTestId('workflow-builder-failed')).toBeNull();
+        expect(home.creates).toEqual([]);
+    });
+});
+
 it('reports an unresolved placed Machine source from the sentence Save button', async () => {
     const home = await sourceHome();
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
@@ -1030,6 +1114,7 @@ it('does not turn an unresolved native Events seed into a manual workflow on Sav
         edits: { 'saved:offline-watch': { kind: 'pluginEvent', value: null } } })));
     await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'refused', reason: 'invalid_workflow' }); });
     expect(home.creates).toEqual([]);
+    expect(hook.getCurrent().failed).toBe(t('workflows.triggers.card.incomplete'));
     // Deliberately removing the unfinished trigger is how this draft becomes manual.
     await act(async () => hook.getCurrent().triggers.updateIncomplete(() => ({ pending: [], edits: {} })));
     await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'applied' }); });

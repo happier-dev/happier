@@ -468,4 +468,12 @@ export const actionFieldLabelsJa = {
     "Replace the ingest token; the old one stops working": "取り込みトークンを置き換える（古いものは使えなくなります）",
     "Take every item out of the pile": "すべての項目をまとめから外す",
     "Delete it even though the service that runs it can’t be told": "実行するサービスに通知できなくても削除する",
+    "Which question?": "どの質問ですか？",
+    "Which request?": "どのリクエストですか？",
+    "Which turn?": "どのターンですか？",
+    "When was it asked?": "いつ質問されましたか？",
+    "Asked at": "質問日時",
+    "One of the agent’s own answers": "エージェントが示した回答の一つ",
+    "Instead of answering": "回答する代わりに",
+    "Pass the question on": "質問を引き継ぐ",
 } satisfies ActionFieldLabels;

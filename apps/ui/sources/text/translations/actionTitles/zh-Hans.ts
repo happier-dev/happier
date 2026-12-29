@@ -1045,7 +1045,7 @@ export const zhHans = {
     session_user_action_remote_answer: "回答远程中介用户操作请求",
     session_permission_remote_grants_list: "列出远程中介授权",
     session_permission_remote_grants_revoke: "撤销远程中介授权",
-    session_user_action_answer: "回应用户操作请求",
+    session_user_action_answer: "回答问题",
     session_mode_set: "设置会话模式",
     session_config_option_set: "设置会话配置选项",
     session_connected_services_auth_set: "设置会话连接账户路由",

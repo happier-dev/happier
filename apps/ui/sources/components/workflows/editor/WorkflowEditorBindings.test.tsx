@@ -241,6 +241,26 @@ describe('workflow editor declared bindings', () => {
             delivery: { kind: 'literal', value: { kind: 'session_commands', variable: 'API_TOKEN' } } });
         expect(screen.findByTestId('editor-action-secret-field-value')).toBeNull();
     });
+    it('folds what the trigger already answers and leaves what the person decides in view', async () => {
+        const event = { pluginId: 'happier.host', localId: 'question' };
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+            sessionId: { kind: 'origin_session_id' }, requestId: { kind: 'trigger_event', event, path: ['requestId'] },
+            reason: { kind: 'trigger_event', event, path: ['reason'] }, decision: { kind: 'literal', value: 'approve' } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'answer', name: 'Answer',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const props = { block, draft, selected: true, ordinal: 1, total: 1, actions: [], onSelect: () => {}, onChangeBlock: () => {}, testIDPrefix: 'editor' };
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor {...props} />);
+        const row = (key: string) => screen.findByTestId(`editor-action-answer-field-${key}`);
+        expect([row('sessionId'), row('requestId')]).toEqual([null, null]);
+        expect(row('reason')).not.toBeNull();
+        expect(row('decision')).not.toBeNull();
+        await screen.pressByTestIdAsync('editor-action-answer-more-settings');
+        expect(row('requestId')).not.toBeNull();
+        // One that no longer fits is never hidden.
+        const refused = await renderScreen(<harness.WorkflowActionBlockEditor {...props} fieldIssues={{ requestId: 'No longer available' }} />);
+        expect(refused.findByTestId('editor-action-answer-field-requestId')).not.toBeNull();
+        expect(refused.findByTestId('editor-action-answer-field-sessionId')).toBeNull();
+    });
     it('removes a previously bound optional Side Question flag from a Stop a run step', async () => {
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
         const run = { sessionId: { kind: 'literal', value: 'session-a' }, runId: { kind: 'literal', value: 'run-a' } } as const;

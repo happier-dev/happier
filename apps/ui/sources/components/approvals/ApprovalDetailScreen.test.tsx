@@ -4563,7 +4563,7 @@ describe('ApprovalDetailScreen', () => {
 
     const text = readRenderedText(screen);
     expect(text).toContain('Approve answering the user');
-    expect(text).toContain('Respond to user-action request');
+    expect(text).toContain('Answer the question');
     expect(text).toContain('Repo session');
     expect(text).toContain('Rebound workstation');
     expect(text).toContain('~/repo');

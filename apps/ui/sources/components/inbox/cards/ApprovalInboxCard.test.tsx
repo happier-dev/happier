@@ -333,7 +333,7 @@ describe('ApprovalInboxCard', () => {
       ...createApprovalArtifact(),
       header: {
         ...APPROVAL_ARTIFACT_HEADER,
-        title: 'Respond to user-action request',
+        title: 'Answer the question',
       },
     } satisfies DecryptedArtifact;
     const screen = await renderScreen(
@@ -343,7 +343,7 @@ describe('ApprovalInboxCard', () => {
       />,
     );
     const text = screen.getTextContent();
-    expect(text.split('Respond to user-action request')).toHaveLength(2);
+    expect(text.split('Answer the question')).toHaveLength(2);
     // The session that asked tells this row from its siblings; "needs your approval" is not repeated.
     expect(text).toContain('Repo session');
     expect(text).not.toContain(t('inbox.work.rows.approvalNeeded'));

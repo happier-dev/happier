@@ -933,10 +933,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: { title: 'Answer a detached run request', fields: [
       { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
-      { path: 'requestId', title: 'Request id', widget: 'text', required: true },
+      { path: 'requestId', title: 'Request id', prompt: 'Which request?', widget: 'text', required: true },
       { path: 'approved', title: 'Approve permission', widget: 'boolean' },
       { path: 'answers', title: 'Question answers (JSON)', widget: 'textarea' },
-      { path: 'nativeChoice', title: 'Offered native choice (JSON)', widget: 'json' },
+      { path: 'nativeChoice', title: 'Offered native choice (JSON)', prompt: 'One of the agent’s own answers', widget: 'json' },
     ] },
     inputSchema: ExecutionRunPermissionRespondInputSchema,
     outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })),

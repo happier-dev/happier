@@ -265,9 +265,10 @@ function createSessionInteractionActionSpecs() {
   return Object.freeze([
   {
     id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { technicalInputPaths: ['requestId', 'turnId'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     prompting: { voiceHotPath: true, voiceToolSchema: 'inline' },
-    title: 'Respond to permission request',
+    title: 'Answer the permission request',
     sideEffectClass: 'write', changesAccount: false,
     description: 'Approve or deny an active permission request in a session.',
     safety: 'safe',
@@ -289,7 +290,7 @@ function createSessionInteractionActionSpecs() {
     },
     inputHints: {
       description: 'Allow or deny something a session\'s agent asked to do.',
-      title: 'Respond to permission request',
+      title: 'Answer the permission request',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
         {
@@ -301,9 +302,9 @@ function createSessionInteractionActionSpecs() {
             { value: 'deny', label: 'Deny' },
           ],
         },
-        { path: 'requestId', title: 'Request id', widget: 'text' },
-        { path: 'turnId', title: 'Turn id', widget: 'text' },
-        { path: 'nativeChoice', title: 'Offered native choice (JSON)', widget: 'json' },
+        { path: 'requestId', title: 'Request id', prompt: 'Which request?', widget: 'text' },
+        { path: 'turnId', title: 'Turn id', prompt: 'Which turn?', widget: 'text' },
+        { path: 'nativeChoice', title: 'Offered native choice (JSON)', prompt: 'One of the agent’s own answers', widget: 'json' },
       ],
     },
     outputSchema: SessionInteractionResponseSuccessSchema,
@@ -563,7 +564,7 @@ function createSessionInteractionActionSpecs() {
     id: 'session.user_action.answer', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalPresentation: { technicalInputPaths: ['requestId', 'requestCreatedAt', 'turnId'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
-    title: 'Respond to user-action request',
+    title: 'Answer the question',
     sideEffectClass: 'write', changesAccount: false,
     description: 'Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.',
     safety: 'safe',
@@ -600,12 +601,12 @@ function createSessionInteractionActionSpecs() {
       },
     inputHints: {
       description: 'Answer a question or review a request from the request-owning Session\'s agent. For a forwarded or passed-up question, use the original asking Session id supplied with the form.',
-      title: 'Respond to user-action request',
+      title: 'Answer the question',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
-        { path: 'requestId', title: 'Request id', widget: 'text' },
-        { path: 'requestCreatedAt', title: 'Question creation time (ms)', widget: 'number',
-          description: 'Use the displayed pending question’s creation time to answer or dismiss that occurrence.' },
+        { path: 'requestId', title: 'Request id', prompt: 'Which question?', widget: 'text' },
+        { path: 'requestCreatedAt', title: 'Asked at', prompt: 'When was it asked?', widget: 'number',
+          description: 'Use the displayed pending question’s creation time in milliseconds to answer or dismiss that occurrence.' },
         {
           path: 'decision',
           title: 'Decision',
@@ -629,7 +630,8 @@ function createSessionInteractionActionSpecs() {
           description: 'Structured answers for question-style user-action requests such as AskUserQuestion.',
           widget: 'json',
         },
-        { path: 'disposition', title: 'Instead of answering', widget: 'select', options: [{ value: 'pass_up', label: 'Pass the question on' }] },
+        { path: 'turnId', title: 'Turn id', prompt: 'Which turn?', widget: 'text' },
+        { path: 'disposition', title: 'Instead of answering', prompt: 'Instead of answering', widget: 'select', options: [{ value: 'pass_up', label: 'Pass the question on' }] },
       ],
     },
     outputSchema: SessionInteractionResponseSuccessSchema,

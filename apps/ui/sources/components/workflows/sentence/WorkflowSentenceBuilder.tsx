@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, View, type TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -33,7 +33,9 @@ import { useWorkflowSentenceDraft } from '../authoring/useWorkflowSentenceDraft'
 import { isExactTurnWorkflowTrigger, type ExactTurnWorkflowTrigger } from '../triggers/exactTurnWorkflowTrigger';
 import { readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
+import { announceWorkflowCommandRefused } from '../accessibility/useWorkflowAnnouncements';
 import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorComposerCustody';
+import { useWorkflowPromptFocus } from '../editor/useWorkflowPromptFocus';
 import { useWorkflowSessionBinding } from '../editor/useWorkflowSessionBinding';
 import { WorkflowBlockListEditor } from '../editor/WorkflowBlockListEditor';
 import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
@@ -47,7 +49,7 @@ import { WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { readWorkflowActionFieldRequests } from '../presentation/workflowActionFieldRequests';
 import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
-import { validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
+import { readWorkflowCommandFacts, validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { WorkflowSentenceRowsContext } from './WorkflowSentenceChip';
@@ -244,9 +246,39 @@ function WorkflowSentenceBuilderBody(
     title: t('workflows.sentence.builder.openInEditor'),
     invoke: openEditor,
   }], { foregroundOverlay: true, contextKey: draftStore.get().draftId });
-  const canSave = step !== null && validation.valid && !sentence.saving;
+  const { registerPromptRef, requestPromptFocus } = useWorkflowPromptFocus();
+  const nameInputRef = React.useRef<TextInput | null>(null);
+  // A new sentence is incomplete by design, so what it misses stays quiet until Save asks for it, as on the editor page.
+  // Each refused press is a new object: pressing again leads there again.
+  const [refusedSave, setRefusedSave] = React.useState<Readonly<{ blockId: string | null; hadStep: boolean }> | null>(null);
+  const command = readWorkflowCommandFacts(readDraft(), validation, { documentEditable: true, targetResolved: true, runPending: undefined });
+  const saveReason = step === null ? t('workflows.editor.stepsRequired') : command.saveReason;
+  // Choosing the first step answers a refusal that asked for one; that new step starts quiet again.
+  const revealIssues = refusedSave !== null && saveReason !== null && refusedSave.hadStep === (step !== null);
+  React.useEffect(() => {
+    if (saveReason === null) setRefusedSave(null);
+  }, [saveReason]);
+  React.useEffect(() => {
+    if (refusedSave !== null && refusedSave.blockId !== null) requestPromptFocus(refusedSave.blockId);
+  }, [refusedSave, requestPromptFocus]);
+  const save = () => {
+    if (sentence.saving) return;
+    if (saveReason === null) {
+      void sentence.saveFromUi();
+      return;
+    }
+    announceWorkflowCommandRefused(saveReason);
+    const blockId = command.saveBlockedReason === 'definition_invalid' ? command.blockingIssueBlockId : null;
+    if (blockId !== null) selectSentenceBlock(blockId);
+    else if (command.saveBlockedReason === 'name_required' && step !== null) nameInputRef.current?.focus();
+    setRefusedSave({ blockId, hadStep: step !== null });
+  };
+  // A step says what it misses on its own card; the foot says only what has no card.
+  const footReason = !revealIssues || (command.saveBlockedReason === 'definition_invalid' && command.blockingIssueBlockId !== null)
+    ? sentence.failed : saveReason;
   const nameField = (
     <FieldTextInput
+      ref={nameInputRef}
       testID={`${TEST_ID}-name`}
       value={name}
       onChangeText={(next) => onChange({ ...draftStore.get(), name: next })}
@@ -288,13 +320,13 @@ function WorkflowSentenceBuilderBody(
       footer={
         <RoundButtonSizeScope size="small" presentation="uniform">
           <View style={styles.foot}>
-            {sentence.failed === null ? null : (
+            {footReason === null ? null : (
               <Text
                 testID={`${TEST_ID}-failed`}
                 accessibilityLiveRegion="polite"
                 style={styles.failed}
               >
-                {sentence.failed}
+                {footReason}
               </Text>
             )}
             {sentence.recovery ? (
@@ -331,11 +363,8 @@ function WorkflowSentenceBuilderBody(
                 size="small"
                 testID={`${TEST_ID}-save`}
                 title={t('common.save')}
-                disabled={!canSave}
                 loading={sentence.saving}
-                onPress={() => {
-                  void sentence.saveFromUi();
-                }}
+                onPress={save}
               />
             </View>
           </View>
@@ -378,8 +407,8 @@ function WorkflowSentenceBuilderBody(
                 onCustomize={openStepOptions}
                 editingBlockId={stepOptions === null ? undefined : null}
                 onlyBlockId={blockId}
-                // A new sentence is incomplete by design; Save stays disabled until it is not.
-                revealIssues={false}
+                revealIssues={revealIssues}
+                registerPromptRef={registerPromptRef}
                 authoringFacts={host.authoringFacts}
                 resolveActionFieldOptions={resolveActionFieldOptions}
                 testIDPrefix={TEST_ID}
@@ -408,7 +437,7 @@ function WorkflowSentenceBuilderBody(
                 blockId: stepOptions.blockId,
                 onChange,
                 readValidation,
-                revealIssues: false,
+                revealIssues,
                 composerCustody,
                 composerScope: host.composerScope,
                 readInspector: () => inspector,

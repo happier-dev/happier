@@ -1,11 +1,13 @@
 import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 
@@ -45,7 +47,7 @@ export function formatWorkflowIssueText(
         const field = workflowInput ?? (inputKey !== undefined && !/^\d+$/u.test(inputKey) ? inputKey
             : [...segments].reverse().find((segment) => !/^\d+$/u.test(segment) && !STRUCTURAL_SEGMENTS.has(segment)));
         if (field !== undefined) {
-            const label = formatWorkflowFieldLabel(field);
+            const label = formatWorkflowFieldLabel(field, inputKey === undefined ? undefined : readActionFieldTitle(draft, issue, field));
             return issue.code === 'missing_required_input'
                 ? t('workflows.issue.fieldMissing', { field: label })
                 : t('workflows.issue.fieldInvalid', { field: label });
@@ -75,6 +77,15 @@ export function formatWorkflowIssueText(
         }
     }
     return t(`workflows.issue.${issue.code}`);
+}
+
+/** An Action's field as its own row names it, in the person's language. */
+function readActionFieldTitle(draft: WorkflowEditorDraft | undefined, issue: Parameters<typeof resolveWorkflowIssueBlockId>[1], field: string): string | undefined {
+    const blockId = draft === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);
+    const block = draft === undefined || blockId === null ? null : findWorkflowBlock(draft, blockId);
+    const title = block?.kind !== 'action' ? undefined
+        : findActionSpec(block.actionId)?.inputHints?.fields.find(({ path }) => path === field)?.title;
+    return title === undefined ? undefined : localizeBuiltinInputFieldTitle(title);
 }
 
 /** The field a value reads from a step that still exists but no longer returns it: the issue's path ends at that field. */

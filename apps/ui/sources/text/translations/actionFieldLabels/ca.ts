@@ -468,4 +468,12 @@ export const actionFieldLabelsCa = {
     "Replace the ingest token; the old one stops working": "Substitueix el testimoni d’ingesta; l’antic deixa de funcionar",
     "Take every item out of the pile": "Treu tots els elements de la pila",
     "Delete it even though the service that runs it can’t be told": "Suprimeix-lo encara que no es pugui avisar el servei que l’executa",
+    "Which question?": "Quina pregunta?",
+    "Which request?": "Quina sol·licitud?",
+    "Which turn?": "Quin torn?",
+    "When was it asked?": "Quan es va preguntar?",
+    "Asked at": "Hora de la pregunta",
+    "One of the agent’s own answers": "Una de les respostes de l’agent",
+    "Instead of answering": "En lloc de respondre",
+    "Pass the question on": "Passa la pregunta",
 } satisfies ActionFieldLabels;

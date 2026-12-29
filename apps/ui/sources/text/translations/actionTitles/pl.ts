@@ -1045,7 +1045,7 @@ export const pl = {
     session_user_action_remote_answer: "Odpowiedz na zdalnie przekazaną prośbę o działanie użytkownika",
     session_permission_remote_grants_list: "Wyświetl zdalnie nadane uprawnienia",
     session_permission_remote_grants_revoke: "Cofnij zdalnie nadane uprawnienie",
-    session_user_action_answer: "Odpowiedz na prośbę o działanie użytkownika",
+    session_user_action_answer: "Odpowiedz na pytanie",
     session_mode_set: "Ustaw tryb sesji",
     session_config_option_set: "Ustaw opcję konfiguracji sesji",
     session_connected_services_auth_set: "Ustaw kierowanie do połączonych kont w sesji",
