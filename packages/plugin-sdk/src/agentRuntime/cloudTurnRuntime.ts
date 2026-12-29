@@ -101,6 +101,11 @@ function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData
   if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
   if (status === 403) return { code: 'cloud_task_not_allowed' } as const;
   if (status === 401 || diagnostic.code === 'provider_endpoint_auth_required') return { reason: 'authentication_required', retryAfterMs: null } as const;
+  if (diagnostic.code === 'credential_unavailable' || diagnostic.code === 'cloud_credential_missing'
+    || diagnostic.code === 'credential_snapshot_unavailable') {
+    // Acquisition stopped locally. Keep following on the normal gap without imposing a vendor pause.
+    return { reason: 'authentication_required', retryAfterMs: 0 } as const;
+  }
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;

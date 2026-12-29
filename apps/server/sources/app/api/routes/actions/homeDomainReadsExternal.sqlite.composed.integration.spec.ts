@@ -2197,6 +2197,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     it.each(cursorRuntimeCases)('$name', exerciseCursorRuntime, 300_000);
     it('closes and resumes the Home Session while Cursor cancellation is unanswered', () => exerciseCursorRuntime({ branch: 'cancel_silent' }), 300_000);
     it('uses a replacement Cursor key during an open Home Session', () => exerciseCursorRuntime({ branch: 'read_refused' }), 300_000);
+    it('follows a Cursor answer after the owner reconnects and allows Home again', () => exerciseCursorRuntime({ branch: 'key_removed' }), 300_000);
     it('uses a renewed encrypted Account key when a Cursor stream finishes', () => exerciseCursorRuntime({ branch: 'encrypted_rotation' }), 300_000);
     for (const testCase of cursorPublicationFailureCases) {
         it(testCase.name, () => exerciseCursorRuntime(testCase), 300_000);
@@ -2297,7 +2298,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         }
     });
 
-    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'cancel_silent' | 'read_refused' | 'encrypted_rotation' }) {
+    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'key_removed' }) {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const answersQueued = branch === 'answer_queue';
         const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
@@ -2318,7 +2319,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const takeUpFails = branch === 'take_up_failed';
         const checksModels = branch === 'model_start' || branch === 'model_send';
         const selectedModelId = 'composer-2';
-        const readsCursor = branch === 'read_refused';
+        const removesKey = branch === 'key_removed';
+        const readsCursor = branch === 'read_refused' || removesKey;
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
         const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
@@ -2568,6 +2570,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const storedContent = { t: 'plain', v: {
                 v: 3, name: 'Cursor Cloud', kind: 'token', source: { kind: 'qualified-connected-account', ref },
                 hostedWorkerConsents: branch === 'reopen' ? [cloudConsent, otherConsent] : [cloudConsent],
+                ...(removesKey ? { createdForCloudSession: true } : {}),
             } } as const;
             const save = (content: object, id = resourceId) => targetApp.inject({
                 method: 'POST', url: '/v1/account/saved-secrets/resources', headers: startHeaders,
@@ -2972,6 +2975,37 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     };
                     await refresh();
                     expect(await readProgress()).toBeUndefined();
+
+                    if (removesKey) {
+                        const requestCount = vendorRequests.length;
+                        await expect(deleteQualifiedConnectedServiceCredential({
+                            accountId: owner.id, ref, expectedStorageMode: 'plain', cleanupGroupReferences: true,
+                        })).resolves.toMatchObject({ status: 'deleted' });
+                        await vi.waitFor(async () => expect(await readProgress()).toMatchObject({
+                            turnId, phase: 'retrying', reason: 'authentication_required',
+                        }), { timeout: 30_000 });
+                        expect(vendorRequests).toHaveLength(requestCount);
+                        await expect(readTurns()).resolves.toMatchObject([{ turnId, status: 'in_progress' }]);
+
+                        await connectFixture(owner.id, rotatedVendorCanary);
+                        await refresh({ status: 'unavailable', code: 'cloud_credential_missing' });
+                        expect(vendorRequests).toHaveLength(requestCount);
+                        // The account detail's Allow creates a new Home credential for this connected account.
+                        const restored = await save(storedContent, randomUUID());
+                        expect(restored.statusCode, restored.body).toBe(200);
+                        replacementSaved = true;
+                        lateReplyAvailable = true;
+                        expect(firstCursorStreamSignal?.aborted).toBe(false);
+                        await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ turnId, status: 'completed' }]),
+                            { timeout: 35_000 });
+                        expect(replacementRequests).toContainEqual({ path: agentPath + '/runs/run-1', usesReplacement: true });
+                        const messages = await db.sessionMessage.findMany({ where: { sessionId, localId: 'run-1' } });
+                        expect(messages).toHaveLength(1);
+                        expect(JSON.stringify(messages[0].content)).toContain('late Cursor reply');
+                        expect(await readProgress()).toBeUndefined();
+                        expect(vendorSubmissions).toHaveLength(1);
+                        return;
+                    }
 
                     runReadStatus = 401;
                     await refresh({ status: 'unavailable', code: 'credential_unavailable' });

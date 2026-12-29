@@ -342,6 +342,7 @@ import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
 import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
 import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { readCloudCredential, readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
@@ -6773,6 +6774,19 @@ export function useSessionComposerController({
                 || entry?.authPlugin?.support !== 'login_terminal') {
                 if (!cloudAccount || !sessionAccountScope
                     || !areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) return undefined;
+                const route = homeCloudAccount && buildConnectedAccountSettingsRoute(homeCloudAccount.service, {
+                    kind: 'account', accountId: homeCloudAccount.accountId,
+                });
+                if (route) {
+                    return {
+                        label: t('connectedServicesSettings.homeCloudReplyOpenAccount'),
+                        detail: t('connectedServicesSettings.homeCloudReplyRecovery', {
+                            allow: t('connectedServicesSettings.homeCloudConsentAllow'),
+                            cloudSessions: t('connectedServicesSettings.homeCloudConsentTitle'),
+                        }),
+                        onPress: () => router.push(admitInternalRouteHref(route)),
+                    };
+                }
                 return { label, onPress: () => router.push(admitInternalRouteHref(SETTINGS_ROUTES.connectedServices)) };
             }
             const machine = readMachineAdministrationTargetRouteParams({ machineId: ownerMetadata?.machineId,
@@ -6780,8 +6794,8 @@ export function useSessionComposerController({
             if (!machine) return undefined;
             const route = createAgentSettingsRoute({ agentId: entry.agentId, identity: entry.identity, machine });
             return { label, onPress: () => router.push(admitInternalRouteHref(route)) };
-        }, [cloudAccount, currentSessionAgentCatalogEntry, embedded, ownerMetadata?.machineId, ownsSession, router,
-            session.runtimePlacement?.kind, session.serverId, sessionAccountScope, sessionStatus.turnRetry?.reason]);
+        }, [cloudAccount, currentSessionAgentCatalogEntry, embedded, homeCloudAccount, ownerMetadata?.machineId, ownsSession, router,
+            session.runtimePlacement?.kind, session.serverId, sessionAccountScope, sessionStatus.turnRetry?.reason, t]);
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {

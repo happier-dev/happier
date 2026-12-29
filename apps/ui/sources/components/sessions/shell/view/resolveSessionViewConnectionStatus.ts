@@ -143,7 +143,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
     /** Recovery for the Cloud reading refusal shown by the working status. */
-    cloudSignInAction?: SessionInstrumentStripLineAction;
+    cloudSignInAction?: SessionInstrumentStripLineAction & Readonly<{ detail?: string }>;
     /** A Run's setup wait speaks in the line independently of transcript permission cards. */
     waitingForRunSetupAnswer?: true | undefined;
     /** The last turn failed while the Session works on (`describeSessionLastTurnFailure`); said beside the work. */
@@ -339,7 +339,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             : [statusText, lastTurnFailureText, queueCountText].filter(Boolean).join(' · '),
         ...((lastTurnFailureText || wakeOnMessageText) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
-            ? { action: input.cloudSignInAction } : {}),
+            ? { action: input.cloudSignInAction, ...(input.cloudSignInAction.detail ? { detail: input.cloudSignInAction.detail } : {}) }
+            : {}),
         ...(showsInactive && input.inactiveDetail ? { detail: input.inactiveDetail } : {}),
         // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
         // help eligibility for `failed` must not hide that recovery; offline states still win.

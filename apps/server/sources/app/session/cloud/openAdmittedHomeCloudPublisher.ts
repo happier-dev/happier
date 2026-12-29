@@ -110,6 +110,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 features: params.features,
                 operations: {
                     ...params.operations,
+                    cloudTranscriptOwnerAccountId: authority.accountId,
                     onProviderStopAccepted(turnId) {
                         invocationServices.notifyProviderStopAccepted();
                         return metadataPublication.recordProviderStopAccepted(turnId);

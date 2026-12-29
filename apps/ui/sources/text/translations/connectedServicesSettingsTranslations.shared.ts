@@ -62,6 +62,9 @@ export const en = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} can use this Connected Account to run Cloud Sessions and workflows. To make the old key unusable, replace it at ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Cloud Sessions and workflows need your Allow again to use the changed sign-in. ${home} can then read it.`,
     homeCloudConsentAllow: "Allow",
+    homeCloudReplyOpenAccount: "Open account",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `Reconnect if needed. If Home access was withdrawn, select ${allow} under ${cloudSessions}.`,
     homeCloudConsentAllowAndStart: "Allow and start",
     homeCloudConsentUseComputer: "Use my computer",
     homeCloudConsentWithdraw: "Withdraw",

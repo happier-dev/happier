@@ -283,6 +283,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     disposeRuntimeScope?: () => void | Promise<void>;
     expectedProviderSessionId?: string;
     onProviderStopAccepted?: (turnId: string) => Promise<void>;
+    cloudTranscriptOwnerAccountId?: string;
     usagePublisher?: NativeRuntimeUsagePort;
     initialConfiguration?: AgentSessionConfigurationSnapshot;
     initialProviderBinding?: AgentSessionOpenRequest['providerBinding'];
@@ -1909,7 +1910,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const cloudTranscript = directFacets?.createCloudTranscriptProjection && session.readCloudTranscript
         ? createCloudTranscriptObservation({
             ...directFacets.createCloudTranscriptProjection(),
-            accountKey: JSON.stringify([directFacets.context.agent.id, directFacets.connectedAccounts.map(selection => selection.account)]),
+            accountKey: JSON.stringify([
+                params.cloudTranscriptOwnerAccountId, directFacets.context.agent.id,
+                directFacets.connectedAccounts.map(selection => selection.account),
+            ]),
             lifetime: controls.signal,
             readCloudTranscript: session.readCloudTranscript.bind(session),
             readActiveTurnId: () => invariant.read().activeTurnId,

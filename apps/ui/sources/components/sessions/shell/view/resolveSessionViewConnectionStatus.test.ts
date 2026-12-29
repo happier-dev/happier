@@ -436,6 +436,24 @@ describe('resolveSessionViewConnectionStatus', () => {
                 })).toMatchObject({ text: 'Message queued', pendingQueueAction: 'resume' });
             });
 
+            it('shows the Home reply recovery step with the sign-in action', () => {
+                const cloudSignInAction = {
+                    label: 'Open account',
+                    detail: 'Select Allow under Cloud Sessions.',
+                    onPress: () => {},
+                };
+                expect(resolveSessionViewConnectionStatus({
+                    ...baseInput,
+                    sessionStatusState: 'thinking',
+                    sessionStatusText: 'Cursor needs sign-in',
+                    cloudSignInAction,
+                })).toMatchObject({
+                    text: 'Cursor needs sign-in',
+                    detail: cloudSignInAction.detail,
+                    action: { onPress: cloudSignInAction.onPress },
+                });
+            });
+
             it('adds the queue size to an ordinary status instead of a separate header', () => {
                 expect(resolveSessionViewConnectionStatus({
                     ...baseInput,
