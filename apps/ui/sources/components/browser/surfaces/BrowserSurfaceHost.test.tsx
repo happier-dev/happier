@@ -3513,6 +3513,9 @@ describe('BrowserSurfaceHost', () => {
             />,
         );
 
+        // The launchpad opens a Service for the Account it has read; that read finishes after the first render.
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+        await vi.waitFor(() => expect(screen.findByType(BrowserLaunchpad).props.previewAccountLifetime).not.toBeNull());
         await act(async () => {
             await screen.pressByTestIdAsync('browser-surface-launchpad-card:localService:preview_1');
         });
