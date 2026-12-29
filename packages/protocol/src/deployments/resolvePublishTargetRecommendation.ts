@@ -30,7 +30,7 @@ export function readDeploymentDefinitionSourceKindV1(
     return definition.kind;
 }
 
-/** The declared source requirement. With no requirement, the caller need not open protected content. */
+/** The platform source requirement. With no requirement, the caller need not open protected content. */
 export function readDeploymentTargetSourceCheckV1(
     target: Pick<PublishTargetRecommendationInput['targets'][number], 'needs' | 'sources'>,
 ): ((sourceKind: ReturnType<typeof readDeploymentDefinitionSourceKindV1>) => typeof DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION | null) | null {
@@ -68,7 +68,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
                 || target.sources?.upload && input.uploadAvailable)));
     };
     const sourceCandidates = input.targets.filter(target => {
-        if (readDeploymentTargetSourceCheckV1(target)?.(sourceKind)) {
+        if (target.targetClass === 'platform' && readDeploymentTargetSourceCheckV1(target)?.(sourceKind)) {
             corrections.push({ targetId: target.id, kind: 'prepare_repository' });
             return false;
         }

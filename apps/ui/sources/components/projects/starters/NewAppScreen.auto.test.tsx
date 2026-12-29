@@ -1,4 +1,5 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { OWN_SERVER_DEPLOYMENT_TARGET_V1, projectDeploymentSuggestionTargetsV1 } from '@happier-dev/deployments';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
@@ -629,10 +630,10 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
   });
   suggestionBoundary({
     registryActionExecute: async ({ actionId, input }) => registry.execute(actionId, input),
-    // An own server runs Compose and containers, so the stored catalog app fits it.
-    deploymentSuggestionTargets: async () => ({ targets: [{ ...targets[0]!, accepts: ['static', 'compose', 'container'] }], stores: [] }),
+    deploymentSuggestionTargets: async () => projectDeploymentSuggestionTargetsV1([OWN_SERVER_DEPLOYMENT_TARGET_V1]),
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [{
-      source: { kind: 'catalogApp', appId: '["app","plausible"]' }, targetId: 'own', title: 'Self-hosted analytics', why: 'It fits what you described.', whatToBuild: 'Self-hosted analytics',
+      source: { kind: 'catalogApp', appId: '["app","plausible"]' }, targetId: OWN_SERVER_DEPLOYMENT_TARGET_V1.id,
+      title: 'Self-hosted analytics', why: 'It fits what you described.', whatToBuild: 'Self-hosted analytics',
       stack: { framework: 'compose', output: 'container' },
       data: state === 'ready' ? { kind: 'catalogApp', appId: '["app","other"]' } : { kind: 'none' }, variables: [] }] }) }),
   });
@@ -653,6 +654,7 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
       expect(screen.findByTestId('newApp.auto.adjust.refused')).toBeNull();
       await screen.pressByTestIdAsync('newApp.auto.adjustBack');
       await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
+      expect(bodyReads).toEqual([]);
     }
     await screen.pressByTestIdAsync('newApp.auto.useSetup');
     if (state === 'ready') {
