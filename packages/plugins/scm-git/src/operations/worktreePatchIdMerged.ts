@@ -109,8 +109,8 @@ async function matchesRebasedCommits(
         else canFilterBase = false;
     });
     if (!readBranch) return undefined;
-    // Cherry already proved patch equivalence, but not which base commits matched.
-    // Match patch ID and literal path set from the same commit on each side.
+    // Cherry supplies candidates using whitespace-insensitive matching.
+    // Prove equivalence with a verbatim patch ID and the same literal path set.
     if (branchPaths.size !== cherryCandidates.size || [...cherryCandidates].some(commit => !branchPaths.has(commit))) return false;
     const branchKeys = new Set(branchPaths.values());
     const basePaths = new Map<string, string>();
@@ -188,10 +188,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         'log', '--no-walk=unsorted', '--no-merges', '-p', ...PATCH_FLAGS, '--format=commit %H', '--stdin',
     ], stdin: `${[...commits].join('\n')}\n` });
 
-    // 1. Rebase-merge / cherry-pick equivalence: every commit on headRef since
-    // merge-base has an equivalent patch-id on baseRef when every line starts with `- `.
-    // `git cherry` omits merge commits, so only accept this shortcut when `baseRef..headRef`
-    // contains no merge commits (otherwise fall through to the full branch-diff check).
+    // Rebase or cherry-pick candidates start with `- `. Cherry omits merge commits,
+    // so only use these candidates for branches without merges.
     if (commandSucceeded(cherryResult)) {
         const cherryLines = cherryResult.stdout
             .split(/\r?\n/u)
@@ -210,8 +208,7 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         }
     }
 
-    // Squashes must change the same literal paths, even when patch-id would
-    // ignore whitespace in their names. Read patch text only after that check.
+    // Narrow squash candidates to commits changing the same literal paths before reading patches.
     const branchFiles = new Set(input.branchEvidence?.changedPaths);
     if (!input.branchEvidence) {
         const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));

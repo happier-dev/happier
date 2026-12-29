@@ -137,7 +137,7 @@ function createScmBackendRuntimeServices(
         }));
     };
     return { readEnvironment: sessionProcessEnvironment, runCommand, runCommandStreaming: runCommand,
-        runGitPatchId: (input) => runCommand({ ...input, command: 'git' }, ['patch-id', '--stable']),
+        runGitPatchId: (input) => runCommand({ ...input, command: 'git' }, ['patch-id', '--verbatim']),
         get projectFilesSource() {
             const project = scmRpcOperationContextStorage.getStore()?.managedProject;
             if (!project) return readHostedSessionScope()?.projectFilesSource;

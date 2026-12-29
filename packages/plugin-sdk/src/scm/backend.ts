@@ -904,7 +904,7 @@ export type BackendRuntimeServices = Readonly<{
     runCommand(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Optional operation: a buffered-only host cannot silently satisfy a streamed read. */
     runCommandStreaming?(input: BackendCommandStreamInput): Promise<BackendCommandRunResult>;
-    /** Feed Git output to `git patch-id --stable` at the admitted workspace placement. */
+    /** Feed Git output to `git patch-id --verbatim` at the admitted workspace placement. */
     runGitPatchId?(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Host OS boundary: same-volume rename with no replacement, fenced to the reviewed source identity. */
     renamePathNoReplace?(input: Readonly<{ sourcePath: string; targetPath: string;

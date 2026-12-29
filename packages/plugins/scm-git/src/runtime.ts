@@ -84,7 +84,7 @@ export async function runGitPatchId(input: Readonly<{
   // Compatibility for hosts without the placed patch-id pipeline.
   const patch = await runScmCommand({ ...input, bin: 'git' });
   if (!patch.success || patch.timedOut || patch.outputLimitExceeded || !patch.stdout.trim()) return patch;
-  return runScmCommand({ ...input, bin: 'git', args: ['patch-id', '--stable'], stdin: patch.stdout });
+  return runScmCommand({ ...input, bin: 'git', args: ['patch-id', '--verbatim'], stdin: patch.stdout });
 }
 
 function validateContainedPath(rawPath: string, cwd: string): { ok: true; relativePath: string } | { ok: false; error: string } {

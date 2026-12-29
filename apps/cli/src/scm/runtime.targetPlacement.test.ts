@@ -135,7 +135,7 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
             expect(result).toMatchObject({ success: true, worktrees: [{ path: worktree, mergedIntoDefault: true,
                 mergedByPatchId: true, mergeStatus: 'merged_patch_id' }] });
             const commands = downstream.mock.calls.flatMap(([request]) => 'argv' in request ? [request.argv.slice(2)] : []);
-            expect(commands).toContainEqual(['patch-id', '--stable']);
+            expect(commands).toContainEqual(['patch-id', '--verbatim']);
             expect(commands.filter(args => args[0] === 'patch-id')).toHaveLength(2);
             expect(requester).not.toHaveBeenCalled();
         } finally { downstream.mockRestore(); }

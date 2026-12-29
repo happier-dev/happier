@@ -558,8 +558,10 @@ full lists in `worktreeInclude` on the
 Review refused paths before starting work that depends on those files.
 
 Workbench cleanup can show **Merged (squash/rebase match)** when Git detects
-equivalent patches on the target branch. Local changes still prevent ordinary
-worktree removal.
+equivalent patches on the target branch. In 0.3 development, this comparison
+includes whitespace and requires Git 2.39 or later. On older Git, automatic
+Session archive cleanup keeps a worktree if it needs a patch match to prove its
+commits landed. Local changes still prevent ordinary worktree removal.
 
 When you remove a worktree from the branch menu and it has uncommitted changes,
 nothing is deleted at first. Happier asks again and says how many changes would
