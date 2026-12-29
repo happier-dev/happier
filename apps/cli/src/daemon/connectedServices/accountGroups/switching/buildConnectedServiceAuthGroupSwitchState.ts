@@ -133,6 +133,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         ConnectedServiceAuthGroupMemberRuntimeState
     >();
     const members: ConnectedServiceAuthGroupSwitchState['members'][number][] = [];
+    const activeTeamMember = readActiveTeamCredentialGroupMember(input.group);
     let activeBorrowedProfileId: string | null = null;
     for (const { kind, profileId, member } of projectQualifiedConnectedAccountGroupSelectorMembersV4(input.group.members)) {
         let profile: QualifiedConnectedAccountProfileV4 | undefined;
@@ -140,8 +141,8 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         if (kind === 'owned') {
             profile = profilesByAccountId.get(profileId);
         } else {
+            if (member === activeTeamMember) activeBorrowedProfileId = profileId;
             if (!input.includeBorrowedForSelectionRead) continue;
-            if (member.memberKey === input.group.activeTeamCredentialMemberKey) activeBorrowedProfileId = profileId;
             borrowedQuota = input.borrowedQuotaByResourceId?.get(member.teamCredential.resourceId)
                 ?? (member.enabled ? { borrowedQuota: { windows: [] } } : undefined);
         }

@@ -44,6 +44,8 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   contributions: AgentSpawnPurposeContributions & Pick<ResolvedContributionRegistry, 'providersByContributionKey'>;
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
   usesSessionGrants?: boolean;
+  /** Only a native pool whose active account is a Team loan may resolve an omitted model. */
+  resolveDefaultBrokeredPoolModel?: true;
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
     'teamIds' | 'resourceId' | 'resourceIds' | 'applications' | 'brokerModel'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
   /** Opens the shared connection's private name for its recipient; null when it cannot be read here. */
@@ -224,7 +226,9 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   if (!explicitModelBinding && modelSourceResources.size !== 1) throw new SessionTeamCredentialLaunchUnavailableError('invalid_request', 'model_source');
   const resourceId = explicitModelBinding?.resourceId ?? modelSourceResources.values().next().value;
   if (!resourceId) throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
-  if (!model) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
+  if (!model && !input.resolveDefaultBrokeredPoolModel) {
+    throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
+  }
   const resource = explicitModelResource ?? resources.find(candidate => candidate.id === resourceId);
   if (!resource) throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
   const selectedManagedSources = managedSources.filter(({ selection }) => selection.resourceId === resourceId);
@@ -239,8 +243,22 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   }
   const modelApplications = selectedManagedSources.length > 0
     ? selectedManagedSources.flatMap(({ applications }) => applications) : catalogApplications;
-  const automatic = selectSessionTeamCredentialProviderModel({ resource, agentTargetKey: model.agentTargetKey,
-    modelId: model.modelId, applications: modelApplications });
+  const applicableRows = resource.providerModels.filter(candidate => (
+    candidate.selection.resourceId === resourceId
+    && candidate.selection.teamId === resource.teamId
+    && candidate.selection.expectedResourceRevision === resource.resourceRevision
+    && candidate.selection.agentTargetKey === input.agentTargetKey
+    && modelApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application))
+  ));
+  // The entitled catalog has no default ordering. A sole usable model is unambiguous,
+  // even when several applications serve it.
+  const offeredDefaults = !model && explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'brokered'
+    ? new Set(applicableRows.filter(row => row.availability === 'available' && row.selection.deliveryMode === 'brokered')
+      .map(row => row.selection.modelId)) : undefined;
+  const modelId = model?.modelId ?? (offeredDefaults?.size === 1 ? offeredDefaults.values().next().value : undefined);
+  const automatic = modelId === undefined ? null : selectSessionTeamCredentialProviderModel({
+    resource, agentTargetKey: input.agentTargetKey, modelId, applications: modelApplications,
+  });
   const deliveryMode = explicitModelBinding && explicitModelBinding.resourceId !== null
     ? explicitModelBinding.deliveryMode : legacyModelSource ? 'brokered' : automatic?.selection.deliveryMode ?? 'brokered';
   if (fresh && explicitModelBinding && resource.deliveryPolicy && resource.allowedRoutes
@@ -254,15 +272,9 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
       readinessRefusal.failureCause ? readinessRefusal : undefined,
       name?.trim() ? describeUnreadableConnectionKeyV1({ name, sharedBy: resource.sourceOwnerDisplayName }) : undefined);
   }
-  const matchingRows = resource.providerModels.filter(candidate => (
-    candidate.selection.resourceId === resourceId
-    && candidate.selection.teamId === resource.teamId
-    && candidate.selection.expectedResourceRevision === resource.resourceRevision
-    && candidate.selection.deliveryMode === deliveryMode
-    && candidate.selection.agentTargetKey === model.agentTargetKey
-    && candidate.selection.modelId === model.modelId
-    && modelApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application))
-  ));
+  if (modelId === undefined) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
+  const matchingRows = applicableRows.filter(candidate =>
+    candidate.selection.deliveryMode === deliveryMode && candidate.selection.modelId === modelId);
   const row = automatic?.selection.deliveryMode === deliveryMode
     ? automatic : matchingRows.find(candidate => candidate.availability === 'available');
   if (!row) {

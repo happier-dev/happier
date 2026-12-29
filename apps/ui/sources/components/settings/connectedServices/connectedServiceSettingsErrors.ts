@@ -460,6 +460,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             return t('connectedServices.errors.generationRequired');
         case 'connect_group_not_found':
             return t('connectedServices.errors.groupNotFound');
+        case 'connect_group_member_account_required':
+            return t('connectedServices.errors.groupMemberAccountRequired');
         case 'connect_group_member_not_found':
             return t('connectedServices.errors.groupMemberNotFound');
         case 'connect_group_member_profile_not_found':

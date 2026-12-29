@@ -421,7 +421,7 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                                     'connected_account_materialization_consumer_unavailable',
                                 );
                             }
-                            const bindings = !input.normalizedExistingSessionId && !input.effectiveResume
+                            const bindings = accountAdmission || !input.normalizedExistingSessionId && !input.effectiveResume
                                 ? bindSpawnPurposeSelections(snapshot.bindings, selectionsByServiceId)
                                 : snapshot.bindings;
                             return activatePurposeBindings({

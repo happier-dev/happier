@@ -35,13 +35,14 @@ type PiOpeningInput = {
 
 async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd: string, piOpeningInput?: PiOpeningInput) {
   const identity = { plugin: { id: `happier.agent.${agent}`, version: '0.0.0' }, agent: { id: agent } };
+  const signal = new AbortController().signal;
   if (agent === 'claude') {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
     const operations = createClaudeAgentSdkTurnOperations({
       ctx, directory: cwd, launchEnv: {}, permissionMode: 'default', initialProviderSessionId: providerSessionId, happierSessionId: sessionId,
     });
-    const context = { ...identity, session: { id: sessionId, services: {
+    const context = { ...identity, signal, session: { id: sessionId, services: {
       activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext;
     const session = createClaudeNativeSessionRuntimeFromOperations(operations,
@@ -56,7 +57,6 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
       },
     };
   }
-  const signal = new AbortController().signal;
   const process = hostBoundaries(signal, { sessionId: providerSessionId, sessionFile: join(cwd, 'native.jsonl'),
     messageCount: 1, model: { id: modelId, provider: 'openai' } });
   if (piOpeningInput) {
@@ -114,6 +114,8 @@ export async function startModelSourcePoolAppSession(params: {
   model: SessionModelRef;
   catalogEntry: SessionLoopLifecycleParams['agentCatalogEntry'];
   piOpeningInput?: PiOpeningInput;
+  environment?: Record<string, string>;
+  appliedTeamModel?: NonNullable<ReturnType<NonNullable<SessionLoopLifecycleParams['hookRuntime']['readAppliedTeamCredentialModel']>>>;
   readFailureEvidence: SessionBrokerApplicationEvidence['readFailureEvidence'];
   notifyTurnLifecycle: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
 }) {
@@ -143,8 +145,9 @@ export async function startModelSourcePoolAppSession(params: {
   });
   const mutations = vi.mocked(base.session.enqueueSessionTurnMutation!);
   const ready = createDeferred<() => void>();
-  const running = runInHostedSessionScope({ environment: {} }, () => runSessionLoopLifecycle({
-    ...base, opts: { ...base.opts, startedBy: 'daemon' }, agentCatalogEntry: params.catalogEntry, runtime, hookRuntime: runtime,
+  const running = runInHostedSessionScope({ environment: params.environment ?? {} }, () => runSessionLoopLifecycle({
+    ...base, opts: { ...base.opts, startedBy: 'daemon' }, agentCatalogEntry: params.catalogEntry, runtime,
+    hookRuntime: params.appliedTeamModel ? { ...runtime, readAppliedTeamCredentialModel: () => params.appliedTeamModel } : runtime,
     readActiveModelSelection: () => params.model,
     runtimeDirectory: cwd, runtimeMetadata: { ...createMetadata(), path: cwd, happyHomeDir: cwd },
     resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
@@ -159,6 +162,7 @@ export async function startModelSourcePoolAppSession(params: {
   void running.catch(error => ready.reject(error));
   const stop = await ready.promise;
   let failedCount = 0;
+  let completedCount = 0;
   return {
     readActiveTurnId: () => runtime.readActiveTurnAdmissionWitness?.()?.turnId ?? null,
     async prompt(input: { text: string; localId: string }) {
@@ -177,7 +181,8 @@ export async function startModelSourcePoolAppSession(params: {
     async answerPiTurn() {
       if (!native.answer) throw new Error('Expected the Pi stand-in');
       await native.answer();
-      await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'complete').length).toBe(1);
+      completedCount += 1;
+      await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'complete').length).toBe(completedCount);
     },
     async dispose() {
       stop();

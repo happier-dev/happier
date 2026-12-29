@@ -743,7 +743,7 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   usageLimitContinuation?: true;
   inputLocalId?: string;
   /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
-  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
 }>) => Promise<
   | Readonly<{ ok: true; result: unknown; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
       recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }> }>
@@ -941,8 +941,8 @@ export function createDaemonControlApp({
     requestedSwitch?: true;
     isCurrent?: () => boolean;
   }>) => Promise<unknown>;
-  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
-    ConnectedServiceRuntimeFailureClassification | null;
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string }>) =>
+    ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
@@ -2533,7 +2533,7 @@ export function createDaemonControlApp({
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
     const reported = body.modelSourceFailure
-      ? completeModelSourceRuntimeAuthFailure?.({ sessionId, ...body.modelSourceFailure }) ?? null : body.classification;
+      ? await completeModelSourceRuntimeAuthFailure?.({ sessionId, ...body.modelSourceFailure }) ?? null : body.classification;
     let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
     const rejectedInput = classification?.rejectedInput;
     const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
@@ -2864,7 +2864,9 @@ export function createDaemonControlApp({
         requestedSwitch: z.optional(z.literal(true)),
         usageLimitContinuation: z.optional(z.literal(true)),
         inputLocalId: z.optional(z.string().check(z.minLength(1))),
-        modelSourceFailure: z.optional(z.object({ runtimeIssueFingerprint: z.string().check(z.minLength(1)) })),
+        modelSourceFailure: z.optional(z.object({
+          runtimeIssueFingerprint: z.string().check(z.minLength(1)), turnId: z.optional(z.string().check(z.minLength(1))),
+        })),
         classification: z.optional(z.looseObject({
           kind: ConnectedServiceRuntimeAuthFailureKindSchema,
           serviceId: z.string().check(z.minLength(1)),
@@ -5144,8 +5146,8 @@ export function startDaemonControlServer({
     requestedSwitch?: true;
     isCurrent?: () => boolean;
   }>) => Promise<unknown>;
-  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
-    ConnectedServiceRuntimeFailureClassification | null;
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string }>) =>
+    ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;

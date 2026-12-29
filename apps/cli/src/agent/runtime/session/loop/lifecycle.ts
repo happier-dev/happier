@@ -86,6 +86,7 @@ import { notifyDaemonConnectedServiceRuntimeAuthFailure, notifyDaemonConnectedSe
 import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
+import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY, parseSessionConnectedServicesBindingsJson } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer, holdProviderInputForRecovery } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
@@ -847,12 +848,17 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           || (cause?.phase === 'turn' && cause.failureReason === 'unknown')
           || cause?.failureReason === 'rate_limit' || cause?.httpStatus === 402;
       };
-      const pooledFailure = parsed
+      const savedBindings = brokeredModel
+        ? parseSessionConnectedServicesBindingsJson(environment[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null)
+        : null;
+      const brokeredPool = Object.values(savedBindings?.bindingsByServiceId ?? {}).some(binding =>
+        binding.source === 'connected' && binding.selection === 'group');
+      const pooledFailure = brokeredPool || (parsed
         ? parsed.kind === 'usage_limit' && !!parsed.groupId && parsed.connectedServiceRecovery !== 'unavailable'
           && isConnectedServiceAccountRecoveryApplicable(parsed)
         : isRequestAuthFailure(initialIssue) && (connectedModel
           ? params.isActiveModelAccountPooled?.() === true
-          : declaredServiceIds.some(serviceId => selections?.get(serviceId)?.kind === 'group'));
+          : declaredServiceIds.some(serviceId => selections?.get(serviceId)?.kind === 'group')));
       const signal = abortController.signal;
       const release = pooledFailure && !signal.aborted
         // Report custody and any later generation transition can overlap.
@@ -871,12 +877,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
         // Request-auth evidence can identify an otherwise unclassified terminal failure.
         const requestAuthFailure = isRequestAuthFailure(issue);
-        if (connectedModel && !requestAuthFailure && !reportsScopedSignInRefusal) return;
-        if ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)) {
+        const brokerLimit = issue.teamCredential?.reasonCode === 'team_credential_usage_limit';
+        if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return;
+        if (brokerLimit || (connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)) {
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
-              reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
-              ...(inputLocalId && issue.source === 'usage_limit' ? { inputLocalId } : {}),
+              reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId,
+              modelSourceFailure: { runtimeIssueFingerprint, ...(brokerLimit ? { turnId: event.turnId } : {}) },
+              ...(inputLocalId && (brokerLimit || issue.source === 'usage_limit') ? { inputLocalId } : {}),
               ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
             }, { timeoutMs: null, signal });
           } catch {

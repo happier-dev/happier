@@ -649,7 +649,7 @@ export type QualifiedConnectedAccountGroupMutationResult =
     }>
     | Readonly<{ status: "incarnation_superseded" }>
     | Readonly<{ status: "source_superseded" }>
-    | Readonly<{ status: "member_not_found" }>
+    | Readonly<{ status: "member_not_found" | "member_account_required" }>
     | Readonly<{ status: "member_disabled" }>
     | Readonly<{
         status: "runtime_cooldown";
@@ -1368,19 +1368,22 @@ async function admitBorrowedGroupMemberInTx(tx: Tx, input: Readonly<{
     accountId: string;
     service: QualifiedConnectedAccountServiceRef;
     source: TeamCredentialPoolSource;
-}>): Promise<boolean> {
+}>): Promise<"eligible" | "member_not_found" | "member_account_required"> {
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
         accountId: input.accountId, resourceId: input.source.resourceId,
     });
-    if (!entitlement.ok || !entitlement.mayBroker) return false;
+    if (!entitlement.ok || !entitlement.mayBroker) return "member_not_found";
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.source.resourceId, teamId: input.source.teamId, revision: entitlement.resourceRevision },
         select: { sourceBindingJson: true },
     });
-    if (!resource) return false;
+    if (!resource) return "member_not_found";
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
-    const upstream = readTeamCredentialPoolMemberService(source.success ? source.data : null);
-    return upstream?.pluginId === input.service.pluginId && upstream.localId === input.service.localId;
+    if (!source.success) return "member_not_found";
+    if (source.data.kind === "connected_pool") return "member_account_required";
+    const upstream = readTeamCredentialPoolMemberService(source.data);
+    return upstream?.pluginId === input.service.pluginId && upstream.localId === input.service.localId
+        ? "eligible" : "member_not_found";
 }
 
 async function mutateQualifiedGroupMember(
@@ -1449,9 +1452,10 @@ async function mutateQualifiedGroupMember(
                     stateJson: encodeStoredState(ConnectedServiceAuthGroupMemberStateV1Schema, mutation.state ?? {}),
                 };
                 if ("teamCredential" in mutation) {
-                    if (!await admitBorrowedGroupMemberInTx(tx, {
+                    const admission = await admitBorrowedGroupMemberInTx(tx, {
                         accountId: params.accountId, service: mutation.group.service, source: mutation.teamCredential,
-                    })) return { status: "member_not_found" };
+                    });
+                    if (admission !== "eligible") return { status: admission };
                     const created = await tx.connectedServiceAuthGroupMember.create({
                         data: { ...details, teamCredentialResourceId: mutation.teamCredential.resourceId },
                         select: { id: true },

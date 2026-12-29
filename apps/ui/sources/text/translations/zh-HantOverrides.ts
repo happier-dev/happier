@@ -3890,6 +3890,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             generationConflictWithGeneration: ({ generation }: { generation: number }) => `此帳號池在操作完成前已變更。請重新整理帳號清單後再試一次。目前版本：${generation}。`,
             generationRequired: '此動作需要最新的帳號池版本。請重新整理帳號清單後再試。',
             groupNotFound: '此帳號池已不存在。請重新整理帳號清單後再試。',
+            groupMemberAccountRequired: '只能將帳號新增至帳號池。',
             groupMemberNotFound: '此帳號已不再是帳號池成員。請重新整理帳號清單後再試。',
             profileNotFound: '此連線帳號已不存在。請重新整理帳號清單後再試。',
             activeProfileNotMember: '只有已啟用的帳號池成員才能設為作用中。',

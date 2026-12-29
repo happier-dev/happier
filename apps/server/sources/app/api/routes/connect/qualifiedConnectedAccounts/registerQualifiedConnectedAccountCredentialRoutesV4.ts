@@ -136,6 +136,7 @@ const GroupConflictResponseSchema = z.strictObject({
         "connect_group_runtime_state_revision_conflict",
         "connect_group_member_already_exists",
         "connect_group_member_not_found",
+        "connect_group_member_account_required",
         "connect_group_active_profile_not_member",
         "connect_group_source_revision_conflict",
         "connect_group_profile_runtime_cooldown",
@@ -1045,6 +1046,11 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         if (result.status === "already_exists") {
             return reply.code(409).send({
                 error: "connect_group_member_already_exists",
+            });
+        }
+        if (result.status === "member_account_required") {
+            return reply.code(409).send({
+                error: "connect_group_member_account_required",
             });
         }
         if (result.status === "member_not_found") {

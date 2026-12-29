@@ -441,7 +441,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     switchesThisTurn?: number;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification?: unknown;
-    modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
+    modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
     requestedSwitch?: true;
     usageLimitContinuation?: true;
     inputLocalId?: string;

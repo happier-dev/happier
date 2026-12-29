@@ -5690,6 +5690,7 @@ export const zhHans: TranslationStructure = {
       generationConflictWithGeneration: ({ generation }: { generation: number }) => `此账号池在操作完成前已更改。请刷新账号列表后重试。当前版本：${generation}。`,
       generationRequired: '此操作需要最新的账号池版本。请刷新账号列表后重试。',
       groupNotFound: '此账号池已不存在。请刷新账号列表后重试。',
+      groupMemberAccountRequired: '只能将账号添加到账号池。',
       groupMemberNotFound: '此账号已不再是该账号池成员。请刷新账号列表后重试。',
       profileNotFound: '此连接账号已不存在。请刷新账号列表后重试。',
       activeProfileNotMember: '只有已启用的账号池成员才能设为活动账号。',

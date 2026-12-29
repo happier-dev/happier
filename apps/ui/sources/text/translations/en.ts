@@ -5354,6 +5354,7 @@ const enConnectedServices = {
       'This action needs a fresh account pool version. Refresh the account list and try again.',
     groupNotFound:
       'This account pool no longer exists. Refresh the account list and try again.',
+    groupMemberAccountRequired: 'Only an account can be added to a pool.',
     groupMemberNotFound:
       'This account is no longer a member of the pool. Refresh the account list and try again.',
     profileNotFound:

@@ -195,10 +195,10 @@ function normalizeProfileId(value: string | null | undefined): string | null {
 }
 
 function readReplacementGeneration(
-    state: Pick<ConnectedServiceAuthGroupSwitchState, 'activeProfileId' | 'generation' | 'credentialRevision'>,
+    state: Pick<ConnectedServiceAuthGroupSwitchState, 'activeProfileId' | 'activeBorrowedProfile' | 'generation' | 'credentialRevision'>,
     observedProfileId: string | null,
 ): Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }> | null {
-    if (!state.activeProfileId || state.activeProfileId === observedProfileId) return null;
+    if (!state.activeProfileId || state.activeBorrowedProfile || state.activeProfileId === observedProfileId) return null;
     return {
         status: 'observed_generation',
         activeProfileId: state.activeProfileId,
@@ -283,6 +283,8 @@ export type ConnectedServiceAuthGroupSwitchResult =
         activeProfileId: string | null;
         generation: number;
         credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+        /** The live broker can retry the same loan after its reported reset. */
+        retryBorrowedProfile?: true;
         /** Producer attaches only after canonical selection proves fresh usable quota on this profile. */
         quotaRecovery?: Readonly<{
             receipt?: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1;
@@ -642,6 +644,9 @@ export function resolveAuthGroupSwitchPolicyResult<TServiceIdentity>(input: Read
         reason: string;
         retryAtMs?: number | null;
         resetsAtMs?: number | null;
+        quotaScope?: string | null;
+        observedProfileId?: string | null;
+        requestedSwitch?: true;
     }>;
     loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
 }>): ConnectedServiceAuthGroupSwitchResult | null {
@@ -662,6 +667,17 @@ export function resolveAuthGroupSwitchPolicyResult<TServiceIdentity>(input: Read
         return waitResult();
     }
     return null;
+}
+
+function resolveCoordinatorSwitchPolicy<TServiceIdentity>(
+    input: Parameters<typeof resolveAuthGroupSwitchPolicyResult<TServiceIdentity>>[0],
+): ConnectedServiceAuthGroupSwitchResult | null {
+    const { loaded, request } = input;
+    if (loaded.activeBorrowedProfile && !request.requestedSwitch
+        && (input.trigger === 'pre_turn' || readRefusedUsageLimitAccount(request) !== loaded.activeProfileId)) {
+        return { status: 'switch_reason_disabled', generation: loaded.generation };
+    }
+    return resolveAuthGroupSwitchPolicyResult(input);
 }
 
 function isProfileEligibleForObservedGeneration(input: Readonly<{
@@ -758,6 +774,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             serviceId: TServiceIdentity;
             groupId: string;
             fromProfileId: string | null;
+            fromBorrowedProfile?: true;
             toProfileId: string;
             expectedGeneration: number;
             expectedIncarnation?: string;
@@ -1016,7 +1033,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             loaded = applyMemberStateOverrides({ loaded: { ...await this.deps.loadState(input.request), quotaProbeDeferredUntilMsByProfileId: loaded.quotaProbeDeferredUntilMsByProfileId }, overrides: input.overrides });
             policyResult = !this.isExpectedFailureSourceCurrent(input.request, loaded)
                 ? { status: 'stale_context', generation: loaded.generation }
-                : resolveAuthGroupSwitchPolicyResult({ ...input, loaded });
+                : resolveCoordinatorSwitchPolicy({ ...input, loaded });
             if (policyResult) return;
             selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: loaded.activeProfileId,
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
@@ -1767,7 +1784,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
     }
 
     async switchAfterClassifiedFailure(input: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>): Promise<ConnectedServiceAuthGroupSwitchResult> {
-        const { requestedSwitch, ...request } = input;
+        const request = input;
         const expected = request.expectedFailureSource;
         if (expected?.memberOnly) {
             const loaded = await this.deps.loadState(request);
@@ -1775,7 +1792,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             await this.deps.recordObservedFailureState?.({ ...request, loaded });
             return { status: 'switch_reason_disabled', generation: loaded.generation };
         }
-        if (!requestedSwitch) return await this.switchSelection(request, 'classified_failure');
+        if (!request.requestedSwitch) return await this.switchSelection(request, 'classified_failure');
         // The pool is read again several times during one move; each read answers for the request.
         return await new ConnectedServiceAuthGroupSwitchCoordinator<TServiceIdentity>({ ...this.deps,
             loadState: async read => asRequestedSwitchState(await this.deps.loadState(read)) }).switchSelection(request, 'classified_failure');
@@ -1793,8 +1810,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         input.signal?.throwIfAborted();
         const checkNow = input.allowUnprovenUsageLimitRetry === true && input.allowCurrentProfileRetry === true;
         const replayingCheckedRequest = input.allowUnprovenUsageLimitRetry === true && !checkNow;
-        const refusedAccount = trigger === 'classified_failure' && !checkNow
-            ? readRefusedUsageLimitAccount(input) : null;
+        const refusedUsageLimitAccount = trigger === 'classified_failure' ? readRefusedUsageLimitAccount(input) : null;
+        const refusedAccount = checkNow ? null : refusedUsageLimitAccount;
         const quotaProbeIsAdvisory = input.allowUnprovenUsageLimitRetry === true
             || (trigger === 'pre_turn' && input.allowCurrentProfileRetry === true
             && (input.reason === 'soft_threshold' || input.reason === 'usage_limit'));
@@ -1805,7 +1822,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 overrides: input.memberStateOverridesByProfileId,
             });
             input.signal?.throwIfAborted();
-            const policyResult = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded: preloaded });
+            const policyResult = resolveCoordinatorSwitchPolicy({ trigger, request: input, loaded: preloaded });
             if (policyResult) {
                 return policyResult;
             }
@@ -2059,7 +2076,21 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 reason: input.reason,
                 recoveryMode: loaded.policy.recoveryMode,
             });
-            const policyResult = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
+            if (waitForClassifiedFailure && input.allowCurrentProfileRetry && loaded.activeBorrowedProfile
+                && refusedUsageLimitAccount !== null && loaded.activeProfileId === refusedUsageLimitAccount
+                && typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs)) {
+                const retryAtMs = resolvePolicyRecoveryWaitRetryAtMs(input);
+                if (retryAtMs !== null && retryAtMs <= this.deps.nowMs()) {
+                    // Its broker route is already installed. Let the next request check the lender's live quota.
+                    const result = { status: 'observed_generation', activeProfileId: refusedUsageLimitAccount,
+                        generation: loaded.generation, retryBorrowedProfile: true } as const;
+                    this.emitSwitchResult({ request: input, loaded, resultStatus: result.status,
+                        toProfileId: result.activeProfileId, toGeneration: result.generation, success: true, startedAtMs });
+                    lease.completeResult(result, loaded);
+                    return result;
+                }
+            }
+            const policyResult = resolveCoordinatorSwitchPolicy({ trigger, request: input, loaded });
             // Once the policy wait is due, retry the account that reported the refusal.
             const retryOnlyProfileId = policyResult?.status === 'no_eligible_member'
                 && (input.replayedFailureObservedAtMs !== undefined
@@ -2096,7 +2127,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
             }
             loaded = applyMemberStateOverrides({ loaded, overrides: input.memberStateOverridesByProfileId });
-            const policyAfterProbe = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
+            const policyAfterProbe = resolveCoordinatorSwitchPolicy({ trigger, request: input, loaded });
             if (policyAfterProbe && (retryOnlyProfileId === null || policyAfterProbe.status !== 'no_eligible_member')) {
                 lease.completeResult(policyAfterProbe, loaded);
                 return policyAfterProbe;
@@ -2261,6 +2292,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         serviceId: input.serviceId,
                         groupId: input.groupId,
                         fromProfileId: commitLoaded.activeProfileId,
+                        ...(commitLoaded.activeBorrowedProfile ? { fromBorrowedProfile: true as const } : {}),
                         toProfileId: selectedProfileId,
                         expectedGeneration: commitLoaded.generation,
                         ...(commitLoaded.incarnation === undefined
@@ -2518,6 +2550,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         // A delayed delivery consumes the current selection at native admission;
         // applying its old member could overwrite a successor already installed.
         const current = await this.deps.loadState(input);
+        if (current.activeBorrowedProfile && current.generation >= input.generation) {
+            return { status: 'generation_apply_failed', activeProfileId: input.activeProfileId, generation: input.generation,
+                reconciliationDisposition: 'failed', errorCode: 'superseded_authoritative_generation_missing' };
+        }
         const target = current.activeProfileId && (current.generation > input.generation
             || (current.generation === input.generation && current.activeProfileId === input.activeProfileId
                 && current.credentialRevision != null && input.credentialRevision != null

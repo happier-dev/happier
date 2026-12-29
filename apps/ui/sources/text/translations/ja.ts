@@ -6260,6 +6260,7 @@ localTailscale: {
       generationConflictWithGeneration: ({ generation }: { generation: number }) => `このアカウントプールは操作完了前に変更されました。アカウント一覧を更新して、もう一度お試しください。現在の世代: ${generation}。`,
       generationRequired: 'この操作には新しいアカウントプールのバージョンが必要です。アカウント一覧を更新して再試行してください。',
       groupNotFound: 'このアカウントプールはもう存在しません。アカウント一覧を更新して再試行してください。',
+      groupMemberAccountRequired: 'プールに追加できるのはアカウントだけです。',
       groupMemberNotFound: 'このアカウントはもうプールのメンバーではありません。アカウント一覧を更新して再試行してください。',
       profileNotFound: 'この接続アカウントはもう存在しません。アカウント一覧を更新して再試行してください。',
       activeProfileNotMember: '有効なプールメンバーだけをアクティブにできます。',

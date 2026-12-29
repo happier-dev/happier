@@ -898,6 +898,7 @@ import {
 import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createSessionConnectedServiceAuthOptionsReader } from '../connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
+import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseConnectedServiceBindingSelections } from '../connectedServices/parseConnectedServicesBindings';
 import {
   applyConnectedServiceAuthGenerationToTrackedSession,
@@ -2551,6 +2552,29 @@ export async function startDaemonSessionControlRuntime(
     return input.accountContext ? await readGroup(input.accountContext)
       : await withSessionAccountContext(input.sessionId ?? null, readGroup, undefined, input.signal);
   };
+  const readSessionBrokerPoolMember = async (
+    tracked: TrackedSession,
+    sessionId: string,
+    resourceId: string,
+    recoveryTarget?: (binding: Readonly<{ serviceId: ConnectedAccountServiceKey; groupId: string }>) => boolean,
+  ) => await withSessionAccountContext(sessionId, accountContext => withSessionAccountHome(accountContext, async () => {
+    let member: Readonly<{ serviceId: ConnectedAccountServiceKey; groupId: string; profileId: string; groupGeneration: number | null }> | null = null;
+    for (const binding of parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(tracked))) {
+      if (binding.kind !== 'group' || (recoveryTarget && !recoveryTarget(binding))) continue;
+      const group = await readQualifiedConnectedServiceAuthGroup({ ...binding, sessionId, accountContext });
+      if (!group) continue;
+      const lent = projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members).find(
+        row => row.kind === 'borrowed' && row.member.teamCredential.resourceId === resourceId,
+      );
+      if (!lent || lent.kind !== 'borrowed') continue;
+      if (member) return null;
+      member = {
+        serviceId: binding.serviceId, groupId: binding.groupId, profileId: lent.profileId,
+        groupGeneration: group.activeTeamCredentialMemberKey === lent.member.memberKey ? group.generation : null,
+      };
+    }
+    return isCurrentTrackedSession(params.trackedSessionsByKey, tracked) ? member : null;
+  }));
   const reattachedRunnersWithSettledPools = new WeakSet<TrackedSession>();
   // A retained runner can finish preparation before reattachment has held input.
   // Read its current binding, with the accepted spawn selection as the pre-registration witness.
@@ -2845,7 +2869,7 @@ export async function startDaemonSessionControlRuntime(
     resolveConnectedServiceGenerationApplicationScope(serviceId, (resolveTrackedSessionCatalogAgentId(tracked) ?? ownerId) as CatalogAgentId | null,
       tracked?.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local');
   const readsPoolForEveryRequest = async (tracked: TrackedSession | null, serviceId: ConnectedAccountServiceKey): Promise<boolean> => {
-    if (!tracked) return false;
+    if (!tracked || usesBrokeredTeamModel(tracked)) return false;
     const application = await readSessionApplicationScope(tracked, serviceId);
     return application.status === 'supported' && application.scope === 'request_time_auth';
   };
@@ -7181,6 +7205,8 @@ export async function startDaemonSessionControlRuntime(
               verifyProviderAccountAdoption: verifySessionConnectedServiceAccountAdoption,
               hotApply: async (input) => {
                 await holdInput?.();
+                // The broker address is bound to the loan for the life of this runner.
+                if (usesBrokeredTeamModel(input.tracked)) return { ok: false, errorCode: 'hot_apply_restart_required' };
                 return await hotApply(input);
               },
               registerHotApplyTargets: (input) => registerHotApplyRuntimeTarget(runtimeRegistry, input),
@@ -9694,7 +9720,7 @@ export async function startDaemonSessionControlRuntime(
                 serviceId: runtimeAuthServiceKey,
                 reason: input.classification.kind,
                 applyGeneration: async (generation): Promise<ConnectedServiceAuthGroupGenerationApplyResult> => {
-                  const application = trackedRecoverySession && !modelSourceRefusal
+                  const application = trackedRecoverySession && !modelSourceRefusal && !usesBrokeredTeamModel(trackedRecoverySession)
                     ? await readSessionApplicationScope(trackedRecoverySession, runtimeAuthServiceKey)
                     : null;
                   if (application?.status !== 'supported' || application.scope !== 'shared_group_auth_surface'
@@ -16194,11 +16220,12 @@ export async function startDaemonSessionControlRuntime(
                     return {
                       beginBrokerRequest: () => {
                         const recordOutcome = sessionEvidence().beginRequest();
-                        return (denial: Parameters<typeof recordOutcome>[0]) => {
+                        return (...outcome: Parameters<typeof recordOutcome>) => {
+                          const [denial] = outcome;
                           // Home moved the resource past this binding's pinned
                           // revision; only a new binding can serve the Session.
                           if (denial?.reasonCode === 'resource_changed') sessionBrokeredTeamEndpointCurrentness.set(tracked, 'not_current');
-                          recordOutcome(denial);
+                          recordOutcome(...outcome);
                         };
                       },
                       observeBrokerCarrierFailure: (read: () => Promise<import('@/daemon/peer/iroh/machineCarrier').MachineCarrierFailureDiagnostic | undefined>) =>
@@ -17730,11 +17757,29 @@ export async function startDaemonSessionControlRuntime(
         runConnectedServiceRuntimeAuthFailureRecovery,
       handleConnectedServiceUsageLimitWaitResumeCancel: async (input) =>
         await runtimeAuthRecoveryScheduler.cancelExact(input),
-      completeModelSourceRuntimeAuthFailure: ({ sessionId, runtimeIssueFingerprint }) => {
-        const refusal = readModelSourceRefusal(sessionId);
-        if (!refusal || refusal.reported) return null;
-        refusal.reported = true;
-        return { ...refusal.classification, resetsAtMs: refusal.resetsAtMs, runtimeIssueFingerprint };
+      completeModelSourceRuntimeAuthFailure: async ({ sessionId, runtimeIssueFingerprint, turnId }) => {
+        if (!turnId) {
+          const refusal = readModelSourceRefusal(sessionId);
+          if (!refusal || refusal.reported) return null;
+          refusal.reported = true;
+          return { ...refusal.classification, resetsAtMs: refusal.resetsAtMs, runtimeIssueFingerprint };
+        }
+        // The Agent identifies its failed turn. Only this runner's broker can identify the refused loan.
+        const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+        if (!tracked) return null;
+        const evidence = await tracked.teamCredentialBrokerEvidence?.readFailureEvidence(turnId);
+        const denial = evidence?.denial;
+        if (denial?.reasonCode !== 'team_credential_usage_limit') return null;
+        const refused = await readSessionBrokerPoolMember(tracked, sessionId, denial.resourceId);
+        if (!refused) return null;
+        const resetAtMs = Date.parse(denial.usageLimit?.resetsAtUtc ?? '');
+        return {
+          kind: 'usage_limit', serviceId: refused.serviceId, groupId: refused.groupId, profileId: refused.profileId,
+          // The pool may already have moved. Its new generation did not make this request.
+          ...(refused.groupGeneration !== null ? { groupGeneration: refused.groupGeneration } : {}),
+          resetsAtMs: Number.isFinite(resetAtMs) ? resetAtMs : null, planType: null, rateLimits: null,
+          limitCategory: 'usage_limit', quotaScope: 'account', source: 'structured_provider_error', runtimeIssueFingerprint,
+        };
       },
       prepareAutomaticResumeAdmission: sessionRunnerRespawnManager.prepareAutomaticResumeAdmission,
       authorizeConnectedServiceRuntimeAuthFailure: async ({ sessionId, classification, requestedSwitch }) =>
@@ -17966,20 +18011,29 @@ export async function startDaemonSessionControlRuntime(
                 const continuedOn = input.providerAnswered && answeredTurn ? modelSourceRefusals.get(answeredTurn)?.continuedOn : null;
                 // A turn without the provider's answer, such as a local command, leaves the recovery waiting for one.
                 if (answeredTurn && (input.providerAnswered || !modelSourceRefusals.get(answeredTurn)?.continuedOn)) modelSourceRefusals.delete(answeredTurn);
+                const successfulResourceId = answeredTurn && input.turnId && input.providerAnswered
+                  ? answeredTurn.teamCredentialBrokerEvidence?.readSuccessfulTeamResource(input.turnId) : null;
+                // The broker supplies the exact turn's resource. Ask Home to identify its
+                // pool member and generation only while a broker retry awaits proof.
+                const brokerRecoveries = successfulResourceId ? runtimeAuthRecoveryScheduler.readForSession(input.sessionId).filter(
+                  intent => intent.status === 'resumed_awaiting_proof' && intent.pendingTargetGeneration != null
+                    && intent.pendingTargetCredentialRevision === null,
+                ) : [];
+                const answeredLoan = answeredTurn && successfulResourceId && brokerRecoveries.length
+                  ? await readSessionBrokerPoolMember(answeredTurn, input.sessionId, successfulResourceId,
+                    binding => brokerRecoveries.some(intent => intent.serviceId === binding.serviceId && intent.groupId === binding.groupId))
+                    .catch(() => null)
+                  : null;
                 await recordConnectedServiceContinuationProviderActivity({
                   sessionId: input.sessionId,
                   observedAtMs: lifecycleObservedAtMs,
                   ...(input.providerAnswered ? { providerAnswered: true } : {}),
-                  ...(continuedOn ? { providerOutcomeTargets: [
-                      ...(providerOutcome.status === 'verified' ? providerOutcome.targets : []), continuedOn] }
-                    : providerOutcome.status === 'unsupported'
-                    ? {}
-                    : {
-                        providerOutcomeTargets:
-                          providerOutcome.status === 'verified'
-                            ? providerOutcome.targets
-                            : [],
-                      }),
+                  providerOutcomeTargets: [
+                    ...(providerOutcome.status === 'verified' ? providerOutcome.targets : []),
+                    ...(continuedOn ? [continuedOn] : []),
+                    ...(answeredLoan && answeredLoan.groupGeneration !== null
+                      ? [{ ...answeredLoan, groupGeneration: answeredLoan.groupGeneration, borrowedPool: true as const }] : []),
+                  ],
                 });
               }
             })

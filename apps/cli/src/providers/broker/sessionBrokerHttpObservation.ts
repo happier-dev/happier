@@ -53,6 +53,6 @@ export function createSessionBrokerHttpObserver(input: Readonly<{
       v: 1, resourceId: input.resourceId, reasonCode: failure.reasonCode,
       ...(failure.usageLimit ? { usageLimit: failure.usageLimit } : {}),
     }) : null;
-    recordOutcome(denial?.success ? denial.data : null);
+    recordOutcome(denial?.success ? denial.data : null, event.status >= 200 && event.status < 300 ? input.resourceId : undefined);
   };
 }

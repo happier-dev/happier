@@ -45,7 +45,9 @@ export async function writeSessionPoolTeamAccount(input: Readonly<{
     const { credentials, sessionId, signal } = input;
     // The Home takes the account beside the choice only in the epoch that names its source.
     const choice = input.choice.v === 2 ? input.choice : SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: input.choice.updatedAt,
-        ref: { source: 'account_provider_connection', ...input.choice.ref } });
+        ref: input.choice.ref.providerConnectionId === null
+            ? { source: 'native', agentTargetKey: input.choice.ref.agentTargetKey, modelId: input.choice.ref.modelId }
+            : { source: 'account_provider_connection', ...input.choice.ref } });
     const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId, signal });
     if (!rawSession) throw Object.assign(new Error('The Session is unavailable'), { code: 'session_not_found' });
     const candidate = createModelIntentV2MetadataCasCandidate({ selection: choice });

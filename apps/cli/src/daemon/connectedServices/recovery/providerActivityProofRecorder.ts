@@ -1,5 +1,11 @@
 import type { ConnectedServiceProviderOutcomeTarget } from '../runtimeAuth/types';
 
+type BorrowedPoolProviderOutcomeTarget = Pick<ConnectedServiceProviderOutcomeTarget, 'serviceId' | 'profileId'> & Readonly<{
+    groupId: string;
+    groupGeneration: number;
+    borrowedPool: true;
+}>;
+
 
 export type ConnectedServiceProviderActivityTurnLifecycleEvent =
     'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled';
@@ -15,6 +21,7 @@ type RuntimeAuthRecoveryForProviderActivityProof = Readonly<{
         groupId: string | null;
         groupGeneration?: number | null;
         credentialRevision?: ConnectedServiceProviderOutcomeTarget['credentialRevision'] | null;
+        borrowedPool?: true;
         observedAtMs?: number;
     }>): Promise<unknown>;
     markSignInRecoveredByAnswer(input: Readonly<{ sessionId: string; observedAtMs: number }>): Promise<unknown>;
@@ -25,7 +32,7 @@ export type ConnectedServiceProviderActivityProofRecorder = (input: Readonly<{
     observedAtMs?: number;
     /** The provider returned output for the finished turn. */
     providerAnswered?: boolean;
-    providerOutcomeTargets?: readonly ConnectedServiceProviderOutcomeTarget[];
+    providerOutcomeTargets?: readonly (ConnectedServiceProviderOutcomeTarget | BorrowedPoolProviderOutcomeTarget)[];
 }>) => Promise<void>;
 
 export function isProviderActivityTurnLifecycleEvent(
@@ -65,7 +72,8 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
                     profileId: target.profileId,
                     groupId: target.groupId,
                     groupGeneration: target.groupGeneration,
-                    credentialRevision: target.credentialRevision,
+                    ...('borrowedPool' in target ? { borrowedPool: true as const }
+                        : { credentialRevision: target.credentialRevision }),
                     observedAtMs: input.observedAtMs ?? params.nowMs?.() ?? Date.now(),
                 }).catch((error) => {
                     params.logDebug?.('[DAEMON RUN] Failed to clear runtime-auth recovery after exact connected-service provider activity (non-fatal)', error);

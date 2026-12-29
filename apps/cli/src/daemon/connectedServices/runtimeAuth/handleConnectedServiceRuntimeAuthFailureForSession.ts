@@ -782,6 +782,7 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   const observedUsableReplacement = input.result.status === 'observed_generation'
     && (
       input.allowUnprovenUsageLimitRetry === true
+      || input.result.retryBorrowedProfile === true
       || hasUsableQuotaRecovery(input.result)
       || normalizeNullableProfileId(input.result.activeProfileId) !== input.failedProfileId
       || (

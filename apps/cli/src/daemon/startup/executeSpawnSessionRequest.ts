@@ -39,6 +39,7 @@ import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import type {
     ConnectedServiceBindingsV2,
@@ -52,6 +53,7 @@ import {
 import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase } from '@/session/services/sessionTeamCredentialLaunchError';
 import { prepareSessionTeamCredentialLaunch } from './prepareSessionTeamCredentialLaunch';
 import { preparePoolTeamCredentialLaunch, readPoolActiveTeamCredential } from '@/session/services/poolTeamCredentialLaunch';
+import { resolveQualifiedPurposeBindingsForAgentProbe } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { isSessionPoolTeamAccountCurrent, writeSessionPoolTeamAccount } from '../sessions/writeSessionPoolTeamAccount';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
@@ -1022,10 +1024,20 @@ export async function executeSpawnSessionRequest(
             }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
             const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
-            // With a pool, or a gateway that spends pools, saved as the model source, the Home's record only says what paid for the last start.
-            // The step below decides it anew; a record the person set by picking an account keeps the path here.
-            const poolIsModelSource = !scopedSession && modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection.ref)
-                && !('source' in modelSelection.ref && modelSelection.ref.source === 'team_resource');
+            const poolConnectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices).data ?? null;
+            const nativePoolTarget = !scopedSession && catalogAgentId && poolConnectedServices
+                && (!modelSelection || !isSessionModelRefSourceBound(modelSelection.ref))
+                && !options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null)
+                && !(retainedTeamBinding?.resourceId && retainedTeamBinding.deliveryMode === 'vendor-native')
+                ? resolveQualifiedPurposeBindingsForAgentProbe({ agentId: catalogAgentId, bindings: poolConnectedServices,
+                    contributions: appliedPluginRuntimeLease.registry.contributes }).snapshot?.bindings.find(
+                    binding => binding.target.kind === 'group',
+                )?.target
+                : undefined;
+            // A pool-backed start records the account it used. A direct Team model choice keeps its own binding.
+            const poolIsModelSource = !scopedSession
+                && (nativePoolTarget !== undefined || (modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection.ref)
+                    && !('source' in modelSelection.ref && modelSelection.ref.source === 'team_resource')));
             if (poolIsModelSource && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
                 options = { ...options, teamCredentialBindings: options.teamCredentialBindings.filter(binding => binding.slot.kind !== 'provider_model') };
             }
@@ -1100,23 +1112,39 @@ export async function executeSpawnSessionRequest(
             // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
             // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
             const requesterOwnsPool = requesterAccountId === credentialAccountId;
-            const poolConnectedServices = ConnectedServiceBindingsV2Schema.safeParse(options.connectedServices).data ?? null;
+            const accountAdmission = transitionLaunch?.accountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
+            // Native group admission already selected the owned account that will be materialized below.
+            const hasNativeGroupAdmission = nativePoolTarget?.kind === 'group'
+                && accountAdmission?.auth.groupSelections.get(buildQualifiedPluginContributionKey(nativePoolTarget.service))?.groupId
+                    === nativePoolTarget.groupId;
             let poolTeamLaunch: Awaited<ReturnType<typeof preparePoolTeamCredentialLaunch>> | null = null;
-            if (poolIsModelSource && !preparedProviderRestart && modelSelection) {
-                const poolRef = modelSelection.ref;
+            if (poolIsModelSource && !preparedProviderRestart && !hasNativeGroupAdmission) {
+                const selectedRef = modelSelection?.ref;
+                const poolRef = selectedRef && (!nativePoolTarget || !isNativeAutomaticModelSelectionInputV1(selectedRef))
+                    ? selectedRef : undefined;
                 const { homeDomainAction, privateLabelOpen } = createAccountServerActionDeps({ token: params.credentials.token, credentials: params.credentials });
                 try {
                     const active = requesterOwnsPool ? await readPoolActiveTeamCredential({
                         openHome: async () => ({ token: params.credentials.token, homeDomainAction }),
                         readProviderSettings: () => prepareProviderSettingsForCli({ readSnapshot: readLaunchSettings,
                             operationContext: requesterRuntime?.bootstrap.savedSecretOperationContext, credentials: params.credentials, signal: params.signal }),
-                        contributes: appliedPluginRuntimeLease.registry.contributes, ref: poolRef, connectedServices: poolConnectedServices, signal: params.signal })
+                        contributes: appliedPluginRuntimeLease.registry.contributes, ref: poolRef, target: nativePoolTarget,
+                        connectedServices: poolConnectedServices, signal: params.signal })
                         : retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null && retainedTeamBinding.teamId
                             ? { teamId: retainedTeamBinding.teamId, resourceId: retainedTeamBinding.resourceId } : null;
-                    if (active) poolTeamLaunch = await preparePoolTeamCredentialLaunch({ active, ref: poolRef,
-                        connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease, homeDomainAction, privateLabelOpen,
-                        directory, agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
-                        executionMachineId: options.machineId, signal: params.signal });
+                    if (active) {
+                        poolTeamLaunch = await preparePoolTeamCredentialLaunch({ active, ref: poolRef, target: nativePoolTarget,
+                            connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease, homeDomainAction, privateLabelOpen,
+                            directory, agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
+                            executionMachineId: options.machineId, signal: params.signal });
+                        if (!poolRef) {
+                            // Persist the native model separately from the Team binding that pays for this start.
+                            const { agentTargetKey, modelId } = poolTeamLaunch.modelSelection.ref;
+                            modelSelection = { v: 2, updatedAt: modelSelection?.updatedAt ?? poolTeamLaunch.modelSelection.updatedAt,
+                                ref: { source: 'native', agentTargetKey, modelId } };
+                            options = { ...options, modelSelection };
+                        }
+                    }
                 } catch (error) {
                     if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
                     recordPreparationPhase('team_credential', error);

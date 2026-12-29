@@ -31,7 +31,8 @@ type PurposeTarget = QualifiedConnectedAccountPurposeBindingV1['target'];
 /** The model choice is the person's pool itself, or a saved gateway that can spend pools. */
 type PoolChoice = Readonly<{
     contributes: Pick<ResolvedContributionRegistry, 'providersByContributionKey'>;
-    ref: SessionModelRef;
+    /** May be omitted when a native launch names a pool and uses its default model. */
+    ref?: SessionModelRef;
     connectedServices: ConnectedServiceBindingsV2 | null;
     /** The bound Account behind a pool choice, once known. */
     target?: PurposeTarget;
@@ -48,7 +49,7 @@ export async function readPoolActiveTeamCredential(input: PoolChoice & Readonly<
     signal?: AbortSignal;
 }>): Promise<PoolMemberCredential | null> {
     const { ref, signal } = input;
-    const connectionId = readSessionModelRefProviderConnectionId(ref);
+    const connectionId = ref ? readSessionModelRefProviderConnectionId(ref) : null;
     const connection = connectionId === null ? undefined
         : (await input.readProviderSettings().catch(() => null))?.connections.find(candidate => candidate.id === connectionId);
     if (connectionId !== null && !connection) return null;
@@ -59,7 +60,7 @@ export async function readPoolActiveTeamCredential(input: PoolChoice & Readonly<
     try {
         const actives = await Promise.all(pools.map(pool => readPoolTeamCredential(token, pool, signal)));
         const shared = actives.flatMap(active => active ? [active] : []);
-        if (targets.length === 1 || !shared.length || !homeDomainAction) return shared[0] ?? null;
+        if (!ref || targets.length === 1 || !shared.length || !homeDomainAction) return shared[0] ?? null;
         // A gateway with several accounts: the shared one pays only for the models it offers.
         const registry = resolveProviderContributionRegistryView(input.contributes, undefined);
         const applications = projectAgentProviderBrokerApplications({ registry, agentTargetKey: ref.agentTargetKey,
@@ -115,7 +116,7 @@ export async function readPoolTeamModels(input: Parameters<ReadPoolTeamModels>[0
 
 function readPoolTarget(input: PoolChoice): PurposeTarget | undefined {
     if (input.target) return input.target;
-    if (!('source' in input.ref) || input.ref.source !== 'connected_account') return undefined;
+    if (!input.ref || !('source' in input.ref) || input.ref.source !== 'connected_account') return undefined;
     return readProviderConnectedAccountSessionBindings({
         registry: resolveProviderContributionRegistryView(input.contributes, undefined),
         connectedServices: input.connectedServices, purpose: input.ref.purpose,
@@ -157,7 +158,9 @@ function withoutPoolService(input: PoolChoice): ConnectedServiceBindingsV2 | nul
  * The same decision for a Run, whose own record names the shared account that pays. Opening the Team's broker
  * checks the model and the account's readiness, as it does when the person picks that account for a Run.
  */
-export async function resolvePoolRunTeamAccount(input: Parameters<typeof readPoolActiveTeamCredential>[0]): Promise<Readonly<{
+export async function resolvePoolRunTeamAccount(input: Parameters<typeof readPoolActiveTeamCredential>[0] & Readonly<{
+    ref: SessionModelRef;
+}>): Promise<Readonly<{
     teamCredentialModel: TeamCredentialProviderModelSelectionV1 | undefined;
     /** Only when the shared account changes them; otherwise the Run keeps its own choice, or its defaults. */
     connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -185,7 +188,8 @@ export async function resolvePoolRunTeamAccount(input: Parameters<typeof readPoo
  */
 export async function preparePoolTeamCredentialLaunch(input: Readonly<{
     active: PoolMemberCredential;
-    ref: SessionModelRef;
+    ref?: SessionModelRef;
+    target?: PurposeTarget;
     connectedServices: ConnectedServiceBindingsV2 | null;
     lease: PluginRuntimeRegistryLease;
     homeDomainAction: ActionExecutorDeps['homeDomainAction'];
@@ -204,9 +208,12 @@ export async function preparePoolTeamCredentialLaunch(input: Readonly<{
     const { active, ref } = input;
     const { options, teamModelRow } = await prepareSessionTeamCredentialLaunch({
         // A borrowed member runs only through its Team's broker. The current revision is the offered one.
-        options: { directory: input.directory, modelSelection: { v: 2, updatedAt: 0, ref: {
+        options: { directory: input.directory, ...(ref ? { modelSelection: { v: 2, updatedAt: 0, ref: {
             source: 'team_resource', teamId: active.teamId, resourceId: active.resourceId, expectedResourceRevision: 0,
-            deliveryMode: 'brokered', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId } } },
+            deliveryMode: 'brokered', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId } } }
+            : { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, ...active,
+                expectedResourceRevision: 0, deliveryMode: 'brokered' }] }) },
+        ...(!ref ? { resolveDefaultBrokeredPoolModel: true } : {}),
         agentId: input.agentId, agentTargetKey: input.agentTargetKey, lease: input.lease,
         homeDomainAction: input.homeDomainAction, privateLabelOpen: input.privateLabelOpen, executionMachineId: input.executionMachineId,
         ...(input.signal ? { signal: input.signal } : {}),

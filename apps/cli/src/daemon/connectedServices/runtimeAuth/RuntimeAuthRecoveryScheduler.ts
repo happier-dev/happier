@@ -255,6 +255,7 @@ export type RuntimeAuthRecoveryProofByIdentityInput = Readonly<{
   groupId: string | null;
   groupGeneration?: number | null;
   credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+  borrowedPool?: true;
   observedAtMs?: number;
 }>;
 
@@ -780,12 +781,22 @@ function matchesRuntimeAuthRecoveryIdentity(
     profileId: string | null;
     groupGeneration?: number | null;
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    borrowedPool?: true;
   }>,
 ): boolean {
   if (intent.serviceId !== identity.serviceId) return false;
   const pendingTargetProfileId = intent.pendingTargetProfileId ?? null;
   const pendingTargetGeneration = intent.pendingTargetGeneration ?? null;
   const pendingTargetCredentialRevision = intent.pendingTargetCredentialRevision ?? null;
+  if (identity.borrowedPool) {
+    // The broker proves the loan and pool generation. It does not expose a native credential revision.
+    return intent.status === 'resumed_awaiting_proof' && intent.classification.kind === 'usage_limit'
+      && intent.groupId !== null && intent.groupId === identity.groupId
+      && pendingTargetProfileId !== null && pendingTargetProfileId === intent.profileId
+      && pendingTargetProfileId === identity.profileId
+      && pendingTargetGeneration !== null && pendingTargetGeneration === identity.groupGeneration
+      && pendingTargetCredentialRevision === null;
+  }
   const hasPendingTarget = pendingTargetProfileId !== null
     || pendingTargetGeneration !== null
     || pendingTargetCredentialRevision !== null;

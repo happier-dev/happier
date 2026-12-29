@@ -204,6 +204,25 @@ describe("V4 Connected Account pool shared membership", () => {
             expect(denied.statusCode).toBe(409);
             expect(denied.json()).toEqual({ error: "connect_group_member_not_found" });
 
+            const sourcePool = await createPool(custodian.id, "source-pool");
+            const lentPool = await db.teamCredentialResource.create({ data: {
+                teamId: team.id,
+                custodianAccountId: custodian.id,
+                displayName: "Shared pool",
+                disclosureCeiling: "brokered_only",
+                sessionUsePolicy: "personal_allowed",
+                brokerMachineId: broker.id,
+                sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_pool",
+                    target: { kind: "group", service, groupId: sourcePool.ref.groupId }, poolIncarnation: sourcePool.incarnation }),
+                memberGrants: { create: { teamMembershipId: actorMembership.id, deliveryMode: "brokered" } },
+            } });
+            const lentPoolRef = { teamId: team.id, resourceId: lentPool.id };
+            const nestedPool = await add(actor.id, await createPool(actor.id, "cannot-nest-pools"), { teamCredential: lentPoolRef });
+            expect(nestedPool.statusCode, nestedPool.body).toBe(409);
+            expect(nestedPool.json()).toEqual({ error: "connect_group_member_account_required" });
+            const hiddenPool = await add(outsider.id, outsiderPool, { teamCredential: lentPoolRef });
+            expect(hiddenPool.json()).toEqual(denied.json());
+
             const wrongServicePool = await createPool(actor.id, "wrong-service", { ...service, localId: "another-service" });
             const wrongService = await add(actor.id, wrongServicePool, { teamCredential });
             expect(wrongService.statusCode).toBe(409);
