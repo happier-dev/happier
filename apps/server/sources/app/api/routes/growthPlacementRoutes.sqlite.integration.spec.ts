@@ -801,7 +801,7 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
             return result;
         } },
     } as unknown as PluginInvocationContext['services'] });
-    const scheduled = await socialHost.invokeAction(social.SOCIAL_ACTIONS.schedule,
+    const scheduled = await socialHost.invokeAction(social.SOCIAL_ACTIONS.scheduleOnComputer,
         { targets: [{ account: ref, parts, cloudCredential }], project, siteId, scheduledAt },
         { surface: 'ui', requesterAccount: { accountId: owner.id },
             chosenMachine: { machineId: project.machineId, installationId: 'offline-installation' } },

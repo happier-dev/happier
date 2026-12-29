@@ -1841,7 +1841,7 @@ describe('Growth worker SQLite execution', () => {
                         await withAuthenticatedTestApp(automationRoutes, async app => {
                             if (failure === 'second unchanged press') {
                                 const { automationId, idempotencyKey, ...payload } = firstManualRequest!;
-                                const submit = (key: string) => app.inject({
+                                const submit = (key: string | undefined) => app.inject({
                                     method: 'POST', url: '/v3/automations/' + automationId + '/run-now',
                                     headers: { 'x-test-user-id': owner.id, 'idempotency-key': key },
                                     payload,
