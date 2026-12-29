@@ -87,12 +87,14 @@ type WorkflowImportParams = Readonly<{
   draftId: string;
   /** Fallback title when the document omits one. */
   name?: string;
+  accountLifetime?: ServerAccountScopeLifetime | null;
 }>;
 
 /** The mounted file-import flow consumes the same Action as CLI and agents. Picking stays local. */
 export async function importWorkflowDocumentViaAction(params: WorkflowImportParams): Promise<WorkflowImportResult> {
   try {
     const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: await readWorkflowDocumentSourceV1(params.source),
+      ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
       parseResult: (value) => WorkflowDefinitionImportResultV1Schema.parse(value) });
     return projectImportedWorkflowDocument(params, parsed);
   } catch (error) {

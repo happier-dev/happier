@@ -45,8 +45,6 @@ import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useNavigationFocusReturn, type NavigationFocusReturnCapture } from '@/utils/navigation/useNavigationFocusReturn';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { getClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
@@ -161,12 +159,12 @@ import { describeRegistrySourceFailure } from '@/registries/describeRegistrySour
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
-import { exportWorkflowDocumentViaAction, importWorkflowDocumentViaAction, type WorkflowImportResult } from '@/sync/domains/workflows/workflowInterchange';
+import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
 import {
     pickWorkflowDocumentText,
 } from '@/sync/domains/workflows/workflowDocumentFile';
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
-import { WorkflowImportReview } from '../editor/WorkflowImportReview';
+import { readWorkflowDocumentClipboard, reviewImportedWorkflowDocument, useCopyWorkflowDocument, workflowClipboardMenuActions } from '../editor/workflowEditorInterchange';
 import { takeWorkflowImportLink } from '../preview/workflowImportLink';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
@@ -181,7 +179,6 @@ import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkflowEditorAccountMemory } from './useWorkflowEditorAccountMemory';
@@ -2087,7 +2084,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // the same typed failures, and a repair draft only for canonical issues.
     const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
         sourceIsCurrent: () => boolean, options?: Readonly<{ pasted?: boolean }>) => {
-        const failedTitle = t(options?.pasted ? 'workflows.interchange.importFailedPastedTitle' : 'workflows.interchange.importFailedTitle');
         const openReviewDraft = async (review: WorkflowEditorDraft, importedDescription?: string) => {
             if (!sourceIsCurrent()) return;
             if (sourceKind === 'new' && draftStore.get() !== draft) return;
@@ -2111,45 +2107,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 kind: 'new', teamCreation, definitionDraftSeedId,
             } });
         };
-        let imported: WorkflowImportResult;
-        try {
-            imported = await importWorkflowDocumentViaAction({ source, currentDraft: draft, draftId: `${WORKFLOW_IMPORT_DRAFT_ID_PREFIX}${randomUUID()}` });
-        } catch (error) {
-            // The import Action's own refusal (a Machine or Home it could not reach) passes through as its typed cause,
-            // never as "not a Happier workflow".
-            if (sourceIsCurrent()) await Modal.alert(failedTitle, formatWorkflowProblemMessage(error));
-            return;
-        }
-        if (!sourceIsCurrent()) return;
-        if (!imported.ok) {
-            if (imported.messageKey !== null || imported.issues.length === 0) {
-                await Modal.alert(
-                    failedTitle,
-                    imported.yamlLocation === undefined
-                        ? t(imported.messageKey ?? 'workflows.interchange.importFailedInvalidDocument')
-                        : t('workflows.interchange.importFailedInvalidYamlAt', imported.yamlLocation),
-                );
-                return;
-            }
-            Modal.show({
-                component: WorkflowImportReview,
-                props: {
-                    issues: imported.issues,
-                    ...(imported.repairDraft === undefined ? {} : { repairDraft: imported.repairDraft }),
-                    onOpenRepair: (review: WorkflowEditorDraft) => { void openReviewDraft(review, imported.description); },
-                },
-                closeOnBackdrop: true,
-                chrome: {
-                    kind: 'card',
-                    title: t('workflows.interchange.importIssuesTitle'),
-                    testID: 'workflow-import-review-modal',
-                    bodyScroll: 'auto',
-                    dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92, size: 'md' },
-                },
-            });
-            return;
-        }
-        await openReviewDraft(imported.draft, imported.description);
+        await reviewImportedWorkflowDocument({ source, draft, draftId: `${WORKFLOW_IMPORT_DRAFT_ID_PREFIX}${randomUUID()}`,
+            accountLifetime, sourceIsCurrent, pasted: options?.pasted, openReviewDraft });
     }, [accountLifetime, draftStore, readDraftDirty, router, sourceKind, sourceScopeKey, teamCreation]);
 
     const handleImportJson = React.useCallback(() => {
@@ -2186,26 +2145,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             await openImportedWorkflowSource(text, draft, sourceIsCurrent, options);
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
-    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(getClipboardStringSafe, { pasted: true }), [openWorkflowText]);
+    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(readWorkflowDocumentClipboard, { pasted: true }), [openWorkflowText]);
 
-    const writeClipboard = useClipboardWrite();
+    const copyDocument = useCopyWorkflowDocument();
     const handleCopyDocument = React.useCallback((format: 'yaml' | 'json') => {
         const draft = draftStore.get();
         if (draft === null) return;
-        const sourceIsCurrent = captureSourceGeneration();
-        void (async () => {
-            try {
-                await writeResolvedClipboardTextFromUi(async () => {
-                    const exported = await exportWorkflowDocumentViaAction({
-                        draft, description: snapshotRef.current?.description, ...(format === 'yaml' ? { format } : {}),
-                    });
-                    return !sourceIsCurrent() ? undefined : format === 'yaml' ? exported.yaml ?? exported.json : exported.json;
-                }, writeClipboard);
-            } catch (error) {
-                if (sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
-            }
-        })();
-    }, [captureSourceGeneration, draftStore, writeClipboard]);
+        void copyDocument(format, { draft, description: snapshotRef.current?.description }, captureSourceGeneration());
+    }, [captureSourceGeneration, copyDocument, draftStore]);
 
     const handleExportJson = React.useCallback(() => {
         const draft = draftStore.get();
@@ -3041,12 +2988,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             testID: 'workflow-editor-menu-export',
             onSelect: () => editorCommandsRef.current?.exportJson(),
         });
-        actions.push({ id: 'copyYaml', title: t('workflows.copyYaml'), testID: 'workflow-editor-menu-copy-yaml',
-            onSelect: () => handleCopyDocument('yaml') });
-        actions.push({ id: 'copyJson', title: t('workflows.copyJson'), testID: 'workflow-editor-menu-copy-json',
-            onSelect: () => handleCopyDocument('json') });
-        if (canEditDefinition) actions.push({ id: 'paste', title: t('workflows.pasteWorkflow'), testID: 'workflow-editor-menu-paste',
-            onSelect: handlePasteWorkflow });
+        actions.push(...workflowClipboardMenuActions('workflow-editor', handleCopyDocument,
+            canEditDefinition ? handlePasteWorkflow : undefined));
         if (canEditDefinition && saved !== null && accountLifetime) actions.push({
             id: 'copyToRepository',
             title: t('workflows.destination.repository.copy'),

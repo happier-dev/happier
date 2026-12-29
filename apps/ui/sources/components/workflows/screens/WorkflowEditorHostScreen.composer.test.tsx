@@ -930,7 +930,8 @@ describe('editor workflow composer', () => {
     });
 
 
-    it('moves a repository Canvas step, compares and saves it, then reopens the file', async () => {
+    it.each(['save and undo', 'paste a read-only document'] as const)('repository Canvas can %s', async scenario => {
+        viewport.width = 1440;
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
@@ -972,11 +973,19 @@ describe('editor workflow composer', () => {
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...readBoundary,
             async handle(url, init) { return await readBoundary.handle(url, init) ?? writeBoundary.handle(url, init); } });
         const prefix = 'workflow-repository-editor';
-        const open = async () => {
+        const debugRun = { runId: 'repository-debug-run', sourceAttemptId: 'repository-debug-attempt',
+            fromOccurrencePath: { blockId: 'first', scope: [] }, stepLabel: 'First step' };
+        const open = async (debug = false) => {
             const screen = await renderScreen(<AppPaneProvider>
-                <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
-            </AppPaneProvider>);
+                <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project, ...(debug ? { debugRun } : {}) }, lifetime)} lifetime={lifetime} />
+            </AppPaneProvider>, {
+                createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+            });
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            if (debug) {
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-step-io-close`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`${prefix}-step-io-close`);
+            }
             await screen.pressByTestIdAsync(`${prefix}-view:flow`);
             return screen;
         };
@@ -992,7 +1001,7 @@ describe('editor workflow composer', () => {
         const ids = (screen: Awaited<ReturnType<typeof open>>) => screen.root.findByType(WorkflowEditorBody)
             .props.draftStore.get().blocks.map((block: { id: string }) => block.id);
         try {
-            const screen = await open();
+            const screen = await open(scenario === 'save and undo');
             try {
                 expect(ids(screen)).toEqual(['first', 'second']);
                 expect(screen.findByTestId(`${prefix}-flow-grip-first`)).not.toBeNull();
@@ -1000,6 +1009,37 @@ describe('editor workflow composer', () => {
                 expect(target?.admission.status).toBe('allowed');
                 await act(async () => expect(await runtime.perform(source, target!.targetId)).toEqual({ status: 'applied' }));
                 expect(ids(screen)).toEqual(['second', 'first']);
+                await screen.pressByTestIdAsync(`${prefix}-undo`);
+                expect(ids(screen)).toEqual(['first', 'second']);
+                await screen.pressByTestIdAsync(`${prefix}-redo`);
+                expect(ids(screen)).toEqual(['second', 'first']);
+                await screen.pressByTestIdAsync(`${prefix}-menu.trigger`);
+                await act(async () => { reportPopoverContentLayout(screen, { width: 300, height: 320 }); });
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-menu-copy-yaml`)).not.toBeNull());
+                expect(screen.findByTestId(`${prefix}-menu-copy-json`)).not.toBeNull();
+                expect(screen.findByTestId(`${prefix}-menu-paste`)).not.toBeNull();
+                if (scenario === 'paste a read-only document') {
+                    const { setStringAsync } = await import('expo-clipboard');
+                    const { Modal } = await import('@/modal');
+                    const { t } = await import('@/text');
+                    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+                    try {
+                        await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title: 'Old checks', definition: {
+                            version: 1, defaults: {}, blocks: [
+                                { kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] }, result: { kind: 'text' } },
+                                { kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] }, runWhen: 'always' },
+                            ], observationFingerprint: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+                        } }));
+                        await screen.pressByTestIdAsync(`${prefix}-menu-paste`);
+                        await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledWith(
+                            expect.any(String), t('workflows.issue.legacy_run_when_requires_manual_migration')));
+                        expect(ids(screen)).toEqual(['second', 'first']);
+                    } finally {
+                        alert.mockRestore();
+                    }
+                    return;
+                }
+                await screen.pressByTestIdAsync(`${prefix}-menu.trigger`);
                 const compareAction = screen.root.findByType(WorkflowEditorBody).props.menuActions?.find(action => action.id === 'compareFile');
                 if (!compareAction) throw new Error('Expected the compare action');
                 expect(compareAction.disabled).toBe(false);
@@ -1009,6 +1049,16 @@ describe('editor workflow composer', () => {
                 await screen.pressByTestIdAsync(`${prefix}-save`);
                 await waitForHomeGovernance(() => expect(writes).toMatchObject([{ workflow, expectedHash: 'a'.repeat(64),
                     definition: { blocks: [{ id: 'second' }, { id: 'first' }] } }]));
+                const body = () => screen.root.findByType(WorkflowEditorBody);
+                await waitForHomeGovernance(() => expect(body().props.saveStatus.kind).toBe('saved'));
+                expect(screen.findByTestId(`${prefix}-step-io-close`)).toBeNull();
+                expect(screen.findByTestId(`${prefix}-flow-grip-first`)).not.toBeNull();
+                await screen.pressByTestIdAsync(`${prefix}-undo`);
+                expect(ids(screen)).toEqual(['first', 'second']);
+                expect(body().props.saveStatus.kind).toBe('unsaved');
+                await screen.pressByTestIdAsync(`${prefix}-redo`);
+                expect(ids(screen)).toEqual(['second', 'first']);
+                expect(body().props.saveStatus.kind).toBe('saved');
             } finally {
                 await screen.unmount();
             }
