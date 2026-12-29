@@ -184,18 +184,35 @@ afterEach(() => {
 });
 
 describe('ApiTokenCreateModal', () => {
-    it('carries the complete non-secret create draft through recovery and returns to this modal', async () => {
+    it.each(['basics', 'access'] as const)('carries the complete create draft through recovery from %s', async (step) => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: ['session_transcripts'], ids: [] }, origins: ['https://crm.acme.dev'] } satisfies ApiTokenGrantV1;
-        const state = {
-            ...createState(null),
-            createDraft: { label: 'Release deploy', expiryPreset: '1y' as const, encryptionAccess: true, access: 'limited' as const, grant },
-            createError: 'api_token_encryption_not_ready' as const,
+        const draft = { label: 'Release deploy', expiryPreset: '1y' as const, encryptionAccess: true, access: 'limited' as const, grant };
+        let state: ApiTokenSettingsState = { ...createState(null), createDraft: draft,
+            createError: step === 'basics' ? 'api_token_encryption_not_ready' : null };
+        let notify: (() => void) | undefined;
+        const controller: ApiTokenSettingsController = {
+            ...createController(state),
+            getState: () => state,
+            subscribe: (listener) => { notify = listener; return () => { notify = undefined; }; },
+            createToken: async () => {
+                state = { ...state, createError: 'api_token_encryption_not_ready' };
+                notify?.();
+            },
         };
         const onClose = vi.fn();
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
         const screen = await renderScreen(
-            <ApiTokenCreateModal controller={createController(state)} onClose={onClose} setChrome={vi.fn()} />,
+            <ApiTokenCreateModal controller={controller} onClose={onClose} setChrome={setChrome} />,
         );
+        if (step === 'access') {
+            const footer = async () => renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+            await (await footer()).pressByTestIdAsync('settings-api-tokens-create-continue');
+            expect(screen.findByTestId('api-token-grant-actions')).toBeTruthy();
+            expect(screen.findByTestId('settings-api-tokens-create-error')).toBeNull();
+            await (await footer()).pressByTestIdAsync('settings-api-tokens-create-submit');
+            expect(screen.findByTestId('settings-api-tokens-create-error')).toBeTruthy();
+        }
 
         await screen.pressByTestIdAsync('settings-api-tokens-restore-encryption');
 
@@ -292,6 +309,25 @@ describe('ApiTokenCreateModal', () => {
         await screen.pressByTestIdAsync('settings-api-tokens-expiry:30d');
 
         expect(setCreateDraft).toHaveBeenCalledWith({ label: '', expiryPreset: '30d' });
+    });
+
+    it.each(['readOnly', 'limited'] as const)('opens Choose access after %s, Full access, then Limited', async (first) => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const { createApiTokenSettingsController } = await import('./apiTokenSettingsController');
+        const controller = createApiTokenSettingsController();
+        const custom = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } };
+        controller.setCreateDraft({ label: 'Dashboard', expiryPreset: '90d', ...(first === 'limited' ? { grant: custom } : {}) });
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
+
+        await screen.pressByTestIdAsync(`settings-api-tokens-access:${first}`);
+        await screen.pressByTestIdAsync('settings-api-tokens-access:full');
+        await screen.pressByTestIdAsync('settings-api-tokens-access:limited');
+        const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+        await footer.pressByTestIdAsync('settings-api-tokens-create-continue');
+
+        expect(screen.findByTestId('api-token-grant-actions')).toBeTruthy();
+        if (first === 'limited') expect(controller.getState().createDraft.grant).toEqual(custom);
     });
 
     it('continues a limited token to the grant editor before it can be created', async () => {

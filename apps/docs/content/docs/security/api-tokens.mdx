@@ -531,7 +531,9 @@ available in the current Developer Preview source.
 - If you did not save the secret, revoke that token and create another one; it
   cannot be revealed again.
 - If encrypted creation reports that Account material is unavailable or stale,
-  restore the selected Home's current E2EE material on this device, then retry.
+  select **Restore with Recovery Key** in the token wizard to restore the
+  selected Home's current E2EE material on this device. The wizard keeps your
+  draft so you can retry.
   Happier does not silently create an ordinary token instead.
 - If encryption-capable creation loses its final acknowledgement or returns an
   inconsistent token identifier, Happier reveals no credential and does not

@@ -158,7 +158,8 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     const draft = state.createDraft;
     const restricted = draft.access === 'limited';
     // Read only is a complete answer by itself: it needs no second step.
-    const readOnly = restricted && draft.grant !== undefined && areApiTokenGrantsEqual(draft.grant, API_TOKEN_READ_ONLY_GRANT_V1);
+    const hasReadOnlyGrant = draft.grant !== undefined && areApiTokenGrantsEqual(draft.grant, API_TOKEN_READ_ONLY_GRANT_V1);
+    const readOnly = restricted && hasReadOnlyGrant;
     const limited = restricted && !readOnly;
     const grant: ApiTokenGrantV1 = draft.grant ?? API_TOKEN_LIMITED_GRANT_START_V1;
     const onAccessStage = restricted && stage === 'access' && !reveal;
@@ -268,6 +269,39 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
         />
     ) : null;
 
+    const recovery = (
+        <>
+            {state.createError && !state.recoveryTokenId ? (
+                <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
+                    {t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}
+                </Text>
+            ) : null}
+            {!pickerOpen ? <>
+                <ApiTokenCreateRecovery controller={props.controller} tokenId={state.recoveryTokenId} />
+                {(state.createError === 'api_token_encryption_not_ready' || state.createError === 'api_token_encryption_stale')
+                    && activeServerAccountScope ? (
+                    <RoundButton
+                        testID="settings-api-tokens-restore-encryption"
+                        size="normal"
+                        display="inverted"
+                        title={t('navigation.restoreWithSecretKey')}
+                        onPress={() => {
+                            const targetServerUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
+                            if (!targetServerUrl) return;
+                            props.onClose();
+                            // The whole non-secret draft travels (a limited grant included), never a secret.
+                            router.push(buildApiTokenCreateRestorePath('/settings/account/api-tokens', state.createDraft, {
+                                targetServerId: activeServerAccountScope.serverId,
+                                targetServerUrl,
+                                expectedAccountId: activeServerAccountScope.accountId,
+                            }));
+                        }}
+                    />
+                ) : null}
+            </> : null}
+        </>
+    );
+
     return (
         <ScrollView
             keyboardShouldPersistTaps="handled"
@@ -333,12 +367,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             opensOnlyOwnSessions={!draft.embedConfig && !widened && isEncryptedAccountAvailability(state.encryptionAvailability)}
                         />}
                         {widened && encryptionChoice && !pickerOpen ? <ItemGroup>{encryptionChoice}</ItemGroup> : null}
-                        {!pickerOpen ? <ApiTokenCreateRecovery controller={props.controller} tokenId={state.recoveryTokenId} /> : null}
-                        {state.createError && !state.recoveryTokenId ? (
-                            <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
-                                {t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}
-                            </Text>
-                        ) : null}
+                        {recovery}
                     </View>
                 ) : (
                     <View style={styles.stack}>
@@ -379,7 +408,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                     ...draft,
                                     access: choice === 'full' ? 'full' : 'limited',
                                     ...(choice === 'readOnly' ? { grant: API_TOKEN_READ_ONLY_GRANT_V1 }
-                                        : choice === 'limited' && (readOnly || !draft.grant) ? { grant: API_TOKEN_LIMITED_GRANT_START_V1 } : {}),
+                                        : choice === 'limited' && (hasReadOnlyGrant || !draft.grant) ? { grant: API_TOKEN_LIMITED_GRANT_START_V1 } : {}),
                                 })}
                             /> : null}
                             <ApiTokenExpiryChoiceItem
@@ -441,32 +470,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 </Pressable>
                             </View>
                         ) : null}
-                {state.createError && !state.recoveryTokenId ? (
-                    <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
-                        {t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}
-                    </Text>
-                ) : null}
-                <ApiTokenCreateRecovery controller={props.controller} tokenId={state.recoveryTokenId} />
-                {(state.createError === 'api_token_encryption_not_ready' || state.createError === 'api_token_encryption_stale')
-                    && activeServerAccountScope ? (
-                    <RoundButton
-                        testID="settings-api-tokens-restore-encryption"
-                        size="normal"
-                        display="inverted"
-                        title={t('navigation.restoreWithSecretKey')}
-                        onPress={() => {
-                            const targetServerUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
-                            if (!targetServerUrl) return;
-                            props.onClose();
-                            // The whole non-secret draft travels (a limited grant included), never a secret.
-                            router.push(buildApiTokenCreateRestorePath('/settings/account/api-tokens', state.createDraft, {
-                                targetServerId: activeServerAccountScope.serverId,
-                                targetServerUrl,
-                                expectedAccountId: activeServerAccountScope.accountId,
-                            }));
-                        }}
-                    />
-                ) : null}
+                        {recovery}
                     </View>
                 )}
             </StepTransitionFrame>
