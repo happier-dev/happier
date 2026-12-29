@@ -637,14 +637,14 @@ test('the page tells what a worker says, and that its files did not land', async
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
   t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
   let page = '';
-  for (let i = 0; i < 300 && !/files NOT landed[\s\S]*not run: tests:/u.test(page); i += 1) {
+  for (let i = 0; i < 300 && !/files NOT landed[\s\S]*not run: tests(?: of [^:\n]+)?:/u.test(page); i += 1) {
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
   for (let i = 0; i < 300 && !/disk of/u.test(readFileSync(join(home, 'out/LANDED.log'), 'utf8')); i += 1) await new Promise(next => setTimeout(next, 100));
   assert.match(readFileSync(join(home, 'out/LANDED.log'), 'utf8'), /disk of nowhere: \[hstack-exec\] /u, 'the hourly sweep of a worker says how it went');
   assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
-  assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
+  assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests(?: of [^:\n]+)?:/u);
 });
 
 test('a program keeps one line of its own in the note others share, for as long as it has something to say', async t => {
