@@ -300,23 +300,44 @@ describe('buildXtermWebViewHtml', () => {
         }
     });
 
-    it('clears a program-set cursor when the existing terminal becomes read-only', async () => {
+    it.each(['', '\x1b[5 q', '\x1b[2 q'])('hides the parsed cursor while read-only and restores it on restart (%j)', async (cursorSequence) => {
         const guest = await bootXtermWebViewGuest();
-        const programStyle = () => Reflect.get(guest.terminal, '_core').coreService.decPrivateModes.cursorStyle;
-        guest.terminal.write('\x1b[2 q');
+        const coreService = Reflect.get(guest.terminal, '_core').coreService;
+        guest.terminal.write(`\x1b[?25h${cursorSequence}prompt`);
         await guest.flushParser();
-        expect(programStyle()).toBe('block');
+        expect(coreService.isCursorHidden).toBe(false);
 
+        guest.terminal.write(cursorSequence);
         guest.send('setReadOnly', { readOnly: true });
-        guest.terminal.write('\x1b[2 q');
+        guest.terminal.write(`\x1b[?25h${cursorSequence}`);
         await guest.flushParser();
-        expect(programStyle()).toBeUndefined();
-        expect(guest.terminal.options.cursorStyle).toBe('bar');
+        expect(coreService.isCursorHidden).toBe(true);
+        expect(coreService.decPrivateModes.cursorStyle).toBeUndefined();
+        expect(guest.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('prompt');
 
         guest.send('setReadOnly', { readOnly: false });
         guest.terminal.write('\x1b[4 q');
         await guest.flushParser();
-        expect(programStyle()).toBe('underline');
+        expect(coreService.isCursorHidden).toBe(false);
+        expect(coreService.decPrivateModes.cursorStyle).toBe('underline');
+    });
+
+    it('preserves other terminal modes while a read-only replay shows or resets the cursor', async () => {
+        const guest = await bootXtermWebViewGuest();
+        const coreService = Reflect.get(guest.terminal, '_core').coreService;
+        guest.send('setReadOnly', { readOnly: true });
+
+        guest.terminal.write('\x1b[?1;25h');
+        await guest.flushParser();
+        await guest.flushParser();
+        expect(guest.terminal.modes.applicationCursorKeysMode).toBe(true);
+        expect(coreService.isCursorHidden).toBe(true);
+
+        guest.terminal.write('\x1b[!p');
+        await guest.flushParser();
+        await guest.flushParser();
+        expect(guest.terminal.modes.applicationCursorKeysMode).toBe(false);
+        expect(coreService.isCursorHidden).toBe(true);
     });
 
     it('delivers the current zero-match result when stepping before the first reply arrives', async () => {
