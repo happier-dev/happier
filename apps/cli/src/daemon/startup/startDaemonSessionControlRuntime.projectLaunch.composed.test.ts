@@ -283,7 +283,7 @@ it.each(['owner-policy-off', 'member-policy-off', 'unknown-requester', 'owner-po
   // Generic system tools deliberately cannot launch Node/package runtimes.
   const managedAgent = pluginExecAgent;
   const custodian = member ? 'company' : 'requester';
-  const daemonCredentials = terminalSignIn(custodian);
+  const daemonCredentials = { ...terminalSignIn(custodian), credentialProvenance: 'stored_session' as const };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, managedAgent, undefined, {
     credentials: daemonCredentials, externalActionAccountId: custodian, homeServerIdentityId: home,
     runnerIdentity: happyHomeDir => {
@@ -291,7 +291,7 @@ it.each(['owner-policy-off', 'member-policy-off', 'unknown-requester', 'owner-po
       return { pid: process.pid, processStartTimeMs: 1, processCommandHash: hashProcessCommand(runnerCommand),
         snapshotIdentity: 'snapshot:s0-managed-runner' };
     },
-    ordinaryAccountSession: !member && !unknown,
+    ...(!member && !unknown ? { ordinaryAccountSession: true, accountActionCredentials: daemonCredentials } : {}),
     ...(unknown ? { retainIncompleteRequesterCustody: true } : {}),
     machineAccess: { custodianAccountId: custodian, role: 'manage' },
     processEnv: { PATH: process.env.PATH },
@@ -1533,8 +1533,7 @@ it("doesn't ask a Run about the setup steps its person already answered in the S
 
 it('reports the same Project setup readiness through Account, agent and MCP ingress', async () => {
   const diagnostic = vi.spyOn(logger, 'debug');
-  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
-    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+  const credentials = { ...terminalSignIn('requester'), credentialProvenance: 'stored_session' as const };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
     processEnv: process.env,
     externalActionAccountId: 'requester',
