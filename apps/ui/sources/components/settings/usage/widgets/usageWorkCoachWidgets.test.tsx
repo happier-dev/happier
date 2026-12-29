@@ -3327,9 +3327,10 @@ describe('Work and Coach widget bodies', () => {
       const screen = await renderScreen(widget);
       const line = screen.findHostByTestId('coach.finding.unused_allowance.meta')!.children.join('');
       // Half the week used 20%, so 60% is left when it resets.
-      expect(line).toContain(`60% ${t('usage.board.coach.metric_unused_allowance_share')}`);
-      expect(line.split(' · ')).toHaveLength(3);
-      expect(line).toContain('3d 12h');
+      const [account, forecast] = line.split(' · ');
+      expect(account).toBeTruthy();
+      expect(forecast).toContain('60%');
+      expect(forecast).toContain('3d 12h');
       expect(screen.findAllHostsByTestId('coach.finding.unused_allowance.nextStep')).toHaveLength(1);
       expect(screen.getTextContent()).toContain(t('usage.board.coach.firstUseAction'));
       expect(screen.findByTestId('coach.finding.unused_allowance.sessions.waiting')).toBeNull();

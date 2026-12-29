@@ -391,6 +391,7 @@ type SeriesLensOptions = Readonly<{
     accentColor: string;
     /** What the numbers mean, said once under them (cost basis). */
     footer?: string;
+    agentFilterGranularity?: UsageCalendarRange['granularity'];
     choice?: (seriesId: string) => UsageSeriesChoice | null;
     /** A point's title when its caller says it only on demand (unlabelled time points); the bucket's label otherwise. */
     pointTitle?: (bucket: HappierSeriesBucket) => string;
@@ -429,16 +430,17 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
     };
     // The chart's own keyboard selection: the lens shows where the viewer is reading.
     const focusIndex = plot.selectedBucketId === null ? -1 : plot.buckets.findIndex((bucket) => bucket.id === plot.selectedBucketId);
-    return <ScrubLens label={props.label} style={RNStyleSheet.absoluteFill} accentColor={accentColor} resolveContent={resolveContent}
+    return <ScrubLens choiceHint={props.agentFilterGranularity === 'day' ? t('usage.board.page.agentFilterHint') : undefined}
+        label={props.label} style={RNStyleSheet.absoluteFill} accentColor={accentColor} resolveContent={resolveContent}
         layout={{ centers: plot.centers }}
         focusIndex={focusIndex < 0 ? null : focusIndex} {...(testID ? { testID } : {})} />;
 }
 
 export function useUsageSeriesLens(input: SeriesLensOptions): Pick<StackedSeriesChartProps, 'renderPlotOverlay'> {
-    const { label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds, partialBucketIds } = input;
+    const { label, series, format, accentColor, footer, choice, agentFilterGranularity, pointTitle, testID, gapLabel, gapBucketIds, partialBucketIds } = input;
     const renderPlotOverlay = useCallback<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>((plot) =>
         <SeriesPlotLens label={label} plot={plot} series={series} format={format} accentColor={accentColor} footer={footer}
-            choice={choice} pointTitle={pointTitle} testID={testID} gapLabel={gapLabel} gapBucketIds={gapBucketIds} partialBucketIds={partialBucketIds} />,
-    [label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds, partialBucketIds]);
+            choice={choice} agentFilterGranularity={agentFilterGranularity} pointTitle={pointTitle} testID={testID} gapLabel={gapLabel} gapBucketIds={gapBucketIds} partialBucketIds={partialBucketIds} />,
+    [label, series, format, accentColor, footer, choice, agentFilterGranularity, pointTitle, testID, gapLabel, gapBucketIds, partialBucketIds]);
     return { renderPlotOverlay };
 }

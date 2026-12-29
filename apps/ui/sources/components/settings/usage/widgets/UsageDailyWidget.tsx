@@ -272,7 +272,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     format,
     accentColor: theme.colors.text.primary,
     ...(costCaption ? { footer: costCaption } : {}),
-    ...(drillable ? { choice } : {}),
+    ...(drillable ? { choice, agentFilterGranularity: range?.granularity ?? props.query.granularity } : {}),
     testID: `${props.testID}.lens`,
   });
   // The bucket owns the annotation once across the stack. Exact values and the plot

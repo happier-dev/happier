@@ -175,7 +175,7 @@ function UsageFlowWidgetOriginal(props: UsageFlowWidgetProps) {
     format,
     ...(costCaption ? { footer: costCaption } : {}),
     accentColor: theme.colors.text.primary,
-    ...(drillable ? { choice } : {}),
+    ...(drillable ? { choice, agentFilterGranularity: range?.granularity ?? props.query.granularity } : {}),
     testID: `${props.testID}.lens`,
   });
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), hasChart);

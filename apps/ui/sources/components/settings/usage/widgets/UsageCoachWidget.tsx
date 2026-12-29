@@ -43,7 +43,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
-import { UsagePlanDisclosure, formatPlanResetPhrase } from './plans/UsagePlanParts';
+import { UsagePlanDisclosure, formatPlanCountdown } from './plans/UsagePlanParts';
 import { accountKeyOf, useUsagePlans, useUsagePlansNowMs } from './plans/useUsagePlans';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
@@ -690,11 +690,11 @@ function UsageCoachMcpServerName(props: Readonly<{ homeServerId: string; mcpServ
 
 /** The plan an allowance finding speaks about, by the name Limits gives it, and when its window resets. */
 function UsageCoachAllowancePlan(props: Readonly<{ allowance: NonNullable<UsageCoachFinding['allowance']>; slice: UsageBodyProps['slice'];
-  refresh: UsageBodyProps['model']['refresh']; children: (name: string | null, reset: string | null) => React.ReactNode }>) {
+  refresh: UsageBodyProps['model']['refresh']; children: (name: string | null, reset: string | null, upcoming: boolean) => React.ReactNode }>) {
   const { account: { service, accountId }, resetAtMs } = props.allowance;
   const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.refresh);
   const account = projection.accounts.find(entry => entry.key === accountKeyOf(service, accountId));
-  return props.children(account ? nameOf(account).title : null, formatPlanResetPhrase(resetAtMs, nowMs));
+  return props.children(account ? nameOf(account).title : null, formatPlanCountdown(resetAtMs, nowMs), resetAtMs > nowMs);
 }
 
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
@@ -754,11 +754,13 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   // A remedy for one MCP server names it, in place of a count of one that only repeats the title (lab ucoach-C: the
   // body names where).
   const mcpServerId = finding.remedy?.kind === 'mcp_binding' ? finding.remedy.serverId : null;
-  const evidenceLine = (subjectName: string | null, reset: string | null = null) => [
+  const evidenceLine = (subjectName: string | null, reset: string | null = null, upcoming = false) => [
     ...(subjectName === null ? [] : [subjectName]),
     ...lineMeasurements.filter(measurement => subjectName === null || measurement.metric !== 'unused_mcp_bindings' || measurement.value !== 1)
-      .map(measurement => formatMeasurement(measurement)),
-    ...(reset === null ? [] : [reset]),
+      .map(measurement => measurement.metric === 'unused_allowance_share' && upcoming && reset
+        ? t('usage.board.coach.allowanceForecast', { percent: formatMeasurementValue(measurement), time: reset })
+        : formatMeasurement(measurement)),
+    ...(reset === null || upcoming ? [] : [reset]),
     ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
       ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
@@ -805,7 +807,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const evidenceText = (line: string) => <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{line}</Text>;
   const evidenceInk = finding.allowance && props.slice
     ? <UsageCoachAllowancePlan allowance={finding.allowance} slice={props.slice} refresh={props.refresh}>
-      {(name, reset) => evidenceText(evidenceLine(name, reset))}
+      {(name, reset, upcoming) => evidenceText(evidenceLine(name, reset, upcoming))}
     </UsageCoachAllowancePlan>
     : mcpServerId === null ? evidenceText(evidence)
     : <UsageCoachMcpServerName homeServerId={props.serverId} mcpServerId={mcpServerId}>

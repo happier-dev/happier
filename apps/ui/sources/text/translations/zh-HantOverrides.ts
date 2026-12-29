@@ -16358,6 +16358,7 @@ settingsSession: {
             recordsNotCounted: ({ count }: { count: string; records: number }) => `${count} 筆記錄尚未計入`,
             importCancelled: '已停止匯入',
         }, page: {
+            agentFilterHint: "選取代理程式以篩選",
             outsideTokenShare: ({ share }: { share: string }) => `Happier 以外的用量佔 ${share}`,
             mergedPrsUnit: (_: { count: string | number }) => '已合併 PR',
             tokensWithBreakdown: ({ tokens }: { tokens: string }) => `${tokens} 個權杖有明細`,
@@ -16394,6 +16395,7 @@ settingsSession: {
             coverageReason_ranked_truncation: '排名結果不完整',
             coverageReason_unknown_token_categories: '部分 token 類別不明',
         }, coach: {
+            allowanceForecast: ({ percent, time }: { percent: string; time: string }) => `以目前的速度，方案在 ${time} 後重設時，將有 ${percent} 的額度未使用。`,
             summarySessions: "教練讀取的工作階段",
             firstUseTitle: "可檢查的工作還不夠",
             firstUseReason: "教練會讀取你的工作階段。代理在此期間完成一些工作後，檢查就會開始。",

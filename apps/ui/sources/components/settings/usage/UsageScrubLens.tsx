@@ -20,7 +20,6 @@ import { Popover } from '@/components/ui/popover';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { usePresentationWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -74,6 +73,8 @@ export type ScrubLensContent = Readonly<{
 }>;
 
 export type ScrubLensProps = Readonly<{
+  /** Shown only while the held bucket offers a row to choose. */
+  choiceHint?: string;
   /** Stable chart identity for its mounted commands; never includes a sampled value. */
   label?: string;
   /** A fixed cell row, or a chart's own bucket centres. */
@@ -275,6 +276,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   layout,
   resolveContent,
   accentColor,
+  choiceHint,
   focusIndex = null,
   children,
   style,
@@ -285,10 +287,6 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   // On a phone the lens takes the screen's width inside the page gutters, under the crosshair, so its
   // rows keep their names whole; beside a wide chart it stays a narrow card next to the crosshair.
   const phone = useDeviceType() === 'phone';
-  const windowWidth = usePresentationWindowWidth();
-  const lensWidth = phone
-    ? Math.min(HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, windowWidth - 2 * HAPPIER_PAGE_METRICS.sheetInsetPx)
-    : LENS_WIDTH;
   const motion = useMotionPreferences();
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
   const [heldBucketId, setHeldBucketId] = React.useState<string | null>(null);
@@ -451,9 +449,10 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
               {...(held ? { consumeOutsidePointerDown: false } : {})}
               placement={phone ? 'bottom' : 'right'}
               gap={LENS_GAP}
-              maxWidthCap={lensWidth}
-              minWidth={lensWidth}
-              edgePadding={{ vertical: LENS_GAP }}
+              phonePresentation="panel"
+              maxWidthCap={LENS_WIDTH}
+              minWidth={LENS_WIDTH}
+              edgePadding={{ vertical: LENS_GAP, horizontal: phone ? HAPPIER_PAGE_METRICS.sheetInsetPx : 0 }}
               portal={{
                 web: true,
                 native: true,
@@ -465,7 +464,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
               {({ maxHeight, maxWidth }) => (
               <InstrumentCard
                 variant="popover"
-                style={{ width: Math.min(lensWidth, maxWidth), maxHeight }}
+                style={{ width: maxWidth, maxHeight }}
                 testID={testID ? `${testID}-lens` : undefined}
               >
                 <ScrollView bounces={false} showsVerticalScrollIndicator={false}>
@@ -539,6 +538,9 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                       </View>
                     );
                   })}
+                  {held && choiceHint && content.rows.some(row => row.onPress) ? (
+                    <Text style={styles.lensFooter} numberOfLines={2}>{choiceHint}</Text>
+                  ) : null}
                   {content.footer ? (
                     <Text style={styles.lensFooter} numberOfLines={2}>
                       {content.footer}
