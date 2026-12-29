@@ -485,7 +485,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 .toEqual({ accountId: ownerAccountId });
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: sharedSession.id, localId } },
                 select: { authorAccountId: true, content: true } })).toEqual({
-                authorAccountId: shape === 'received-session' ? null : ownerAccountId, content: editedContent,
+                // Whoever edits a waiting message becomes its author, so erasing the first author leaves it.
+                authorAccountId: ownerAccountId, content: editedContent,
             });
             if (erasedDiscussion) {
                 expect(await db.discussion.findUnique({ where: { id: erasedDiscussion.id } })).toBeNull();
