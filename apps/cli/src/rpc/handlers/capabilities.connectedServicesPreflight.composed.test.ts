@@ -677,6 +677,28 @@ describe('capabilities.invoke connected-service preflight', () => {
         'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'leeroy' },
       } } as const;
       const input = { agentId, machineId: 'selected-machine', probe: { cwd: tempDir, connectedServices } };
+      if (targetId === 'opencode') {
+        // The native registry cannot attest model membership for a ChatGPT Account.
+        const unavailable = {
+          source: 'unavailable', supportsFreeform: true, refreshError: true, cacheable: false, availableModels: [],
+          refreshErrorMessage: expect.stringContaining('account_unverified'),
+        };
+        expect(response).toMatchObject({ ok: true, result: unavailable });
+        expect(await inventory.agentsModelsList(input)).toMatchObject({
+          source: 'unavailable', supportsFreeform: true, items: [], probeObservation: unavailable,
+        });
+        uiCapabilityTransport.invoke.mockImplementation(async (_machineId, request) => {
+          const response = parseCapabilitiesInvokeResponse(await call(RPC_METHODS.CAPABILITIES_INVOKE, request));
+          if (!response) throw new Error('Invalid capability RPC response');
+          return { supported: true, response };
+        });
+        phase = 'UI inventory with unverified Account';
+        expect(await probeAgentModelsForActions(input, { agentId, backendTargetParam: null })).toMatchObject({
+          source: 'unavailable', supportsFreeform: true, items: [], probeObservation: unavailable,
+        });
+        complete = true;
+        return;
+      }
       expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { source: 'dynamic',
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'native/selected-account' })]) } });
       expect(response, JSON.stringify(response)).toMatchObject({ result: { availableModels: expect.not.arrayContaining([
@@ -699,8 +721,8 @@ describe('capabilities.invoke connected-service preflight', () => {
       if (!nativeResult || typeof nativeResult !== 'object' || !('options' in nativeResult)) throw new Error('Native options unavailable');
       const nativeOptions = nativeResult.options;
       const agentTarget = { kind: 'agent', identity: {
-        pluginId: targetId === 'external' ? SAMPLE_PLUGIN_ID : 'happier.agent.opencode',
-        localId: targetId === 'external' ? 'sample-provider' : 'opencode',
+        pluginId: SAMPLE_PLUGIN_ID,
+        localId: 'sample-provider',
       } } as const;
       const backendTargetKey = buildBackendTargetKeyV2(agentTarget);
       // The production spawn resolver and inventory dependencies retain the same
