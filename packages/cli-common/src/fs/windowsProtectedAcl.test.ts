@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 const childProcessMocks = vi.hoisted(() => ({
   execFile: vi.fn(),
   spawnSync: vi.fn(),
+  resolveCustody: vi.fn((): string | null => null),
 }));
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -18,6 +19,10 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+vi.mock('../process/processCustodySupportExecutable.js', () => ({
+  resolveProcessCustodySupportExecutable: childProcessMocks.resolveCustody,
+}));
+
 import {
   createWindowsProtectedAclBoundary,
   createWindowsProtectedAclBoundarySync,
@@ -28,7 +33,72 @@ describe('Windows protected ACL boundary', () => {
   afterEach(() => {
     childProcessMocks.execFile.mockReset();
     childProcessMocks.spawnSync.mockReset();
+    childProcessMocks.resolveCustody.mockReset();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it.each(['sync', 'async'] as const)('handles only definite old-helper usage in the %s boundary', async (mode) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    vi.stubEnv('SystemRoot', 'C:\\WINDOWS');
+    const helper = 'C:\\staged\\tools\\unpacked\\happier-process-custody.exe';
+    const powershell = 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    childProcessMocks.resolveCustody.mockReturnValue(helper);
+    const protectedFile = { path: 'C:\\private.json', kind: 'file' } as const;
+    const valid = {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ownerSid: 'S-1-5-21-123',
+        protected: true,
+        reparsePoint: false,
+        rules: [
+          { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+          { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+        ],
+      }),
+      stderr: '',
+    };
+    const legacy = {
+      exitCode: 2,
+      stdout: '',
+      stderr: [
+        'usage:',
+        '  happier-process-custody service-io -- <command> [args...]',
+        '  happier-process-custody windows-program-files',
+        '',
+      ].join('\n'),
+    };
+    const cases = [
+      { result: valid, fallsBack: false, succeeds: true },
+      { result: legacy, fallsBack: true, succeeds: true },
+      { result: { exitCode: 5, stdout: '', stderr: 'Access is denied.' }, fallsBack: false, succeeds: false },
+      { result: { ...valid, stdout: 'malformed' }, fallsBack: false, succeeds: false },
+    ];
+    for (const { result, fallsBack, succeeds } of cases) {
+      const calls: string[] = [];
+      const respond = (command: string) => {
+        calls.push(command);
+        if (command.endsWith('\\whoami.exe')) return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
+        return command === helper ? result : valid;
+      };
+      childProcessMocks.spawnSync.mockImplementation((command: string) => {
+        const { exitCode, stdout, stderr } = respond(command);
+        return { status: exitCode, stdout, stderr };
+      });
+      childProcessMocks.execFile.mockImplementation((
+        command: string, _args: readonly string[], _options: unknown,
+        callback: (error: { code: number } | null, stdout: string, stderr: string) => void,
+      ) => {
+        const { exitCode, stdout, stderr } = respond(command);
+        callback(exitCode ? { code: exitCode } : null, stdout, stderr);
+      });
+      const outcome = Promise.resolve().then(() => mode === 'sync'
+        ? createWindowsProtectedAclBoundarySync().verify(protectedFile)
+        : createWindowsProtectedAclBoundary().verify(protectedFile));
+      if (succeeds) await expect(outcome).resolves.toBeUndefined();
+      else await expect(outcome).rejects.toThrow();
+      expect(calls.slice(1)).toEqual(fallsBack ? [helper, powershell] : [helper]);
+    }
   });
 
   it('pins native tools and isolates PowerShell modules through the asynchronous boundary', async () => {

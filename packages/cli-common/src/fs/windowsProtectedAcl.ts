@@ -2,6 +2,8 @@ import { execFile, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { win32 } from 'node:path';
 
+import { resolveRuntimeRootFromEntrypointPath } from '../firstPartyRuntime/runtimePaths.js';
+import { resolveProcessCustodySupportExecutable } from '../process/processCustodySupportExecutable.js';
 import { toWindowsExtendedLengthPathForFs } from '../firstPartyRuntime/runtimeFsPath.js';
 import { requireWindowsSystemToolPath } from '../process/windows/windowsSystemToolPath.js';
 
@@ -122,8 +124,12 @@ function resolveWindowsProtectedAclCommandEnvironment(command: string, nativeCom
   return { ...env, PSModulePath: win32.join(win32.dirname(nativeCommand), 'Modules') };
 }
 
+function resolveCommandPath(command: string): string {
+  return win32.isAbsolute(command) ? command : requireWindowsSystemToolPath(command as WindowsProtectedAclToolName);
+}
+
 function defaultRunCommand(command: string, args: readonly string[]): Promise<WindowsProtectedAclCommandResult> {
-  const nativeCommand = requireWindowsSystemToolPath(command as WindowsProtectedAclToolName);
+  const nativeCommand = resolveCommandPath(command);
   return new Promise((resolve, reject) => {
     execFile(nativeCommand, [...args], {
       encoding: 'utf8',
@@ -145,7 +151,7 @@ function defaultRunCommand(command: string, args: readonly string[]): Promise<Wi
 }
 
 function defaultRunCommandSync(command: string, args: readonly string[]): WindowsProtectedAclCommandResult {
-  const nativeCommand = requireWindowsSystemToolPath(command as WindowsProtectedAclToolName);
+  const nativeCommand = resolveCommandPath(command);
   const result = spawnSync(nativeCommand, [...args], {
     encoding: 'utf8',
     env: resolveWindowsProtectedAclCommandEnvironment(command, nativeCommand),
@@ -272,6 +278,32 @@ function inspectionArgs({ path, kind }: WindowsProtectedPath): string[] {
   return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECTION_SCRIPT, toolPath(path), kind];
 }
 
+function resolveWindowsAclInspectionHelper(): string | null {
+  if (process.platform !== 'win32') return null;
+  const helper = resolveProcessCustodySupportExecutable('win32');
+  if (helper) return helper;
+  // A managed payload can also run under the Node executable during development.
+  const nodeRuntimeRoot = resolveRuntimeRootFromEntrypointPath(process.argv[1]);
+  return nodeRuntimeRoot
+    ? resolveProcessCustodySupportExecutable('win32', (...segments) => win32.join(nodeRuntimeRoot, ...segments))
+    : null;
+}
+
+function readNativeInspectionResult(command: string, result: WindowsProtectedAclCommandResult): WindowsProtectedAclCommandResult | null {
+  // Process custody uses exit 2 for unknown commands. ACL inspection itself
+  // returns 5 for every error, so a supported helper's failures stay closed.
+  if (result.exitCode === 2) return null;
+  if (result.exitCode !== 0) throw commandFailure(command, result);
+  return result;
+}
+
+/** Refuses the path, or says whether what is made inside gets its rules. */
+function verifyInspectionResult(input: WindowsProtectedPath, sid: string, result: WindowsProtectedAclCommandResult): boolean {
+  const snapshot = parseWindowsAclSnapshot(result);
+  verifyWindowsAclSnapshot(snapshot, sid, input);
+  return input.kind === 'file' || snapshot.rules.every(rule => rule.appliesTo === WINDOWS_ACL_FOLDER_AND_CONTENTS);
+}
+
 export function createWindowsProtectedAclBoundary(params: Readonly<{
   runCommand?: WindowsProtectedAclCommandRunner;
 }> = {}): WindowsProtectedAclBoundary {
@@ -285,14 +317,17 @@ export function createWindowsProtectedAclBoundary(params: Readonly<{
   const resolveSid = () => currentUserSidPromise ??= runChecked('whoami.exe', ['/user', '/fo', 'csv', '/nh'])
     .then((result) => parseCurrentUserSid(result.stdout));
   const folders = createProtectedFolders();
-  /** Refuses the path, or says whether what is made inside gets its rules. */
-  const read = async (input: WindowsProtectedPath, sid: string, args: readonly string[]) => {
-    const snapshot = parseWindowsAclSnapshot(await runChecked('powershell.exe', args));
-    verifyWindowsAclSnapshot(snapshot, sid, input);
-    return input.kind === 'file' || snapshot.rules.every(rule => rule.appliesTo === WINDOWS_ACL_FOLDER_AND_CONTENTS);
+  const inspect = async (input: WindowsProtectedPath) => {
+    const helper = params.runCommand === undefined ? resolveWindowsAclInspectionHelper() : null;
+    if (helper) {
+      const result = readNativeInspectionResult(helper, await runCommand(helper, ['windows-protected-acl', toolPath(input.path)]));
+      if (result) return result;
+    }
+    return runChecked('powershell.exe', inspectionArgs(input));
   };
   const apply = async (input: WindowsProtectedPath, sid: string) => {
-    if (!(await read(input, sid, applyArgs(input, sid)))) throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
+    const result = await runChecked('powershell.exe', applyArgs(input, sid));
+    if (!verifyInspectionResult(input, sid, result)) throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
     if (input.kind === 'directory') folders.add(input.path);
   };
   return Object.freeze({
@@ -306,7 +341,7 @@ export function createWindowsProtectedAclBoundary(params: Readonly<{
       if (input.kind === 'directory' && folders.has(input.path)) return;
       const sid = await resolveSid();
       // Nobody else gets into a folder that keeps its rules to itself, but what is made in it would lack them: set them again.
-      if (!(await read(input, sid, inspectionArgs(input)))) await apply(input, sid);
+      if (!verifyInspectionResult(input, sid, await inspect(input))) await apply(input, sid);
       else if (input.kind === 'directory') folders.add(input.path);
     },
   });
@@ -326,14 +361,17 @@ export function createWindowsProtectedAclBoundarySync(params: Readonly<{
     runChecked('whoami.exe', ['/user', '/fo', 'csv', '/nh']).stdout,
   );
   const folders = createProtectedFolders();
-  /** Refuses the path, or says whether what is made inside gets its rules. */
-  const read = (input: WindowsProtectedPath, sid: string, args: readonly string[]) => {
-    const snapshot = parseWindowsAclSnapshot(runChecked('powershell.exe', args));
-    verifyWindowsAclSnapshot(snapshot, sid, input);
-    return input.kind === 'file' || snapshot.rules.every(rule => rule.appliesTo === WINDOWS_ACL_FOLDER_AND_CONTENTS);
+  const inspect = (input: WindowsProtectedPath) => {
+    const helper = params.runCommand === undefined ? resolveWindowsAclInspectionHelper() : null;
+    if (helper) {
+      const result = readNativeInspectionResult(helper, runCommand(helper, ['windows-protected-acl', toolPath(input.path)]));
+      if (result) return result;
+    }
+    return runChecked('powershell.exe', inspectionArgs(input));
   };
   const apply = (input: WindowsProtectedPath, sid: string) => {
-    if (!read(input, sid, applyArgs(input, sid))) throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
+    const result = runChecked('powershell.exe', applyArgs(input, sid));
+    if (!verifyInspectionResult(input, sid, result)) throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
     if (input.kind === 'directory') folders.add(input.path);
   };
   return Object.freeze({
@@ -347,7 +385,7 @@ export function createWindowsProtectedAclBoundarySync(params: Readonly<{
       if (input.kind === 'directory' && folders.has(input.path)) return;
       const sid = resolveSid();
       // Nobody else gets into a folder that keeps its rules to itself, but what is made in it would lack them: set them again.
-      if (!read(input, sid, inspectionArgs(input))) apply(input, sid);
+      if (!verifyInspectionResult(input, sid, inspect(input))) apply(input, sid);
       else if (input.kind === 'directory') folders.add(input.path);
     },
   });
