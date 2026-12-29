@@ -2225,7 +2225,8 @@ function deferActionPort<T>(create: () => T): () => T {
       })
       : undefined;
   });
-  const settingsHost = resolveSettingsHost();
+  // A preference can be set in any window shape; the bar edge only decides whether its row shows right now.
+  const settingsHost = { ...resolveSettingsHost(), hasVerticalBarEdge: true };
   const readRoleSourcePorts = deferActionPort(() => accountContext ? {
     accountId: accountContext.accountId,
     readRawAccountSettings: accountContext.readRawSettings,
