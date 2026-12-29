@@ -1267,6 +1267,35 @@ describe('Run a workflow trigger inputs', () => {
         await screen.pressByTestIdAsync('when-workflow-trigger:new:c1-how-often:everyTime');
         expect(change.mock.lastCall?.[0].adds[0].trigger.policy).toEqual({ kind: 'everyMatch' });
     });
+    it('names the Project from the Workflow’s Home when another Home is active', async () => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const otherIdentity = 'srv_other_project_trigger';
+        const otherServerId = await home.addHome({ name: 'Other Project Home', serverUrl: 'https://other-trigger-project.test',
+            serverIdentityId: otherIdentity, accountId: 'account-b', active: false });
+        const checkout = { id: 'same-project', machineId: 'machine', createdAtMs: 1 };
+        const scope = { serverId, accountId: 'account-a' };
+        getStorage().getState().activateProjectAccountRowsScope(scope);
+        getStorage().getState().applyProjectAccountRowsForScope(scope, {
+            scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ ...checkout, serverId, rootPath: '/work/Current checkout' }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {},
+        });
+        home.answer(otherServerId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+            body: createPlainProjectAccountRowListFixture({
+                workspaceRefs: [{ ...checkout, serverId: otherServerId, rootPath: '/work/Addressed checkout' }],
+            }),
+        });
+        const screen = await renderScreen(<WorkflowTriggerBlock testID="addressed-project" title="Turn completion"
+            when={{ kind: 'turnEnds', subject: { kind: 'project', serverId: otherIdentity, projectKey: checkout.id } }}
+            enabled incomplete={false} startOptions={[]} onSelectStart={vi.fn()} onChangeWhen={vi.fn()} onRemove={vi.fn()}
+            machineId={null} serverId={otherServerId} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Addressed checkout'));
+        expect(screen.getTextContent()).not.toContain('Current checkout');
+        expect(getStorage().getState().profileScope?.serverId).toBe(serverId);
+    });
+
     it.each([true, false])('rebinds This turn only with a portable Home and retains an unchanged Session turn (portable identity=%s)', async (hasPortableIdentity) => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const { buildTriggerDefinition } = await import('./sessionTriggerForm');

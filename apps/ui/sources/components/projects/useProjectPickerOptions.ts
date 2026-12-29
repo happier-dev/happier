@@ -4,9 +4,11 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 
 import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime, useProjectOrganizations, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -30,13 +32,19 @@ export function projectPickerOptions(input: Pick<Parameters<typeof projectProjec
         : []);
 }
 
-export function useProjectPickerOptions(enabled = true): readonly ProjectPickerOption[] {
-    const serverId = String(useActiveServerSnapshot(enabled).serverId ?? '').trim();
-    const workspaceRefs = useWorkspaceRefs(enabled);
-    const organizations = useProjectOrganizations(enabled);
-    return React.useMemo(() => projectPickerOptions({
-        serverId, workspaceRefs: workspaceRefs ?? [], organizations,
-    }), [organizations, serverId, workspaceRefs]);
+export function useProjectPickerOptions(enabled = true, addressedServerId?: string | null): readonly ProjectPickerOption[] {
+    const activeServerId = String(useActiveServerSnapshot(enabled).serverId ?? '').trim();
+    const foreignHome = enabled && addressedServerId && !areServerProfileIdentifiersEquivalent(addressedServerId, activeServerId)
+        ? addressedServerId : null;
+    const workspaceRefs = useWorkspaceRefs(enabled && foreignHome === null);
+    const organizations = useProjectOrganizations(enabled && foreignHome === null);
+    const { binding } = useServerCredentialAccountScopeBinding(foreignHome);
+    const { result } = useAddressedProjectCheckoutCensus(binding);
+    const addressedRows = result?.snapshot;
+    return React.useMemo(() => projectPickerOptions(foreignHome === null
+        ? { serverId: activeServerId, workspaceRefs: workspaceRefs ?? [], organizations }
+        : { serverId: foreignHome, workspaceRefs: addressedRows?.workspaceRefs ?? [], organizations: addressedRows?.organizations ?? [] }
+    ), [activeServerId, addressedRows, foreignHome, organizations, workspaceRefs]);
 }
 
 /** An opened picker joins the Account's existing initial census and observes its readiness. */
