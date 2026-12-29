@@ -226,6 +226,40 @@ describe('Session server capability detection', () => {
         expect(socket.emitWithAck).not.toHaveBeenCalled();
     });
 
+    it('keeps the connected publisher Session when a loaded Home answers within the normal Home read budget', async () => {
+        vi.useFakeTimers();
+        try {
+            const socket = createSocket();
+            const fetchImpl: typeof fetch = async (_url, init) => new Promise((resolve, reject) => {
+                const signal = init?.signal;
+                const answer = setTimeout(() => resolve(jsonResponse(currentFeatures({
+                    runtimeActivity: { protocolVersion: 2 },
+                    pendingInput: { protocolVersion: 6 },
+                    publisherAuthority: { protocolVersion: 1 },
+                }))), 6_500);
+                signal?.addEventListener('abort', () => {
+                    clearTimeout(answer);
+                    reject(signal.reason);
+                }, { once: true });
+            });
+            const controller = createSessionSyncPendingInputServerContractController({
+                serverUrl: 'https://server.example', token: 'token', fetchImpl,
+            });
+
+            const result = controller.resolve({ sessionConnectionEpoch: 6, socket, machineId: 'managed-machine' });
+
+            await vi.advanceTimersByTimeAsync(6_500);
+            await expect(result).resolves.toMatchObject({
+                mode: 'session_sync_v3_publisher_authority_check_v1',
+                pendingInputProtocolVersion: 6,
+                sessionConnectionEpoch: 6,
+                socket,
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it.each([401, 403])('classifies HTTP %s as authentication failure', async (status) => {
         const socket = createSocket();
         const controller = createSessionSyncPendingInputServerContractController({

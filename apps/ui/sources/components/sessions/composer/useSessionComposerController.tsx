@@ -9297,7 +9297,9 @@ export function useSessionComposerController({
                                 submitted: {
                                     hold: () => {
                                         if (!existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)) return;
-                                        if (outboundDestination.kind === 'sessionAgent' && (isRuntimeFreshActiveTurn || priorAgentSend)
+                                        const managedWake = sessionMachineRecord?.managedInputRuntime?.wakeState;
+                                        if (outboundDestination.kind === 'sessionAgent'
+                                            && (isRuntimeFreshActiveTurn || priorAgentSend || managedWake === 'asleep' || managedWake === 'starting')
                                             && !hasAttachments && !hasComposerAttachments && !shouldSendReviewComments
                                             && !redirectTargets && !resetStart && !awaitedModelChoice
                                             && !hasBrowserContextComposerAttachments(submittedBrowserContext)) {

@@ -1,5 +1,6 @@
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createHomeConnectionObservationFetch } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, PENDING_INPUT_PROTOCOL_VERSION_V6, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { PENDING_NATIVE_ANSWER_DAEMON_VERSION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -150,7 +151,6 @@ export function createSessionSyncPendingInputServerContractController(options: R
     fetchImpl?: typeof fetch;
     readHomeFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
 }>) {
-    const timeoutMs = options.timeoutMs ?? 6_000;
     let active: {
         readonly sessionConnectionEpoch: number;
         readonly socket: ProbeSocket;
@@ -184,7 +184,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
                 serverUrl: options.serverUrl,
                 token: options.token,
                 projection: 'public',
-                timeoutMs,
+                timeoutMs: options.timeoutMs ?? resolveConnectedServicesServerApiTimeoutMs(),
                 fetchImpl: options.fetchImpl ?? fetchConnectedHome,
             });
             if (!isCurrent(attempt) || probe.socket.connected !== true) {

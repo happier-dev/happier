@@ -2079,6 +2079,42 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
+    it('keeps both submitted messages in order when the sleeping computer has not accepted the first', async () => {
+        await stoppedSession();
+        setMachineOnline(false, {
+            managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep', asleepWake: 'onSend' },
+        });
+        const first = 'Reply with exactly: LIVE-11C-WAKE-FIRST';
+        const second = 'Reply with exactly: LIVE-11C-WAKE-SECOND';
+        const firstAdmission = deferred<void>();
+        enqueueResponse = async write => {
+            if (pendingWrites().length === 1) await firstAdmission.promise;
+            return acceptedEnqueue(write);
+        };
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, first);
+            await send(screen);
+            await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
+            await changeText(screen, second);
+            // The Enter handler needs the composer available before the first Pending reply.
+            expect(findAgentInput(screen).props.isSending).toBe(false);
+            await send(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(pendingWrites()).toHaveLength(1);
+            await act(async () => { firstAdmission.resolve(); });
+            await vi.waitFor(() => expect(pendingWrites().map(({ body }) => body.content)).toMatchObject([
+                { t: 'plain', v: { content: { type: 'text', text: first } } },
+                { t: 'plain', v: { content: { type: 'text', text: second } } },
+            ]));
+            expect(new Set(pendingWrites().map(({ body }) => body.localId)).size).toBe(2);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+        } finally {
+            await act(async () => { firstAdmission.resolve(); });
+            await screen.unmount();
+        }
+    });
+
     it('empties the box at a forced immediate send and keeps the message and scroll until Home accepts', async () => {
         updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
         const handoff = deferred<void>();
