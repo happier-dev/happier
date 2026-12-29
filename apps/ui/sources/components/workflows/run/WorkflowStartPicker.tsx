@@ -283,6 +283,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
             })) },
             ...(repositoryProject ? [{ kind: 'static' as const, id: 'repository', title: t('workflows.destination.repository.title'),
                 options: repository.rows.map(row => ({ id: row.workflow, label: row.displayTitle, searchText: row.path,
+                    icon: <Icon name="tree-structure" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
                     subtitle: [row.duplicateTitleFile, repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
                     testID: `workflow-choice:${row.workflow}`,
                     disabled: row.status !== 'available' })) }] : []),

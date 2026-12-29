@@ -63,6 +63,7 @@ const anatomy: CollectionAnatomy<RepositoryRow> = {
     glyph: () => null,
     loadingGlyph: false,
     title: row => row.displayTitle,
+    titleTruncates: true,
     reason: row => speaks(row) ? repositoryWorkflowStatus(row) : null,
     // The saved rows' own places: beside the name and in a column of the table, under the name and at the end of a list row.
     byline: rowByline,
