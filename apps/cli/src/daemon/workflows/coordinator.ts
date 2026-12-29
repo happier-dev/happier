@@ -819,7 +819,7 @@ function projectWorkflowComparisonOperand(
 ): WorkflowJsonValue {
   if (!block) return value;
   const decision = block.kind === 'step' ? resolveWorkflowStepResultContractV1(block).kind === 'decision'
-    : block.kind === 'wait' ? block.result.kind === 'decision' : workflowCodeDecisionOutput(block) !== undefined;
+    : block.kind === 'wait' ? block.result?.kind === 'decision' : workflowCodeDecisionOutput(block) !== undefined;
   return decision && sameStrictJsonValue(path, workflowBlockResultValuePath(block))
     ? projectComparedResultValue(value) : value;
 }
