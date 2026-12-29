@@ -15,6 +15,7 @@ import {
   removeServerProfile,
   setServerProfileEndpointsById,
   setServerProfileClientCertificate,
+  type ServerProfile,
   upsertServerProfileByUrl,
   useServerProfile,
 } from '@/server/serverProfiles';
@@ -77,7 +78,7 @@ export async function runServerSubcommand(
       await cmdUse(args.slice(1), options);
       return true;
     case 'remove':
-      await cmdRemove(args.slice(1));
+      await cmdRemove(args.slice(1), options);
       return true;
     case 'test':
       await cmdTest(args.slice(1), options.explicitServerSelection);
@@ -430,19 +431,23 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     : defaultWebappUrlFromServerUrl(serverUrl);
 
   warnAboutPrivateHomeHttp(localServerUrl || serverUrl);
+  const previous = json && shouldUse ? await getActiveServerProfile({ required: false }) : null;
   const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate });
+  if (shouldUse) reloadConfiguration();
 
   if (json) {
     const active = shouldUse ? created : await getActiveServerProfile({ required: false });
     await printJsonEnvelope({
       ok: true,
       kind: 'server_add',
-      data: { created: summarizeProfile(created), active: active ? summarizeProfile(active) : null, used: shouldUse },
+      data: {
+        created: summarizeProfile(created), active: active ? summarizeProfile(active) : null, used: shouldUse,
+        ...(shouldUse ? await readJsonSelectionFollowUp(options, previous, active) : {}),
+      },
     });
     return;
   }
 
-  if (shouldUse) reloadConfiguration();
   console.log(ok(`Saved Home: ${created.name} (${created.id})`));
   if (isLocalishServerUrl(created.serverUrl)) {
     const reach = isLoopbackHttpServerUrl(created.serverUrl) ? 'Only this computer' : 'Only devices on this network';
@@ -484,8 +489,14 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
  * A `--json` caller that just changed the selection cannot be prompted, so it is told the
  * background-service follow-up instead of silently skipping it (absent when nothing is due).
  */
-async function readJsonSelectionFollowUp(options: ServerSubcommandOptions) {
-  if ((options.selectionMutationMode ?? 'standalone') !== 'standalone') return {};
+async function readJsonSelectionFollowUp(
+  options: ServerSubcommandOptions,
+  previous: ServerProfile | null,
+  active: ServerProfile | null,
+) {
+  if ((options.selectionMutationMode ?? 'standalone') !== 'standalone' || !active) return {};
+  if (previous?.id === active.id && previous.serverUrl === active.serverUrl
+    && resolveServerProfileApiUrl(previous) === resolveServerProfileApiUrl(active)) return {};
   const backgroundService = await readServerSelectionBackgroundServiceFollowUp();
   return backgroundService ? { backgroundService } : {};
 }
@@ -494,13 +505,14 @@ async function cmdUse(args: string[], options: ServerSubcommandOptions): Promise
   const json = wantsJson(args);
   const identifier = String(args[0] ?? '').trim();
   if (!identifier) throw new Error('Missing relay profile id/name');
+  const previous = json ? await getActiveServerProfile({ required: false }) : null;
   const active = await useServerProfile(identifier);
   reloadConfiguration();
   if (json) {
     await printJsonEnvelope({
       ok: true,
       kind: 'server_use',
-      data: { active: summarizeProfile(active), ...await readJsonSelectionFollowUp(options) },
+      data: { active: summarizeProfile(active), ...await readJsonSelectionFollowUp(options, previous, active) },
     });
     return;
   }
@@ -514,7 +526,7 @@ async function cmdUse(args: string[], options: ServerSubcommandOptions): Promise
   });
 }
 
-async function cmdRemove(args: string[]): Promise<void> {
+async function cmdRemove(args: string[], options: ServerSubcommandOptions): Promise<void> {
   const json = wantsJson(args);
   const identifier = String(args.find(arg => !arg.startsWith('-')) ?? '').trim();
   if (!identifier) throw new Error('Missing Home id or name');
@@ -533,7 +545,10 @@ async function cmdRemove(args: string[]): Promise<void> {
     await printJsonEnvelope({
       ok: true,
       kind: 'server_remove',
-      data: { removed: summarizeProfile(out.removed), active: out.active && summarizeProfile(out.active) },
+      data: {
+        removed: summarizeProfile(out.removed), active: out.active && summarizeProfile(out.active),
+        ...await readJsonSelectionFollowUp(options, wasActive, out.active),
+      },
     });
     return;
   }
@@ -698,6 +713,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
   const webappUrl = webappUrlRaw
     ? normalizeUrlOrThrow(webappUrlRaw, '--webapp-url')
     : defaultWebappUrlFromServerUrl(serverUrl);
+  const previous = json && shouldUse ? await getActiveServerProfile({ required: false }) : null;
   const created = serverId
     ? await setServerProfileEndpointsById({
         id: serverId,
@@ -728,7 +744,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     await printJsonEnvelope({
       ok: true,
       kind: 'server_set',
-      data: { profile: summarizeProfile(created), active: summarizeProfile(created), used: true, ...await readJsonSelectionFollowUp(options) },
+      data: { profile: summarizeProfile(created), active: summarizeProfile(created), used: true, ...await readJsonSelectionFollowUp(options, previous, created) },
     });
     return;
   }
