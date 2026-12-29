@@ -458,7 +458,17 @@ async function sendSaved(
     activeSends.add(row.id);
     try {
         if (resume) {
-            const adapter = await execution.acquireProvider(row.account, signal, publication);
+            const adapter = await execution.acquireProvider(row.account, signal, publication).catch(async error => {
+                if (!isPluginError(error) || error.code !== 'reconnect_required' || signal.aborted) throw error;
+                const prior = initialOutcome !== null && typeof initialOutcome === 'object' && !Array.isArray(initialOutcome)
+                    ? initialOutcome : {};
+                try {
+                    await writeOutcome({ ...prior, status: 'outcome_unknown', code: error.code, ...progress });
+                } catch (writeError) {
+                    throw withSecondaryFailure(error, 'social_history_write_failed', historyError(writeError));
+                }
+                throw error;
+            });
             let retained = resume;
             const lookup = await resumeRetainedPublication(adapter, resume, signal, async container => {
                 await writeOutcome({
