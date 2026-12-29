@@ -11,7 +11,6 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -114,19 +113,15 @@ describe('manual Start acknowledgement reconciliation', () => {
                 ...row, accessClass: 'restricted', access: { ...row.access, sessionStart: 'scoped' },
             } : null).json(),
         }) });
+        http.answer(serverId, `/v1/machines/${row.id}/access`, { body: {
+            machineId: row.id, custodian: row.access.custodian, canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+            access: { ...row.access, role: 'use', resourceMode: 'e2ee', effectiveAccessClass: 'restricted', sessionStart: 'scoped' },
+        } });
         const sessionId = scopedSessionId;
         const input = { ...authoredInput(), directory: { kind: 'managed' as const }, initialInput: undefined };
-        const { executeOriginalAccountMachineAction } = await import('@/sync/api/externalActionAccountTransport');
-        const executeAction: NonNullable<Parameters<typeof executeManualSessionSpawnNewAction>[2]['executeAction']> =
-            async (input, context) => {
-                const action = await executeOriginalAccountMachineAction({ account: account!, actionId: 'session.spawn_new',
-                    machineId: row.id, requestId: userAttemptId, input: projectSessionSpawnNewActionAuthoringInputV2(input), authority: 'present_user',
-                    recoverScopedSessionStart: context.recoverScopedSessionStart });
-                return action.ok ? { ok: true, result: SessionSpawnNewResultV1Schema.parse(action.result) } : action;
-            };
         const submit = () => executeManualSessionSpawnNewAction(input, { surface: 'ui', actionRequestId: userAttemptId }, {
             scope: { serverId, accountId: 'original-account' }, machineHomeDir: '/home/tester', userAttemptId,
-            seedNonce: 'original-spawn-nonce', executeAction,
+            seedNonce: 'original-spawn-nonce',
         });
         await installCreationCandidates([]);
         // The first caller already lost the reply. Persist the same submitted draft before remount.

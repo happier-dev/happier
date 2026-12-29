@@ -3,7 +3,7 @@ import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happi
 import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
+import { isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, projectSessionSpawnNewActionResultV1, readSessionSpawnNewActionResultV1,
     SessionSpawnNewHomeActionSuccessV1Schema, type SessionSpawnNewHomeActionSuccessV1,
     type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isSessionSpawnNewHomeActionInputV2, projectSessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -681,8 +681,11 @@ export async function executeManualSessionSpawnNewAction(
     if (!action) {
         try {
             action = await executeAction(dispatchInput, { ...context, expectedAccountId: params.scope.accountId,
-                ...(mayRecover ? { recoverScopedSessionStart: account =>
-                    reconcileManualSessionCreation(input, submitted, params.sourceAccountLifetime, account) } : {}),
+                ...(mayRecover ? { recoverScopedSessionStart: async account => {
+                    const recovered = await reconcileManualSessionCreation(input, submitted, params.sourceAccountLifetime, account);
+                    // It answers in place of the Machine, so it carries the Action's own result shape.
+                    return recovered?.ok ? { ...recovered, result: projectSessionSpawnNewActionResultV1(recovered.result) } : recovered;
+                } } : {}),
             }, observation);
         } catch (error) {
             const code = readRpcErrorCode(error)

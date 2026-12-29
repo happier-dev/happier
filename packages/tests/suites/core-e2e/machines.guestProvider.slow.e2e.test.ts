@@ -141,6 +141,52 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
     expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
     return { ...invocation, invocationId: invocation.invocationId };
   };
+  if (!plain) {
+    const zai = ProviderConnectionIdSchema.parse('pc_guest_zai');
+    const execute = guest.executeAsPerson;
+    expect(await settle(execute('providers.connections.create_contribution', {
+      action: 'createContribution', connectionId: zai, contributionKey: 'happier.provider.zai/zai',
+      displayName: 'Guest Z.AI', savedSecretId: secretRef, enable: false,
+    }), 'Save Z.AI for the guest')).toMatchObject({ status: 'success' });
+    expect(await settle(execute('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId: zai, machineId,
+    }), 'Enable Z.AI on the shared computer')).toMatchObject({ status: 'success' });
+    const glm = (await readRows(execute, zai)).find(row => row.ref.modelId === 'glm-4.7');
+    if (!glm) throw new Error('Z.AI GLM-4.7 missing from the guest model picker');
+    const glmRef = { source: 'account_provider_connection', agentTargetKey: AGENT_TARGET_KEY, providerConnectionId: zai, modelId: glm.ref.modelId } as const;
+
+    // The folder is one of the guest's own Projects.
+    expect(await settle(execute('projects.open', { ...machine.target,
+      source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' } }), 'Open the folder as the guest\'s Project'))
+      .toMatchObject({ kind: 'opened' });
+    const prompt = 'Start immediately with my GLM-4.7';
+    const { submitUiSessionSpawnNew } = await import('@happier-tests/ui-action-client');
+    const action = await submitUiSessionSpawnNew({
+      serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
+      accountSecret: guest.auth.accountSigningSeed, machineHomeDir: machine.homeDir,
+      userAttemptId: `new-session-attempt-${randomUUID()}`,
+      input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
+        modelSelection: { v: 2, updatedAt: Date.now(), ref: glmRef },
+        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+        initialInput: { text: prompt } },
+    });
+    if (!action.ok) throw new Error(`Manual Z.AI start refused: ${action.errorCode}`);
+    if (action.result.type !== 'success') throw new Error(`Manual Z.AI start returned ${action.result.type}`);
+    const { sessionId } = action.result;
+    expect(action.result.initialInput.status).toMatch(/^(accepted|alreadyAccepted)$/);
+    const invocation = await waitForFakeClaudeInvocation(vendor.logPath,
+      candidate => candidate.mode === 'sdk' && candidate.argv.includes(glm.ref.modelId));
+    if (!invocation.invocationId) throw new Error('Missing Claude invocation for GLM-4.7');
+    expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
+    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(prompt), { invocationId: invocation.invocationId });
+    await fixture.assertSessionAgentOutput(guest, sessionId);
+    expect((await listConnections(owner)).some(connection => connection.connectionId === zai)).toBe(false);
+    expect(await filesContaining(testDir, key)).toEqual([]);
+    expect(fixture.requestProxy!.upgradedMessages().some(message => message.includes(key))).toBe(false);
+    await settle(execute('session.stop', { sessionId }), 'Stop GLM-4.7');
+  }
+
   const send = async (execute: Person['executeAsPerson'], sessionId: string, message: string) =>
     expect(await settle(execute('session.message.send', { sessionId, message, reply: 'none' }), message)).toMatchObject({ status: 'accepted' });
   const start = async (execute: Person['executeAsPerson'], providerConnectionId?: typeof connectionId) => {
