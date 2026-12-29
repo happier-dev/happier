@@ -4793,6 +4793,31 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=a08620e5ce7b8f1f49f881becf3f9c2dd64c4f89ef1481aefbdca991205e5dca)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
+  packages/plugins/qa:
+    dependencies:
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../../plugin-sdk
+      '@happier-dev/plugin-ui':
+        specifier: 0.0.0
+        version: link:../../plugin-ui
+    devDependencies:
+      '@types/react':
+        specifier: ~19.3.0
+        version: 19.3.3
+      react:
+        specifier: 19.3.0
+        version: 19.3.0
+      react-native:
+        specifier: 0.88.2
+        version: 0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(patch_hash=a08620e5ce7b8f1f49f881becf3f9c2dd64c4f89ef1481aefbdca991205e5dca)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+
   packages/plugins/qwen:
     dependencies:
       '@happier-dev/plugin-sdk':
