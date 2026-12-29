@@ -897,6 +897,46 @@ describe('CLI Account Service authentication', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { error: 'access_denied', page: 'Authentication cancelled', kind: 'cancelled' },
+    { error: 'server_error', page: 'Authentication failed', kind: 'account_service_unavailable' },
+  ] as const)('says on the page and in the outcome that a provider answered $error, without finalizing', async ({ error, page, kind }) => {
+    const loopback = await vi.importActual<typeof import('@/cloud/loopbackOauthPkce')>('@/cloud/loopbackOauthPkce');
+    const { captureLoopbackOauthRedirect } = await import('@/cloud/loopbackOauthPkce');
+    vi.mocked(captureLoopbackOauthRedirect).mockImplementationOnce(loopback.captureLoopbackOauthRedirect);
+    let callbackOrigin = '';
+    let shownPage: Promise<string> | null = null;
+    const binding = {
+      purpose: 'account_directory',
+      credentialTarget: 'account_directory',
+      endpointUrl: selection.endpoint,
+      endpointServerIdentityId: selection.serverIdentityId,
+      canonicalServerUrl: selection.canonicalServerUrl,
+    };
+    const request = vi.fn(async (_path: string, init?: RequestInit) => {
+      callbackOrigin = new Headers(init?.headers).get('Origin') ?? '';
+      return Response.json({
+        url: 'https://github.example.test/authorize', ...binding,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+    });
+    // The person's browser: the provider's answer comes back through the service to this computer.
+    openBrowserMock.mockImplementationOnce(async () => {
+      shownPage = fetch(`${callbackOrigin}/oauth/github?${new URLSearchParams({ ...binding, error })}`).then(response => response.text());
+      return true;
+    });
+
+    const result = await authenticateCliAccountService({
+      service: selection,
+      method: { kind: 'provider', providerId: 'github', action: 'login', mode: 'keyless' },
+    }, { request });
+
+    expect(await shownPage).toContain(page);
+    expect(await shownPage).not.toContain('Successful');
+    expect(result).toEqual({ kind });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('prints the authorization link and keeps waiting when no browser can be opened', async () => {
     openBrowserMock.mockResolvedValue(false);
     const request = vi.fn(async (path: string) => {
