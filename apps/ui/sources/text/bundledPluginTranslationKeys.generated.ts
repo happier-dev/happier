@@ -10960,7 +10960,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.seeded'
     | 'plugins.triage.surface.bulk.selectionRetainedWhileRunning'
     | 'plugins.triage.surface.bulk.sessionPerEntry'
-    | 'plugins.triage.surface.bulk.settled'
+    | 'plugins.triage.surface.bulk.settled.notStarted.one'
+    | 'plugins.triage.surface.bulk.settled.notStarted.other'
+    | 'plugins.triage.surface.bulk.settled.started.one'
+    | 'plugins.triage.surface.bulk.settled.started.other'
+    | 'plugins.triage.surface.bulk.settled.unconfirmed.one'
+    | 'plugins.triage.surface.bulk.settled.unconfirmed.other'
+    | 'plugins.triage.surface.bulk.settled.unusable.one'
+    | 'plugins.triage.surface.bulk.settled.unusable.other'
     | 'plugins.triage.surface.bulk.sharedPlacementIncompatible'
     | 'plugins.triage.surface.bulk.starting'
     | 'plugins.triage.surface.bulk.unpin'
@@ -11597,9 +11604,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.progress.subtask'
     | 'plugins.triage.tasks.progress.subtasks'
     | 'plugins.triage.tasks.properties'
-    | 'plugins.triage.tasks.ready.hidden'
+    | 'plugins.triage.tasks.ready.hidden.one'
+    | 'plugins.triage.tasks.ready.hidden.other'
     | 'plugins.triage.tasks.ready.hiddenUnreadable'
-    | 'plugins.triage.tasks.ready.hiddenWaiting'
+    | 'plugins.triage.tasks.ready.hiddenWaiting.one'
+    | 'plugins.triage.tasks.ready.hiddenWaiting.other'
     | 'plugins.triage.tasks.ready.showHidden'
     | 'plugins.triage.tasks.ready.take'
     | 'plugins.triage.tasks.ready.takeNamed'
@@ -22906,7 +22915,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.seeded",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning",
   "plugins.triage.surface.bulk.sessionPerEntry",
-  "plugins.triage.surface.bulk.settled",
+  "plugins.triage.surface.bulk.settled.notStarted.one",
+  "plugins.triage.surface.bulk.settled.notStarted.other",
+  "plugins.triage.surface.bulk.settled.started.one",
+  "plugins.triage.surface.bulk.settled.started.other",
+  "plugins.triage.surface.bulk.settled.unconfirmed.one",
+  "plugins.triage.surface.bulk.settled.unconfirmed.other",
+  "plugins.triage.surface.bulk.settled.unusable.one",
+  "plugins.triage.surface.bulk.settled.unusable.other",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible",
   "plugins.triage.surface.bulk.starting",
   "plugins.triage.surface.bulk.unpin",
@@ -23543,9 +23559,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.progress.subtask",
   "plugins.triage.tasks.progress.subtasks",
   "plugins.triage.tasks.properties",
-  "plugins.triage.tasks.ready.hidden",
+  "plugins.triage.tasks.ready.hidden.one",
+  "plugins.triage.tasks.ready.hidden.other",
   "plugins.triage.tasks.ready.hiddenUnreadable",
-  "plugins.triage.tasks.ready.hiddenWaiting",
+  "plugins.triage.tasks.ready.hiddenWaiting.one",
+  "plugins.triage.tasks.ready.hiddenWaiting.other",
   "plugins.triage.tasks.ready.showHidden",
   "plugins.triage.tasks.ready.take",
   "plugins.triage.tasks.ready.takeNamed",
