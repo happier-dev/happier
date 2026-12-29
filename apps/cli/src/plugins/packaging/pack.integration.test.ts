@@ -623,6 +623,89 @@ describe('packLocalPlugin', () => {
     }
   });
 
+  it('supports named ESM imports and TypeScript declarations from a packed CommonJS plugin', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'happier-commonjs-action-pack-'));
+    const root = join(parent, 'plugin');
+    const archivePath = join(parent, 'plugin.tgz');
+    const packageName = 'happier-plugin-action-contract-fixture';
+    try {
+      await mkdir(join(root, 'dist'), { recursive: true });
+      await writeFile(join(root, 'package.json'), JSON.stringify({
+        name: packageName,
+        version: '1.0.0',
+        type: 'commonjs',
+        main: './index.mjs',
+        keywords: ['happier-plugin'],
+        happier: { manifest: '.happier-plugin/plugin.json' },
+        files: ['dist/daemon.d.mts', 'dist/actions/index.js', 'dist/actions/index.d.ts'],
+        exports: {
+          './actions': {
+            types: './dist/actions/index.d.ts',
+            import: './dist/actions/index.js',
+          },
+        },
+        dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
+      }), 'utf8');
+      await writeFile(join(root, 'index.mjs'), `
+        import { definePlugin } from '@happier-dev/plugin-sdk';
+        export const { manifest, activate, actionContracts } = definePlugin({
+          id: 'example.action-contract', version: '1.0.0',
+          displayName: 'Action Contract Fixture', engines: { happier: '>=0.3.0' },
+          runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/daemon.mjs' },
+          actions: {
+            ping: {
+              title: 'Ping', surfaces: ['cli'], scopes: ['global'], dangerLevel: 'safe',
+              execution: { target: 'daemon' },
+              inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              resultSchema: { type: 'object', properties: {}, additionalProperties: false },
+              run: () => ({}),
+            },
+          },
+        });
+      `, 'utf8');
+      await writeFile(join(root, 'dist/daemon.d.mts'), `
+        export declare const actionContracts: {
+          readonly ping: { readonly pluginId: 'example.action-contract'; readonly localId: 'ping' };
+        };
+      `, 'utf8');
+
+      const packed = await packLocalPlugin({ locator: root, outPath: archivePath });
+      expect(packed, packed.ok ? '' : packed.diagnostics.map(({ message }) => message).join('\n'))
+        .toMatchObject({ ok: true });
+
+      const installedPackages = join(parent, 'node_modules');
+      await mkdir(join(installedPackages, '@happier-dev'), { recursive: true });
+      await tar.x({ file: archivePath, cwd: parent });
+      await cp(join(parent, 'package'), join(installedPackages, packageName), { recursive: true });
+      await symlink(
+        fileURLToPath(new URL('../../../../../packages/plugin-sdk/', import.meta.url)),
+        join(installedPackages, '@happier-dev', 'plugin-sdk'),
+        'junction',
+      );
+
+      const importContract = `import { actionContracts } from '${packageName}/actions';`;
+      const runtime = await execFileAsync(process.execPath, [
+        '--input-type=module', '--eval',
+        `${importContract} console.log(JSON.stringify(actionContracts.ping));`,
+      ], { cwd: parent });
+      expect(JSON.parse(runtime.stdout)).toEqual({ pluginId: 'example.action-contract', localId: 'ping' });
+
+      const consumerPath = join(parent, 'consumer.mts');
+      await writeFile(consumerPath, `
+        ${importContract}
+        const id: 'ping' = actionContracts.ping.localId;
+        // @ts-expect-error The barrel exposes only the producer's declared Actions.
+        actionContracts.missing;
+      `, 'utf8');
+      await execFileAsync(process.execPath, [
+        fileURLToPath(new URL('../../../../../scripts/workspaces/runTypeScriptCli.mjs', import.meta.url)),
+        '--ignoreConfig', '--noEmit', '--strict', '--module', 'NodeNext', '--target', 'ES2022', consumerPath,
+      ]);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('packs the maintained public Session Agent example with its distinct named runner leaf', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'happier-code-defined-session-agent-pack-'));
     const root = join(parent, 'plugin');

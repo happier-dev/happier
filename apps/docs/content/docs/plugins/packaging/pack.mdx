@@ -30,6 +30,13 @@ archive even though authors do not keep that file in the source tree. Packing
 includes selected regular files and rejects unsafe archive paths and package
 lifecycle assumptions.
 
+If your package exports generated Action contracts through `./actions`, point
+its `types` and `import` conditions to the generated `actions/index.d.ts` and
+`actions/index.js` files next to your daemon. The authoring toolchain also owns
+`actions/package.json`. This file makes the contract files ES modules even in a
+CommonJS package. Selecting either contract file in `files` brings its module
+metadata into the archive automatically.
+
 ## Native daemon dependencies (0.3 development)
 
 List a daemon dependency with prebuilt native bindings in `dependencies` and

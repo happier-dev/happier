@@ -9195,6 +9195,12 @@ filesystem and UI implementation remain private to `cli-common`; bundled Agent
 and Provider facts use their canonical Protocol leaves. No released SDK
 compatibility adapter or alternate host registration owner is introduced.
 
+The plugin authoring toolchain emits `actions/index.js` and `actions/index.d.ts`
+beside the daemon entrypoint. The generated `actions/package.json` declares an
+ES module scope for both files. Pack carries that scope when the author's
+`files` inventory selects either contract file and preserves the author's
+`./actions` export paths.
+
 CLI Actions capture credentials once at admission. Subsequent local credential
 checks observe cancellation; they do not reread the login file before each
 effect. The server authenticates each call and refuses a revoked bearer on the
