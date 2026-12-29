@@ -16,6 +16,7 @@ import {
     acquireAccountEncryptionTransitionFenceInTx,
     applyAccountEncryptionTransitionInTx,
     type AccountEncryptionTransitionFenceWithSettingsResult,
+    type ReadyAccountEncryptionTransitionFence,
 } from "@/app/encryption/accountEncryptionTransition";
 import {
     applyPluginCollectionAccountEncryptionMigrationInTx,
@@ -113,9 +114,8 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
     // enlarged the audience. Replay instead of extending it out of order.
     await validateAudience(tx);
     beforeAccountChangePublication(tx, accountIds, async client => {
-        // A nested fence can observe converted Discussion rows before the
-        // Account mode flip. Their temporary locked projection must not erase
-        // the complete audience admitted by the outer coordinator fence.
+        // Observe the final audience after the rows and Account mode have moved together.
+        // During conversion, a Discussion can temporarily project as locked.
         assertAccountChangePublicationAudienceInTx(client, await readAccountEncryptionTransitionAudienceInTx(client, accountId));
     });
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive", { includeSettings: true });
@@ -136,6 +136,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
     params: Readonly<{
         tx: Tx;
         accountId: string;
+        fence: ReadyAccountEncryptionTransitionFence;
         fromMode: "plain" | "e2ee";
         toMode: "plain" | "e2ee";
         ordinaryCollectionMigration: Readonly<{
@@ -160,10 +161,8 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
         retainedPlainItemCommentIds?: ReadonlySet<string>;
     }>,
 ): Promise<AccountEncryptionTransitionCoordinatorInTxResult> {
-    const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(
-        params.tx,
-        params.accountId,
-    );
+    params.fence.assertOwner(params.tx, params.accountId);
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "exclusive");
     if (fence.status === "account_not_found") return fence;
     if (fence.status === "account_inconsistent") {
         return { status: "account_inconsistent" };

@@ -14,6 +14,7 @@ import { getActivePrismaRuntime } from "@/storage/prisma";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import {
+    acquireAccountEncryptionTransitionCoordinatorFenceInTx,
     finalizeAccountEncryptionTransitionCoordinatorInTx,
 } from "./accountEncryptionTransitionCoordinator";
 
@@ -197,8 +198,11 @@ describe("Account encryption transition Collection native database contract", ()
             },
         });
 
-        await expect(inTx(async (tx) => (
-            await finalizeAccountEncryptionTransitionCoordinatorInTx({
+        await expect(inTx(async (tx) => {
+            const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(tx, accountId);
+            if (fence.status !== "ready") throw new Error(fence.status);
+            return finalizeAccountEncryptionTransitionCoordinatorInTx({
+                fence,
                 tx,
                 accountId,
                 fromMode: "e2ee",
@@ -206,8 +210,8 @@ describe("Account encryption transition Collection native database contract", ()
                 ordinaryCollectionMigration: { fromMode: "e2ee", items: [] },
                 contentKey: { kind: "preserve" },
                 accountChangeHint: { source: "native-contract" },
-            })
-        ))).resolves.toEqual({ status: "collections_migration_incomplete" });
+            });
+        })).resolves.toEqual({ status: "collections_migration_incomplete" });
 
         await expect(db.account.findUniqueOrThrow({
             where: { id: accountId },
@@ -252,8 +256,11 @@ describe("Account encryption transition Collection native database contract", ()
             select: { id: true },
         });
 
-        await expect(inTx(async (tx) => (
-            await finalizeAccountEncryptionTransitionCoordinatorInTx({
+        await expect(inTx(async (tx) => {
+            const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(tx, accountId);
+            if (fence.status !== "ready") throw new Error(fence.status);
+            return finalizeAccountEncryptionTransitionCoordinatorInTx({
+                fence,
                 tx,
                 accountId,
                 fromMode: "e2ee",
@@ -261,8 +268,8 @@ describe("Account encryption transition Collection native database contract", ()
                 ordinaryCollectionMigration: { fromMode: "e2ee", items: [] },
                 contentKey: { kind: "preserve" },
                 accountChangeHint: { source: "native-contract" },
-            })
-        ))).resolves.toMatchObject({
+            });
+        })).resolves.toMatchObject({
             status: "applied",
             mode: "plain",
             cursor: 1,

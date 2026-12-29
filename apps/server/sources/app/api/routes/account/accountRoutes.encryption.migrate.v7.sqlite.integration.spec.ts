@@ -451,6 +451,7 @@ async function installSessionBeforeAccountModeTrigger(params: Readonly<{
 describe("account encryption migration .7 SQLite matrix", () => {
     let harness: LightSqliteHarness;
     let discussionRecipientReadinessQueries = 0;
+    let transitionDiscussionInventoryQueries = 0;
     let ioTo: ReturnType<typeof vi.fn>;
     let socketEmit: ReturnType<typeof vi.fn>;
 
@@ -458,6 +459,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-encryption-migrate-v7-",
             onSqliteStatementAttempt: (sql) => {
+                const discussionInventory = /^SELECT [^,]*\.id FROM (?:main\.)?Discussion WHERE (?:main\.)?Discussion\.ownerAccountId = \?(?: LIMIT| OFFSET|$)/i;
+                if (discussionInventory.test(sql.replace(/["`]/g, ""))) {
+                    transitionDiscussionInventoryQueries += 1;
+                }
                 const columns = /^SELECT (.*?) FROM .*?\bAccount\b.*? WHERE .*?\bid\b[^a-z]*IN\s*\(/is.exec(sql)?.[1]?.split(',');
                 if (columns?.length === 5 && columns.some(column => /\bcontentPublicKeySig\b/.test(column))) {
                     discussionRecipientReadinessQueries += 1;
@@ -897,8 +902,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         recipient: enrolled.currentRecipient, purpose: 'discussion', kem: await loadXWingDraft11() })).toEqual(contentKey);
                 }
                 discussionRecipientReadinessQueries = 0;
+                transitionDiscussionInventoryQueries = 0;
                 const response = await app.inject(options);
                 expect(response.statusCode, response.body).toBe(200);
+                expect(transitionDiscussionInventoryQueries).toBe(3);
                 if (toMode === 'plain') expect(discussionRecipientReadinessQueries).toBe(0);
                 const acknowledged = AccountEncryptionMigrateSuccessResponseSchema.parse(response.json());
                 expect(acknowledged.mode).toBe(toMode);

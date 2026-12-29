@@ -1764,6 +1764,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     await finalizeAccountEncryptionTransitionCoordinatorInTx({
                         tx,
                         accountId: userId,
+                        fence,
                         fromMode: currentMode,
                         toMode,
                         retainedPlainItemCommentIds: discussionMigration.retainedPlainItemCommentIds,
