@@ -20,22 +20,9 @@ installNavigationCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
     },
-    reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ...rest }: any) => React.createElement(
-                'FlatList',
-                { ...rest, data },
-                (data ?? []).map((item: any, index: number) => React.createElement(
-                    React.Fragment,
-                    { key: keyExtractor ? keyExtractor(item, index) : String(index) },
-                    renderItem?.({ item, index }),
-                )),
-            ),
-        });
-    },
 });
 
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
     const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');

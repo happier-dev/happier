@@ -347,7 +347,7 @@ describe('TranscriptNavigationRail', () => {
         expect(screen.findByType(TranscriptNavigationRailPreview).props.shown).toBe(true);
 
         await act(async () => {
-            screen.findByTestId('transcript-navigation-rail')?.props.onKeyDown?.({ key: 'Escape', preventDefault: vi.fn() });
+            screen.findByTestId('transcript-navigation-rail')?.props.onPointerLeave?.({ nativeEvent: { pointerType: 'mouse' } });
         });
 
         // Soft exit: hidden and hover-inert immediately, unmounted after the fade window.
@@ -355,26 +355,6 @@ describe('TranscriptNavigationRail', () => {
         expect(fading).toBeTruthy();
         expect(flattenStyle(fading?.props.style).pointerEvents).toBe('none');
         expect(screen.findByType(TranscriptNavigationRailPreview).props.shown).toBe(false);
-
-        await waitForSoftExit();
-        expect(screen.findByTestId('transcript-navigation-rail.preview')).toBeNull();
-    });
-
-    it('dismisses pointer-triggered preview with Escape from the rail container', async () => {
-        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
-
-        const screen = await renderScreen(<TranscriptNavigationRail {...baseProps()} />);
-        const rail = screen.findByTestId('transcript-navigation-rail');
-        const marker = screen.findByTestId('transcript-navigation-rail.marker:pin-a');
-
-        await act(async () => {
-            marker?.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } });
-        });
-        expect(screen.findByTestId('transcript-navigation-rail.preview')).toBeTruthy();
-
-        await act(async () => {
-            rail?.props.onKeyDown?.({ key: 'Escape', preventDefault: vi.fn() });
-        });
 
         await waitForSoftExit();
         expect(screen.findByTestId('transcript-navigation-rail.preview')).toBeNull();
@@ -479,7 +459,7 @@ describe('TranscriptNavigationRail', () => {
         expect(neighborWidth).toBeLessThan(16);
 
         await act(async () => {
-            screen.findByTestId('transcript-navigation-rail')?.props.onKeyDown?.({ key: 'Escape', preventDefault: vi.fn() });
+            screen.findByTestId('transcript-navigation-rail')?.props.onPointerLeave?.({ nativeEvent: { pointerType: 'mouse' } });
         });
         expect(readStyleNumber(
             screen.findByTestId('transcript-navigation-rail.marker-line:pin-a')?.props.style,

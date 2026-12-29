@@ -437,11 +437,6 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
             focusMarkerAtIndex(Math.max(0, props.entries.length - 1));
             return;
         }
-        if (key === 'Escape') {
-            event?.preventDefault?.();
-            dismissPreview();
-            return;
-        }
         if (key === 'Enter' || key === ' ') {
             event?.preventDefault?.();
             const keyboardEntryId = keyboardEntryIdRef.current;
@@ -580,7 +575,6 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     return (
         <WebRailView
             testID="transcript-navigation-rail"
-            onKeyDown={handleKeyDown}
             onPointerEnter={handleRailPointerEnter}
             onPointerLeave={handleRailPointerLeave}
             style={[

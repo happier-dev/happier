@@ -33,6 +33,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
      * the viewport, so centring the block would not show the card: a mounted card is revealed itself.
      */
     focusedCellDomId?: string | null;
+    onWebCellRevealed?: (cell: HTMLElement) => void;
     /** A data projection change alone must not start another focus reveal. */
     cellLayoutItems?: readonly unknown[];
     reducedMotion: boolean;
@@ -66,8 +67,10 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
             const cell = Platform.OS === 'web' && focusedCellDomIdRef.current !== null
                 ? document.getElementById(focusedCellDomIdRef.current)
                 : null;
-            cell?.scrollIntoView({ block: 'nearest' });
-            return cell !== null;
+            if (cell === null) return false;
+            cell.scrollIntoView({ block: 'nearest' });
+            args.onWebCellRevealed?.(cell);
+            return true;
         };
         // A list that just moved its rows into blocks still shows the card at its old place.
         if (!blocksRedrawn && revealMountedCell()) return;
@@ -107,7 +110,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
             viewPosition: 0.5,
             animated,
         });
-    }, [args.listRef, args.reducedMotion]);
+    }, [args.listRef, args.onWebCellRevealed, args.reducedMotion]);
 
     const registerCellLayout = React.useCallback<SelectionListRegisterBlockCellLayout>((optionId, cell, block) => () => {
         // Read at layout time: a registration per data change would redraw every recycled cell.

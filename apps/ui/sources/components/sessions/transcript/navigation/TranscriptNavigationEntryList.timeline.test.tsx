@@ -25,15 +25,6 @@ installNavigationCommonModuleMocks({
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         const base = await createReactNativeWebMock({});
         return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ...rest }: any) => React.createElement(
-                'FlatList',
-                { ...rest, data },
-                (data ?? []).map((item: any, index: number) => React.createElement(
-                    React.Fragment,
-                    { key: keyExtractor ? keyExtractor(item, index) : String(index) },
-                    renderItem?.({ item, index }),
-                )),
-            ),
             Animated: {
                 ...base.Animated,
                 timing: (value: any, config: any) => {
@@ -51,6 +42,7 @@ installNavigationCommonModuleMocks({
     },
 });
 
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
     const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
@@ -288,7 +280,7 @@ describe('TranscriptNavigationEntryList timeline', () => {
             entries: [entry({ id: 'turn-1', seq: 1 }), entry({ id: 'turn-2', seq: 2 })],
         });
 
-        const list = screen.tree.root.findAllByType('FlatList' as never);
+        const list = screen.tree.root.findAllByType('LegendList' as never);
         expect(list).toHaveLength(1);
         expect(list[0]?.props.data).toHaveLength(2);
     });

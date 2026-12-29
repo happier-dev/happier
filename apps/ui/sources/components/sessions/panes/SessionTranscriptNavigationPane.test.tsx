@@ -48,14 +48,10 @@ installNavigationCommonModuleMocks({
     // The real typography owner: the pane's states render the shared state composition, whose graph
     // reads the full Typography module (weights, mono), not a two-function stub.
     typography: async () => vi.importActual('@/constants/Typography'),
-    reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
-        return createReactNativeWebMock(createCapturingFlatListMock().module);
-    },
     storage: async (importOriginal) => importOriginal(),
 });
 
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 const { installSessionPaneRuntimeTestHarness } = await import('./sessionPaneRuntimeTestHarness');
 const { storage } = await import('@/sync/domains/state/storage');
