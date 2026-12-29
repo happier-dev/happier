@@ -6550,6 +6550,55 @@ describe('Studio editing commands', () => {
         expect(f.persist).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['same', 'order', 'value'] as const)('reopens a waiting deletion after the peer saved the %s styles', async change => {
+        const f = await studio({ device: true, orderedPadding: 'layer' });
+        const heading = Object.entries(f.nodes()).find(([id, node]) => id !== f.layerId && node.kind === 'element'
+            && node.children.length === 1 && f.nodes()[node.children[0]!]?.kind === 'text')!;
+        const textId = (heading[1] as { children: string[] }).children[0]!;
+        const layer = (id: string) => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        expect(renderedPadding(f, 'layer')).toBe('30px');
+        f.conflict(offline());
+        await act(async () => {
+            layer(heading[0]).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer(heading[0]).textContent = 'Local';
+            layer(heading[0]).dispatchEvent(new FocusEvent('blur'));
+        });
+        await act(async () => layer(f.layerId).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })));
+        await act(async () => { f.key('Delete'); });
+        expect(f.waitingEditCount()).toBe(2);
+
+        const peerEdits = reorderPadding('layer', f.layerId);
+        if (change === 'value') peerEdits[1] = { op: 'set_styles', nodeId: f.layerId, styles: { 'padding-left': '11px' } };
+        await f.editFromAnotherStudio([
+            { op: 'set_text', nodeId: textId, text: 'Local' },
+            ...(change === 'same' ? [] : peerEdits),
+        ]);
+        f.recover();
+
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Local' });
+            if (change === 'same') {
+                expect(f.nodes()[f.layerId]).toBeUndefined();
+                expect(f.persist).toHaveBeenCalledTimes(2);
+                expect(f.waitingEditCount()).toBe(0);
+            } else {
+                expect(f.nodes()[f.layerId]).toBeDefined();
+                expect(renderedPadding(f, 'layer')).toBe(change === 'order' ? '10px' : '11px');
+                expect(f.persist).toHaveBeenCalledTimes(1);
+                expect(f.waitingEditCount()).toBe(1);
+                expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            }
+        }
+        if (change !== 'same') {
+            await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+            expect(f.nodes()[f.layerId]).toBeUndefined();
+            expect(f.waitingEditCount()).toBe(0);
+        }
+    });
+
     it('inserts a shape and a chosen image from the Insert panel through the layer edit Action', async () => {
         const f = await studio();
         const insert = async (name: string) => {

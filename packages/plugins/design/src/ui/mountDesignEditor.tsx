@@ -363,8 +363,18 @@ function sameDesignContent(left: DesignWorkV1, right: DesignWorkV1): boolean {
 
 /** Whether a change would replace what it replaced when it was made. Added layers replace nothing. */
 function replacesTheSame(inverse: readonly DesignLayerEditV1[], before: unknown): boolean {
-  const replaced = (edits: unknown) => Array.isArray(edits) ? edits.filter(edit => edit.op !== 'delete') : [];
-  return pluginJsonValuesEqual(projectNativeJsonValueForTransport(replaced(inverse)), replaced(before));
+  const replaced = inverse.filter(edit => edit.op !== 'delete');
+  const previous = Array.isArray(before) ? before.filter(edit => edit.op !== 'delete') : [];
+  if (!pluginJsonValuesEqual(projectNativeJsonValueForTransport(replaced), previous)) return false;
+  // JSON equality establishes the saved inverse's shape and values. The CSS cascade also depends on declaration order.
+  return replaced.every((edit, index) => {
+    const saved = previous[index] as typeof edit;
+    if (edit.op === 'insert_layers' && saved.op === 'insert_layers') return sameDesignLayerTree(edit.layerTree, saved.layerTree);
+    if ((edit.op === 'set_styles' || edit.op === 'set_frame_styles') && saved.op === edit.op) {
+      return sameDesignInlineStyles(edit.styles, saved.styles);
+    }
+    return true;
+  });
 }
 
 export function mountDesignEditor(input: DesignEditorMountInput): () => void {
