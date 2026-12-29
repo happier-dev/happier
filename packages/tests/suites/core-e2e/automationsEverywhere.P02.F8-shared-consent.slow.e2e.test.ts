@@ -617,7 +617,7 @@ describe('AE.P02.F8-shared-consent', () => {
       .toMatchObject({ ok: true });
     expect(await actor.execute('actions.policy.get', { actionId: 'approval.request.decide', audience: 'agent' }))
       .toMatchObject({ ok: true, result: { mode: 'default' } });
-    const decideWithProfile = (artifactId: string, consent: typeof triggerConsent) => actor.execute('approval.request.decide',
+    const decideWithProfile = (artifactId: string, consent: Omit<typeof triggerConsent, 'decision'> & Readonly<{ decision: 'allow' | 'skip' }>) => actor.execute('approval.request.decide',
       { artifactId, decision: 'approve', triggerConsent: consent }, decidingCaller);
     expect(await decideWithProfile(approval.artifactId, triggerConsent))
       .toMatchObject({ ok: false, errorCode: 'present_user_required' });
