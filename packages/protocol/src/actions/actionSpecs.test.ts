@@ -2730,7 +2730,7 @@ describe('Action Spec Registry', () => {
       agent: 'discoverable_only',
     });
     expect(parsed.bindings?.mcpToolName).toBeUndefined();
-    const genericSpec = getActionSpec('projects.list');
+    const genericSpec = getActionSpec('session.folders.list');
     expect(ActionSpecSchema.safeParse(genericSpec).success).toBe(true);
     expect(protocol.isActionDirectToolExposedOn(genericSpec, 'mcp')).toBe(false);
     expect(ActionSpecSchema.safeParse({
