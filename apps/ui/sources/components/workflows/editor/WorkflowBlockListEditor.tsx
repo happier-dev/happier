@@ -76,7 +76,7 @@ import { withoutWorkflowStepEngine } from './WorkflowStepInspector';
 import {
   resolveWorkflowUnnamedHeading,
   workflowBlockReferenceLabel,
-  workflowPromptFirstLine,
+  readWorkflowPromptPreview,
 } from '@/sync/domains/workflows/workflowBlockLabel';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { WorkflowSessionDrop } from './WorkflowStepSessionDropZone';
@@ -498,8 +498,7 @@ function WorkflowBlockList(
         // A summary shows the written prompt (up to three lines at rest); an unwritten one keeps its composer.
         const summary =
           summarized(block) && (block.kind === 'step' || block.kind === 'wait')
-            && workflowPromptFirstLine(block.document.text) !== null
-            ? block.document.text.trim()
+            ? readWorkflowPromptPreview(block.document.text, 'full')
             : null;
         const container =
           block.kind === 'parallel' ||

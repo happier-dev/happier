@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { workflowStepPromptLabel } from '@happier-dev/protocol/workflows';
-import { workflowBlockReferenceLabel, workflowDefinitionPromptTitle } from './workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockReferenceLabel, workflowDefinitionPromptTitle } from './workflowBlockLabel';
 import { t } from '@/text';
 
 const AGENT_TARGET = {
@@ -12,6 +12,14 @@ const AGENT_TARGET = {
 };
 
 describe('workflowBlockLabel', () => {
+    it('shows only the inline reference label in a prompt-derived card name', () => {
+        const block = { kind: 'step' as const, id: 'review', document: {
+            text: 'ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)\nContinue.',
+            references: [], attachments: [],
+        }, input: [], result: { kind: 'text' as const } };
+        expect(workflowBlockCardName(block)).toBe('ECHO Prior result: Check (JavaScript)');
+    });
+
     it('uses an authored name before kind, prompt or catalog labels and falls back when blank', () => {
         const block = { kind: 'step' as const, id: 'inspect', document: { text: 'Prompt body', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
         expect(workflowBlockReferenceLabel({ ...block, name: '  Inspect the change  ' })).toBe('Inspect the change');

@@ -2,7 +2,7 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { readWorkflowPromptPreview, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 const SEPARATOR = ' → ';
 
@@ -33,8 +33,7 @@ function readSummaryPart(block: WorkflowBlock): string | null {
     const name = block.name?.trim();
     if (name) return name;
     if (block.kind === 'step' || block.kind === 'wait') {
-        const sentence = block.document.text.trim().split(/[.!?\n]/u)[0]?.trim() ?? '';
-        return sentence.length === 0 ? null : sentence;
+        return readWorkflowPromptPreview(block.document.text, 'firstSentence');
     }
     return workflowBlockReferenceLabel(block);
 }

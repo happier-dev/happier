@@ -9,7 +9,7 @@ vi.mock('@/text', async () => {
 });
 
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { formatWorkflowSummaryLine } from './workflowSummaryLine';
+import { formatWorkflowSummaryLine, formatWorkflowSummaryStepName } from './workflowSummaryLine';
 
 const step = (id: string, name: string | undefined, text: string) => ({
   kind: 'step' as const,
@@ -22,6 +22,16 @@ const step = (id: string, name: string | undefined, text: string) => ({
 
 /** The line under a workflow's title (owner 2026-11-15): generated from the workflow, never stored. */
 describe('formatWorkflowSummaryLine', () => {
+  it.each([
+    ['ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)', 'ECHO Prior result: Check (JavaScript)'],
+    ['ECHO Prior result: [Check v1.2?!](happier-ref:workflowInput:0). Continue.', 'ECHO Prior result: Check v1.2?!'],
+  ])('reads an inline label as part of the first sentence: %s', (prompt, label) => {
+    const block = step('review', undefined, prompt);
+    const draft = createWorkflowEditorDraft({ draftId: 'd', name: 'Review', blocks: [block] });
+    expect(formatWorkflowSummaryLine(draft, { trigger: null })).toBe(label);
+    expect(formatWorkflowSummaryStepName(block)).toBe(label);
+  });
+
   it('reads when it runs, then each top-level step, as one line', () => {
     const draft = createWorkflowEditorDraft({
       draftId: 'd',

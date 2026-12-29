@@ -2288,6 +2288,19 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(selected.findByTestId('workflow-editor-first-selected')).toBeNull();
     });
 
+    it('shows readable inline labels in a resting prompt and keeps the following line', async () => {
+        const harness = await loadHarness();
+        const first = step('first', 'Find the cause');
+        const second = step('second', 'Review');
+        const draft = buildDraft(harness, [first, { ...second, document: {
+            ...second.document,
+            text: 'ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)\nContinue.',
+        } }]);
+        const screen = await renderList(harness, { draft, editingBlockId: 'first' });
+        expect(screen.findHostByTestId('workflow-editor-step-second-summary-text')?.props.children)
+            .toBe('ECHO Prior result: Check (JavaScript)\nContinue.');
+    });
+
     it('edits a text Action field as words with values inside, and Insert puts a value in them (owner 2026-11-15)', async () => {
         const harness = await loadHarness();
         const { WorkflowValuePicker } = await import('./WorkflowValuePicker');

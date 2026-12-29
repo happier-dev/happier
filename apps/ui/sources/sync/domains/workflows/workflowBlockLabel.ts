@@ -3,6 +3,8 @@ import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
 
@@ -53,7 +55,7 @@ export function workflowProducerReferenceLabel(
 /** What names a block on its card, in the List and on the Canvas: an unnamed step is told apart by what it asks for. */
 export function workflowBlockCardName(block: WorkflowBlock, fallbackLabel?: string): string {
   if (block.name?.trim() || fallbackLabel !== undefined) return workflowBlockReferenceLabel(block, fallbackLabel);
-  return (block.kind === 'step' || block.kind === 'wait' ? workflowPromptFirstLine(block.document.text) : null)
+  return (block.kind === 'step' || block.kind === 'wait' ? readWorkflowPromptPreview(block.document.text, 'firstLine') : null)
     ?? workflowBlockReferenceLabel(block);
 }
 
@@ -117,16 +119,28 @@ export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnn
   }
 }
 
-/** The first written line of a prompt, or `null` while nothing is written. */
-export function workflowPromptFirstLine(text: string): string | null {
-  return text
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0) ?? null;
-}
-
-function workflowStepFirstPromptLine(step: WorkflowStep): string | null {
-  return workflowPromptFirstLine(step.document.text);
+/** Read the authored prompt with embedded references shown as their labels. */
+export function readWorkflowPromptPreview(text: string, extent: 'full' | 'firstLine' | 'firstSentence'): string | null {
+  const prompt = text.trim();
+  let end: number | undefined;
+  if (extent === 'firstLine') {
+    end = /\r?\n/u.exec(prompt)?.index;
+  } else if (extent === 'firstSentence') {
+    const punctuation = /[.!?\n]/gu;
+    let boundary = punctuation.exec(prompt);
+    if (boundary !== null) {
+      // Only punctuation in the surrounding prompt can end the sentence.
+      for (const token of scanInlineReferenceTokensV1(prompt)) {
+        if (boundary === null || boundary.index < token.start) break;
+        if (boundary.index < token.end) {
+          punctuation.lastIndex = token.end;
+          boundary = punctuation.exec(prompt);
+        }
+      }
+    }
+    end = boundary?.index;
+  }
+  return projectInlineReferenceLabelsV1(prompt.slice(0, end)).trim() || null;
 }
 
 function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | null {
@@ -163,5 +177,5 @@ function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | nul
  */
 export function workflowDefinitionPromptTitle(definition: WorkflowDefinitionV1): string | null {
   const step = firstWorkflowStep(definition.blocks);
-  return step === null ? null : workflowStepFirstPromptLine(step);
+  return step === null ? null : readWorkflowPromptPreview(step.document.text, 'firstLine');
 }
