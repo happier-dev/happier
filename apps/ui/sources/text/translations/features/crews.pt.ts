@@ -152,6 +152,7 @@ export const ptCrews = {
     leadNotShared: 'A configuração do líder não foi compartilhada com você, então esta equipe não pode iniciar',
     memberNotShared: 'Não compartilhado com você, então este membro não vai iniciar',
     leadPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” da liderança não está disponível, então esta equipe não pode iniciar`,
+    memberFolderHint: 'Necessária quando a liderança está em outra máquina.',
     memberFolderRequired: 'Este membro precisa de uma pasta na sua máquina. Escolha uma na Configuração desse membro.',
     memberPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” não está disponível, então este membro não vai iniciar`,
     chooseSetup: 'Escolher outra configuração',

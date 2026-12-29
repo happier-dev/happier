@@ -124,6 +124,7 @@ export function SetupPlacementDirectoryField(props: Readonly<{
     onChange: (placement: PlacementPreference) => void;
     inputTestID: string;
     subtitle?: string;
+    placeholder?: string;
 }>) {
     if (fixedOf(props.placement) === null) return null;
     const directory = resolveLaunchProfilePlacementDirectoryIntentV1(props.placement);
@@ -138,7 +139,7 @@ export function SetupPlacementDirectoryField(props: Readonly<{
             value={directory?.kind === 'path' ? directory.path : ''}
             monospace
             accessibilityLabel={label}
-            placeholder={directory?.kind === 'managed' ? t('newSession.folder.noFolder') : t('profiles.launchPlacement.directoryPlaceholder')}
+            placeholder={directory?.kind === 'managed' ? t('newSession.folder.noFolder') : props.placeholder ?? t('profiles.launchPlacement.directoryPlaceholder')}
             autoCapitalize="none"
             onChangeText={next => props.onChange(withPlacementDirectory(props.placement, next))}
         />}

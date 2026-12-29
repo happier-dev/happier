@@ -152,6 +152,7 @@ export const esCrews = {
     leadNotShared: 'La configuración del líder no se ha compartido contigo, así que este equipo no puede iniciarse',
     memberNotShared: 'No se ha compartido contigo, así que este miembro no se iniciará',
     leadPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» del responsable no está disponible, así que este equipo no puede iniciarse`,
+    memberFolderHint: 'Hace falta cuando el responsable se ejecuta en otro equipo.',
     memberFolderRequired: 'Este miembro necesita una carpeta en su equipo. Elige una en su Configuración.',
     memberPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» no está disponible, así que este miembro no se iniciará`,
     chooseSetup: 'Elegir otra configuración',

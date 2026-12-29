@@ -39,6 +39,7 @@ export function CustomAgentEditor(props: Readonly<{
     inheritedEngine: Readonly<{ label: string; icon?: React.ReactNode }>;
     /** What an unset place follows; omitted where the host fixes the place (a Subagent runs beside its parent). */
     inheritedPlacementLabel?: string;
+    folderHint?: string;
     /** The row's Role may not change files, so only Agents that can be kept from it are offered. */
     requireWorkspaceWriteDenial?: boolean;
     scope: ServerAccountScope | null;
@@ -130,7 +131,8 @@ export function CustomAgentEditor(props: Readonly<{
                 onChange={changePlacement} testID={`${testID}.placement`} />}
         </View>
         {props.inheritedPlacementLabel === undefined ? null : <SetupPlacementDirectoryField placement={setup.placement}
-            onChange={changePlacement} inputTestID={`${testID}.placement.directory`} />}</>}
+            onChange={changePlacement} inputTestID={`${testID}.placement.directory`}
+            subtitle={props.folderHint} placeholder={props.folderHint === undefined ? undefined : ''} />}</>}
     </CustomAgentFrame>;
 }
 

@@ -152,6 +152,7 @@ export const caCrews = {
     leadNotShared: 'No s’ha compartit amb tu la configuració del líder; aquest equip no es pot iniciar',
     memberNotShared: 'No s’ha compartit amb tu; aquest membre no s’iniciarà',
     leadPresetGone: ({ name }: { name: string }) => `El preajust «${name}» del responsable no està disponible; aquest equip no es pot iniciar`,
+    memberFolderHint: 'Cal indicar-la quan el responsable s’executa en una altra màquina.',
     memberFolderRequired: 'Aquest membre necessita una carpeta a la seva màquina. Tria’n una a la seva Configuració.',
     memberPresetGone: ({ name }: { name: string }) => `El preajust «${name}» no està disponible; aquest membre no s’iniciarà`,
     chooseSetup: 'Tria una altra configuració',

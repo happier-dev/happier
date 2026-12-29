@@ -152,6 +152,7 @@ export const zhHantCrews = {
     leadNotShared: '負責人的設定未與你分享，此小隊無法啟動',
     memberNotShared: '未與你分享，此成員不會啟動',
     leadPresetGone: ({ name }: { name: string }) => `領隊的預設「${name}」無法使用，此小隊無法啟動`,
+    memberFolderHint: '領隊在另一台電腦上執行時需要填寫。',
     memberFolderRequired: '此成員需要在其電腦上指定資料夾。請在該成員的「設定」中選擇一個資料夾。',
     memberPresetGone: ({ name }: { name: string }) => `預設「${name}」無法使用，此成員不會啟動`,
     chooseSetup: '選擇其他設定',
