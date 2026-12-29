@@ -9,6 +9,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatSessionModelTransitionFailureCode, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -1452,6 +1453,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           && sameTeamResourceBinding(desiredModel, activeTeam)))
       && sameSelection(activeTarget.selection, proposal.selection)
       && proposal.callerInputConstraints === undefined;
+    // Choosing the open External Provider again takes back the pending choice.
+    const cancelsArmedProviderChange = proposal.source === 'command'
+      && !proposal.restartRuntime
+      && armedSelection !== null
+      && activeTarget.runtimeBindingBasis?.deployment.kind === 'external'
+      && !isActivePromptModelSelection(armedSelection.ref)
+      && isActivePromptModelSelection(proposal.modelRef);
     try {
       if (requiresConnectedAccountRestart || reopensConnectedAccount) {
         target = {
@@ -1462,7 +1470,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           } : {}),
         };
       } else {
-        target = promptEchoesActiveTarget || carriesSharedGateway
+        target = cancelsArmedProviderChange || promptEchoesActiveTarget || carriesSharedGateway
           || (proposal.source !== 'prompt' && carriesActiveConnectedAccountSelection)
           || (explicitModel?.ref.source === 'team_resource'
             && sameTeamResourceBinding(explicitModel.ref, activeTeam)
@@ -1762,11 +1770,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         } catch (error) {
           const lifetimeEnded = params.getRuntimeLifetimeSignal?.()?.aborted === true;
           const { offersRestart, reason, failureCause } = projectSessionModelTransitionException(error, 'runtime_apply_failed');
-          applied = {
-            status: 'unproven',
-            readbackAfterCompletion: !lifetimeEnded,
-            reason, failureCause,
-          };
+          applied = !lifetimeEnded && isPluginError(error) && error.data.effectAttempted === false
+            ? { status: 'failed', reason, failureCause }
+            : { status: 'unproven', readbackAfterCompletion: !lifetimeEnded, reason, failureCause };
           if (lifetimeEnded) {
             observedAppliedTarget = null;
             awaitingRuntimeConfirmation = null;

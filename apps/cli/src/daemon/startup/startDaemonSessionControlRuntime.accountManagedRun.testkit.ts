@@ -144,6 +144,7 @@ export type AttachedManagedRunFixture = Readonly<{
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
   upstreamUrl?: string;
+  supportsReasoningEffort?: boolean;
   spawnPrerequisiteMarkerPath?: string;
   processEnv?: NodeJS.ProcessEnv;
   retainRetiringRunner?: boolean;
@@ -161,6 +162,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
   requesterSavedSecrets?: SavedSecretResourceMaterialsResponseV1;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
+  readRequesterProviderConnectionsCatalog?: (initial: ActiveAccountSettingsSnapshot['providerConnectionsCatalog']) => ActiveAccountSettingsSnapshot['providerConnectionsCatalog'];
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
@@ -176,6 +178,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
+    supportsReasoningEffort: input.supportsReasoningEffort,
     spawnPrerequisiteMarkerPath: input.spawnPrerequisiteMarkerPath,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
     ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
@@ -342,9 +345,11 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         }) } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
         if (path.startsWith('/v1/account/plugin-settings/')) return { status: 200, data: { status: 'absent' } };
-        if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-          status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
-        } };
+        if (path === '/v1/account/entity-rows/provider-connections') {
+          const row = input.readRequesterProviderConnectionsCatalog?.(catalog) ?? catalog;
+          return { status: 200, data: { status: 'present', revision: row?.status === 'ready' ? row.revision : 1,
+            content: { t: 'plain', v: row?.status === 'ready' ? row.catalog : null } } };
+        }
         if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
           status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
         } };

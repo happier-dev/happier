@@ -172,6 +172,8 @@ import {
   resolvePurposeTeamCredentialBindingIntentsFromHome as resolveForegroundTeamCredentialBindingIntents,
 } from '@/session/services/spawnConnectedServicesDefaults';
 import { createProviderErrorV1 as createForegroundProviderError } from '@happier-dev/protocol/providers/errors';
+import { createProviderCatalogAdmissionError } from '@/providers/settings/read';
+import { refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -8247,8 +8249,21 @@ export async function startDaemonSessionControlRuntime(
         const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
         const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
         const connectedAccountTransition = 'connectedAccountSelection' in selection ? selection : null;
-        if (savedSecretOperationContext && 'providerConnectionId' in selection) {
-          assertLentProviderKey(savedSecretOperationContext, tracked, selection.providerConnectionId);
+        if ('providerConnectionId' in selection) {
+          if (savedSecretOperationContext) {
+            assertLentProviderKey(savedSecretOperationContext, tracked, selection.providerConnectionId);
+          }
+          if (selection.providerConnectionId !== null && !savedSecretOperationContext?.settingsWithheld) {
+            // A replacement admits a fresh binding. Ordinary prompts keep the binding they already opened.
+            const catalog = await refreshProviderConnectionsCatalogForCli({
+              expectedScopeKey: settingsScopeKey, credentials, operationContext: savedSecretOperationContext, signal,
+            });
+            if (catalog.status !== 'ready') {
+              throw createProviderCatalogAdmissionError(catalog, {
+                connectionId: selection.providerConnectionId, machineId: params.machineId,
+              });
+            }
+          }
         }
         const readAccountSettingsSnapshot = () => {
           if (savedSecretOperationContext) return savedSecretOperationContext.readSnapshot();

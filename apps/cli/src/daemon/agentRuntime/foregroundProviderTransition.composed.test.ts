@@ -31,6 +31,7 @@ it.each([
   { initialModel: 'default', agentId: 'codex', label: 'Codex' },
 ] as const)('changes Provider models in a terminal Session launched on $initialModel with $label across a daemon restart', { timeout: 60_000 }, async ({ initialModel, agentId }) => {
   await withForegroundProviderFixture({ ...(agentId ? { agentId } : { configFileAgent: true }), additionalProviderConnection: true,
+    additionalProviderInitiallyDisabled: initialModel === 'provider',
     settings: { version: 1, providerSecretValue: 'selected-terminal-key' } }, async (fixture) => {
     const trackedSessions: TrackedSessionMap = new Map();
     const registry = new ConnectedServiceRuntimeRegistry();
@@ -122,9 +123,12 @@ it.each([
       const expectedAuthority = authority;
       const send = (operation: Parameters<typeof dispatchCurrentRunnerDaemonPluginService>[0]['operation']) =>
         dispatchCurrentRunnerDaemonPluginService({ authority: expectedAuthority, operation });
+      const beforeOrdinaryMessage = fixture.readProviderCatalogRequests();
       await expect(send({ kind: 'plugin_services.prepare_v1', requestId: 'control', invocationId: 'control' }))
         .resolves.toHaveProperty('availability');
       await send({ kind: 'plugin_services.close_v1', requestId: 'close-control', invocationId: 'control' });
+
+      expect(fixture.readProviderCatalogRequests()).toBe(beforeOrdinaryMessage);
 
       const authorize = async (requestId: string, selection: typeof provider) => {
         await expect(authorizeCurrentAgentRuntimeDaemonModelTransition({ authority: expectedAuthority, requestId, selection }))
@@ -133,9 +137,13 @@ it.each([
           } });
       };
       const open = async (invocationId: string, selection: typeof provider) => {
+        const before = fixture.readProviderCatalogRequests();
         const prepared = await prepareRunnerProviderBindingReplacement({
           selection, signal: new AbortController().signal, dispatch: send,
         });
+        if (selection.providerConnectionId === fixture.additionalConnectionId) {
+          expect(fixture.readProviderCatalogRequests() - before).toBe(1);
+        }
         expect(prepared.handoff.sessionBindingMetadata).toMatchObject({
           connectionId: selection.providerConnectionId, model: { id: selection.modelId },
         });
@@ -158,7 +166,10 @@ it.each([
         const closeBack = await open(`${prefix}-back`, provider);
         await closeBack();
       };
-      if (initialModel === 'provider') await authorize('original-launch', provider);
+      if (initialModel === 'provider') {
+        await authorize('original-launch', provider);
+        fixture.publishOtherProviderEnabled(true);
+      }
       await switchProviders('before');
       const runningModel = { ...provider, modelId: 'model-b' };
       await open('still-running', runningModel);
@@ -180,7 +191,17 @@ it.each([
         await authorize('restored-running', provider);
       }
       expect(reattachedSessions.get(tracked.trackingKey)?.spawnOptions?.modelSelection?.ref).toEqual(runningModel);
-      const closeAfterOther = await open('after-other-provider', { ...provider, providerConnectionId: fixture.additionalConnectionId });
+      const other = { ...provider, providerConnectionId: fixture.additionalConnectionId };
+      if (initialModel === 'provider') {
+        fixture.publishOtherProviderEnabled(false);
+        const before = fixture.readProviderCatalogRequests();
+        await expect(prepareRunnerProviderBindingReplacement({ selection: other,
+          signal: new AbortController().signal, dispatch: send,
+        })).rejects.toMatchObject({ code: 'provider_connection_disabled' });
+        expect(fixture.readProviderCatalogRequests() - before).toBe(1);
+        fixture.publishOtherProviderEnabled(true);
+      }
+      const closeAfterOther = await open('after-other-provider', other);
       await closeAfterOther();
       await switchProviders('after');
     } finally {

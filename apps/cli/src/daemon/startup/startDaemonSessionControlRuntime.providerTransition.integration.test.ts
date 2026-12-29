@@ -1,7 +1,27 @@
 import { access, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
+import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createRuntimeOverrideSynchronizers, createRuntimeOverrideTarget } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
+  createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createSessionModelTransitionAuthorizer } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
+import { createSessionModelTransitionCoordinator, mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult,
+  type AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { projectSelectedProviderConnectionV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -10,6 +30,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { authorizeCurrentAgentRuntimeDaemonModelTransition, dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { prepareRunnerProviderBindingReplacement } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { RunnerDaemonProviderTransitionPreparationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { prepareDaemonSpawnLifecycle } from '@/daemon/spawn/prepareDaemonSpawnLifecycle';
@@ -21,29 +42,48 @@ import { adoptTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionRepo
 import { createAttachedManagedRunFixture, createAttachedManagedRunControlTransport } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
 const connectionId = ProviderConnectionIdSchema.parse('requester-provider');
+const otherConnectionId = ProviderConnectionIdSchema.parse('other-requester-provider');
 const missingSecretConnectionId = ProviderConnectionIdSchema.parse('missing-key-provider');
 const modelId = 'selected-model';
 const replacementModelId = 'replacement-model';
 const providerKey = 'synthetic-requester-provider-key';
 
 async function createRequesterProviderFixture({
-  catalog = 'manual', requesterAccountId = 'session-requester', ...options
+  catalog = 'manual', requesterAccountId = 'session-requester', initiallyEnableOther = true, ...options
 }: Readonly<{
   materializeInNativeHome?: true;
   requesterEncryption?: 'e2ee';
   catalog?: 'manual' | 'probe';
   requesterAccountId?: string;
+  initiallyEnableOther?: boolean;
   directory?: string;
   spawnPrerequisiteMarkerPath?: string;
   processEnv?: NodeJS.ProcessEnv;
 }> = {}) {
+  let fullCatalog: ReturnType<typeof splitProviderSettingsV1>['catalog'];
   let selected: SelectedProviderConnectionV1 | null = null;
   const endpointUrl = 'https://1.1.1.1/v1';
   const resourceId = 'requester-provider-key';
   const ref = formatSharedSavedSecretRefV1(resourceId);
+  let enablement = { enabled: initiallyEnableOther, revision: 2 };
+  let providerCatalogReads = 0;
+  let catalogReadFailure: Error | undefined;
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId, ...options,
     // This computer can't read an encrypted requester's own list; it has what they lent to the Session.
     ...(options.requesterEncryption ? { coldProviderCatalog: true } : {}),
+    readRequesterProviderConnectionsCatalog: initial => {
+      providerCatalogReads += 1;
+      if (catalogReadFailure) {
+        const error = catalogReadFailure;
+        catalogReadFailure = undefined;
+        throw error;
+      }
+      if (initial?.status !== 'ready') throw new Error('Expected requester catalog row');
+      return { status: 'ready', revision: enablement.revision, catalog: {
+        ...fullCatalog,
+        machineGrants: fullCatalog.machineGrants.filter(grant => grant.connectionId !== otherConnectionId || enablement.enabled),
+      } };
+    },
     materializationFiles: [{ relativePath: 'selected.json', utf8: '{}' }],
     requesterSavedSecrets: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
       entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Requester key', kind: 'apiKey',
@@ -57,7 +97,7 @@ async function createRequesterProviderFixture({
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }),
     },
     providerConnectionsCatalog: ({ agentId, agentTargetKey, machineId, contributes, lease }) => {
-      const connectionIds = [connectionId, missingSecretConnectionId];
+      const connectionIds = [connectionId, otherConnectionId, missingSecretConnectionId];
       const base = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
         connections: connectionIds.map(id => ({ v: 1, id, role: 'named', revision: 1, createdAt: 1, updatedAt: 1,
           displayName: 'Requester Provider', displayNameMode: 'custom', source: { kind: 'custom', template: {
@@ -71,6 +111,7 @@ async function createRequesterProviderFixture({
         manualModelsByConnectionId: Object.fromEntries(connectionIds.map(id => [id, [modelId, replacementModelId].map(model => ({ id: model, addedAt: 1 }))])),
         secretBindingsByConnectionId: {
           [connectionId]: { account: { apiKey: ref }, byMachineId: {} },
+          [otherConnectionId]: { account: { apiKey: ref }, byMachineId: {} },
           [missingSecretConnectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('absent-provider-key') }, byMachineId: {} },
         },
       });
@@ -91,8 +132,12 @@ async function createRequesterProviderFixture({
           connectionSecurityFingerprint: record.connectionSecurityFingerprint, confirmedAt: 1 })),
       });
       const snapshot = { status: 'ready' as const, revision: 2, catalog: splitProviderSettingsV1(settings).catalog };
+      fullCatalog = snapshot.catalog;
       selected = projectSelectedProviderConnectionV1({ snapshot, machineId, connectionId });
-      return snapshot;
+      return { ...snapshot, catalog: {
+        ...snapshot.catalog,
+        machineGrants: snapshot.catalog.machineGrants.filter(grant => grant.connectionId !== otherConnectionId || initiallyEnableOther),
+      } };
     },
   });
   adoptTrackedSessionRunnerIdentity(fixture.tracked, fixture.context.runner);
@@ -103,7 +148,12 @@ async function createRequesterProviderFixture({
     if (!selected) throw new Error('Expected a selected requester Provider');
     return { ...selected, credentials: [{ ref, value: providerKey }] };
   };
-  return { fixture, transport, send, lent };
+  return { fixture, transport, send, lent, readProviderCatalogRequests: () => providerCatalogReads,
+    interruptNextProviderCatalogRead() { catalogReadFailure = new Error('Requester Home temporarily offline'); },
+    publishOtherEnablement(enabled: boolean) {
+      enablement = { enabled, revision: enablement.revision + 1 };
+    },
+  };
 }
 
 it.each([
@@ -132,6 +182,234 @@ it.each([
     await transport.cleanup();
     await fixture.cleanup();
   }
+});
+
+it.each([true, false])('uses the guest’s current Machine enablement when the next message opens another Provider (enabled: %s)', { timeout: 60_000 }, async enabled => {
+  const { fixture, transport, send, publishOtherEnablement, readProviderCatalogRequests } =
+    await createRequesterProviderFixture({ initiallyEnableOther: !enabled });
+  const a = { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId };
+  const b = { ...a, providerConnectionId: otherConnectionId };
+  const openForMessage = (selection: typeof a) => prepareRunnerProviderBindingReplacement({
+    selection, signal: new AbortController().signal, dispatch: send,
+  });
+  try {
+    const active = await openForMessage(a);
+    expect(active.handoff.sessionBindingMetadata?.connectionId).toBe(connectionId);
+    publishOtherEnablement(enabled);
+
+    const before = readProviderCatalogRequests();
+    await expect(send({ kind: 'plugin_services.prepare_v1', requestId: 'message-on-a', invocationId: 'message-on-a' }))
+      .resolves.toHaveProperty('availability');
+    await send({ kind: 'plugin_services.close_v1', requestId: 'close-message-on-a', invocationId: 'message-on-a' });
+    expect(readProviderCatalogRequests()).toBe(before);
+
+    if (enabled) {
+      const replacement = await openForMessage(b);
+      expect(replacement.handoff.sessionBindingMetadata?.connectionId).toBe(otherConnectionId);
+      await replacement.cleanup();
+    } else {
+      await expect(openForMessage(b)).rejects.toMatchObject({ code: 'provider_not_enabled_on_machine' });
+      await expect(authorizeCurrentAgentRuntimeDaemonModelTransition({
+        authority: transport.authority, requestId: 'provider-still-open', selection: a,
+      })).resolves.toMatchObject({ selection: a });
+    }
+    expect(readProviderCatalogRequests() - before).toBe(1);
+    await active.cleanup();
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it.each([
+  { refusal: 'provider_not_enabled_on_machine', cause: undefined },
+  { refusal: 'provider_catalog_unavailable', cause: 'unreachable' },
+])('keeps the open native conversation and the person’s input after $refusal', { timeout: 60_000 }, async ({ refusal, cause }) => {
+  const { fixture, transport, send, publishOtherEnablement, interruptNextProviderCatalogRead, readProviderCatalogRequests } =
+    await createRequesterProviderFixture();
+  const { agentId, agentTargetKey, machineId, happyHomeDir: directory } = fixture.fixture;
+  const a = { agentTargetKey, providerConnectionId: connectionId, modelId };
+  const b = { ...a, providerConnectionId: otherConnectionId, modelId: replacementModelId };
+  const abort = new AbortController();
+  const prepare = (input: Omit<Parameters<typeof prepareRunnerProviderBindingReplacement>[0], 'dispatch'>) =>
+    prepareRunnerProviderBindingReplacement({ ...input, dispatch: send });
+  try {
+    const active = await prepare({ selection: a, signal: abort.signal });
+    try {
+      const providerBinding = active.handoff.sessionBindingMetadata;
+      if (!providerBinding) throw new Error('Expected Provider A handoff');
+      const scope = { serverId: 'home', accountId: 'session-requester', sessionId: transport.authority.sessionId };
+      const settleInput = vi.fn(async () => true);
+      const session = createMutableApiSessionClientFixture({ sessionId: scope.sessionId,
+        metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
+          modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: a }, providerBindingV1: providerBinding }),
+        overrides: { observeProviderInputSettlement: settleInput,
+          enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }) },
+      });
+      const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[LateProvider]' });
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+        mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+      const inputConsumer = createSessionProviderInputConsumer({ messageQueue: queue,
+        session: createSessionProviderInputConsumerSessionAdapter(session), reconcileWhenEmpty: 'skip', refreshBeforeQueuedBatch: false });
+      const agent = fixture.fixture.contributes.agents.find(contribution => contribution.id === agentId);
+      if (!agent?.identity) throw new Error('Expected the Agent used by the daemon');
+      const backend = { ...createExternalContributionFixtures(agentId).backend, pluginId: agent.identity.pluginId };
+      const conversations: { provider: string | undefined; history: string[]; disposed: boolean }[] = [];
+      const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        agent, backend, lease: { ...createLease(agentId), pluginId: agent.identity.pluginId, localAgentId: agent.identity.localId },
+        prepareProviderBindingReplacement: prepare, sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+        createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+        runtime: { sessions: { async open(request, context) {
+          const history: string[] = [];
+          const conversation = { provider: request.providerBinding?.connectionId, history, disposed: false };
+          conversations.push(conversation);
+          const providerSessionId = `conversation-${conversations.length}`;
+          const modelBinding = context.session.services.models.bind({
+            read: () => ({ models: null, currentModelId: request.configuration?.model.value ?? modelId }),
+            subscribe: () => ({ dispose() {} }),
+          });
+          let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+          let sequence = 0;
+          const emit = (event: Record<string, unknown>) => listener?.({
+            sessionId: context.session.id, sequence: ++sequence, emittedAtMs: sequence, ...event,
+          } as AgentSessionRuntimeEvent);
+          return {
+            async send(input) {
+              if (conversation.disposed) throw new Error('Conversation already disposed');
+              history.push(...input.inputIds);
+              emit({ kind: 'provider-session-id', providerSessionId });
+              emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              const turnId = input.delivery.turnId;
+              emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+              emit({ kind: 'transcript-message-committed', turnId, messageId: turnId, role: 'assistant', text: history.join(', ') });
+              emit({ kind: 'turn-complete', turnId });
+              return { status: 'admitted' };
+            },
+            watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+            dispose() { conversation.disposed = true; modelBinding.dispose(); },
+          };
+        } } },
+        sessionInput: buildPluginSessionBindingInput({
+          credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+          directory, backendTarget: { kind: 'backend', backendId: agentId }, modelSelection: { v: 1, updatedAt: 1, ref: a },
+        }),
+      });
+      const { operations: runtime } = await plan.config.createSessionRuntime({
+        directory, metadata: session.getMetadataSnapshot() ?? {}, machineId, session, transcriptSession: session,
+        providerBindingLaunchHandoff: active.handoff, messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler,
+        getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+      } as Parameters<typeof plan.config.createSessionRuntime>[0]);
+      const answers: string[] = [];
+      const subscription = runtime.subscribeRuntimeEvents?.(event => {
+        if (event.kind === 'transcript-message-committed' && event.role === 'assistant') answers.push(event.text);
+      });
+      const initialTarget: AuthorizedSessionModelTransitionTarget = { selection: a, policy: 'restart_session',
+        providerBinding: projectAgentSessionProviderBindingV1({ metadata: providerBinding, materialization: active.handoff.materialization }),
+        sessionBindingMetadata: providerBinding, runtimeBindingBasis: providerBinding.runtimeBindingBasis ?? null,
+        revalidateBeforeEffect: async () => true,
+      };
+      let readActiveTarget = () => initialTarget;
+      const authorize = createSessionModelTransitionAuthorizer({ ...scope, machineId, agentId, agentTargetKey,
+        nativeModelApplyPolicy: 'restart_session', readActiveTarget: () => readActiveTarget(),
+        authorizeProviderTarget: ({ selection }, signal) => authorizeCurrentAgentRuntimeDaemonModelTransition({
+          selection, signal, requestId: 'native-live-model', authority: transport.authority,
+        }),
+      });
+      let intentOrder = 1;
+      const admission = (epochId: string) => ({ kind: 'action_required' as const, reason: 'generation_pending' as const,
+        serviceId: 'host-runtime', groupId: 'model-transition', epochId });
+      const coordinator = createSessionModelTransitionCoordinator({ runId: 'native-provider-transition', agentTargetKey, ownerScope: scope,
+        initialActiveTarget: initialTarget, initialActiveTargetConfirmed: true, getRuntimeLifetimeSignal: () => runtime.getRuntimeLifetimeSignal?.(),
+        readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(session.getMetadataSnapshot()),
+        isCurrentRun: () => !abort.signal.aborted, checkCurrentPublisherAuthority: async () => !abort.signal.aborted,
+        authorize, publishIntent: async (selection, expected) => {
+          if ('source' in selection) throw new Error('Expected Account Provider selection');
+          const candidate = createModelIntentMetadataCasCandidate({ selection, ownerScope: scope, nowMs: () => ++intentOrder,
+            ...(expected ? { expected: { owner: 'inactive', scope, ...expected } } : {}) });
+          session.updateMetadata(current => candidate.update(current ?? createTestMetadata()));
+          const state = candidate.readState();
+          return { accepted: state.accepted, updatedAt: state.updatedAt ?? 0 };
+        },
+        applyRuntime: async target => mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult(
+          await runtime.updateSessionRuntimeConfig({ modelId: target.selection.modelId })),
+        publishActive: async () => {},
+        revokeActiveSelectionProof: async () => {},
+        fencePromptAdmission: async epochId => { await inputConsumer.enforceProviderInputAdmission(admission(epochId)); },
+        clearPromptAdmission: async epochId => { await inputConsumer.clearProviderInputAdmission(admission(epochId)); },
+        transferPromptAdmission: (epochId, options) => inputConsumer.runProviderInputDispatchFromAdmission({ ...options, admission: admission(epochId) }),
+        readRuntimeModelId: () => runtime.models?.read().currentModelId ?? null,
+        subscribeRuntimeModelChanges: listener => {
+          const subscription = runtime.models?.subscribe(snapshot => listener(snapshot.currentModelId));
+          return () => subscription?.dispose();
+        },
+      });
+      readActiveTarget = coordinator.readActiveTarget;
+      runtime.setRuntimeReplacementLifecycle?.({
+        beforeReplacement: async () => {},
+        readPersonalModelSelection: coordinator.readReplacementPersonalModelSelection,
+        onSuccessorBound: () => {},
+        onSuccessorUsable: async () => {},
+      });
+      const submit = (localId: string, modelSelection?: typeof a) =>
+        queue.push({ text: localId, localId }, { permissionMode: 'default', ...(modelSelection ? { modelSelection } : {}) });
+      let ready = 0;
+      let readsBeforeSend = 0;
+      submit('opening');
+      try {
+        await runPermissionModePromptLoop({ providerName: 'Fixture Agent', agentMessageType: 'codex', explicitPermissionMode: undefined,
+          session, messageQueue: queue, inputConsumer, permissionHandler, runtime,
+          createOverrideSynchronizer: isStarted => createRuntimeOverrideSynchronizers({ agentTargetKey, session, isStarted,
+            runtime: createRuntimeOverrideTarget({ runtime, transitionModelSelection: (selection, source) => coordinator.submit(selection, { source }) }) }),
+          transitionModelSelectionBeforePrompt: (selection, runWithActiveSelection, restartRuntime) =>
+            coordinator.submit(selection, { source: 'prompt', runWithActiveSelection, restartRuntime }),
+          readArmedModelSelection: coordinator.readArmedSelection,
+          readActiveModelSelection: () => coordinator.readActiveTarget().selection,
+          messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+          keepAlive() {}, setThinking() {}, async sendReady() {
+            if (++ready === 1) {
+              expect(conversations).toEqual([{ provider: connectionId, history: ['opening'], disposed: false }]);
+              await expect(coordinator.submit(b, { source: 'command', applyTiming: 'next_prompt' }))
+                .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: b });
+              if (cause) interruptNextProviderCatalogRead();
+              else publishOtherEnablement(false);
+              readsBeforeSend = readProviderCatalogRequests();
+              submit('keep-this-input');
+            } else if (ready === 2) {
+              expect(readProviderCatalogRequests() - readsBeforeSend).toBe(1);
+              expect(conversations).toEqual([{ provider: connectionId, history: ['opening'], disposed: false }]);
+              if (coordinator.readArmedSelection()) {
+                const restored = await coordinator.submit(a, { source: 'command', applyTiming: 'next_prompt' });
+                expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true });
+              }
+              submit('continue-on-a', a);
+            } else {
+              expect(conversations).toEqual([{ provider: connectionId, history: ['opening', 'continue-on-a'], disposed: false }]);
+              expect(runtime.readSessionIdentity().sessionId).toBe('conversation-1');
+              expect(answers).toEqual(['opening', 'opening, continue-on-a']);
+              abort.abort();
+            }
+          },
+          currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+          formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+          onPromptFailure: async () => {},
+        });
+        expect(settleInput).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'rejected_before_effect', localId: 'keep-this-input', retireLocalCustodyAfterDurableBlock: true,
+          diagnostic: expect.objectContaining({
+            code: refusal,
+            ...(cause ? { details: expect.objectContaining({
+              failureCause: expect.objectContaining({ actionCause: expect.objectContaining({ errorCode: cause }) }),
+            }) } : {}),
+          }),
+        }));
+      } finally {
+        abort.abort();
+        subscription?.();
+        await runtime.resetOrDisposeRuntime();
+        await coordinator.dispose();
+      }
+    } finally { await active.cleanup(); }
+  } finally { await transport.cleanup(); await fixture.cleanup(); }
 });
 
 it('prepares an external Provider for an admitted native Session using its requester Account and retires it on close', { timeout: 60_000 }, async () => {

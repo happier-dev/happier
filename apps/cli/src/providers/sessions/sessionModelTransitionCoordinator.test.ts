@@ -4356,6 +4356,99 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).not.toHaveBeenCalled();
   });
 
+  it('keeps sending on the open Provider when choosing it again over an armed Provider', async () => {
+    const active = provider('pc_work', 'opened-model');
+    const connectionId = ProviderConnectionIdSchema.parse('pc_work');
+    const basis = runtimeBindingBasis(connectionId, 'https://provider.example/v1', 'restart_session');
+    const initialTarget = {
+      ...authorized(active),
+      providerBinding: runtimeBinding(connectionId, active.modelId, basis),
+      sessionBindingMetadata: { ...providerBindingMetadata(connectionId, active.modelId), runtimeBindingBasis: basis },
+      runtimeBindingBasis: basis,
+    } satisfies AuthorizedSessionModelTransitionTarget;
+    let saved: SessionModelRef = active;
+    const harness = createHarness({
+      initialTarget,
+      readModelSelectionIntent: () => 'source' in saved ? { v: 2, updatedAt: 1, ref: saved } : { v: 1, updatedAt: 1, ref: saved },
+      publishIntent: async selection => {
+        saved = selection;
+        return { accepted: true, updatedAt: 1 };
+      },
+    });
+    harness.authorize.mockImplementation(createSessionModelTransitionAuthorizer({
+      sessionId: 'session-model-cancellation', machineId: 'machine-a', agentId: 'pi',
+      agentTargetKey: active.agentTargetKey, nativeModelApplyPolicy: 'restart_session',
+      readActiveTarget: harness.coordinator.readActiveTarget,
+      authorizeProviderTarget: async () => {
+        throw new Error('provider_connection_invalid');
+      },
+    }));
+    try {
+      const other = provider('pc_other', 'armed-model');
+      await expect(harness.coordinator.submit(other, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: other });
+      await expect(harness.coordinator.submit(active, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+
+      const dispatch = vi.fn(async () => {});
+      await expect(harness.coordinator.submit(active, {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch });
+        },
+      })).resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  it('sends an explicit prompt on A when it overtakes the cancellation of armed B', async () => {
+    const active = provider('pc_work', 'opened-model');
+    const armed = provider('pc_other', 'armed-model');
+    const activeTarget = authorized(active, 'restart_session');
+    const enteredIntentWrite = deferred<void>();
+    const releaseIntentWrite = deferred<void>();
+    let saved = active;
+    const harness = createHarness({
+      initialTarget: activeTarget,
+      readModelSelectionIntent: () => ({ v: 1, updatedAt: 1, ref: saved }),
+      authorize: async selection => selection.providerConnectionId === active.providerConnectionId ? activeTarget : authorized(selection, 'restart_session'),
+      publishIntent: async selection => {
+        if (selection.modelId === active.modelId && saved.providerConnectionId === armed.providerConnectionId) {
+          enteredIntentWrite.resolve();
+          await releaseIntentWrite.promise;
+        }
+        if ('source' in selection) throw new Error('Expected Account Provider selection');
+        saved = selection;
+        return { accepted: true, updatedAt: 1 };
+      },
+    });
+    try {
+      await expect(harness.coordinator.submit(armed, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: armed });
+      const cancel = harness.coordinator.submit(active, { source: 'command' });
+      await enteredIntentWrite.promise;
+      const delivered: ProviderBoundModelRef[] = [];
+      const prompt = harness.coordinator.submit(active, {
+        source: 'prompt',
+        restartRuntime: { required: false, run: async () => {} },
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {
+            delivered.push(harness.readCurrent());
+          } });
+        },
+      });
+      releaseIntentWrite.resolve();
+      await cancel;
+      await expect(prompt).resolves.toMatchObject({ ok: true, activeSelection: active });
+      expect(delivered).toEqual([active]);
+    } finally {
+      releaseIntentWrite.resolve();
+      await harness.coordinator.dispose();
+    }
+  });
+
   it('un-arms a pending route through the same intent owner without applying a runtime change', async () => {
     const active = native('old');
     const initialTarget = authorized(active);
