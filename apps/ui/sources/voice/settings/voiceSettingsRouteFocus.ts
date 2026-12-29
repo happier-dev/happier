@@ -40,9 +40,11 @@ export function resolveVoiceSettingsRecoveryFocus(
 }
 
 /** The existing feature turn-on destination and section recovery share one route owner. */
-export function resolveVoiceSettingsRecoveryTarget(readiness: Pick<VoiceRoleReadiness, 'status' | 'code' | 'recoveryAction'> & Partial<Pick<VoiceRoleReadiness, 'providerId'>>, providerId?: string | null): Href | null;
-export function resolveVoiceSettingsRecoveryTarget(action: VoiceRoleReadiness['recoveryAction'], providerId?: string | null): Href | null;
-export function resolveVoiceSettingsRecoveryTarget(input: VoiceRoleReadiness['recoveryAction'] | (Pick<VoiceRoleReadiness, 'status' | 'code' | 'recoveryAction'> & Partial<Pick<VoiceRoleReadiness, 'providerId'>>), providerId?: string | null): Href | null {
+type RecoveryReadiness = Pick<VoiceRoleReadiness, 'status' | 'code' | 'recoveryAction'> & Partial<Pick<VoiceRoleReadiness, 'providerId' | 'role'>>;
+
+export function resolveVoiceSettingsRecoveryTarget(readiness: RecoveryReadiness, providerId?: string | null): Href | null;
+export function resolveVoiceSettingsRecoveryTarget(action: VoiceRoleReadiness['recoveryAction'], providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null;
+export function resolveVoiceSettingsRecoveryTarget(input: VoiceRoleReadiness['recoveryAction'] | RecoveryReadiness, providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null {
   // An unsettled observation has no setup destination; its owner will publish the result.
   if (typeof input !== 'string' && (input.status === 'ready'
     || (input.status === 'unavailable' && input.code.endsWith('_unknown')))) return null;
@@ -62,6 +64,14 @@ export function resolveVoiceSettingsRecoveryTarget(input: VoiceRoleReadiness['re
       params: { [SETTING_ANCHOR_QUERY_PARAM]: setting.anchor } };
   }
   if (action === 'open_features') return SETTINGS_ROUTES.features;
+  if (action === 'install_model') {
+    const speechRole = typeof input === 'string' ? role : input.role;
+    const settings = VOICE_CONVERSATIONS_SETTINGS.settings;
+    const asset = speechRole === 'conversation_stt' ? settings.sttAssetId
+      : speechRole === 'conversation_tts' ? settings.ttsAssetId : null;
+    if (asset) return { pathname: SETTINGS_ROUTES.voiceConversations,
+      params: { [SETTING_ANCHOR_QUERY_PARAM]: asset.anchor } };
+  }
   const focus = resolveVoiceSettingsRecoveryFocus(action);
   if (focus === 'provider') return VOICE_SETTINGS_PROVIDER_FOCUS_TARGET;
   if (focus === 'execution_machine') return VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET;

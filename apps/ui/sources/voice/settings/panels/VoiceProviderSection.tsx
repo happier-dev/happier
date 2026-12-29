@@ -75,6 +75,7 @@ import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import type { VoiceSettingsRetryFact } from '@/voice/settings/voiceSettingsRecovery';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 import { buildVoiceConversationsPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
 import { presentVoicePipeline, resolveVoiceReadinessTone } from '@/voice/settings/pipeline/presentVoicePipeline';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -314,7 +315,7 @@ export function useVoiceConversationsReadinessModel(props: {
   executionMachineSelectedId?: string | null;
   executionMachineSelectionKind?: VoiceExecutionMachineSelection['kind'];
   popoverBoundaryRef?: React.RefObject<any> | null;
-  onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction']) => void;
+  onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction'], role?: VoiceRoleReadiness['role']) => void;
   /**
    * `selected` projects only the selected service (Home's closed setup tile shows its readiness and
    * title); the gallery, its panel and Settings → Voice project every service (`all`, default).
@@ -990,7 +991,7 @@ export function useVoiceConversationsReadinessModel(props: {
   // presenter. Configuration-only row readiness cannot establish that every role is ready.
   const selectedPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderRow?.credentialResolving,
-    voice, serviceTitle: selectedServiceTitle, readiness: effectiveSelectedProviderReadiness,
+    voice, registry, serviceTitle: selectedServiceTitle, readiness: effectiveSelectedProviderReadiness,
     localSpeechReadiness: selectedLocalSpeechReadiness,
     localThinkReadiness: localConversationReadinessFacts.thinkReadiness,
     machine: { machineId: executionMachineSelectedId, machineLabel: null },
@@ -1183,6 +1184,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   const conversationsPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderCredentialResolving,
     voice,
+    registry,
     serviceTitle: selectedServiceTitle,
     readiness: selectedProviderReadiness ?? null,
     localSpeechReadiness: selectedLocalSpeechReadiness,
@@ -1353,7 +1355,14 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
               : `idle:${checkedReadinessRevision.current}`}
           /> : null}
       {/* One stable host: readiness search lands on the choices, where the chosen row says it (or Off says choose). */}
-      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.readiness}>{modeChoices}</SettingAnchor>
+      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.readiness}>
+        <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.mode}>{modeChoices}</SettingAnchor>
+      </SettingAnchor>
+      {currentMode === 'hosted' ? null : searchPrerequisite({
+        settings: [VOICE_CONVERSATIONS_SETTINGS.settings.personaId],
+        reason: t('settingsVoice.pages.search.select', { choice: voiceConversationModeLabel('hosted'), control: t('settingsVoice.providerSectionTitle') }),
+        group: true,
+      })}
       {currentMode === 'local' ? null : props.localStack}
       {serviceTiles.filter((tile) => !tile.selected).map((tile) => (
         searchPrerequisite({ settings: getVoiceContributedSettingRefs(declarations, tile.id), reason: t('settingsVoice.pages.search.select', { choice: tile.title, control: t('settingsVoice.providerSectionTitle') }), group: true })

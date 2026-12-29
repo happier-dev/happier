@@ -36,6 +36,7 @@ import {
 } from '@/voice/credentials/accountVoiceCredential';
 import { resolveVoiceConnectedAccountTargetEligibility } from '@/voice/credentials/sourceEligibility';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { voiceCredentialSettingAnchor } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -342,14 +343,17 @@ export function VoiceCredentialSourceField(props: Readonly<{
       });
       fireAndForget(mutation.then((result) => {
         if (
-          result && typeof result === 'object' && 'status' in result && result.status === 'outcomeUnknown'
+          result && typeof result === 'object' && 'status' in result
           && mountedRef.current
           && mutationOperationRef.current === operation
           && props.isCurrent?.() !== false
         ) {
-          // The source owner already performed its sole safe readback. Keep
-          // that snapshot visible but never claim the chosen source applied.
-          setMutationOutcomeUnknown(true);
+          if (result.status === 'outcomeUnknown') {
+            // The readback snapshot stays visible while the outcome is uncertain.
+            setMutationOutcomeUnknown(true);
+          } else if (result.status === 'conflict') {
+            presentSettingWriteFailure({ errorCode: 'account_settings_mutation_conflict' }, 'settings.invoke');
+          }
         }
         return result;
       }), { tag: `VoiceCredentialSourceField.${props.contribution.pluginId}.${props.contribution.localId}` });

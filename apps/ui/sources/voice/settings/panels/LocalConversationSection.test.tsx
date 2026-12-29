@@ -548,6 +548,8 @@ describe('LocalConversationSection', () => {
   it.each([
     ['ttsProvider', 'speak'],
     ['permissionIntent', 'think'],
+    ['effort', 'think'],
+    ['executionMachine', 'think'],
     ['silenceMs', 'hear'],
   ] as const)('opens the stage that holds a searched %s', async (id, stage) => {
     const LocalConversationSection = await loadLocalConversationSection();

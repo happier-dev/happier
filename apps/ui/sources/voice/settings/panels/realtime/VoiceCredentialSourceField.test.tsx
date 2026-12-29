@@ -346,6 +346,7 @@ let locks: ReturnType<typeof installWebLockManagerMock> | undefined;
 let purposes: ConnectedPurposeCatalogV1;
 let revision: number;
 let writes: Array<ReturnType<typeof ConnectedAccountCatalogRowMutationV1Schema.parse>>;
+let beforeCompositeWrite: (() => void) | undefined;
 let afterAcknowledgement: (() => void) | undefined;
 let omitSettingsReceipt: boolean;
 // Observation only: the real dispatcher still attaches its genuine error sink.
@@ -459,6 +460,7 @@ beforeEach(async () => {
   writes = [];
   afterAcknowledgement = undefined;
   omitSettingsReceipt = false;
+  beforeCompositeWrite = undefined;
   const serverIdentityId = `srv_voice_credential_${crypto.randomUUID()}`;
   const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } },
     features: { connectedServices: { enabled: true } } });
@@ -497,6 +499,7 @@ beforeEach(async () => {
     if (input.content?.t !== 'plain') throw new Error('Expected Plain purpose row');
     let settingsVersion: number | undefined;
     if (input.settingsMutation) {
+      beforeCompositeWrite?.();
       const response = await account!.request(new URL('/v2/account/settings', String(url)), {
         method: 'POST', body: JSON.stringify({ expectedVersion: input.settingsMutation.expectedSettingsVersion, content: input.settingsMutation.content }),
       });
@@ -852,6 +855,21 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     expect(await selectionReceipt()).toMatchObject({ status: 'applied' });
     assertAccountSelection();
     expect(requireNode('voice-credential-source-api_key').textContent).toContain('Work Codex');
+  });
+  it('presents a concurrent credential-source refusal and keeps the previous selection', async () => {
+    await renderField();
+    expect(await choose(optionId(codexTarget))).toMatchObject({ status: 'applied' });
+    beforeCompositeWrite = () => {
+      account!.replaceSettings(account!.persistedSettings, {
+        version: (storage.getState().settingsVersion ?? 0) + 1,
+        publish: false,
+      });
+    };
+    expect(await choose('none')).toMatchObject({ status: 'conflict' });
+    expect(document.body.textContent?.split(t('settings.writeContextChanged'))).toHaveLength(2);
+    expect(requireNode('voice-credential-source-api_key').textContent).toContain('Work Codex');
+    assertAccountSelection();
+    expect(writes.map(write => write.expectedRevision)).toEqual([9, 10]);
   });
   it('keeps an acknowledged but uncertain selection visible without replaying the composite mutation', async () => {
     omitSettingsReceipt = true;

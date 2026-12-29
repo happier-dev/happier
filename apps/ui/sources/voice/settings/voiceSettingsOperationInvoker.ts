@@ -61,10 +61,13 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
     }
     try {
         if (operation === 'history_inspect') {
-            const { getDefaultVoiceHistoryConsumer } = await import('@/voice/history/defaultVoiceHistoryConsumer');
+            const [{ getDefaultVoiceHistoryConsumer }, { executeVoiceHistorySearchAction }] = await Promise.all([
+                import('@/voice/history/defaultVoiceHistoryConsumer'), import('@/voice/history/voiceHistoryActions'),
+            ]);
             if (!current()) return { status: 'cancelled' };
-            const history = await getDefaultVoiceHistoryConsumer().search();
-            return current() ? completed(history) : { status: 'cancelled' };
+            const history = await executeVoiceHistorySearchAction(getDefaultVoiceHistoryConsumer(), current);
+            if (!current()) return { status: 'cancelled' };
+            return 'ok' in history ? unavailable(history.errorCode) : completed(history);
         }
         if (operation === 'privacy_policy_open') {
             const { openExternalUrl } = await import('@/utils/url/openExternalUrl');
@@ -168,12 +171,9 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
                 return current() ? completed() : { status: 'cancelled' };
             }
             if (operation === 'diagnostics_export' && input?.kind === 'diagnostics_export') {
-                const status = await client.status(context.signal);
-                const artifact = status.artifacts.find(candidate => candidate.id === input.artifactId);
-                if (!artifact) return unavailable('diagnostics_artifact_not_found');
                 const { exportVoiceDiagnosticArtifact } = await import('@/voice/diagnostics/exportDiagnosticArtifact');
-                if (!current()) return { status: 'cancelled' };
-                return { status: await exportVoiceDiagnosticArtifact({ client, artifact, signal: context.signal, isCurrent: current }) };
+                const status = await exportVoiceDiagnosticArtifact({ client, artifactId: input.artifactId, signal: context.signal, isCurrent: current });
+                return status === 'not_found' ? unavailable('diagnostics_artifact_not_found') : { status };
             }
         }
 

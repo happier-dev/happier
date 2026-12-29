@@ -7568,7 +7568,6 @@
     "sources/voice/settings/VoiceSettingsSearchPrerequisite.tsx",
     "sources/voice/settings/confirmHostedVoiceDisclosure.ts",
     "sources/voice/settings/executionMachine.ts",
-    "sources/voice/settings/executionMachineChoice.ts",
     "sources/voice/settings/hostedPersonaPreview.ts",
     "sources/voice/settings/language/conversationLanguage.ts",
     "sources/voice/settings/memoryRestore.ts",

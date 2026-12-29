@@ -18,7 +18,7 @@ import {
     type VoiceSettingsPipeline,
     type VoiceSettingsPipelineStep,
 } from '@/voice/settings/projectVoiceSettingsPipeline';
-import { resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { resolveStoredVoiceProviderId, resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import type { LocalVoiceSpeechReadiness } from '@/voice/settings/projectLocalConversationReadinessFacts';
 import { projectVoiceSpeechProcessingDisclosure } from '@/voice/settings/projectVoiceProcessingDisclosures';
 
@@ -161,7 +161,9 @@ export function buildVoiceConversationsPipeline(input: Readonly<{
     localThinkReadiness?: VoiceRoleReadiness | null;
 }>): Readonly<{ pipeline: VoiceSettingsPipeline; cardReadiness: VoiceRoleReadiness | null }> | null {
     const registry = input.registry ?? defaultRegistry;
-    const providerId = resolveVoiceProviderId(input.voice.providerId);
+    const savedProviderId = resolveStoredVoiceProviderId(input.voice.providerId);
+    const providerId = resolveVoiceProviderId(savedProviderId, registry)
+        ?? (input.readiness?.providerId === savedProviderId ? savedProviderId : null);
     if (!providerId) return null;
     if (providerId === 'local_conversation' || providerId === 'local_direct') {
         const steps = buildLocalVoiceConversationSteps(input.voice, input.machine, registry, input.localSpeechReadiness, input.localThinkReadiness);

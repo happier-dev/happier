@@ -13,7 +13,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { LANGUAGES, getLanguageDisplayName } from '@/constants/Languages';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
@@ -394,6 +394,7 @@ function BundledSpeechSettings(props: Readonly<{
           );
         }
         if (field.kind === 'number') {
+          // Keep the decimal separator so the schema can reject fractional input for integer fields.
           const saved = typeof value === 'number' ? String(value) : '';
           return (
             <React.Fragment key={field.key}>
@@ -413,6 +414,10 @@ function BundledSpeechSettings(props: Readonly<{
                     return '';
                   }
                   const next = Number(draft);
+                  if (field.integer && !Number.isInteger(next)) {
+                    Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.invalidValue'));
+                    return saved;
+                  }
                   if (!Number.isFinite(next) || next < (field.min ?? -Infinity) || next > (field.max ?? Infinity)) {
                     Modal.alert(t('common.error'), `${field.min}–${field.max}`);
                     return saved;
@@ -649,7 +654,7 @@ export function createBundledLocalTtsProviderSpec(
     detail: translateDescriptorKey(descriptor.detailKey),
     iconName: descriptor.iconName,
     Settings,
-    test: async ({ cfgTts, voice, sample }: LocalTtsProviderTestContext) => {
+    test: async ({ voice, sample, signal, isCurrent, registerPlaybackStopper }: LocalTtsProviderTestContext) => {
       if (!testDescriptor) {
         await Modal.alert(t('common.error'), t('common.unavailable'));
         return;
@@ -686,11 +691,13 @@ export function createBundledLocalTtsProviderSpec(
         entry,
         input: sample,
         correspondence,
+        signal,
       });
+      if (signal?.aborted || isCurrent?.() === false) return;
       await playAudioBytesWithStopper({
         bytes: result.bytes.buffer.slice(result.bytes.byteOffset, result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer,
         format: result.mimeType === 'audio/wav' ? 'wav' : 'mp3',
-        registerPlaybackStopper: () => () => {},
+        registerPlaybackStopper: registerPlaybackStopper ?? (() => () => {}),
       });
     },
   });

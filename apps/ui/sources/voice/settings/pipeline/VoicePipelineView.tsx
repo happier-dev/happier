@@ -44,7 +44,7 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
     pipeline: VoiceSettingsPipeline;
     /** The service's own readiness when no single step owns it (Local voice), said once under the steps. */
     cardReadiness?: VoiceRoleReadiness | null;
-    onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction']) => void;
+    onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction'], role: VoiceRoleReadiness['role']) => void;
     retryCheck?: (fact: VoiceSettingsRetryFact) => boolean;
     onPress?: () => void;
     layout?: 'auto' | 'rows';
@@ -80,7 +80,7 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
                     && (step.readiness.recoveryAction === 'retry' || step.readiness.selectedAgent?.runtimeTarget || onRecoveryAction)
                     ? {
                         label: step.readiness.actionLabel,
-                        onPress: () => recoverVoiceSettingsReadiness(step.readiness!.recoveryAction!, onRecoveryAction,
+                        onPress: () => recoverVoiceSettingsReadiness(step.readiness!.recoveryAction!, action => onRecoveryAction?.(action, step.readiness!.role),
                             { selectedAgent: step.readiness!.selectedAgent, navigate }, () => retryCheck?.(step.readiness!) ?? false),
                         testID: `${props.testID ?? 'settings.voice.pipeline'}.${step.key}.recover`,
                     }
@@ -96,7 +96,7 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
         action: card.recoveryAction && card.actionLabel && (card.recoveryAction === 'retry' || card.selectedAgent?.runtimeTarget || onRecoveryAction)
             ? {
                 label: card.actionLabel,
-                onPress: () => recoverVoiceSettingsReadiness(card.recoveryAction!, onRecoveryAction,
+                onPress: () => recoverVoiceSettingsReadiness(card.recoveryAction!, action => onRecoveryAction?.(action, card.role),
                     { selectedAgent: card.selectedAgent, navigate }, () => retryCheck?.(card) ?? false),
                 testID: `${props.testID ?? 'settings.voice.pipeline'}.recover`,
             }

@@ -314,7 +314,7 @@ export function RealtimeProviderFields(props: Readonly<{
         rightElement={<RealtimeRangeControl value={value} min={field.min} max={field.max} step={field.step}
           testID={`${fieldTestId(field)}.slider`} label={translate(title)} format={format}
           onCommit={(next) => { commitNumber(field, current, String(next)); }}
-          reset={value !== defaultValue ? <RoundButton testID={`${fieldTestId(field)}.default`} title={t('common.default')} size="small" display="inverted"
+          reset={(field.nullable === true ? typeof current === 'number' : value !== defaultValue) ? <RoundButton testID={`${fieldTestId(field)}.default`} title={t('common.default')} size="small" display="inverted"
             onPress={() => { if (field.nullable === true) write(field, null, props.providerId); else commitNumber(field, current, ''); }} /> : null}
         />} />;
     }
@@ -517,6 +517,7 @@ export function RealtimeProviderFields(props: Readonly<{
       const customRow = allowCustom && !hasCustomRow
         ? [{ id: '__custom__', title: tLoose('settingsVoice.realtimeProviders.options.custom') }]
         : [];
+      const selection = selectedId(field, value);
       const selectedRecord = record(value);
       const customId = typeof selectedRecord?.id === 'string' ? selectedRecord.id : textValue(value);
       return <React.Fragment key={key}>
@@ -531,7 +532,7 @@ export function RealtimeProviderFields(props: Readonly<{
         variant="selectable"
         search={isCatalog}
         searchPlaceholder={translate(field.searchPlaceholderKey)}
-        selectedId={selectedId(field, value)}
+        selectedId={selection}
         showCategoryTitles={false}
         matchTriggerWidth={true}
         connectToTrigger={true}
@@ -539,9 +540,10 @@ export function RealtimeProviderFields(props: Readonly<{
         itemRowProps={isCatalog ? { rightElementOutsidePressable: true } : undefined}
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{ title: translate(field.titleKey), subtitle: translate(field.subtitleKey), showSelectedSubtitle: false,
-          detailFormatter: () => isCatalog && !credentialUsable
-            ? credentialUnavailableDetail
-            : detail(value) }}
+          detailFormatter: (selected) => {
+            if (isCatalog && !credentialUsable) return credentialUnavailableDetail;
+            return selected?.title ?? (selection === '' ? rows.find(row => row.id === '')?.title : undefined) ?? detail(value);
+          } }}
         items={[...statusRows, ...rows, ...customRow]}
         onSelect={async (id) => {
           if (id === '__retry__') { props.onRequestCatalog(); return; }

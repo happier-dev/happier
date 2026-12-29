@@ -6,6 +6,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { Modal } from '@/modal';
+import { describeTtsSampleFailure } from '@/voice/settings/panels/localTts/ttsSampleFailureMessage';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -100,12 +102,18 @@ export function useRealtimeCatalogPreview(providerId: string, options?: Readonly
     const signal = previewLifetime.controller.signal;
     const result = await actions.execute('settings.invoke', { anchor: setting.anchor,
       ...(voiceId ? { input: { kind: 'voice_preview', voiceId } } : {}) }, { signal });
-    if (!localNeural && operation === 'preview' && result.ok && !signal.aborted) {
-      const receipt = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].safeParse(result.result);
-      const playing = readRealtimeCatalogPreview();
-      if (receipt.success && receipt.data.status === 'completed' && playing?.providerId === providerId && playing.voiceId === voiceId) {
-        ownedPreview.current = playing;
+    if (operation !== 'preview' || !result.ok || signal.aborted) return;
+    const receipt = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].safeParse(result.result);
+    if (!receipt.success) return;
+    if (localNeural) {
+      if (receipt.data.status === 'unavailable') {
+        Modal.alert(t('common.error'), describeTtsSampleFailure(receipt.data.reason ?? null));
       }
+      return;
+    }
+    const playing = readRealtimeCatalogPreview();
+    if (receipt.data.status === 'completed' && playing?.providerId === providerId && playing.voiceId === voiceId) {
+      ownedPreview.current = playing;
     }
   }, [actions.execute, localNeural, previewLifetime, providerId]);
   const stopPreview = React.useCallback(() => invoke('stopPreview'), [invoke]);

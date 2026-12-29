@@ -1,9 +1,8 @@
 import { builtInSettingUiDeclaration, defineSettingsPage, settingsHosts, type SettingRef, type SettingsPageDeclaration } from '@/components/settings/catalog/settingDeclarations';
-import { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding, voiceShareDefaultBinding } from './voiceSettingBinding';
+import { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding, voiceShareDefaultBinding, voiceExecutionMachineBinding } from './voiceSettingBinding';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectConversationLanguagePreference } from './language/conversationLanguage';
-import { voiceExecutionMachineBinding } from './executionMachineChoice';
 import { voiceMemoryRestoreBinding } from './memoryRestore';
 import { voiceDiagnosticsCaptureBinding } from '@/voice/diagnostics/diagnosticsSettings';
 import { voiceSettingsOperation } from './voiceSettingsOperation';

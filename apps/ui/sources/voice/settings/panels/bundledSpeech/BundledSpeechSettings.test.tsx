@@ -1287,6 +1287,30 @@ describe('BundledSpeechSettings', () => {
     expect(nativeAlert).toHaveBeenCalledOnce();
   });
 
+  it('rejects fractional values for the OpenAI-compatible character limit', async () => {
+    const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID)!;
+    const spec = createBundledLocalTtsProviderSpec(entry);
+    const setVoice = vi.fn();
+    const voice = voiceWithRootProviderConfig(OPENAI_COMPAT_TTS_ID, {
+      ...entry.providerSettings!.defaultConfig, baseUrl: 'https://speech.example/v1', maxInputCharacters: 4096,
+    });
+    const rendered = await renderScreen(React.createElement(spec!.Settings, {
+      cfgTts: VoiceLocalTtsSchema.parse({ provider: OPENAI_COMPAT_TTS_ID }),
+      setTts: vi.fn(), voice, setVoice, networkTimeoutMs: 15_000, popoverBoundaryRef: null,
+    }));
+    const field = 'plugins.openaiCompat.text.endpointInputLimitCharacters';
+    await typeIntoRow(rendered, field, '4096.5');
+    expect(setVoice).not.toHaveBeenCalled();
+    expect(nativeAlert).toHaveBeenCalledOnce();
+    await typeIntoRow(rendered, field, '4097');
+    expect(setVoice).toHaveBeenLastCalledWith(expect.objectContaining({
+      providers: expect.objectContaining({
+        [OPENAI_COMPAT_TTS_ID]: expect.objectContaining({ config: expect.objectContaining({ maxInputCharacters: 4097 }) }),
+      }),
+    }));
+  });
+
   it('validates descriptor-configured OpenAI-compatible TTS settings without carrying them over RPC', async () => {
     let playedBytes: Uint8Array | undefined;
     speechBoundary.encodedAudio.start.mockImplementationOnce(async uri => {
@@ -1340,6 +1364,52 @@ describe('BundledSpeechSettings', () => {
     expect(synthesize.mock.calls[0]?.[0]).not.toHaveProperty('voiceName');
     expect(speechBoundary.encodedAudio.start).toHaveBeenCalledTimes(1);
     expect(playedBytes).toEqual(new Uint8Array([1, 2, 3]));
+    expect(speechBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+  });
+
+  it.each(['synthesis', 'playback'] as const)('stops a bundled sample superseded during %s', async stage => {
+    const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const { createVoicePlaybackController } = await import('@/voice/runtime/playback/VoicePlaybackController');
+    const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID)!;
+    const spec = createBundledLocalTtsProviderSpec(entry);
+    const voice = voiceWithRootProviderConfig(OPENAI_COMPAT_TTS_ID, {
+      ...entry.providerSettings!.defaultConfig,
+      baseUrl: 'https://speech.example/v1', model: 'tts-1-hd', voiceName: 'alloy', format: 'mp3',
+    });
+    const abort = new AbortController();
+    const playback = createVoicePlaybackController();
+    const epoch = playback.captureEpoch();
+    const startedSynthesis = createDeferred<void>();
+    const pendingBytes = createDeferred<{ bytes: Uint8Array; mimeType: string }>();
+    const releasePlayback = speechBoundary.holdNextPlayback('encoded');
+    if (stage === 'synthesis') synthesize.mockImplementationOnce(async () => {
+      startedSynthesis.resolve();
+      return pendingBytes.promise;
+    });
+    const sample = spec!.test({
+      cfgTts: VoiceLocalTtsSchema.parse({ provider: OPENAI_COMPAT_TTS_ID }),
+      voice, sample: 'Hello', networkTimeoutMs: 15_000, signal: abort.signal,
+      isCurrent: () => playback.isEpochCurrent(epoch),
+      registerPlaybackStopper: playback.registerStopper.captureAttempt!(),
+    });
+    const settled = sample.then(() => undefined, () => undefined);
+    try {
+      const started = stage === 'synthesis' ? startedSynthesis.promise : releasePlayback.started;
+      expect(await Promise.race([started.then(() => true), settled.then(() => false)])).toBe(true);
+      abort.abort();
+      playback.interrupt();
+      if (stage === 'synthesis') {
+        pendingBytes.resolve({ bytes: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg' });
+        await Promise.race([settled, releasePlayback.started]);
+        expect(speechBoundary.encodedAudio.start).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(speechBoundary.encodedAudio.stop).toHaveBeenCalledOnce());
+      }
+    } finally {
+      pendingBytes.resolve({ bytes: new Uint8Array([1]), mimeType: 'audio/mpeg' });
+      releasePlayback();
+      await settled;
+    }
     expect(speechBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
   });
 

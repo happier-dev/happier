@@ -10,7 +10,8 @@ import {
     writeLocalConversationVoiceSettings,
     writeLocalDirectVoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
-import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { resolveVoiceRoleReadiness, type VoiceRoleReadiness } from '@/voice/registry/readiness';
 import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 import { getLocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/registry';
 import { getLocalTtsProviderSpec } from '@/voice/settings/panels/localTts/providers/registry';
@@ -38,6 +39,40 @@ describe('Dictation pipeline', () => {
         expect(hear('device')).toEqual({ kind: 'this_device' });
         expect(hear(resolveVoiceDictationSttSource(voice, registry))).toEqual({ kind: 'cloud' });
     });
+});
+
+it('keeps a selected service on the pipeline when its contribution disappears', () => {
+    const pluginId = 'example.voice';
+    const providerId = `${pluginId}/realtime`;
+    const missing = createVoiceProviderRegistry({});
+    const restored = createVoiceProviderRegistry({
+        builtIn: [{
+            kind: 'voice.conversation-provider.v1',
+            pluginId,
+            providerId,
+            settingsSectionId: providerId,
+            roles: ['realtime_conversation'],
+            requirements: [],
+            supportedPlatforms: ['web'],
+        }],
+    });
+    const voice = { ...voiceSettingsDefaults, providerId };
+    const read = (registry: typeof restored) => {
+        const readiness = resolveVoiceRoleReadiness({
+            registry, role: 'realtime_conversation', providerId, platform: 'web',
+            facts: { settings: 'ready', credential: 'ready', executionMachine: 'ready', serverFeature: 'ready' },
+        });
+        return buildVoiceConversationsPipeline({ voice, machine, serviceTitle: null, readiness, registry });
+    };
+    expect(read(missing)?.pipeline).toMatchObject({
+        providerId,
+        steps: [{ readiness: { status: 'unavailable', code: 'contribution_unavailable' } }],
+    });
+    expect(read(restored)?.pipeline).toMatchObject({ providerId, steps: [{ engine: { providerId } }] });
+    expect(read(restored)?.pipeline.steps[0]?.readiness?.code).not.toBe('contribution_unavailable');
+    expect(buildVoiceConversationsPipeline({
+        voice: { ...voice, providerId: null }, machine, serviceTitle: null, readiness: null, registry: missing,
+    })).toBeNull();
 });
 
 describe('local Voice pipeline', () => {
