@@ -66,7 +66,6 @@ import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/p
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { useWidgetDefinition } from '@/sync/domains/widgets/useWidgetDefinition';
 import { parseToken } from '@/utils/auth/parseToken';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema, WidgetLayoutFragmentSummaryV1Schema } from '@happier-dev/protocol/widgets';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '@happier-dev/protocol/account/publicProfile';
@@ -256,7 +255,7 @@ it.each([
     { accountId: 'owner', mayRead: true },
     { accountId: 'viewer', mayRead: true },
     { accountId: 'board-only-viewer', mayRead: false },
-])('opens the exact saved definition only with an Artifact grant for $accountId', async ({ accountId, mayRead }) => {
+])('names the saved Board widget only with definition access for $accountId', async ({ accountId, mayRead }) => {
     const saved = WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-definition', name: 'Board marks',
         sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
         inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
@@ -289,14 +288,31 @@ it.each([
     } });
     const viewer = getActiveServerAccountScope()!;
     const scope = { serverId: viewer.serverId, accountId: owner, owner: { kind: 'workBoard' as const, boardId: 'shared-board' } };
-    const hook = await renderHook(() => useWidgetDefinition(scope, { kind: 'artifact', artifactId: saved.id }, true,
-        accountId === owner ? undefined : viewer));
+    const instance: WidgetInstanceV1 = { v: 1, id: 'board-marks', definition: { kind: 'artifact', artifactId: saved.id }, bindings: {} };
+    const ref = { surface: scope, instanceId: instance.id };
+    const dispatch = async () => { throw new Error('Viewing the card must not write the Board'); };
+    const renderCard = (placed: WidgetInstanceV1) => (
+        <InjectedAuthProvider credentials={connection.credentials}>
+            <BoardWidgetCard boardId="shared-board" placement={{ kind: 'widget', ref, instance: placed, size: 'medium' }}
+                scope={scope} admittedViewer={accountId === owner ? undefined : viewer} descriptor={null} size="medium"
+                index={0} count={1} active readOnly dispatch={dispatch} testID="board-marks" />
+        </InjectedAuthProvider>
+    );
+    const screen = await renderScreen(renderCard(instance));
     try {
-        await vi.waitFor(() => expect(hook.getCurrent().state).not.toBe('loading'));
-        if (mayRead) expect(hook.getCurrent()).toMatchObject({ state: 'available', definition: saved });
-        else expect(hook.getCurrent()).toEqual({ state: 'unavailable', definition: null, reasonCode: 'widget_definition_not_found' });
+        if (mayRead) {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Granted by the owner'));
+            expect(screen.getTextContent()).toContain(saved.name);
+            await screen.update(renderCard({ ...instance, displayName: 'Renamed by the owner' }));
+            expect(screen.getTextContent()).toContain('Renamed by the owner');
+            expect(screen.getTextContent()).toContain('Granted by the owner');
+        } else {
+            await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).map(card => card.props.diagnosticCode))
+                .toContain('widget_definition_not_found'));
+            expect(screen.getTextContent()).not.toContain(saved.name);
+        }
         expect(callers).toEqual(new Set([accountId]));
-    } finally { await hook.unmount(); await connection.dispose(); }
+    } finally { await screen.unmount(); await connection.dispose(); }
 });
 
 it('renders an exact saved definition while unrelated layout reads remain pending', async () => {

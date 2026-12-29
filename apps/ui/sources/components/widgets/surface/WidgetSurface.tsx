@@ -72,7 +72,7 @@ export type WidgetSurfaceProps = Readonly<{
     onManagePlugin?: () => void;
     onIntrinsicHeightChange?: (height: number) => void;
     /** The frame observes this body's exact definition read; it never starts another read for its title. */
-    onDefinitionRead?: (state: MountedWidgetDefinitionV1['state']) => void;
+    onDefinitionRead?: (state: MountedWidgetDefinitionV1['state'], name?: string) => void;
     testID: string;
 }>;
 
@@ -215,10 +215,11 @@ function AuthoredInstanceBody(props: WidgetSurfaceProps): React.ReactElement {
         props.instance.definition, opened.definition, opened.artifact, props.accountLifetime,
         props.enabled !== false && props.othersCanWrite !== true,
     );
-    React.useEffect(() => {
-        props.onDefinitionRead?.(opened.state);
-    }, [props.onDefinitionRead, opened.state]);
     const definition = opened.definition;
+    const definitionName = definition?.name;
+    React.useEffect(() => {
+        props.onDefinitionRead?.(opened.state, definitionName);
+    }, [props.onDefinitionRead, opened.state, definitionName]);
     const reference = props.instance.definition;
     if (!definition || (reference.kind !== 'artifact' && reference.kind !== 'inline')) return <UnavailableInstalledWidget reasonKind="widget"
         unresolved={{ state: opened.state === 'loading' ? 'loading' : 'unavailable', reasonCode: opened.reasonCode ?? 'widget_type_unavailable' }}

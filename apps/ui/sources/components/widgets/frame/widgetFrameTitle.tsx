@@ -11,20 +11,27 @@ import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import type { MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
 
 const selectTitleFacts = (value: AppShellPluginUiProjectionValue) =>
-    ({ pluginUiProjection: value.pluginUiProjection, phase: value.phase });
+    ({ pluginUiProjection: value.pluginUiProjection, phase: value.phase, accountLifetime: value.accountLifetime });
 
 /** Frame presentation over the title owner; the mounted body's existing read supplies its outcome. */
 export function useWidgetFrameTitle(instance: WidgetInstanceV1, candidate: Readonly<{ title: string }> | null | undefined): Readonly<{
     title: string | React.ReactElement;
-    onDefinitionRead: (state: MountedWidgetDefinitionV1['state']) => void;
+    onDefinitionRead: (state: MountedWidgetDefinitionV1['state'], name?: string) => void;
 }> {
-    const { pluginUiProjection, phase } = useAppShellPluginUiProjection(selectTitleFacts);
-    const [read, setRead] = React.useState<Readonly<{ reference: WidgetInstanceV1['definition']; state: MountedWidgetDefinitionV1['state'] }> | null>(null);
-    const onDefinitionRead = React.useCallback((state: MountedWidgetDefinitionV1['state']) => {
-        setRead({ reference: instance.definition, state });
-    }, [instance.definition]);
+    const { pluginUiProjection, phase, accountLifetime } = useAppShellPluginUiProjection(selectTitleFacts);
+    const [read, setRead] = React.useState<Readonly<{
+        reference: WidgetInstanceV1['definition'];
+        accountLifetime: AppShellPluginUiProjectionValue['accountLifetime'];
+        state: MountedWidgetDefinitionV1['state'];
+        name: string | undefined;
+    }> | null>(null);
+    const onDefinitionRead = React.useCallback((state: MountedWidgetDefinitionV1['state'], name?: string) => {
+        setRead({ reference: instance.definition, accountLifetime, state, name });
+    }, [instance.definition, accountLifetime]);
+    const currentRead = read?.reference === instance.definition && read.accountLifetime === accountLifetime ? read : null;
     const title = resolveWidgetInstanceTitle(instance, candidate, {
-        definitionState: read?.reference === instance.definition ? read.state : 'loading',
+        definitionState: currentRead?.state ?? 'loading',
+        ...(currentRead?.name !== undefined ? { fallbackTitle: currentRead.name } : {}),
         pluginUiProjection, projectionPending: phase === 'establishing',
     });
     return { title: title ?? <WidgetFrameTitleSkeleton />, onDefinitionRead };
