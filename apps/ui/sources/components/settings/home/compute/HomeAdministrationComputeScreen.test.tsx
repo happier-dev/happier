@@ -526,6 +526,25 @@ describe('Cloud computers', () => {
         }
     });
 
+    it('opens and stops a retained cloud computer with no deployment providers', async () => {
+        const home = await openHome({ read: { isDeploymentLocked: true }, machines: [{
+            managedId: 'retained', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'removed-provider', size: 'large', since: Date.now() - 3_600_000,
+            status: 'running', canStop: true,
+        }] });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-empty');
+        expect(sent('machines/list')).toEqual([]);
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-stop:retained');
+        await page.pressByTestIdAsync('home-compute-stop:retained');
+        await appears(page, 'home-compute-running-empty');
+        expect(sent('machines/stop')).toEqual([{ managedId: 'retained' }]);
+        await page.pressByTestIdAsync('home-compute-tab:providers');
+        await appears(page, 'home-compute-empty');
+    });
+
     it('shows Stop for a bound restart and a running computer', async () => {
         const machine = { accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
             providerId: 'first', size: 'large' as const, since: Date.now() - 2 * 3_600_000 };

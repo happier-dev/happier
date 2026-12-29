@@ -11,7 +11,7 @@ import type { AppTextProps, AppTextInputProps } from '@/components/ui/text/Text'
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
 import { installSessionOpsNetworkBoundary, type SessionOpsRpcRequest } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirectoryResponseSchema,
@@ -421,6 +421,41 @@ describe('PathSelectionList', () => {
             await screen.pressByTestIdAsync('path-selection-list:path-root:option:recent:/work');
             expect(setSelectedPath.mock.calls).toEqual([['/work']]);
             expect(requestClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
+    it('browses and selects a rooted Windows folder from the New Session popover', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const parent = '\\work\\';
+        const folder = `${parent}repo`;
+        const machine = createMachineFixture({ id: 'm-1', metadata: createMachineMetadataFixture({
+            platform: 'win32', homeDir: 'C:\\Users\\tester', happyHomeDir: 'C:\\Users\\tester\\.happy-dev',
+        }) });
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ payload }) => ({
+            ok: true,
+            entries: payload.path === parent ? [{ type: 'directory', name: 'repo', path: folder }] : [],
+        }));
+        const setSelectedPath = vi.fn();
+        const setDraftSelectedPath = vi.fn();
+        const requestClose = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: machine, targetServerId: 'srv_1', selectedPath: 'C:\\Users\\tester',
+                setSelectedPath, setDraftSelectedPath,
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', `${parent}re`); });
+            await flushPathSelectionDynamicResolver();
+            const rowId = `path-selection-list:path-root:option:in-folder:${folder}`;
+            expect(screen.findByTestId(rowId)).not.toBeNull();
+            await screen.pressByTestIdAsync(rowId);
+            expect(setDraftSelectedPath).toHaveBeenLastCalledWith(folder);
+            expect(setSelectedPath).toHaveBeenCalledWith(folder);
         } finally { await screen.unmount(); }
     });
 

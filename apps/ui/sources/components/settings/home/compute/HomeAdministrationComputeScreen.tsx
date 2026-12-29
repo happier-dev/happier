@@ -57,28 +57,10 @@ function ComputeBody({ context }: Readonly<{ context: HomeAdministrationContext 
 
 function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
   const { context, owner, read } = props;
-  const [tab, setTab] = React.useState<Tab>('providers');
-  if (read.providers.length === 0) {
-    return (
-      <ItemGroup>
-        <SurfaceStateCard
-          testID="home-compute-empty"
-          kind="empty"
-          size="details"
-          iconName="desktop"
-          title={t('homeGovernance.compute.emptyTitle')}
-          reason={t('homeGovernance.compute.emptyBody', { providers: read.choices.map(({ name }) => name).join(', ') })}
-          note={t('homeGovernance.compute.emptyNote')}
-          action={read.isDeploymentLocked ? undefined : {
-            testID: 'home-compute-empty-add',
-            label: t('homeGovernance.compute.addProvider'),
-            disabled: !owner.canChange,
-            onPress: () => owner.showKeySheet({ kind: 'connect' }),
-          }}
-        />
-      </ItemGroup>
-    );
-  }
+  const [selectedTab, setTab] = React.useState<Tab>('providers');
+  // Computers can outlive the provider that made them, so Running stays reachable; nobody can start one without a provider.
+  const hasProviders = read.providers.length > 0;
+  const tab = !hasProviders && selectedTab === 'access' ? 'providers' : selectedTab;
   const { running } = computeTotals(read);
   return (
     <>
@@ -90,7 +72,7 @@ function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner
           tabs={[
             { id: 'providers', label: t('homeGovernance.compute.providers') },
             { id: 'running', label: t('homeGovernance.compute.running'), ...(running > 0 ? { count: String(running) } : {}) },
-            { id: 'access', label: t('homeGovernance.compute.access') },
+            ...(hasProviders ? [{ id: 'access' as const, label: t('homeGovernance.compute.access') }] : []),
           ]}
           activeTabId={tab}
           onSelectTab={setTab}
@@ -98,8 +80,31 @@ function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner
       </ItemGroup>
       {tab === 'running' ? <ComputeMachines owner={owner} read={read} />
         : tab === 'access' ? <HomeComputeAccessTab context={context} owner={owner} read={read} />
-          : <ProvidersTab context={context} owner={owner} read={read} />}
+          : hasProviders ? <ProvidersTab context={context} owner={owner} read={read} />
+            : <ComputeSetup owner={owner} read={read} />}
     </>
+  );
+}
+
+function ComputeSetup({ owner, read }: Readonly<{ owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
+  return (
+    <ItemGroup>
+      <SurfaceStateCard
+        testID="home-compute-empty"
+        kind="empty"
+        size="details"
+        iconName="desktop"
+        title={t('homeGovernance.compute.emptyTitle')}
+        reason={t('homeGovernance.compute.emptyBody', { providers: read.choices.map(({ name }) => name).join(', ') })}
+        note={t('homeGovernance.compute.emptyNote')}
+        action={read.isDeploymentLocked ? undefined : {
+          testID: 'home-compute-empty-add',
+          label: t('homeGovernance.compute.addProvider'),
+          disabled: !owner.canChange,
+          onPress: () => owner.showKeySheet({ kind: 'connect' }),
+        }}
+      />
+    </ItemGroup>
   );
 }
 

@@ -645,6 +645,7 @@ export function useSessionPathChoicePopover(
         return (
           <NewSessionPopoverPathSelectionContent
             machineHomeDir={params.machineHomeDir || params.selectedMachine?.metadata?.homeDir || '/home'}
+            machinePlatform={params.selectedMachine?.metadata?.platform ?? null}
             selectedPath={params.selectedPath}
             initialSuggestionMode="history"
             onChangeSelectedPath={params.setSelectedPath}
@@ -705,6 +706,7 @@ export function useSessionPathChoicePopover(
       params.readRecentPaths,
       params.selectedMachine?.id,
       params.selectedMachine?.metadata?.homeDir,
+      params.selectedMachine?.metadata?.platform,
       params.machineHomeDir,
       params.selectedPath,
       params.setDraftSelectedPath,
