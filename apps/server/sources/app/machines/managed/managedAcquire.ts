@@ -171,13 +171,18 @@ export async function admitManagedAcquire(params: Readonly<{
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
     /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself, and waits for this computer. */
-    homeCreation?: Readonly<{ agentStart?: ManagedAcquireStartV1; required?: true }>;
+    homeCreation?: Readonly<{ agentStart?: ManagedAcquireStartV1; required?: true; keepReady?: true }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
     | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
 Promise<ManagedAcquireAdmissionResult> {
     let transactionStarted = false;
     try {
         const request = params.input;
+        const keepReady = params.homeCreation?.keepReady;
+        if ('keepReady' in request.input && request.input.keepReady
+            && (!keepReady || request.continuationPresent || request.reuseIdle || request.acquisitionMode || 'reuse' in request.input)) {
+            throw new ManagedMachineError('invalid_request');
+        }
         const review = params.hostedPreset ? { homeId: params.input.input.selection.homeId, controller: undefined,
             retention: undefined, wakeOnAcceptedMessage: undefined } : resolveManagedAcquireReviewV1(params.input.input);
         const admittedSessionPreset = params.sessionPresetAcquisition !== undefined
@@ -293,11 +298,11 @@ Promise<ManagedAcquireAdmissionResult> {
                         : { accountId: params.requesterAccountId, authentication: params.authentication }),
                     ...request.input.selection, boundController: review.controller,
                     ...(params.hostedPreset && !escrowCopy && !privateAllocationId ? { hosted: true } : {}),
-                    ...(request.reuseIdle || reuse ? { checkCapacity: false } : {}) });
+                    ...(request.reuseIdle || reuse || keepReady ? { checkCapacity: false } : {}) });
                 if (selected.kind === "conflict") throw new ManagedMachineError("request_conflict");
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);
                 if (selected.delegated && params.managedAcquireDelegation !== true && !admittedSessionPreset) throw new ManagedMachineError('permission_denied');
-                if (snapshot && !request.reuseIdle && !await hasMachinePresetAcquireCapacityInTx(tx, {
+                if (snapshot && !request.reuseIdle && !keepReady && !await hasMachinePresetAcquireCapacityInTx(tx, {
                     homeId: review.homeId, id: selected.preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null,
                 })) throw new ManagedMachineError('preset_limit_reached');
                 const controller = selected.preset.controller ?? (request.acquisitionMode ? review.controller : undefined);
@@ -306,6 +311,16 @@ Promise<ManagedAcquireAdmissionResult> {
                 const preset = { id: selected.preset.id, revision: selected.preset.revision,
                     setupRevision: selected.preset.setupRevision ?? 0,
                     configurationRevision: selected.preset.configurationRevision ?? 0 } as const;
+                const machinePoolId = (request.input.selection as PresetAcquireInput['selection']).poolId;
+                if (keepReady) {
+                    if (!machinePoolId) throw new ManagedMachineError('invalid_request');
+                    await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
+                        poolId: machinePoolId, presetId: preset.id, keepReady });
+                    if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId,
+                        id: preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null })) {
+                        throw new ManagedMachineError('preset_limit_reached');
+                    }
+                }
                 let presetContent = ManagedAdmissionPresetContentV1Schema.parse(selected.presetContent);
                 if (privateAllocationId && selected.preset.contentEncryptionMode !== 'e2ee') {
                     throw new ManagedMachineError('automation_rearm_required');
@@ -465,8 +480,7 @@ Promise<ManagedAcquireAdmissionResult> {
                         throw new ManagedMachineError('preset_limit_reached');
                     }
                 }
-                const machinePoolId = (request.input.selection as PresetAcquireInput['selection']).poolId;
-                if (machinePoolId) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
+                if (machinePoolId && !keepReady) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
                     poolId: machinePoolId, presetId: preset.id });
                 if (params.hostedPreset || homeCreation) {
                     if (requester?.status !== 'active') throw new ManagedMachineError('permission_denied');

@@ -150,7 +150,9 @@ export function readManagedJsonEqualityOperand(value: unknown): Prisma.InputJson
     return parsed.data;
 }
 
-const StoredManagedOpaquePresetComputeInputSchema = z.omit(ManagedAdmissionComputeInputV1Schema.def.options[1], { presetContentOverride: true });
+const StoredManagedOpaquePresetComputeInputSchema = z.omit(ManagedAdmissionComputeInputV1Schema.def.options[1], {
+    presetContentOverride: true, keepReady: true,
+});
 const StoredManagedComputeInputSchema = z.union([
     z.extend(z.omit(ManagedAdmissionComputeInputV1Schema.def.options[0], { enrollmentIdentity: true }), {
         enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
@@ -328,7 +330,7 @@ export function readManagedOpaquePresetContentOverride(row: Pick<StoredManagedMa
 export function projectManagedAcquisitionComputeInput(input: ManagedAdmissionInputV1['input']): NonNullable<StoredManagedAdmission['computeInput']> {
     if (!isManagedPresetAcquireInputV1(input)) return input;
     // A replay returns the first retained ciphertext even when a retry carries another one.
-    const { presetContentOverride: _override, ...computeInput } = input;
+    const { presetContentOverride: _override, keepReady: _admissionOnly, ...computeInput } = input;
     return computeInput;
 }
 

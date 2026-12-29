@@ -4,6 +4,8 @@ import { Pressable, View } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isMachinePoolPresetMemberV1, type MachinePoolAudienceV1, type MachinePoolMemberEligibilityV1, type MachinePoolMemberInputV1, type MachinePoolMemberStateV1, type MachinePoolMemberV1, type MachinePoolPresetMemberInputV1, type MachinePoolRoutingV1, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -26,7 +28,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useMachineListForServer, useStorage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeDisplayBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
@@ -34,6 +36,7 @@ import { createMachinePool, deleteMachinePool, getMachinePoolMemberEligibility, 
 import { useMachinePoolProjections, type MachinePoolProjection } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { randomUUID } from '@/platform/randomUUID';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
@@ -61,7 +64,12 @@ import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { MachinePoolPresetMemberSheet } from './MachinePoolPresetMemberSheet';
 import { canKeepPoolPresetReady, describeKeepReadyCost, missingKeepReadyStarts, startKeepReadyComputers } from './machinePoolKeepReady';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { describeManagedCreationFailureCode } from '../managed/managedCreationPresentation';
+import { formatCloudComputerHoursReset, readCloudComputerAsleepHours, type CloudComputerFunding } from '../managed/cloudComputerPresentation';
+import { useCloudComputerOffer } from '../managed/useCloudComputerOffer';
+import { useManagedMachineInventory } from '../managed/useManagedMachineInventory';
+import { useManagedMachineStartOffer } from '../managed/useManagedMachineStartOffer';
 
 type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
 const draftFromView = (view: MachinePoolViewV1 | null): Draft => {
@@ -72,6 +80,31 @@ const single = (value: string | string[] | undefined) => Array.isArray(value) ? 
 const NO_MACHINES: readonly Machine[] = [];
 const MORE_TEAMS = '__more_teams__';
 const tierLabel = (tier: number) => tier === 0 ? t('machinePools.primary') : t('machinePools.fallback', { number: tier });
+
+type KeepReadyShortfall = Readonly<{
+    refusal?: string;
+    funding?: CloudComputerFunding;
+    existing?: ManagedMachineV1;
+}>;
+
+function MachinePoolPresetItem({ shortfall, binding, generalOffer, subtitle, accessibilityLabel, ...item }: React.ComponentProps<typeof Item> & Readonly<{
+    shortfall?: KeepReadyShortfall;
+    binding: ServerCredentialAccountScopeBinding | null;
+    generalOffer: CloudComputerOfferV1 | null;
+}>) {
+    const { refusal, existing, funding } = shortfall ?? {};
+    const { blockedWake } = useManagedMachineStartOffer(binding, refusal ? null : existing ?? null, funding ?? null);
+    const hoursUsedUp = existing
+        ? blockedWake?.kind === 'hoursUsedUp'
+        : readCloudComputerAsleepHours(funding ?? null, generalOffer) === 'usedUp';
+    const reason = refusal ?? (blockedWake?.kind === 'acquisition_disabled'
+        ? describeManagedAcquisitionRefusal(blockedWake.kind)
+        : hoursUsedUp ? t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) }) : null);
+    return <Item {...item}
+        subtitle={reason ? [subtitle, reason].join(' · ') : subtitle}
+        accessibilityLabel={reason ? [accessibilityLabel, reason].join('. ') : accessibilityLabel}
+    />;
+}
 
 function MachinePoolSelectionListModalContent(props: Readonly<{
     testID: string;
@@ -326,12 +359,16 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             .map((member) => {
                 const id = machinePoolMemberId(member);
                 const saved = savedById.get(id);
+                const started = startedBy(saved);
+                const readyCount = started.filter(machine => machine.state === 'connected').length;
+                const keepReadyTarget = isMachinePoolPresetMemberV1(member) && member.enabled ? member.keepReadyMachines ?? 0 : 0;
                 return {
                     member, id,
                     label: isMachinePoolPresetMemberV1(member)
                         ? presets.get(id)?.name ?? t('machinePools.presetMember') : labels.get(id) ?? id,
                     savedState: saved && !isMachinePoolPresetMemberV1(saved) ? saved.state : undefined,
-                    started: startedBy(saved).map((machine) => ({ ...machine, label: labels.get(machine.machineId) ?? machine.machineId })),
+                    started: started.map((machine) => ({ ...machine, label: labels.get(machine.machineId) ?? machine.machineId })),
+                    readyCount, keepReadyTarget,
                 };
             })
             // The machines you own are used before machines started from a preset, so they are listed first.
@@ -340,6 +377,27 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 || a.label.localeCompare(b.label)
                 || a.id.localeCompare(b.id));
     }, [draft.members, existing, machines, presets]);
+    const shortKeepReadyRows = React.useMemo(() => orderedMembers.filter(({ id, readyCount, keepReadyTarget }) =>
+        readyCount < keepReadyTarget && !invalidMemberIds.has(id)), [invalidMemberIds, orderedMembers]);
+    const readManagedShortfalls = shortKeepReadyRows.some(({ started }) => started.some(machine => machine.state === 'offline'));
+    const { machinesByEnrolledMachineIdByServerId } = useManagedMachineInventory(readManagedShortfalls ? presetServerIds : []);
+    const managedByEnrolledId = machinesByEnrolledMachineIdByServerId[props.serverId];
+    const shortfalls = new Map(shortKeepReadyRows.map(({ id, started }) => {
+        const stopped = started.flatMap(machine => {
+            const managed = machine.state === 'offline' ? managedByEnrolledId?.[machine.machineId] : undefined;
+            return managed ? [managed] : [];
+        });
+        const refusal = stopped.map(machine => {
+            const code = machine.startRefusal ?? machine.homeCreation?.errorCode;
+            return code ? describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code }) : undefined;
+        }).find(Boolean);
+        const funding = presets.get(id)?.funding;
+        const existing = stopped.find(machine => machine.allocation === 'bound');
+        return [id, { refusal, funding: funding?.kind === 'home' ? funding : undefined, existing }] as const;
+    }));
+    const { offer: generalOffer } = useCloudComputerOffer(binding, {
+        enabled: [...shortfalls.values()].some(({ refusal, funding, existing }) => !refusal && funding && !existing),
+    });
     React.useEffect(() => {
         const firstInvalid = orderedMembers.find(({ id }) => invalidMemberIds.has(id));
         if (!firstInvalid) return;
@@ -856,16 +914,24 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             >
                 {orderedMembers
                     .filter(({ member }) => member.priorityTier === tier)
-                    .map(({ member, id, label, savedState, started }) => {
+                    .map(({ member, id, label, savedState, started, readyCount, keepReadyTarget }) => {
                         const ineligible = invalidMemberIds.has(id);
                         if (isMachinePoolPresetMemberV1(member)) {
                             const preset = presets.get(id);
+                            const ready = keepReadyTarget > 0
+                                ? t('machinePools.keepReady') + ' ' + formatWithCachedNumberFormatter(readyCount)
+                                    + '/' + formatWithCachedNumberFormatter(keepReadyTarget)
+                                : null;
                             const summary = [
                                 t('machinePools.presetMemberSummary', { started: started.length, maximum: member.maximumMachines, sessions: member.sessionsPerMachine }),
+                                ready,
                                 member.enabled ? null : t('machinePools.pausedState'),
                             ].filter(Boolean).join(' · ');
                             return <React.Fragment key={id}>
-                                <Item
+                                <MachinePoolPresetItem
+                                    shortfall={shortfalls.get(id)}
+                                    binding={binding}
+                                    generalOffer={generalOffer}
                                     testID={`settings.machinePools.editor.member.${id}`}
                                     pressableRef={getMemberRowRef(id)}
                                     title={label}

@@ -881,8 +881,10 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             && !pressed) {
             throw new ManagedMachineError('acquisition_disabled');
         }
-        return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId,
-            ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : homeMade ? { homeCreation: { required: true } } : {}),
+        const keepReady = pressed && 'keepReady' in pressed && pressed.keepReady;
+        const homeCreation = keepReady ? { required: true as const, keepReady }
+            : pressed ? { agentStart: pressed.agentStart } : homeMade ? { required: true as const } : undefined;
+        return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId, homeCreation,
             ...(reviewedSessionAcquire
                 ? rootBinding?.sessionPresetAcquisition ? { sessionPresetAcquisition: rootBinding.sessionPresetAcquisition }
                     : { machinePolicySandbox: true } : {}),

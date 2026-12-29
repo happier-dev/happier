@@ -7,6 +7,7 @@ export const MANAGED_LIFECYCLE_PENDING = 'managed_lifecycle_pending';
 /** Why `credential_unavailable`: the launch names no account for the provider that creates the computer. */
 export const CLOUD_ACCOUNT_NOT_CONNECTED = 'cloud_account_not_connected';
 export const HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET = 'hosted_launch_requires_plain_preset';
+export const POOL_KEEP_READY_MET = 'pool_keep_ready_met';
 export const CONCURRENT_COMPUTER_LIMIT_REACHED = 'concurrent_computer_limit_reached';
 
 export function readHostedPresetLaunchRefusalV1(mode: 'plain' | 'e2ee' | null) {
@@ -22,7 +23,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',
   // Only the Home could make this computer, and the preset's owner hasn't allowed cloud runs.
   'cloud_runs_required',
-  'preset_not_found', 'preset_archived', 'preset_limit_reached', 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
+  'preset_not_found', 'preset_archived', 'preset_limit_reached', POOL_KEEP_READY_MET, 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
   'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required', 'plan_lapsed',
   'insufficient_credits', 'spend_limit_reached', CONCURRENT_COMPUTER_LIMIT_REACHED, 'lease_unavailable',
   // Happier only works on this computer; it was made elsewhere and is changed and deleted there.

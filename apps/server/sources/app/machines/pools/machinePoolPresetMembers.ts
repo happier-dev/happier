@@ -1,6 +1,7 @@
 import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { POOL_KEEP_READY_MET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
@@ -107,14 +108,15 @@ export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePo
  * The Pool must be the requester's own and hold this setup; its maximum counts only the computers it started.
  */
 export async function requireMachinePoolPresetPlaceInTx(tx: Tx, input: Readonly<{
-    accountId: string; poolId: string; presetId: string;
+    accountId: string; poolId: string; presetId: string; keepReady?: true;
 }>): Promise<void> {
     const member = await tx.machinePoolPresetMember.findFirst({
         where: { poolId: input.poolId, presetId: input.presetId, enabled: true, pool: { accountId: input.accountId } },
-        select: { maximumMachines: true },
+        select: { maximumMachines: true, keepReadyMachines: true },
     });
     if (!member) throw new ManagedMachineError('preset_not_found');
-    if (await countMachinePoolPresetMachinesInTx(tx, input.poolId, input.presetId) >= member.maximumMachines) {
-        throw new ManagedMachineError('preset_limit_reached');
+    const maximum = input.keepReady ? Math.min(member.keepReadyMachines, member.maximumMachines) : member.maximumMachines;
+    if (maximum === 0 || await countMachinePoolPresetMachinesInTx(tx, input.poolId, input.presetId) >= maximum) {
+        throw new ManagedMachineError(input.keepReady ? POOL_KEEP_READY_MET : 'preset_limit_reached');
     }
 }

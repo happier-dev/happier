@@ -3,6 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { ManagedMachineReadV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { POOL_KEEP_READY_MET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolMemberEligibilityV1, MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
@@ -18,7 +21,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { SelectionListStep } from '@/components/ui/selectionList';
@@ -38,6 +41,7 @@ import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands }
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { formatCloudComputerHoursReset } from '../managed/cloudComputerPresentation';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
 function ApprovalCommandPublication() {
@@ -665,7 +669,10 @@ describe('MachinePoolEditorScreen', () => {
         const pool = twoTierPool(1);
         const poolId = pool.pool.id;
         boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [...pool.pool.members, { presetId: 'preset-home', priorityTier: 0, enabled: true,
-            maximumMachines: 3, sessionsPerMachine: 1, machines: [{ machineId: 'machine-started', state: 'offline' }] }] } }];
+            maximumMachines: 3, sessionsPerMachine: 1, keepReadyMachines: 2, machines: [
+                { machineId: 'machine-started', state: 'offline' },
+                { machineId: 'machine-connected', state: 'connected' },
+            ] }] } }];
         boundaries.presets = [
             createPlainManagedMachinePresetFixture({ id: 'preset-home', homeId, revision: 4, name: 'Cloud box',
                 owner: { kind: 'account', accountId: 'account-a' }, launch,
@@ -689,6 +696,8 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => picker.onSelect('preset-own'));
         expect(sheet().keepReadyCost).toBeUndefined();
 
+        expect(screen.findAllByTestId('settings.machinePools.editor.member.preset-home')
+            .some(node => node.props.subtitle?.includes(`${t('machinePools.keepReady')} 1/2`))).toBe(true);
         await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
         const cost = t('machinePools.keepReadyBilled', { count: 3, hours: '72' });
         expect(sheet().keepReadyCost?.(3)).toBe(cost);
@@ -702,12 +711,73 @@ describe('MachinePoolEditorScreen', () => {
         expect(boundaries.update.mock.calls[0]?.[1]?.members).toContainEqual(expect.objectContaining({ presetId: 'preset-home', keepReadyMachines: 3 }));
         const acquired = () => boundaries.request.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/managed/controller/admit'));
         await vi.waitFor(() => expect(acquired().length).toBeGreaterThan(0));
-        expect(JSON.stringify(await readInput(acquired()[0]![1]))).toContain(`"poolId":"${poolId}"`);
+        expect(acquired()).toHaveLength(1);
+        expect(await readInput(acquired()[0]![1])).toMatchObject({ input: { keepReady: true, selection: { poolId } } });
         // This Home refuses it: the page is gone already, so a message says so.
         await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[0]).toBe(t('machinePools.keepReadyStartFailed')));
     });
 
-    it('starts one computer on direct Save after resuming an empty preset with a retained keep-ready target', async () => {
+    it.each(['creation', 'paused', 'hours'] as const)('shows a short Keep ready row with its existing %s reason', async reason => {
+        const profile = getServerProfileById(boundaries.serverId);
+        const homeId = profile?.serverIdentityId ?? 'srv_pools_editor_keep_ready';
+        await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
+        boundaries.serverId = homeId;
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        await getServerFeaturesSnapshot({ serverId: homeId, force: true });
+        const presetId = 'preset-home';
+        const preset = createPlainManagedMachinePresetFixture({ id: presetId, homeId, revision: 1, name: 'Cloud box',
+            owner: { kind: 'account', accountId: 'account-a' }, funding: { kind: 'home', size: 'small' } });
+        boundaries.presets = [preset];
+        const managedId = 'managed-offline';
+        const machineId = 'machine-offline';
+        const pool = poolView(1);
+        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [{
+            presetId, priorityTier: 0, enabled: true, maximumMachines: 3, sessionsPerMachine: 1, keepReadyMachines: 3,
+            machines: [{ machineId: 'machine-ready', state: 'connected' },
+                ...(reason === 'hours' ? [] : [{ machineId, state: 'offline' as const }])],
+        }] } }];
+        const read = ManagedMachineReadV1Schema.parse({
+            machine: { id: managedId, homeId, custodianAccountId: 'account-a', enrolledMachineId: machineId, allocation: 'bound',
+                creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: true, preset: { id: presetId, revision: 1, contentEncryptionMode: 'plain' },
+                ...(reason === 'creation' ? { homeCreation: { errorCode: 'machine_registration_unconfirmed' } } : {}) },
+            presetContent: { content: preset.content, recipientEnvelope: null },
+        });
+        boundaries.request.mockImplementation(async (url, init) => {
+            const { pathname, searchParams } = new URL(url);
+            if (pathname === managedMachineActionEndpointPathV1('machines.managed.list')) return Response.json({ machines: [read] });
+            if (pathname === CLOUD_COMPUTER_OFFER_PATH_V1) {
+                return Response.json({ sizes: ['small'], sources: [{
+                    includedMillicredits: 30_000, availableMillicredits: reason === 'hours' ? 0 : 20_000,
+                }], ...(reason === 'paused' && searchParams.get('existingManagedId') === managedId
+                    && searchParams.get('existingStartRefusal') === '1' ? { existingStartRefusal: 'acquisition_disabled' } : {}) });
+            }
+            return actionResponse(url, init);
+        });
+        await publishBoundaryState();
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+        Reflect.set(sync, 'credentials', credentials);
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
+
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={homeId} poolId={pool.pool.id} />);
+        const cause = reason === 'creation' ? t('managedMachines.creation.registrationUnconfirmed')
+            : reason === 'paused' ? t('session.startFailure.cause.acquisition_disabled')
+                : t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) });
+        const summary = `${t('machinePools.keepReady')} 1/3 · ${cause}`;
+
+        await vi.waitFor(() => {
+            const requests = boundaries.request.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search);
+            const subtitles = screen.findAllByTestId(`settings.machinePools.editor.member.${presetId}`)
+                .flatMap(node => typeof node.props.subtitle === 'string' ? [node.props.subtitle] : []);
+            expect(subtitles, requests.join(' ')).toEqual(expect.arrayContaining([expect.stringContaining(summary)]));
+        });
+    });
+
+    it.each([
+        { edit: 'resume', expectedStarts: 1 },
+        { edit: 'rename while filling', expectedStarts: 0 },
+    ])('requests $expectedStarts Keep ready starts on Save after $edit', async ({ edit, expectedStarts }) => {
         const homeId = 'srv_pools_editor_keep_ready';
         await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
         boundaries.serverId = homeId;
@@ -718,30 +788,51 @@ describe('MachinePoolEditorScreen', () => {
             launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
             hostedProviderSecretRef: { resourceId: 'provider-key', resourceRevision: 1 },
         })];
-        const paused = { presetId: 'preset-home', priorityTier: 0, enabled: false, maximumMachines: 3,
-            sessionsPerMachine: 1, keepReadyMachines: 1, machines: [] };
+        const resume = edit === 'resume';
+        const member = { presetId: 'preset-home', priorityTier: 0, enabled: !resume, maximumMachines: 3,
+            sessionsPerMachine: 1, keepReadyMachines: 3, machines: resume ? [] : [
+                { machineId: 'ready-one', state: 'connected' as const },
+                { machineId: 'ready-two', state: 'connected' as const },
+            ] };
         const pool = poolView(1);
-        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [paused] } }];
+        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [member] } }];
         await publishBoundaryState();
         const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
         Reflect.set(sync, 'credentials', credentials);
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
-        boundaries.update.mockResolvedValue({ ...pool, pool: { ...pool.pool, revision: 2, members: [{ ...paused, enabled: true }] } });
+        boundaries.update.mockResolvedValue({ ...pool, pool: { ...pool.pool, revision: 2, members: [{ ...member, enabled: true }] } });
+        if (resume) {
+            boundaries.request.mockImplementation((url, init) => url.endsWith('/v1/machines/managed/controller/admit')
+                ? Promise.resolve(Response.json({ code: POOL_KEEP_READY_MET }, { status: 409 }))
+                : actionResponse(url, init));
+        }
 
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<ModalProvider><MachinePoolEditorScreen serverId={homeId} poolId={pool.pool.id} /></ModalProvider>);
         await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/machines/presets/list'))).toBe(true));
-        await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
-        await screen.pressByTestIdAsync('settings.machinePools.editor.presetSheet.resume');
+        if (resume) {
+            await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
+            await screen.pressByTestIdAsync('settings.machinePools.editor.presetSheet.resume');
+        } else {
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Renamed Pool'));
+        }
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
 
         await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
         expect(boundaries.update.mock.calls[0]?.[1].members).toEqual([
-            expect.objectContaining({ presetId: 'preset-home', enabled: true, keepReadyMachines: 1 }),
+            expect.objectContaining({ presetId: 'preset-home', enabled: true, keepReadyMachines: 3 }),
         ]);
         const admissions = () => boundaries.request.mock.calls.filter(([url]) => url.endsWith('/v1/machines/managed/controller/admit'));
-        await vi.waitFor(() => expect(admissions()).toHaveLength(1));
-        expect(JSON.stringify(await readInput(admissions()[0]![1]))).toContain(`"poolId":"${pool.pool.id}"`);
+        if (resume) {
+            await vi.waitFor(() => expect(admissions()).toHaveLength(expectedStarts));
+            expect(await readInput(admissions()[0]![1])).toMatchObject({ input: { keepReady: true, selection: { poolId: pool.pool.id } } });
+            await act(async () => {});
+            expect(Modal.alert).not.toHaveBeenCalled();
+        } else {
+            expect(boundaries.update.mock.calls[0]?.[1].name).toMatchObject({ content: { t: 'plain', v: 'Renamed Pool' } });
+            await act(async () => {});
+            expect(admissions()).toHaveLength(expectedStarts);
+        }
     });
 
     it('pauses a member for new sessions from its row menu', async () => {

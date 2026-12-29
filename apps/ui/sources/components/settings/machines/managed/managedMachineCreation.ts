@@ -170,6 +170,7 @@ export function buildManagedMachineAcquireInput(
     draft: ManagedMachineCreationDraft,
     agentStart?: ManagedAcquireStartV1,
     reuse?: true,
+    keepReady?: true,
 ): ManagedAcquireInputV1 | null {
     const common = {
         ...(draft.archiveEffect && draft.archiveEffect !== 'keep' ? { creationScopeRetention: { effect: draft.archiveEffect } } : {}),
@@ -181,7 +182,7 @@ export function buildManagedMachineAcquireInput(
         return { selection: draft.selection, homeFunding: draft.presetOrigin.homeFunding };
     }
     const candidate = isDeferredManagedMachineAuthorPresetDraft(draft)
-        ? { ...common, selection: draft.selection, controller: draft.presetOrigin.controller,
+        ? { ...common, ...(keepReady ? { keepReady } : {}), selection: draft.selection, controller: draft.presetOrigin.controller,
             ...(draft.presetOrigin.retention ? { retention: draft.presetOrigin.retention } : {}),
             ...(draft.presetOrigin.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: draft.presetOrigin.wakeOnAcceptedMessage } : {}),
             presetContentOverride: draft.presetContentOverride }
@@ -348,6 +349,7 @@ type ManagedMachineCreationRun = Readonly<{
     reuse?: true;
     workflowComputerStart?: true;
     acquireOnly?: true;
+    keepReady?: true;
     reviewEnrolledDelete?: true;
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
     scope: ServerAccountScope;
@@ -624,7 +626,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted
             ? buildManagedInstallationRetryInput(alreadyAdmitted)
-            : draft && buildManagedMachineAcquireInput(draft, input.agentStart, input.reuse);
+            : draft && buildManagedMachineAcquireInput(draft, input.agentStart, input.reuse, input.keepReady);
         if (!actionInput) return fail('content_unavailable');
         const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
             | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({

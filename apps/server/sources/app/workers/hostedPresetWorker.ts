@@ -15,10 +15,11 @@ import {
     type ManagedHostedLifecycleV1,
     type ManagedMachineV1,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET, POOL_KEEP_READY_MET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { admitHostedWakeStartInTx, reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { destroyHostedPresetMachine, HostedMachineGoneError, readHostedNativeTarget, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
@@ -80,6 +81,7 @@ import {
     enrollHostedPresetSandboxInTx,
     findAndClaimStoppedHostedPresetMachineInTx,
     readQueuedUnassignedHostedRunIds,
+    computeHostedPresetAcquireRequestEnvelopeDigest,
     findReusableHostedPresetMachineCandidateInTx,
     findSilentHostedPresetMachineInTx,
     issueHostedPresetControllerJobCapabilityInTx,
@@ -814,6 +816,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     /** False for every failure except a computer that no longer exists. */
     settleIfGone(error: unknown): Promise<boolean>;
     onSlotFreed(): void;
+    refillReleasedPool(row: StoredManagedMachine): Promise<void>;
     onMachineReady?: (row: Readonly<{
         managedId: string;
         runId: string;
@@ -1368,6 +1371,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                                     tellPerson: current.desired !== 'delete',
                                 });
                             });
+                            if (current.desired === 'delete') await input.refillReleasedPool(current);
                         } else if (privateExpiresAt !== undefined && privateExpiresAt > leaseNow + input.retryDelayMs) {
                             consider(now + privateExpiresAt - leaseNow);
                         } else {
@@ -1754,6 +1758,39 @@ export function startHostedPresetWorker(options: Readonly<{
         if (retryPending || jobs.size > 0) wake();
     }
 
+    /** A successful creation, wake for work, or released computer can advance the Home creation queue by one. */
+    async function fillPool(input: Readonly<{
+        homeId: string; poolId?: string | null; presetId: string | null; requesterAccountId: string;
+    }>, signal: AbortSignal): Promise<void> {
+        const { homeId, poolId, presetId, requesterAccountId } = input;
+        if (signal.aborted || !poolId || !presetId) return;
+        const requestId = randomUUID();
+        try {
+            await admitManagedAcquire({
+                requesterAccountId, custodianAccountId: requesterAccountId,
+                input: { requestId, continuationPresent: false, input: { selection: { kind: 'preset', homeId, id: presetId, poolId } } },
+                requestEnvelopeDigest: computeHostedPresetAcquireRequestEnvelopeDigest({ homeId, requesterAccountId, requestId, presetId }),
+                homeCreation: { required: true, keepReady: true },
+            });
+        } catch (error) {
+            if (error instanceof ManagedMachineError && (error.code === POOL_KEEP_READY_MET || error.code === 'preset_limit_reached'
+                || error.code === 'preset_not_found' || error.code === 'controller_unavailable')) return;
+            onError(error);
+        }
+    }
+
+    async function fillPoolAfter(row: StoredManagedMachine, signal: AbortSignal): Promise<void> {
+        if (!row.machinePoolId || readManagedAdmissionState(row.admittedInput).homeFunding) return;
+        await fillPool({ homeId: row.homeId, poolId: row.machinePoolId, presetId: row.presetId,
+            requesterAccountId: row.custodianAccountId }, signal);
+    }
+
+    async function refillReleasedPool(row: StoredManagedMachine): Promise<void> {
+        if (!row.machinePoolId || !row.enrolledMachineId) return;
+        const { homeCreation } = readManagedAdmissionState(row.admittedInput);
+        if (!homeCreation?.errorCode) await fillPoolAfter(row, controller.signal);
+    }
+
     function changePower(enrolledMachineId: string, change: () => Promise<void>): Promise<void> {
         const going = powering.get(enrolledMachineId);
         if (going) return going;
@@ -1771,10 +1808,11 @@ export function startHostedPresetWorker(options: Readonly<{
     async function settleIfGone(error: unknown, signal = controller.signal): Promise<boolean> {
         if (!(error instanceof HostedMachineGoneError) || signal.aborted) return false;
         try {
-            const { settled, waitingRunId } = await settleGoneHostedMachine(error.managedId, { signal, fetch: options.fetch ?? fetch,
+            const { settled, waitingRunId, releasedPoolMachine } = await settleGoneHostedMachine(error.managedId, { signal, fetch: options.fetch ?? fetch,
                 destroyHostedMachine: options.destroyHostedMachine, now: clockNow });
             if (waitingRunId) wake({ kind: 'run', runId: waitingRunId });
             if (settled) wakeForFreedSlot();
+            if (releasedPoolMachine) await refillReleasedPool(releasedPoolMachine);
             return settled;
         } catch (settlementError) {
             onError(settlementError);
@@ -2067,29 +2105,33 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (!funded) {
                     await startOwnerKeyHostedMachine(started, { signal: controller.signal, fetch: options.fetch ?? fetch, now: clockNow, onError,
                         wakeStoppedMachine: options.wakeStoppedMachine, stopHostedMachine: options.stopHostedMachine }, targets);
-                    return;
+                } else {
+                    // The sweep owns funded Starts, with their hold on the person's credits.
+                    let refused = false;
+                    try {
+                        await sweepMachines([started.enrolledMachineId!]);
+                        const swept = await db.managedMachine.findUnique({ where: { id: started.id },
+                            select: { observation: true, admittedInput: true, intentRevision: true } });
+                        if (controller.signal.aborted) return;
+                        if ((swept?.observation as { power?: unknown } | null)?.power !== 'running') {
+                            const error = new ManagedMachineError('provider_unavailable');
+                            // The sweep may already have put this Start back itself.
+                            const withdrawn = readManagedAdmissionState(swept?.admittedInput).refusedStart?.intentRevision;
+                            refused = withdrawn === started.intentRevision + 1 && withdrawn === swept?.intentRevision
+                                || await withdrawHostedStart(started, error);
+                            throw error;
+                        }
+                    } catch (error) {
+                        onError(error);
+                        if (controller.signal.aborted) return;
+                        changedMachineIds.add(started.enrolledMachineId!);
+                        dirty = true;
+                        await markHostedStartWorkFailed(started, targets, refused);
+                        await settleIfGone(error);
+                        return;
+                    }
                 }
-                // The sweep owns funded Starts, with their hold on the person's credits.
-                let refused = false;
-                try {
-                    await sweepMachines([started.enrolledMachineId!]);
-                    const swept = await db.managedMachine.findUnique({ where: { id: started.id },
-                        select: { observation: true, admittedInput: true, intentRevision: true } });
-                    if ((swept?.observation as { power?: unknown } | null)?.power === 'running' || controller.signal.aborted) return;
-                    const error = new ManagedMachineError('provider_unavailable');
-                    // The sweep may already have put this Start back itself.
-                    const withdrawn = readManagedAdmissionState(swept?.admittedInput).refusedStart?.intentRevision;
-                    refused = withdrawn === started.intentRevision + 1 && withdrawn === swept?.intentRevision
-                        || await withdrawHostedStart(started, error);
-                    throw error;
-                } catch (error) {
-                    onError(error);
-                    if (controller.signal.aborted) return;
-                    changedMachineIds.add(started.enrolledMachineId!);
-                    dirty = true;
-                    await markHostedStartWorkFailed(started, targets, refused);
-                    await settleIfGone(error);
-                }
+                if (targets.length > 0) await fillPoolAfter(started, controller.signal);
             };
             if (funded) await start();
             else changePower(row.enrolledMachineId!, start);
@@ -2354,6 +2396,7 @@ export function startHostedPresetWorker(options: Readonly<{
                             }).catch(onError);
                             throw wakeError;
                         }
+                        await fillPool(job, signal);
                         if (signal.aborted) return;
                         if (await tryEmitReadyPlacementAndBind({
                             homeId,
@@ -2451,6 +2494,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine, error);
                     throw error;
                 });
+                await fillPool(job, signal);
             }
             // A crash can separate enrollment from the guest's sign-in. A plain guest whose daemon already reported once keeps
             // its sign-in, so only the ordinary wake below applies to it.
@@ -2468,7 +2512,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}), signal,
                     assertCurrentInTx: tx => assertHostedPresetRunStillQueuedInTx(tx, { homeId, runId: candidate.runId,
                         requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId }) });
-                if (signal.aborted) return;
+                if (!enrolledMachineId && !job.hostedEscrowArmingGrantId) await fillPool(job, signal);
             }
             if (signal.aborted) return;
             if (await tryEmitReadyPlacementAndBind({
@@ -2671,7 +2715,9 @@ export function startHostedPresetWorker(options: Readonly<{
             } catch (settlementError) { onError(settlementError); }
             retryPending = true;
             scheduleRecovery();
+            return;
         }
+        if (!row.enrolledMachineId) await fillPoolAfter(row, signal);
     }
 
     async function drain(): Promise<void> {
@@ -2764,7 +2810,8 @@ export function startHostedPresetWorker(options: Readonly<{
             fetch: options.fetch ?? fetch, nextRenewAt, providerRefusals, guestUpdates, retryDelayMs: recoveryDelayMs,
             now: clockNow, readMachinePresence: options.readMachinePresence, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
-            destroyHostedMachine: options.destroyHostedMachine, changePower, powering, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
+            destroyHostedMachine: options.destroyHostedMachine, changePower, powering, settleIfGone,
+            onSlotFreed: wakeForFreedSlot, refillReleasedPool, onMachineReady, onError });
         if (scanLifecycle) lifecycleNextAt = undefined;
         const reap = (managedId?: string) => reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot, activeRunIds: new Set(jobs.keys()),
                 ...(managedId ? { managedId, cancelledRunOnly: true } : {}),

@@ -448,7 +448,7 @@ export class HostedMachineGoneError extends ManagedMachineNativeRefusal {
  */
 export async function settleGoneHostedMachine(managedId: string, io: CleanupIO & Readonly<{
     destroyHostedMachine?: (row: StoredManagedMachine, io: CleanupIO) => Promise<boolean>;
-}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string }>> {
+}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string; releasedPoolMachine?: StoredManagedMachine }>> {
     const released = await inTx(async tx => {
         const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
         if (!row || row.archivedAt !== null) return null;
@@ -465,7 +465,8 @@ export async function settleGoneHostedMachine(managedId: string, io: CleanupIO &
     const run = waitingRunId === undefined ? {} : { waitingRunId };
     if (row.allocation === 'confirmed-absent') return { settled: true, ...run };
     try {
-        return { settled: await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io), ...run };
+        const settled = await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io);
+        return { settled, ...run, ...(settled && row.machinePoolId ? { releasedPoolMachine: row } : {}) };
     } catch (error) {
         // Another Run took it in between: that one finds it gone as well and settles it.
         const current = await db.managedMachine.findUnique({ where: { id: managedId }, select: { admittedActionRequestId: true } });

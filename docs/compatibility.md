@@ -1,5 +1,14 @@
 # Compatibility and version skew
 
+## Keep ready starts from Pool Save (unreleased 0.3)
+
+The App can send an optional `keepReady` flag on the existing managed preset
+acquire Action. Home checks the saved Pool target under the existing admission
+lock and returns `pool_keep_ready_met` when the Pool already has its target.
+Earlier requests keep ordinary acquisition behavior. Earlier strict development
+Homes reject the flag before admission and the App shows the refusal. No
+persisted format or wire epoch changes.
+
 ## Deployment creator attribution after Account erasure (unreleased 0.3)
 
 Retained Environment, Target Link and Domain headers can carry a null

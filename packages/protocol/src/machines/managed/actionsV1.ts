@@ -588,6 +588,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         agentStart: z.ZodMiniOptional<typeof ManagedAcquireStartV1Schema>;
         reuse: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         homeFunding: z.ZodMiniOptional<typeof HomeComputerFundingV1Schema>;
+        keepReady: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({ selection: ManagedOneOffSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema, agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
@@ -598,7 +599,9 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     presetContentOverride: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),
     agentStart: z.optional(ManagedAcquireStartV1Schema),
     /** For a Run: the Preset's own free computer, asleep or idle, before a new one; a new one then serves later Runs too. */
-    reuse: z.optional(z.literal(true)), homeFunding: z.optional(HomeComputerFundingV1Schema) }),
+    reuse: z.optional(z.literal(true)), homeFunding: z.optional(HomeComputerFundingV1Schema),
+    /** Asks the Home to fill its current Pool target, including computers still being created. */
+    keepReady: z.optional(z.literal(true)) }),
 ]));
 /** Selection kind owns the branch; optional policy and sealed deltas do not identify it. */
 export function isManagedPresetAcquireInputV1<T extends ManagedAcquireInputV1>(input: T): input is Extract<T, { selection: { kind: 'preset' } }> {
