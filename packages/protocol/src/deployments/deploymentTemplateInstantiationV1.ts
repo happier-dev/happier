@@ -66,8 +66,10 @@ export function readDeploymentTemplateDeployIntentV1(input: unknown): z.infer<ty
 }
 
 /** Omission keeps generated credentials private to their creator; explicit grants are reviewed. */
-export const DeploymentTemplateGeneratedSecretAudienceV1Schema = lazyZodSchema(() => z.pick(SharedSavedSecretCreateInputV1Schema,
-  { accountGrants: true, teamGrants: true, groupGrants: true }));
+export const DeploymentTemplateGeneratedSecretAudienceV1Schema = lazyZodSchema(() => {
+  const { accountGrants, teamGrants, groupGrants } = SharedSavedSecretCreateInputV1Schema.shape;
+  return z.strictObject({ accountGrants, teamGrants, groupGrants });
+});
 
 /** A repository definition is changed only through its reviewed source pull request. */
 export const DeploymentTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
