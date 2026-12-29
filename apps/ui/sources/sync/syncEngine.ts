@@ -14983,6 +14983,7 @@ class Sync {
           const sessionEncryptionMode = storage.getState().sessions[sessionId]?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
           const fetchSidechain = async (read: NonNullable<typeof reconnectRead>): Promise<'loaded' | 'not_ready'> => {
               const pageOptions = read.pageOptions;
+              let initialPageLoaded = false;
               let coveredSeq = remoteSeqHint;
               let offlineCatchUp: Set<string> | undefined;
               // A final page covers the reconnect and the known Home head from
@@ -15003,7 +15004,7 @@ class Sync {
                   request: read.request,
                   sessionReceivedMessages: this.sessionReceivedMessages,
                   applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
-                  markMessagesLoaded: () => {},
+                  markMessagesLoaded: () => { initialPageLoaded = true; },
                   onMessagesPage: (page) => {
                       this.updateSessionMessagesPaginationFromPage(
                           sessionId,
@@ -15018,6 +15019,7 @@ class Sync {
               if (fetchedThroughSeq === undefined) {
                   startPage();
                   await fetchAndApplyMessages(fetchParams);
+                  if (!initialPageLoaded) return 'not_ready';
               } else {
                   // Follow newer pages from the last covered head, rather than merging a
                   // latest snapshot that could strand a gap above retained older history.

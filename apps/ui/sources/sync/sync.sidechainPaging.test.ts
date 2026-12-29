@@ -261,6 +261,56 @@ describe('sync sidechain paging', () => {
         expect(storage.getState().sessionMessages['s1']?.isLoaded ?? false).toBe(false);
     });
 
+    it('reopens a stored side question after its Session arrives and pages by the question’s own id', async () => {
+        const sessionId = 'cold-session';
+        const sidechainId = 'subagent_run_side_question_example';
+        const { sync } = await import('./sync');
+        const { useSessionSidechainMessages } = await import('./domains/state/storage');
+        const { renderHook } = await import('@/dev/testkit');
+        const { createAppSidechainHistoryLoader } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { readSideQuestionAnswer } = await import('./domains/session/subagents/sideQuestions/sessionSideQuestionActions');
+
+        const cursors = [null, '9', '6'];
+        const paths: Array<string | null> = [];
+        requestMock.mockImplementation((path: string) => {
+            const url = new URL(path, 'https://paging.example.test');
+            const beforeSeq = url.searchParams.get('beforeSeq');
+            expect(url.pathname).toBe(`/v1/sessions/${sessionId}/messages`);
+            expect(url.searchParams.get('scope')).toBe('sidechain');
+            expect(url.searchParams.get('sidechainId')).toBe(sidechainId);
+            expect(url.searchParams.has('afterSeq')).toBe(false);
+            expect(beforeSeq).toBe(cursors[paths.length]);
+            paths.push(beforeSeq);
+            const seq = beforeSeq === null ? 9 : Number(beforeSeq) - 3;
+            return Response.json({
+                messages: [{
+                    id: `answer-${seq}`, seq, localId: null, sidechainId, createdAt: seq, updatedAt: seq,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                        data: { type: 'message', message: `Answer ${seq}`, sidechainId } } } },
+                }],
+                hasMore: seq > 3, nextBeforeSeq: seq > 3 ? seq : null, nextAfterSeq: null,
+            });
+        });
+
+        const firstRead = await sync.ensureSidechainMessagesLoaded(sessionId, sidechainId);
+        storage.getState().applySessions([createSession({ sessionId })]);
+        const chat = await renderHook(() => readSideQuestionAnswer(useSessionSidechainMessages(sessionId, sidechainId)));
+        try {
+            await act(async () => { await sync.ensureSidechainMessagesLoaded(sessionId, sidechainId); });
+            expect(chat.getCurrent()).toBe('Answer 9');
+            expect(firstRead).toBe('not_ready');
+            const loadOlder = createAppSidechainHistoryLoader(sessionId, sidechainId);
+            await act(async () => {
+                expect(await loadOlder()).toMatchObject({ loaded: 1, hasMore: true });
+                expect(await loadOlder()).toMatchObject({ loaded: 1, hasMore: false });
+            });
+            expect(chat.getCurrent()?.match(/Answer [369]/g)).toEqual(['Answer 3', 'Answer 6', 'Answer 9']);
+            expect(paths).toEqual(cursors);
+        } finally {
+            await chat.unmount();
+        }
+    });
+
     it('does not refetch sidechain latest page when pagination state is already initialized', async () => {
         requestMock.mockResolvedValue(
             new Response(
