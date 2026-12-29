@@ -131,7 +131,7 @@ function isKnownOpcode(opcode: number): opcode is WebSocketOpcode {
 const EMPTY_FRAME_BYTES = new Uint8Array(0);
 
 class ByteQueue {
-    private chunks: Uint8Array[] = [];
+    private chunks: (Uint8Array | undefined)[] = [];
     private headIndex = 0;
     private headOffset = 0;
     length = 0;
@@ -162,16 +162,7 @@ class ByteQueue {
             const view = start === 0 && length === headChunk.length
                 ? headChunk
                 : headChunk.subarray(start, end);
-            this.headOffset = end;
-            this.length -= length;
-            if (this.headOffset === headChunk.length) {
-                this.headIndex += 1;
-                this.headOffset = 0;
-                if (this.headIndex === this.chunks.length) {
-                    this.chunks.length = 0;
-                    this.headIndex = 0;
-                }
-            }
+            this.advance(headChunk, length);
             return view;
         }
         const result = new Uint8Array(length);
@@ -182,16 +173,7 @@ class ByteQueue {
             const count = Math.min(available, length - written);
             result.set(chunk.subarray(this.headOffset, this.headOffset + count), written);
             written += count;
-            this.headOffset += count;
-            this.length -= count;
-            if (this.headOffset === chunk.length) {
-                this.headIndex += 1;
-                this.headOffset = 0;
-            }
-        }
-        if (this.headIndex === this.chunks.length) {
-            this.chunks.length = 0;
-            this.headIndex = 0;
+            this.advance(chunk, count);
         }
         return result;
     }
@@ -201,18 +183,26 @@ class ByteQueue {
         while (remaining > 0) {
             const chunk = this.chunks[this.headIndex] as Uint8Array;
             const available = chunk.length - this.headOffset;
-            if (available > remaining) {
-                this.headOffset += remaining;
-                this.length -= remaining;
-                return;
-            }
-            remaining -= available;
-            this.length -= available;
-            this.headIndex += 1;
-            this.headOffset = 0;
+            const count = Math.min(available, remaining);
+            this.advance(chunk, count);
+            remaining -= count;
         }
-        if (this.headIndex === this.chunks.length) {
-            this.chunks.length = 0;
+    }
+
+    private advance(chunk: Uint8Array, count: number): void {
+        this.headOffset += count;
+        this.length -= count;
+        if (this.headOffset < chunk.length) return;
+
+        this.chunks[this.headIndex] = undefined;
+        this.headIndex += 1;
+        this.headOffset = 0;
+
+        // Move at most as many live slots as have been consumed since the last compaction.
+        const remainingChunks = this.chunks.length - this.headIndex;
+        if (this.headIndex >= remainingChunks) {
+            this.chunks.copyWithin(0, this.headIndex);
+            this.chunks.length = remainingChunks;
             this.headIndex = 0;
         }
     }
