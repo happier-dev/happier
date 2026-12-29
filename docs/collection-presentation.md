@@ -330,12 +330,11 @@ admission in the byline and the column. A declaration with `source.fact`
 reads that named entry from the row's `facts` map. A missing entry displays
 as unknown. A declaration that omits `source.fact` reads the row's top-level
 scalar and provenance. Collection gives list-row renderers the fitted
-`layout.shownColumnKeys`. Wide rows also receive the explicitly hidden
-`layout.hiddenColumnKeys`. Their Services bylines skip facts already shown in
-fitted columns or explicitly hidden. Narrow rows receive neither fitted nor
-hidden column keys in those sets, so the folded Services row keeps its usual
-built-in summary and appends up to two eligible contributed facts in declaration
-order. Each added fact supplies its full scalar
+`layout.shownColumnKeys` and the person's explicitly hidden `layout.hiddenColumnKeys`
+at every width. Services bylines skip facts shown in a fitted column or hidden
+by the person. A narrow row folds facts from columns that fell out of the width
+fit and appends up to two eligible contributed facts in declaration order. The
+failure cause stays visible when State is hidden. Each added fact supplies its full scalar
 for the accessible label. A list anatomy with focusable facts sets
 `bylineHasControls` so Collection places those controls beside the row’s
 primary press target. The custom byline passes pointer events to the row

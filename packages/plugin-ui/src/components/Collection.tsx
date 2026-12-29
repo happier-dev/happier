@@ -218,7 +218,7 @@ export type CollectionField<Item> = Readonly<{
 type CollectionBylineLayout = Readonly<{
   fieldColumns: boolean;
   shownColumnKeys?: ReadonlySet<string>;
-  /** Explicitly hidden desktop column keys. Omitted from narrow row summaries. */
+  /** Column keys explicitly hidden by the person at any width. */
   hiddenColumnKeys?: ReadonlySet<string>;
 }>;
 
@@ -350,7 +350,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    * Oduya"). Defaults to `where`. `layout.fieldColumns` says whether the row also draws its `listColumn`
    * fields as columns; when it doesn't (a phone), the byline is where those facts go. The optional
    * `layout.shownColumnKeys` carries the keys actually drawn after the person's choice and the width fit.
-   * `layout.hiddenColumnKeys` keeps explicitly hidden facts out of wide bylines. Narrow summaries ignore that choice.
+   * `layout.hiddenColumnKeys` keeps explicitly hidden facts out of the byline at every width.
    */
   byline?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /**
@@ -3244,12 +3244,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     });
     return shown.length === 0 ? NO_FIELDS : shown;
   }, [anatomy.fields, anatomy.titleMinWidth, columnsShown, hiddenColumns, rowAccessoryWidth, rowWidth, textScale]);
-  const bylineHiddenColumnKeys = narrowRowWidth ? undefined : hiddenColumnKeys;
   const bylineLayout = useMemo<CollectionBylineLayout>(() => ({
     fieldColumns: listColumns.length > 0,
     shownColumnKeys: new Set(listColumns.map((field) => field.key)),
-    ...(bylineHiddenColumnKeys === undefined ? {} : { hiddenColumnKeys: bylineHiddenColumnKeys }),
-  }), [bylineHiddenColumnKeys, listColumns]);
+    ...(hiddenColumnKeys === undefined ? {} : { hiddenColumnKeys: hiddenColumnKeys }),
+  }), [hiddenColumnKeys, listColumns]);
   const catalogList = rowRole === 'catalogRow' && rowGeometry === 'list' && !pageSections;
   const catalogSideList = catalogList && !wrapTitles;
   // Peeks exist in the resting table; while the table fades out (reduced motion) they stay and fade with it.

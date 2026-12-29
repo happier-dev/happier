@@ -19,7 +19,10 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routing = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock(),
+);
+vi.mock('expo-router', () => routing.module);
 // Instrumentation only: each Services row draws its Environment mark once per render; the real mark still renders.
 const marks = vi.hoisted(() => ({ renders: 0 }));
 vi.mock('./rows/DeploymentEnvironmentRow', async (importOriginal) => {
@@ -93,7 +96,7 @@ it('draws Services Apps columns in the saved order', async () => {
   expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
 });
 
-it('keeps a contributed phone byline while its desktop column is hidden', async () => {
+it('hides a contributed phone byline only when its column was explicitly hidden', async () => {
   const serverId = await homes.addHome({ name: 'Services', serverUrl: 'https://services-byline.test', accountId: 'viewer' });
   storage.setState({ profileScope: { serverId, accountId: 'viewer' } });
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -158,9 +161,9 @@ it('keeps a contributed phone byline while its desktop column is hidden', async 
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
   expect(column()).toBeNull();
   await resize(390);
-  expect(byline()).toHaveLength(1);
+  expect(byline()).toHaveLength(0);
   await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
-  expect(byline()).toHaveLength(1);
+  expect(byline()).toHaveLength(0);
   await resize(1440);
   expect(column()).toBeNull();
   expect(byline()).toHaveLength(0);
@@ -182,7 +185,7 @@ it('keeps a contributed phone byline while its desktop column is hidden', async 
   expect(byline()).toHaveLength(0);
 });
 
-it.each([true, false])('keeps the built-in phone summary and restores desktop column choices (hide all: %s)', async hideAll => {
+it.each([true, false])('keeps the failure cause visible and respects built-in column choices on phones (hide all: %s)', async hideAll => {
   const machineName = 'Studio';
   storage.getState().applyMachines([createMachineFixture({
     id: 'machine-a', installationId: 'installation-a', metadata: createMachineMetadataFixture({ displayName: machineName }),
@@ -227,12 +230,14 @@ it.each([true, false])('keeps the built-in phone summary and restores desktop co
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
   await resize(390);
   expect(lastDeploy()).toBeNull();
-  expect(phoneRowText()).toBe(defaultPhoneByline);
-  expect(state()).not.toBeNull();
+  expect(screen.getTextContent()).not.toContain(machineName);
+  expect(screen.getTextContent()).toContain(cause);
+  expect(state()).toBeNull();
   await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
   expect(lastDeploy()).toBeNull();
-  expect(phoneRowText()).toBe(defaultPhoneByline);
-  expect(state()).not.toBeNull();
+  expect(screen.getTextContent()).not.toContain(machineName);
+  expect(screen.getTextContent()).toContain(cause);
+  expect(state()).toBeNull();
   await resize(1440);
   expect(lastDeploy() !== null).toBe(!hideAll);
   expect(state()).toBeNull();
@@ -240,8 +245,18 @@ it.each([true, false])('keeps the built-in phone summary and restores desktop co
   expect(screen.getTextContent()).not.toContain(machineName);
   await resize(390);
   expect(screen.getTextContent()).toContain(cause);
-  expect(state()).not.toBeNull();
+  expect(state()).toBeNull();
   expect(storage.getState().settings.collectionColumnPreferencesV1).toEqual(preference);
+
+  await screen.pressByTestIdAsync(base);
+  expect(routing.spies.push).toHaveBeenLastCalledWith({
+    pathname: '/deployments/[projectSourceId]',
+    params: {
+      projectSourceId: items[0]!.environment.projectSourceId,
+      serverId: 'services',
+      deploymentEnvironment: 'plain-app',
+    },
+  });
 });
 
 it('registers Requests only for the Apps viewport and releases them on scroll and hide', async () => {
