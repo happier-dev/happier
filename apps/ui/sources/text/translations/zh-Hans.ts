@@ -1278,7 +1278,7 @@ const promptLibraryUxRefinementTranslationExtension = {
 const sessionHandoffTranslationExtensions = {
   'zh-Hans': {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · 当前在 ${machine}`,
-    goesOnFromRecap: ({ machine }: { machine: string }) => `智能体会在 ${machine} 上根据摘要继续。所有消息都保留在此会话中；文件不会被复制。`,
+    goesOnFromRecap: ({ machine }: { machine: string }) => `智能体会在 ${machine} 上根据摘要继续。所有消息都保留在此会话中。你的文件和修改会留在原来的文件夹中。`,
     goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `智能体会在 ${machine} 上根据摘要继续。所有消息都保留在此会话中。`,
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → 新的 ${machine}`,

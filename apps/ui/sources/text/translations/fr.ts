@@ -9699,7 +9699,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
   sessionHandoff: {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · actuellement sur ${machine}`,
-    goesOnFromRecap: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session ; les fichiers ne sont pas copiés.`,
+    goesOnFromRecap: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session. Tes fichiers et tes modifications restent dans leur dossier d’origine.`,
     goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session.`,
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (nouvelle)`,

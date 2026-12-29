@@ -9814,7 +9814,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
     sessionHandoff: {
         sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · jetzt auf ${machine}`,
-        goesOnFromRecap: ({ machine }: { machine: string }) => `Der Agent macht auf ${machine} mit einer Zusammenfassung weiter. Alle Nachrichten bleiben in dieser Session; Dateien werden nicht kopiert.`,
+        goesOnFromRecap: ({ machine }: { machine: string }) => `Der Agent macht auf ${machine} mit einer Zusammenfassung weiter. Alle Nachrichten bleiben in dieser Session. Deine Dateien und Änderungen bleiben im ursprünglichen Ordner.`,
         goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `Der Agent macht auf ${machine} mit einer Zusammenfassung weiter. Alle Nachrichten bleiben in dieser Session.`,
         route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
         routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (neu)`,
