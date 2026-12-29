@@ -15,7 +15,6 @@ import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { collectPresetTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
-import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
 import {
@@ -74,7 +73,7 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
-import { copySessionPreset } from './copySessionPreset';
+import { showSessionPresetCopyTo } from './copySessionPreset';
 import { openProfileCollectionHref } from './ProfileCollectionList';
 import { newProfileRoute, PROFILES_COLLECTION_ROOT, profileRoute } from './profileCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -551,18 +550,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             ...(accountScope && !builtIn && isLaunchProfileV2(profile) ? [{
                 id: 'copyTo', title: t('artifacts.browser.actions.copyTo'),
                 testID: 'settings.profiles.detail.copyTo', opensChooser: true,
-                onSelect: (intent?: PageHeaderMenuIntent) => showArtifactCopyDestinationSheet({ scope: accountScope,
-                    copy: async (owner, action) => {
-                        const copied = await copySessionPreset({ profile, scope: accountScope, owner, action });
-                        if (!copied) return false;
-                        if ('refusal' in copied) {
-                            setSaveRefusal(copied.refusal);
-                            return false;
-                        }
-                        openProfileCollectionHref(router, profileRoute(copied.id), true, 'ProfileDetail.copied');
-                        return true;
-                    },
-                }, intent?.anchor),
+                onSelect: (intent?: PageHeaderMenuIntent) => showSessionPresetCopyTo({
+                    profile, scope: accountScope, anchor: intent?.anchor, onRefusal: setSaveRefusal,
+                    onCopied: id => openProfileCollectionHref(router, profileRoute(id), true, 'ProfileDetail.copied'),
+                }),
             }] : []),
             ...(legacy && hasRequiredSecret(legacy) ? [{
                 id: 'defaultSecret',

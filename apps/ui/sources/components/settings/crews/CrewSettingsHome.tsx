@@ -3,6 +3,8 @@ import { HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { readArtifactRowOwnerCaption, type ArtifactOwnerGroupId } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { ArtifactCopyRowMenu } from '@/components/artifacts/owner/ArtifactCopyRowMenu';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RegistryShelf, type RegistryShelfProjection } from '@/components/capabilities/add/RegistryShelf';
@@ -31,6 +33,7 @@ import { useOpenCrewDraft } from './useOpenCrewDraft';
 import { crewRosterNames } from './crewRowPresentation';
 import { CrewCopyMark, crewCopyRosterNames } from './PortableCrewContents';
 import { useBrowseCrews } from './useBrowseCrews';
+import { showCrewCopyTo } from './copyCrew';
 
 type Starter = ReturnType<typeof useBundledCrewStarters>[number];
 const starterProjection: RegistryShelfProjection<Starter> = {
@@ -61,6 +64,10 @@ export function CrewSettingsHome() {
     const starterRosters = React.useMemo(() => new Map(starters.map(({ id, copy }) => [id, crewCopyRosterNames(copy)])), [starters]);
     if (!catalog) return null;
     const { binding, leadProblem } = catalog;
+    const copy = binding ? (crewId: string, anchor?: PopoverAnchor) => showCrewCopyTo({
+        scope: binding.scope, source: { crewId }, anchor,
+        onCopied: id => router.push(crewSettingsHref(crewRoute(id), catalog.serverId)),
+    }) : undefined;
     // A Crew that can't start says why where its description stands, and offers no Start.
     const projection: RegistryShelfProjection<CrewSummary> = {
         keyOf: item => item.crewId,
@@ -92,7 +99,7 @@ export function CrewSettingsHome() {
             action={failure ? { label: t('common.retry'), onPress: catalog.refresh } : undefined} /> : null}
         {picker}
         {/* Owner groups (lab crewsHome:many): Yours, From <Team> per owning Team, Shared with you. */}
-        {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => leadProblem(item) ?? roster(item)} testID="settings.crews.row" page onOpen={open} />
+        {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => leadProblem(item) ?? roster(item)} testID="settings.crews.row" page onOpen={open} onCopy={copy} />
             : groups.map(group => <RegistryShelf key={group.key} testID={`settings.crews.group.${group.key}`} title={group.title}
             count={group.items.length} items={group.key === 'yours' && !allYours ? group.items.slice(0, YOURS_SHOWN) : group.items} projection={projection} glyph={glyph} loading={false}
             where={item => describeCrewRow(item, group.key, roster(item)) || null} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
@@ -143,7 +150,7 @@ const NO_CREWS: readonly CrewSummary[] = Object.freeze([]);
 const YOURS_SHOWN = 6;
 
 /** The owner groups as rows: the rail beside a crew, and the whole list on a phone (lab crewsHome:p). */
-function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpen }: Readonly<{
+function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpen, onCopy }: Readonly<{
     groups: readonly CrewOwnerGroup[];
     markId: NonNullable<ReturnType<typeof useCrewSettingsCollection>>['markId'];
     /** Who is in each crew, under its name. */
@@ -153,6 +160,7 @@ function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpe
     /** The whole phone page: its first group keeps a section's gap from the header above. */
     page?: boolean;
     onOpen: (item: CrewSummary) => void;
+    onCopy?: (crewId: string, anchor?: PopoverAnchor) => void;
 }>) {
     return groups.map((group, index) => <React.Fragment key={group.key}>
         <CollectionListGroupLabel title={group.title} first={!page && index === 0} />
@@ -163,6 +171,8 @@ function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpe
             icon={<HappierCollectionListMark>
                 <CrewMark icon={item.icon} agentIds={crewMarkAgentIds(item, markId)} size={20} />
             </HappierCollectionListMark>}
+            rowMenu={onCopy && <ArtifactCopyRowMenu testID={`${testID}.${item.crewId}.menu`}
+                onCopy={anchor => onCopy(item.crewId, anchor)} />}
             onPress={() => onOpen(item)} />)}</CollectionRows>
     </React.Fragment>);
 }
@@ -187,6 +197,7 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
         return matches.length ? [{ ...group, items: matches }] : [];
     });
     if (!catalog) return null;
+    const binding = catalog.binding;
     return <CollectionList testID="settings.crews.rail" title={t('crews.title')}
         count={catalog.pending && items.length === 0 && !catalog.lockedArtifactIds?.length
             ? undefined : items.length + (catalog.lockedArtifactIds?.length ?? 0)}
@@ -200,7 +211,10 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
         {groups.length === 0 && searchable && query.trim() ? <EmptyState testID="settings.crews.rail.noMatches"
             layout="line" title={t('common.noMatches')} /> : null}
         <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => crewRosterNames(item.marks.map(catalog.rowTitle), item.startable) || null} selectedId={props.selectedId} testID="settings.crews.rail"
-            onOpen={item => props.onOpen(item.crewId)} />
+            onOpen={item => props.onOpen(item.crewId)}
+            onCopy={binding ? (crewId, anchor) => showCrewCopyTo({
+                scope: binding.scope, source: { crewId }, anchor, onCopied: props.onOpen,
+            }) : undefined} />
         {!owner && !needle ? renderLockedCrewRows(catalog, 'settings.crews.rail', props.selectedId, props.onOpen) : null}
     </CollectionList>;
 }

@@ -24,7 +24,7 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
     facts: string;
     children?: React.ReactNode;
     onPress: () => void;
-  }>,
+  }> & Pick<React.ComponentProps<typeof List.Item>, 'secondaryActions' | 'onSecondaryAction'>,
 ) {
   const { entry, presentation } = props;
   const dimmed = !entry.role.enabled;
@@ -47,6 +47,8 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
         </HappierCollectionListMark>
       }
       onPress={props.onPress}
+      secondaryActions={props.secondaryActions}
+      onSecondaryAction={props.onSecondaryAction}
       density={presentation === 'rail' ? 'compact' : undefined}
       showChevron={presentation === 'page'}
       expanded={props.children != null}

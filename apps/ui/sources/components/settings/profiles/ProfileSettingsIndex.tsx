@@ -1,5 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { ArtifactCopyRowMenu } from '@/components/artifacts/owner/ArtifactCopyRowMenu';
+import type { LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { LaunchProfileSaveNotice } from './LaunchProfileSaveNotice';
+import { showSessionPresetCopyTo } from './copySessionPreset';
 import { useListMultiSelectionStoreSnapshot } from '@happier-dev/plugin-ui/components';
 import { Redirect, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -84,6 +90,8 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
     const selectionStore = useProfileBulkSelection();
     const selection = useListMultiSelectionStoreSnapshot(selectionStore);
     const { collection } = props;
+    const scope = useAccountSettingsScope();
+    const [copyRefusal, setCopyRefusal] = React.useState<LaunchProfileSaveRefusal>();
     const open = (href: string, tag: string) => openProfileCollectionHref(router, href, false, tag);
     return (
         <CollectionRowSelectionScope store={selectionStore}>
@@ -107,7 +115,7 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
             onPressProfile={(profile) => open(profileRoute(profile.id), 'ProfileCollectionPage.open')}
             machineId={collection.executionTarget?.machine.id ?? null}
             serverId={collection.executionTarget?.serverId ?? null}
-            header={(
+            header={(<>
                 <SettingsPageHeader
                     description={t('settingsProfilesPage.pageDescription')}
                     actions={(
@@ -121,7 +129,18 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
                         </>
                     )}
                 />
-            )}
+                {copyRefusal ? <LaunchProfileSaveNotice testID="settings.profiles.copyFailure" refusal={copyRefusal} /> : null}
+            </>)}
+            renderPageRowMenu={profile => {
+                const saved = !profile.isBuiltIn && collection.resolveProfile(profile.id);
+                if (!scope || !saved || !isLaunchProfileV2(saved)) return null;
+                return <ArtifactCopyRowMenu testID={`profiles-list-row:${profile.id}.menu`}
+                    onCopy={anchor => {
+                        setCopyRefusal(undefined);
+                        showSessionPresetCopyTo({ profile: saved, scope, anchor, onRefusal: setCopyRefusal,
+                            onCopied: id => open(profileRoute(id), 'ProfileCollectionPage.copied') });
+                    }} />;
+            }}
             includeDefaultEnvironmentRow
             onPressDefaultEnvironment={() => open(DEFAULT_ENVIRONMENT_ROUTE, 'ProfileCollectionPage.defaultEnvironment')}
             includeAddProfileRow

@@ -1618,6 +1618,29 @@ describe('workflow library page anatomy', () => {
         await act(async () => { followUp.resolve({ ok: true, result: { definitions: [row] } }); await followUp.promise; });
         expect(screen.findHostByTestId('workflows-home:deleted')).toBeNull();
     });
+    it('opens the owner choice from a readable shared Workflow row', async () => {
+        const definitionId = '10000000-0000-4000-8000-000000000001';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Release checklist' }, ownerAccountId: 'original-author', access: 'view',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const row = await vi.waitFor(() => {
+            const match = screen.findAll(node => node.props.testID === `workflows-home:row:${definitionId}`
+                && Array.isArray(node.props.secondaryActions))[0];
+            expect(match).toBeDefined();
+            return match!;
+        });
+        expect(row.props.secondaryActions).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'copyTo' })]));
+        await act(async () => { row.props.onSecondaryAction('copyTo'); });
+        await vi.waitFor(() => expect(screen.findByTestId('artifact-copy-destination:yours')).toBeTruthy());
+    });
+
     it('projects a cold editor delete acknowledgement without demanding a library read', async () => {
         const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const removedId = '10000000-0000-4000-8000-000000000001';

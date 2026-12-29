@@ -825,10 +825,23 @@ describe('Settings › Roles detail', () => {
         await act(async () => { await setOverride({ roleId: sourceId, secondOpinion: 'encouraged' }); });
         const original = home.artifacts.read(sourceId);
         const source = storedRole(sourceId);
-        async function copyRole(sourceId: string, ownerId: string) {
+        async function copyRole(sourceId: string, ownerId: string, fromRail = false) {
             const before = home.artifacts.list();
-            const screen = await renderRole(sourceId);
-            await act(async () => { await menuActions(screen).find(action => action.id === 'copyTo')?.onSelect(); });
+            if (fromRail) {
+                invalidateRoleCatalog();
+                const screen = await renderInCollectionLayout(<RoleCollectionRail />, 'split');
+                const menu = await vi.waitFor(() => {
+                    const row = screen.findAll(node => node.props.testID === `settings.roles.row.${sourceId}`
+                        && Array.isArray(node.props.secondaryActions))[0];
+                    expect(row).toBeDefined();
+                    return row!;
+                });
+                expect(menu.props.secondaryActions).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'copyTo' })]));
+                await act(async () => { menu.props.onSecondaryAction('copyTo'); });
+            } else {
+                const screen = await renderRole(sourceId);
+                await act(async () => { await menuActions(screen).find(action => action.id === 'copyTo')?.onSelect(); });
+            }
             const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
             expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
             if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
@@ -843,10 +856,10 @@ describe('Settings › Roles detail', () => {
                 expect(list).toHaveLength(before.length + 1);
                 return list.find(item => !before.some(row => row.id === item.id))!;
             });
-            await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
+            await vi.waitFor(() => expect(fromRail ? router.push : router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
             return created;
         }
-        const teamCopy = await copyRole(sourceId, teamOwner.teamId);
+        const teamCopy = await copyRole(sourceId, teamOwner.teamId, true);
         expect(teamCopy.owner).toEqual(teamOwner);
         expect(storedRole(teamCopy.id)).toEqual({ ...source, name: 'roles.settings.duplicateName' });
         const personalCopy = await copyRole(teamCopy.id, 'yours');

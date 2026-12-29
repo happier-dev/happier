@@ -19,7 +19,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { collectWorkflowTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
-import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import { showWorkflowCopyTo } from '@/components/workflows/actions/showWorkflowCopyTo';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -50,7 +50,7 @@ import { getClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/util
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
-import { matchesWorkflowAcceptedDefinitionV1, validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
 import { prepareWorkflowTriggerWhenAddition, projectWorkflowDraftIncompleteTriggers, removeWorkflowTriggerRow } from '../triggers/workflowTriggerStarts';
@@ -67,7 +67,6 @@ import { endsWorkflowWithoutFolder, isWorkflowPoolProject, isWorkflowProjectTarg
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
-    createWorkflowDefinition,
     deleteWorkflowDefinition,
     getWorkflowDefinition,
     isWorkflowDefinitionConflictError,
@@ -2975,39 +2974,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const handleCopyTo: PageHeaderMenuAction['onSelect'] = React.useCallback((intent) => {
         const lifetime = accountLifetime;
         if (saved === null || !accessResolved || savePending || !lifetime?.isCurrent()) return;
-        const sourceIsCurrent = captureSourceGeneration();
-        const isCurrent = () => lifetime.isCurrent() && sourceIsCurrent();
-        const creates = new Map<string | undefined, Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'definition'>>();
-        showArtifactCopyDestinationSheet({ scope: lifetime.scope, copy: async (owner, action) => {
-            if (!isCurrent()) return false;
-            const key = owner?.teamId;
-            try {
-                let create = creates.get(key);
-                if (!create) {
-                    const definition = await prepareTeamArtifactDraft({
-                        body: saved.definition, owner, scope: lifetime.scope, collect: collectWorkflowTeamReferencesV1,
-                        // Leaving out the Role that chose the Agent leaves a Step without one: say so here, before the create refuses it.
-                        parse: value => {
-                            const checked = validateWorkflowDefinition(value);
-                            if (!checked.valid || !checked.normalizedDefinition) throw new Error('workflow_definition_invalid');
-                            return checked.normalizedDefinition;
-                        }, isCurrent, signal: action.getSignal(),
-                    });
-                    if (!definition) return false;
-                    create = { definitionId: randomUUID(), definition };
-                    creates.set(key, create);
-                }
-                const copied = await createWorkflowDefinition({ ...create, owner,
-                    metadata: { ...saved.metadata, title: t('workflows.copyName', { name: saved.metadata.title }) },
-                    accountLifetime: lifetime });
-                if (!isCurrent()) return false;
-                router.push(createWorkflowDefinitionRoute(copied.definitionId, lifetime.scope.serverId) as never);
-                return true;
-            } catch (error) {
-                if (isCurrent()) void Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
-                return false;
-            }
-        } }, intent?.anchor);
+        showWorkflowCopyTo({ lifetime, readSaved: async () => saved,
+            sourceIsCurrent: captureSourceGeneration(), anchor: intent?.anchor,
+            onCopied: id => router.push(createWorkflowDefinitionRoute(id, lifetime.scope.serverId) as never),
+        });
     }, [accountLifetime, accessResolved, captureSourceGeneration, router, saved, savePending]);
     const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
         const actions: PageHeaderMenuAction[] = [];

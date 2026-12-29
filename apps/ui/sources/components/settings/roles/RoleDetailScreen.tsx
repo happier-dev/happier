@@ -3,8 +3,7 @@ import { useCollectionDraftTitle } from '@/components/ui/lists/collection/Collec
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleArtifactV1Schema, resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
-  type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RoleInstructionsOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type {
   RoleArtifactV1,
@@ -13,7 +12,6 @@ import type {
 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 import {
-  invalidateRoleCatalog,
   useRoleCatalogEntry,
   useRoleCatalogPromptPreview,
 } from '@/components/roles/catalog/useRoleCatalog';
@@ -55,8 +53,7 @@ import { Typography } from '@/constants/Typography';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import { canCopyRole, readCreatedRoleId, reportRoleSaveResult, showRoleCopyTo } from './copyRole';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -106,12 +103,6 @@ type RolePatch = Partial<
 >;
 
 
-/** The id `roles.create` answers with, for opening the role it made. */
-function readCreatedRoleId(created: unknown): string | null {
-  return created && typeof created === 'object' && 'roleId' in created && typeof created.roleId === 'string'
-    ? created.roleId : null;
-}
-
 function leave(
   router: ReturnType<typeof useRouter>,
   href: string,
@@ -138,20 +129,6 @@ async function sendRoleCopy(role: RoleArtifactV1, scope: ServerAccountScope): Pr
 }
 
 const executePortableExport = createFrontDoorActionExecute();
-
-async function reportFailure(
-  result: ActionExecuteResult,
-  invalidateCatalog = true,
-): Promise<boolean> {
-  if (result.ok) {
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return false;
-    if (invalidateCatalog) invalidateRoleCatalog();
-    return true;
-  }
-  if (isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
-  await Modal.alertAsync(t('roles.settings.saveFailed'), presentActionExecutionFailure(result, undefined, { transportTarget: 'home' }).reason);
-  return false;
-}
 
 /**
  * One role in Settings › Roles: its identity, instructions and runtime settings.
@@ -259,7 +236,7 @@ const RoleDetail = React.memo(function RoleDetail(
   const commit = React.useCallback(
     async (patch: RolePatch) => {
       if (ownRole && entry.revision) {
-        return reportFailure(
+        return reportRoleSaveResult(
           await roleActions.update(
             entry.roleId,
             { ...originalRole, ...patch },
@@ -276,7 +253,7 @@ const RoleDetail = React.memo(function RoleDetail(
           : {}),
         roleId: entry.roleId,
       };
-      return reportFailure(await roleActions.setOverride(next), false);
+      return reportRoleSaveResult(await roleActions.setOverride(next), false);
     },
     [entry.override, entry.revision, entry.roleId, originalRole, ownRole],
   );
@@ -307,7 +284,7 @@ const RoleDetail = React.memo(function RoleDetail(
     [engine.label, entry.roleId, entry.source, originalRole, role],
   );
   const resetToDefault = React.useCallback(async () => {
-    await reportFailure(await roleActions.resetOverride(entry.roleId), false);
+    await reportRoleSaveResult(await roleActions.resetOverride(entry.roleId), false);
   }, [entry.roleId]);
 
   const menuActions = React.useMemo(
@@ -322,32 +299,20 @@ const RoleDetail = React.memo(function RoleDetail(
             ...resolvedRoleToArtifact(role),
             name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }),
           });
-          if (!(await reportFailure(result)) || !result.ok) return;
+          if (!(await reportRoleSaveResult(result)) || !result.ok) return;
           const createdRoleId = readCreatedRoleId(result.result);
           if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.duplicated');
         },
       },
-      ...((entry.source === 'user' || entry.source === 'shared') ? [{
+      ...(canCopyRole(entry) ? [{
         id: 'copyTo',
         title: t('artifacts.browser.actions.copyTo'),
         testID: 'settings.roles.detail.copyTo',
         opensChooser: true,
-        onSelect: (intent?: Parameters<PageHeaderMenuAction['onSelect']>[0]) => {
+        onSelect: (intent) => {
           const scope = getActiveServerAccountScope();
-          if (!scope) return;
-          showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
-            const body = await prepareTeamArtifactDraft({
-              body: { ...originalRole, name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }) },
-              owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
-              isCurrent: action.isCurrent, signal: action.getSignal(),
-            });
-            if (!body) return false;
-            const result = await roleActions.create(body, action.execute, owner);
-            if (!(await reportFailure(result)) || !result.ok) return false;
-            const createdRoleId = readCreatedRoleId(result.result);
-            if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.copied');
-            return true;
-          } }, intent?.anchor);
+          if (scope) showRoleCopyTo({ entry, scope, anchor: intent?.anchor,
+            onCopied: id => leave(router, roleRoute(id), 'RoleDetail.copied') });
         },
       }] : []),
       ...(isRoleRemovable(entry)
@@ -360,7 +325,7 @@ const RoleDetail = React.memo(function RoleDetail(
               onSelect: async () => {
                 if (!entry.revision) return;
                 if (
-                  await reportFailure(
+                  await reportRoleSaveResult(
                     await roleActions.remove(entry.roleId, entry.revision),
                   )
                 ) {
@@ -371,7 +336,7 @@ const RoleDetail = React.memo(function RoleDetail(
           ]
         : []),
     ],
-    [entry.revision, entry.roleId, entry.source, originalRole, ownRole, role, router],
+    [entry, role, router],
   );
 
   const meta: PageHeaderMetaFact[] = [
@@ -460,7 +425,7 @@ const RoleDetail = React.memo(function RoleDetail(
           value={instructionsText}
           onCommit={(text, startedFrom) => {
             if (ownRole && startedFrom !== instructionsText) {
-              return reportFailure({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' });
+              return reportRoleSaveResult({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' });
             }
             return commit({ instructions: replaceRoleInlineInstructionsV1(roleForEdits.instructions, text) });
           }}
@@ -737,7 +702,7 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
     const result = body ? await roleActions.create(body, action.execute, owner) : null;
     setSaving(false);
     if (!result) return;
-    if (!(await reportFailure(result)) || !result.ok) return;
+    if (!(await reportRoleSaveResult(result)) || !result.ok) return;
     const createdRoleId = readCreatedRoleId(result.result);
     leave(router, !fromTeam && createdRoleId ? roleRoute(createdRoleId) : collectionPath, 'RoleDraft.created');
   };

@@ -22,6 +22,10 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
+import { canCopyRole, showRoleCopyTo } from './copyRole';
+import { roleRoute } from './roleCollectionRoutes';
 import { RoleCollectionRow } from './RoleCollectionRow';
 import { isRoleRemovable } from './roleRemoval';
 
@@ -43,6 +47,8 @@ export function RoleCollectionList(props: RoleCollectionListProps) {
 }
 
 function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ scope: ServerAccountScope | null }>) {
+    const router = useRouter();
+    const scope = props.scope;
     const store = useListMultiSelectionController({ rows: 'collection', scopeKey: 'settings.roles' });
     const execution = useMountedActionExecution(props.scope);
     const roleMark = useRoleMark();
@@ -106,6 +112,13 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
                     mark={roleMark(entry.role, 20, entry.roleId)}
                     facts={joinHappierFacts(readArtifactRowOwnerCaption(readRoleOwnership(entry), entry.ownerDisplayName, heading), describe(entry))}
                     onPress={() => props.onOpen(entry.roleId)}
+                    {...(scope && canCopyRole(entry) ? {
+                        secondaryActions: [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }],
+                        onSecondaryAction: (_id: string, selection?: Parameters<NonNullable<React.ComponentProps<typeof List.Item>['onSecondaryAction']>>[1]) => showRoleCopyTo({
+                            entry, scope, anchor: resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }),
+                            onCopied: id => router.push(roleRoute(id) as never),
+                        }),
+                    } : {})}
                 >
                     {failure ? <AttentionBanner testID={`settings.roles.bulk.failure.${entry.roleId}`} placement="inline" tone="danger"
                         title={failure.reason} details={failure.technicalDetails.map(detail => `${detail.label}: ${detail.value}`)} announce="alert" /> : null}

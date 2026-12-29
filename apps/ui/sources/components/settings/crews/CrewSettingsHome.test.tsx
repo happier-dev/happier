@@ -197,14 +197,13 @@ it('creates and copies a Crew for a Team, then filters the already loaded owner 
         expect(created, draft.getTextContent() + JSON.stringify(requests.filter(request => request.method === 'POST').map(request => request.path))).toBeTruthy();
         return created!.id;
     });
-    const detail = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={createdId} />);
-    const menu = await vi.waitFor(() => {
-        const node = detail.findAll(candidate => candidate.props.testID === 'crew.menu' && Array.isArray(candidate.props.actions))[0];
-        expect(node).toBeTruthy();
-        return node!;
-    });
+    await screen.unmount();
+    const rail = await renderScreen(<Crews serverId={serverId}><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={() => {}} /></Crews>);
+    const menuId = `settings.crews.rail.${createdId}.menu`;
+    await vi.waitFor(() => expect(rail.findByTestId(menuId)).toBeTruthy());
     vi.mocked(Modal.show).mockClear();
-    await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
+    await rail.pressByTestIdAsync(menuId);
+    await rail.pressByTestIdAsync(`${menuId}.copyTo`);
     const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
     expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
     if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
@@ -217,8 +216,6 @@ it('creates and copies a Crew for a Team, then filters the already loaded owner 
     expect(store.read(createdId)?.bodyVersion).toBe(1);
     expect(JSON.parse(store.readPlainBody(createdId)!)).toMatchObject({ name: 'Release crew' });
     expect(requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(2);
-    await screen.unmount();
-    const rail = await renderScreen(<Crews serverId={serverId}><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={() => {}} /></Crews>);
     await vi.waitFor(() => expect(rail.getTextContent()).toContain(t('crews.fromTeam', { name: team.name })));
     expect(rail.getTextContent()).toContain('Private crew');
     const reads = requests.filter(request => request.method === 'GET' && request.path === '/v1/artifacts').length;

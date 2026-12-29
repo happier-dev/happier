@@ -43,10 +43,12 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import {
     deleteWorkflowDefinition,
     exportSavedWorkflowDocument,
+    getWorkflowDefinition,
 } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 
+import { showWorkflowCopyTo } from '../actions/showWorkflowCopyTo';
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
 import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE } from '../workflowsRoutes';
@@ -125,6 +127,7 @@ type LibraryRowCommands = Readonly<{
     openRun: (runId: string) => void;
     run: (definitionId: string) => void;
     exportJson: (definitionId: string) => void;
+    copyTo: (definitionId: string, anchor?: ShareSheetAnchor) => void;
     copyToRepository: (definitionId: string, remove: () => void) => void;
     /** Opens the one document share sheet (INT I2) for a workflow the caller owns (07 S7 Share). */
     share: (definition: WorkflowLibraryDefinition, anchor?: ShareSheetAnchor) => void;
@@ -765,6 +768,8 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             ...(toggle ? [{ id: 'toggle', label: t(toggle.off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff') }] : []),
             ...(owned ? [{ id: 'share', label: t('workflows.destination.rowMenu.share') }] : []),
             ...(row.group === 'fromPlugins' ? [] : [{ id: 'export', label: t('workflows.exportJson') }]),
+            ...(row.group !== 'fromPlugins' && !unavailable && commands
+                ? [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }] : []),
             ...(owned && !unavailable ? [{ id: 'copyToRepository', label: t('workflows.destination.repository.copy') }] : []),
             ...(owned ? [{ id: 'delete', label: t('common.delete'), destructive: true }] : []),
         ],
@@ -787,6 +792,8 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             else if (id === 'moveToSection') void commands.workflowSections.move(definitionId, rowTitle(row));
             else if (id === 'share') commands.share(row.definition, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'export') commands.exportJson(definitionId);
+            else if (id === 'copyTo' && !unavailable) commands.copyTo(definitionId,
+                resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'copyToRepository') commands.copyToRepository(row.definition.definitionId, () => commands.remove(row.definition));
             else if (id === 'delete') commands.remove(row.definition);
         },
@@ -842,6 +849,14 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
         // exact revision in the editor, whose Run review admits the run.
         run: (definitionId) => openWorkflowToRun(router, definitionId),
         exportJson: (definitionId) => { void exportDefinition(definitionId); },
+        copyTo: (definitionId, anchor) => {
+            const lifetime = accountLifetime;
+            if (!lifetime?.isCurrent()) return;
+            showWorkflowCopyTo({ lifetime, anchor,
+                readSaved: signal => getWorkflowDefinition({ definitionId, accountLifetime: lifetime, signal }),
+                onCopied: id => router.push(createWorkflowDefinitionRoute(id, lifetime.scope.serverId) as never),
+            });
+        },
         copyToRepository: (definitionId, remove) => {
             const lifetime = accountLifetime;
             if (!lifetime?.isCurrent()) return;

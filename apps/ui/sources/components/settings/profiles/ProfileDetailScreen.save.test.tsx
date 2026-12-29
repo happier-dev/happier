@@ -1302,7 +1302,7 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.getTextContent()).not.toContain('Group reviewer');
     });
 
-    it.each(['clean', 'dirty'] as const)('copies the saved source from a %s Preset editor without updating its row', async state => {
+    it.each(['clean', 'dirty', 'rail', 'page'] as const)('copies the saved Preset from %s without updating its source', async state => {
         const source = { ...createEmptyCustomProfile(), name: 'Release prep', description: 'Release checklist' };
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
@@ -1311,21 +1311,34 @@ describe('Profile editor acknowledged save', () => {
         const save = await setupAcknowledgedSave({ teams: true, initialRecord: { v: 1, id: source.id,
             definition: { kind: 'inline', profile: source }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} },
             artifacts });
-        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
-        const menu = await vi.waitFor(() => {
-            const node = screen.findAll((candidate) => candidate.props.testID === 'settings.profiles.detail.menu'
-                && Array.isArray(candidate.props.actions)).at(0);
-            expect(node).toBeDefined();
-            return node!;
-        });
-        if (state === 'dirty') {
-            await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Local release notes'); });
-            expect(navigation.dirty).toBe(true);
-        }
+        const fromRail = state === 'rail';
+        const fromPage = state === 'page';
+        const screen = await renderScreen(fromRail ? <ProfileCollectionRail /> : fromPage ? <ProfileSettingsIndex />
+            : <ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
         vi.mocked(Modal.show).mockClear();
-        await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
-        const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
-        expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
+        if (fromRail || fromPage) {
+            const menuId = fromRail ? `settings.profiles.row.${source.id}.menu` : `profiles-list-row:${source.id}.menu`;
+            await vi.waitFor(() => expect(screen.findByTestId(menuId)).toBeTruthy());
+            await screen.pressByTestIdAsync(menuId);
+            await screen.pressByTestIdAsync(`${menuId}.copyTo`);
+        } else {
+            const menu = await vi.waitFor(() => {
+                const node = screen.findAll((candidate) => candidate.props.testID === 'settings.profiles.detail.menu'
+                    && Array.isArray(candidate.props.actions)).at(0);
+                expect(node).toBeDefined();
+                return node!;
+            });
+            if (state === 'dirty') {
+                await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Local release notes'); });
+                expect(navigation.dirty).toBe(true);
+            }
+            await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
+        }
+        const sheet = await vi.waitFor(() => {
+            const opened = vi.mocked(Modal.show).mock.lastCall?.[0];
+            expect(opened?.chrome?.testID).toBe('artifact-copy-destination');
+            return opened;
+        });
         if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
         const destination = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
         const option = `artifact-copy-destination:${team.id}`;
@@ -1351,6 +1364,8 @@ describe('Profile editor acknowledged save', () => {
             expect(navigation.replace).not.toHaveBeenCalled();
             expect(navigation.dirty).toBe(true);
             expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Local release notes');
+        } else if (fromRail || fromPage) {
+            expect(navigation.push.mock.lastCall?.[0]).toBe(`/settings/profiles/${copied.id}`);
         } else {
             expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${copied.id}`, undefined);
         }

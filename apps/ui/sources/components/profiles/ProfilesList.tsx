@@ -72,6 +72,7 @@ export interface ProfilesListProps {
     getHasEnvironmentVariables?: (profile: AIBackendProfile) => boolean;
     onViewEnvironmentVariables?: (profile: AIBackendProfile) => void;
     extraActions?: (profile: AIBackendProfile) => ItemAction[];
+    renderPageRowMenu?: (profile: AIBackendProfile) => React.ReactNode;
 
     onSecretBadgePress?: (profile: AIBackendProfile) => void;
 
@@ -359,10 +360,13 @@ export function ProfilesList(props: ProfilesListProps) {
     }, [isDefaultEnvironmentFavorite, isPage, selectedIndicatorColor, theme.colors.text.secondary, toggleFavorite]);
 
     const getProfileStatus = props.getProfileStatus;
+    const renderPageRowMenu = props.renderPageRowMenu;
     const renderProfileRightElement = React.useCallback((profile: AIBackendProfile, displayName: string, isSelected: boolean, isFavorite: boolean) => {
         if (isPage) {
             const state = getProfileStatus?.(profile);
-            return state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : null;
+            const status = state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : null;
+            const menu = renderPageRowMenu?.(profile);
+            return menu ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>{status}{menu}</View> : status;
         }
         const entry = actionsByProfileId.get(profile.id);
         const actions = entry?.actions ?? [];
@@ -406,6 +410,7 @@ export function ProfilesList(props: ProfilesListProps) {
         isMobile,
         isPage,
         props,
+        renderPageRowMenu,
         selectedIndicatorColor,
     ]);
 
