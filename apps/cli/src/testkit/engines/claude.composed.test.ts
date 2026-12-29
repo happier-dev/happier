@@ -778,22 +778,43 @@ it('explains an exhausted Anthropic balance in an ordinary Session', () => withC
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('says why in a %s', (_surface, start) => {
   const SECRET = 'fake-vendor-secret-token';
 
-  it('when the model provider turned the request down', () => withClaudeEngine(async engine => {
+  it('when Claude rejects an oversized image', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-      const said = `API Error: 400 This model does not support images. Bearer ${SECRET}`;
+      const reason = 'Invalid image in your last message. It is too large. Please remove it and try again.';
+      const privatePath = '/home/fixture/private-image.png';
+      const said = `API Error: 400 ${reason} ${privatePath} Bearer ${SECRET}`;
       const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error', session_id: '$conversation', uuid: '$id' };
       // Claude Code writes its own row for the refusal and then ends the turn with the same words.
       await engine.vendor.replay!([
-        { ...refusal, type: 'assistant', error: 'invalid_request', is_api_error_message: true, parent_tool_use_id: null,
+        { ...refusal, type: 'assistant', error: 'unknown', is_api_error_message: true, parent_tool_use_id: null,
           message: { id: '$id', role: 'assistant', type: 'message', model: '<synthetic>', content: [{ type: 'text', text: said }] } },
         { ...refusal, type: 'result', subtype: 'success', is_error: true, result: said },
       ]);
-      const { status, reason } = await conversation.outcome();
-      expect(status).toBe('failed');
-      expect(reason).toContain('This model does not support images.');
-      expect(conversation.shown()).not.toContain(SECRET);
+      await expect(conversation.outcome()).resolves.toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+      const issue = {
+        code: 'claude_invalid_request_error',
+        source: 'agent_session_error',
+        failureCause: expect.objectContaining({
+          phase: 'turn', httpStatus: 400, providerErrorMessage: expect.stringMatching(/^Invalid image in your last message\./u),
+        }),
+      };
+      if ('readAppRun' in conversation) {
+        const response = await conversation.readAppRun();
+        expect(response).toMatchObject({ run: { inputTurns: { last: { state: 'failed', error: { runtimeIssueV1: issue } } } } });
+        expect(JSON.stringify(response)).not.toContain(SECRET);
+        expect(JSON.stringify(response)).not.toContain(privatePath);
+      } else {
+        await vi.waitFor(() => {
+          const { rows } = conversation.readAppTranscriptSources();
+          expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({
+            meta: expect.objectContaining({ runtimeIssueV1: expect.objectContaining(issue) }),
+          })]));
+          expect(JSON.stringify(rows)).not.toContain(SECRET);
+          expect(JSON.stringify(rows)).not.toContain(privatePath);
+        });
+      }
     } finally { await conversation.dispose(); }
   }));
 

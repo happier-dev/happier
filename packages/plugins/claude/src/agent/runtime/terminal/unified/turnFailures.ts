@@ -2,7 +2,7 @@ import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplayS
 import { randomUUID } from 'node:crypto';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/plugin-sdk/sessions';
 
-import { readClaudeTerminalRefusalMessage } from '../../../auth/services/runtime/failure.js';
+import { readClaudeTerminalRefusalMessage, unwrapClaudeProviderErrorMessage } from '../../../auth/services/runtime/failure.js';
 
 import {
   buildClaudeSessionRuntimeIssue,
@@ -137,7 +137,7 @@ export function buildClaudeUnifiedTurnFailureIssue(params: ClaudeUnifiedTurnFail
       ...cause,
       failureReason: cause?.failureReason && cause.failureReason !== 'unknown'
         ? cause.failureReason : 'unclassified_provider_error',
-      providerErrorMessage: message,
+      providerErrorMessage: unwrapClaudeProviderErrorMessage(message),
     },
   };
 }

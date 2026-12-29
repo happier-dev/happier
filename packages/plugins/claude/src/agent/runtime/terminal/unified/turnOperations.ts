@@ -1035,7 +1035,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const classification = classifyClaudeNativeTranscriptRow(row);
         const text = classification.content.kind === 'message' ? classification.content.text : null;
         const localId = buildClaudeJsonlProviderFactLocalIdFromParts({ type: row.type, id: row.uuid });
-        if (text && localId && classification.visibility === 'visible') {
+        // A synthetic API error is a failure observation, so only the failure
+        // writer commits its words and structured recovery facts.
+        if (text && localId && classification.visibility === 'visible'
+          && classification.lifecycle.kind !== 'assistant_api_error') {
           publishClaudeUnifiedRuntimeEvent({
             handlers, logger: params.ctx.logger,
             event: { kind: 'transcript-agent-message-committed', sessionId: params.happierSessionId,

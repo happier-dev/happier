@@ -125,7 +125,7 @@ import {
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
-import { readClaudeUsageCreditsFailure } from '../../../auth/services/runtime/failure.js';
+import { readClaudeUsageCreditsFailure, unwrapClaudeProviderErrorMessage } from '../../../auth/services/runtime/failure.js';
 import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure } from '../../../auth/services/runtime/usage.js';
 import {
     createClaudeUnifiedWorkflowRuntime,
@@ -539,7 +539,7 @@ function readStructuredProviderRefusal(
         preview: billing ? 'The provider refused this for billing. Add credit there, or choose another model.' : null,
         failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus,
             ...(providerErrorCode ? { providerErrorCode } : {}),
-            ...(said ? { providerErrorMessage: said } : {}) },
+            ...(said ? { providerErrorMessage: unwrapClaudeProviderErrorMessage(said) } : {}) },
         usageLimit,
     };
 }
@@ -584,7 +584,7 @@ function readSdkProviderRefusal(
             ? 'The provider refused this for billing. Add credit there, or choose another model.'
             : permissionRefusal ? null : preview),
         failureCause: permissionRefusal && preview && !billing
-            ? { ...failure.failureCause, providerErrorMessage: preview }
+            ? { ...failure.failureCause, providerErrorMessage: unwrapClaudeProviderErrorMessage(preview) }
             : failure.failureCause,
         usageLimit,
     };
@@ -608,7 +608,7 @@ function readProviderFailureEvidence(
         ? {
             phase: 'turn', failureReason: usageLimit?.limitCategory === 'rate_limit' ? 'rate_limit' : 'unclassified_provider_error',
             ...(providerErrorCode ? { providerErrorCode: normalizeClaudeProviderErrorCode(providerErrorCode) } : {}),
-            providerErrorMessage: preview,
+            providerErrorMessage: unwrapClaudeProviderErrorMessage(preview),
         } : undefined;
     return {
         code: normalizeClaudeProviderErrorCode(providerErrorCode ?? 'provider_error'),
@@ -638,7 +638,8 @@ function buildResultFailureEvidence(
         source: 'agent_session_error',
         preview,
         failureCause: said && !usageLimit ? {
-            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code, providerErrorMessage: said,
+            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code,
+            providerErrorMessage: unwrapClaudeProviderErrorMessage(said),
         } : undefined,
         usageLimit,
     };

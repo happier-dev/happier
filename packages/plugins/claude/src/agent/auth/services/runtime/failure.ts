@@ -220,6 +220,11 @@ export function readClaudeTerminalRefusalMessage(value: unknown): string | undef
   return text === undefined ? undefined : projectPluginFailureText(new Error(text));
 }
 
+/** Claude prefixes the provider's 400 request-error sentence in both the SDK and terminal. */
+export function unwrapClaudeProviderErrorMessage(message: string): string {
+  return message.replace(/^API Error: 400 (?=\S)/u, '');
+}
+
 type ClaudeNativeFailure = Pick<ClaudeSessionRuntimeIssue, 'code' | 'source' | 'sanitizedPreview'>
   & Readonly<{ failureCause: NonNullable<ClaudeSessionRuntimeIssue['failureCause']> }>;
 

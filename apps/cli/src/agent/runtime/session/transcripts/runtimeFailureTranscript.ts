@@ -104,15 +104,20 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
     return (async () => {
       const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
+      const native = readNativeFailureReason(failure, issue);
+      const cause = issue.failureCause;
+      // The private turn transcript can carry the same redacted sentence in both its body and its issue.
+      const runtimeIssue = native && !refusedTool && !inputRejected
+        && cause?.phase === 'turn' && cause.failureReason === 'unclassified_provider_error'
+        ? { ...issue, failureCause: { ...cause, providerErrorMessage: native.reason } } : issue;
       const meta = {
         source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
-        runtimeIssueV1: issue,
+        runtimeIssueV1: runtimeIssue,
         ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}),
         ...(requestErrorCode === null ? {} : { runtimeIssueRequestErrorCode: requestErrorCode }),
         ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),
         ...(issue.agentTurnId ? { runtimeIssueProviderTurnId: issue.agentTurnId } : {}),
       };
-      const native = readNativeFailureReason(failure, issue);
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
         const diagnosticId = runtimeFailureDiagnosticLocalId(id);

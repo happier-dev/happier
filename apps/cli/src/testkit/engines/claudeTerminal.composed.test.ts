@@ -575,11 +575,14 @@ it.each([
     }
   }));
 
+const oversizedImageRefusal = 'Invalid image in your last message. It is too large. Please remove it and try again.';
+
 it.each([
-  { error: 'unknown', text: 'API Error: 400 messages: at least one message is required', hookFirst: true },
-  { error: 'max_output_tokens', text: "API Error: Claude's response exceeded the 128000 output token maximum.", hookFirst: false },
-  { error: 'rate_limit', text: "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.", hookFirst: false },
-])('shows the native terminal refusal once for $error', ({ error, text, hookFirst }) =>
+  ...[true, false].map(hookFirst => ({ title: 'oversized image', error: 'unknown', text: `API Error: 400 ${oversizedImageRefusal}`, hookFirst, reason: oversizedImageRefusal })),
+  { title: 'missing messages', error: 'unknown', text: 'API Error: 400 messages: at least one message is required', hookFirst: true, reason: 'messages: at least one message is required' },
+  { title: 'output tokens', error: 'max_output_tokens', text: "API Error: Claude's response exceeded the 128000 output token maximum.", hookFirst: false, reason: undefined },
+  { title: 'rate limit', error: 'rate_limit', text: "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.", hookFirst: false, reason: undefined },
+])('shows the native terminal refusal once for $title (hook first: $hookFirst)', ({ error, text, hookFirst, reason }) =>
   withTerminal(async engine => {
     const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
     const session = await openSession(withRuntimeObserver(engine, event => {
@@ -596,14 +599,19 @@ it.each([
       await (hookFirst ? sendRow() : sendHook());
       expect(failures).toHaveLength(1);
       expect(failures[0]?.diagnostic).toMatchObject({
-        message: text, details: { failureCause: { providerErrorMessage: text } },
+        message: text, details: { failureCause: { providerErrorMessage: reason ?? text } },
       });
       await vi.waitFor(() => {
         const { rows, agentState } = session.readAppTranscriptSources();
+        if (reason) expect(rows.some(row => row.meta?.runtimeIssueV1?.failureCause?.providerErrorMessage === reason)).toBe(true);
         const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
         const bodies = messages.flatMap(message => message.kind === 'agent-text'
           ? [prepareTranscriptMessageBody(message).text] : []);
-        expect(bodies).toEqual([expect.stringContaining(text)]);
+        expect(bodies).toEqual([expect.stringContaining(reason ?? text)]);
+        if (reason === oversizedImageRefusal) {
+          expect(bodies[0]).toContain('Use Rewind \u2192 Conversation only');
+          expect(bodies[0]).toContain('or start a new Session');
+        }
       });
     } finally { await session.dispose(); }
   }));
