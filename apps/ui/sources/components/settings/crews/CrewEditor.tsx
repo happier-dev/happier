@@ -58,6 +58,7 @@ import { crewCopiesInUse, type PreparedPortableCrewDraft } from './preparePortab
 import type { CrewEditorActions } from './crewEditorActions';
 import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters, updateCrewRow } from './crewRows';
 import type { useCrewRowEngines } from './useCrewRowEngines';
+import type { CrewSourceSession } from './useOpenCrewDraft';
 import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
 import type { CrewRowDragContext } from './useCrewRowDrag';
 import { useCrewRowMove } from './useCrewRowMove';
@@ -91,6 +92,9 @@ type CrewEditorProps = Readonly<{
     onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
     /** A later version of that listing. This Crew keeps its own until the person makes the new one theirs. */
     storeUpdate?: CrewStoreCopyV1['lineage']['source'] | null;
+    /** The Session this draft, or the update just saved, came from. */
+    fromSession?: CrewSourceSession;
+    onOpenSession?: (sessionId: string) => void;
     onStart?: (crewId: string) => void;
     onShare?: (crewId: string, crew: CrewArtifactV1) => void;
     onPublish?: (crewId: string) => void;
@@ -323,6 +327,10 @@ export function CrewEditor(props: CrewEditorProps) {
         ...(props.storeUpdate && props.onOpenListing ? [{ key: 'storeUpdate', testID: 'crew.storeUpdate', text: t('crews.newerInStore'),
             onPress: () => { if (props.storeUpdate) props.onOpenListing?.(props.storeUpdate); } }] : []),
     ] : [];
+    const { fromSession, onOpenSession } = props;
+    const sessionFact = fromSession ? [{ key: 'fromSession', testID: 'crew.fromSession',
+        text: t(saved ? 'crews.updatedFromNamedSession' : 'crews.fromNamedSession', { name: fromSession.name }),
+        onPress: onOpenSession && (() => onOpenSession(fromSession.sessionId)) }] : [];
     const { roles: copiedRoles = [], presets: copiedPresets = [] } = model.current;
     const inUse = crewCopiesInUse(crew, copiedPresets);
     const copied = creating ? [
@@ -345,7 +353,7 @@ export function CrewEditor(props: CrewEditorProps) {
                 { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
                 ...(hasResourceAccessLevelV1(saved.access, 'edit') ? [] : [{ key: 'viewOnly', text: t('crews.viewOnly') }]),
             ] : [...(!props.scope || props.initial.storeCopy ? [{ key: 'owner', text: t('crews.factYours') }] : []),
-                { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
+                { key: 'draft', text: t('crews.notSavedYet') }]), ...sessionFact, ...listingFact]}
             leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
                 matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
                     accessibilityRole="button" accessibilityLabel={iconLabel} expanded={iconOpen} hasPopup="menu">{mark}</HappierPressable>}

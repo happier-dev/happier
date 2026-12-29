@@ -19,6 +19,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useSetting } from '@/sync/domains/state/storage';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -36,7 +37,7 @@ import { CrewUsedBy } from './CrewUsedBy';
 import { useCrewStoreUpdate } from './useCrewBrowse';
 import { useCrewChanges, useCrewDetail, useScopedCrewActions } from './useCrewCollection';
 import { useCrewRowEngines } from './useCrewRowEngines';
-import { readCrewDraft } from './useOpenCrewDraft';
+import { readCrewDraft, readCrewUpdateSource } from './useOpenCrewDraft';
 import { useStartCrewSession } from './useStartCrewSession';
 import type { CrewEditorInitial } from './useCrewEditor';
 
@@ -45,17 +46,17 @@ const NEW_CREW: CrewEditorInitial = {
     saved: null,
 };
 
-type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
+type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; crewUpdateId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
 
 export function CrewDetailScreen(target: CrewDetailTarget) {
     const { api, scope, ready, execute, binding } = useScopedCrewActions(target.serverId);
     const start = useStartCrewSession({ binding, execute });
     const key = scope ? serverAccountScopeKeySuffix(scope) : 'unavailable';
-    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId, target.fromTeam?.teamId])}
+    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId, target.crewUpdateId, target.fromTeam?.teamId])}
         {...target} api={api} scope={scope} binding={binding} execute={execute} ready={ready} onStart={start} />;
 }
 
-function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
+function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, crewUpdateId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
     api: CrewEditorActions; scope: ServerAccountScope | null; binding: ReturnType<typeof useScopedCrewActions>['binding'];
     execute: ReturnType<typeof useScopedCrewActions>['execute']; ready: boolean;
     onStart: (crewId: string) => void;
@@ -68,6 +69,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
     const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
     const [seed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);
+    const [fromSession] = React.useState(() => seed?.fromSession ?? (crewUpdateId && scope ? readCrewUpdateSource(crewUpdateId, scope) : null));
     // A copied crew brings Roles that are saved with it; until then they are listed beside the saved ones.
     const roleEntries = React.useMemo(() => {
         const unsaved = seed?.roles?.filter(({ roleId }) => !roles.entries.some(entry => entry.roleId === roleId)) ?? [];
@@ -81,7 +83,8 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     const engines = useCrewRowEngines({ scope, roleEntries, unsavedPresets: seed?.presets });
     React.useEffect(() => {
         if (crewDraftId && seed) getTempData(crewDraftId);
-    }, [crewDraftId, seed]);
+        if (crewUpdateId) getTempData(crewUpdateId);
+    }, [crewDraftId, crewUpdateId, seed]);
     const close = () => {
         if (fromTeam && router.canGoBack()) router.back();
         else if (fromTeam) router.replace(teamSharedKindPath(fromTeam, 'crews'));
@@ -124,6 +127,8 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
         }) : undefined} onOpenRole={roleId => router.push(roleRoute(roleId) as never)}
         onOpenListing={source => router.push(buildStoreListingRoute({ type: 'registryItem', kind: 'crew', ...source }) as never)}
         storeUpdate={storeUpdate}
+        fromSession={fromSession ?? undefined}
+        onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope?.serverId ?? serverId }) as never)}
         usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
         onCreated={createdId => {
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
