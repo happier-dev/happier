@@ -12,6 +12,7 @@ import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { writeReviewedHar } from '../diagnostics/saveHar';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
 
 vi.mock('@/configuration', async importOriginal => {
@@ -23,7 +24,7 @@ vi.mock('@/configuration', async importOriginal => {
 });
 
 describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser HAR', () => {
-    it('reviews useful masked answers across a confidential fill, then forgets them on Browser exit', async () => {
+    it('saves reviewed answers across a confidential fill and replays both pages with the server off', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-browser-har-'));
         const secret = {
             authorization: 'fixture-authorization', cookie: 'fixture-cookie', setCookie: 'fixture-set-cookie',
@@ -31,15 +32,37 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             filled: 'fixture-confidential-fill',
         };
         const server = createServer((request, response) => {
-            const path = request.url?.split('?')[0];
+            const url = new URL(request.url ?? '/', 'http://fixture');
+            const path = url.pathname;
             if (path === '/') {
-                response.setHeader('Set-Cookie', 'fixture=' + secret.cookie);
+                response.setHeader('Set-Cookie', ['fixture=' + secret.cookie, 'lang=en', 'consent=1', 'theme=dark']);
                 response.setHeader('Content-Type', 'text/html');
                 response.end('<input id="secret" type="password">');
                 return;
             }
+            if (path === '/journey') {
+                response.setHeader('Content-Type', 'text/html');
+                response.end('<!doctype html><title>Fixture catalog</title><script>'
+                    + 'async function loadItems(apiKey) {'
+                    + 'const query = new URLSearchParams({api_key: apiKey, page: "1"});'
+                    + 'const first = await fetch("/items?" + query).then(response => response.json());'
+                    + 'query.set("page", "2"); query.set("cursor", first.next_page_token);'
+                    + 'const second = await fetch("/items?" + query).then(response => response.json());'
+                    + 'return [first, second];'
+                    + '}</script>');
+                return;
+            }
             response.setHeader('Content-Type', 'application/json');
-            if (path === '/earlier') response.end(JSON.stringify({ count: 2, echoes: Object.values(secret).slice(0, -1) }));
+            if (path === '/items') {
+                const cursor = 'fixture-next-page';
+                if (url.searchParams.get('page') === '1') {
+                    response.end(JSON.stringify({ currency: 'en-GB', items: [{ id: 1 }], next_page_token: cursor }));
+                } else if (url.searchParams.get('page') === '2' && url.searchParams.get('cursor') === cursor) {
+                    response.end(JSON.stringify({ items: [{ id: 2 }] }));
+                } else {
+                    response.writeHead(404).end();
+                }
+            } else if (path === '/earlier') response.end(JSON.stringify({ count: 2, echoes: Object.values(secret).slice(0, -1) }));
             else if (path === '/submit') {
                 response.setHeader('Set-Cookie', 'fixture=' + secret.setCookie);
                 response.end(JSON.stringify({ access_token: secret.token, success: true }));
@@ -60,7 +83,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             const view = { browserSessionId: 'har-fixture', viewId: 'page' };
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(runtime.adapter);
-            const routes = createBrowserDaemonControlRoutes({ broker, har: runtime.har,
+            const routes = createBrowserDaemonControlRoutes({ broker, har: runtime.har, requestRules: runtime.requestRules,
                 saveReviewedHar: (review, context) => writeReviewedHar({ ...review, rootPath: root, signal: context.signal }) });
             const execute = createBrowserDaemonRuntimeActionExecutor({ control: routes,
                 featureGate: { isEnabled: () => true, refresh: async () => {} } });
@@ -73,8 +96,10 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             const capture = runtime.contextCapture;
             const handle = capture.resolvePageHandle(view);
             if (!handle) throw new Error('Managed HAR view unavailable');
-            const evaluate = (expression: string) => capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
-                params: { expression, returnByValue: true, awaitPromise: true } });
+            const evaluateIn = (page: typeof handle, expression: string) =>
+                capture.transport.dispatchPageCommand({ ...page, method: 'Runtime.evaluate',
+                    params: { expression, returnByValue: true, awaitPromise: true } });
+            const evaluate = (expression: string) => evaluateIn(handle, expression);
             await vi.waitFor(async () => expect(await evaluate('Boolean(document.querySelector("#secret"))'))
                 .toMatchObject({ result: { value: true } }), { timeout: 15_000 });
             expect(await action('browser.har.record.start', { browserSessionId: view.browserSessionId, origins: [origin] }))
@@ -95,6 +120,15 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             expect(await evaluate('fetch("/after").then(r => r.json()).then(r => r.ready)'))
                 .toMatchObject({ result: { value: true } });
 
+            await capture.transport.dispatchPageCommand({ ...handle, method: 'Page.navigate',
+                params: { url: origin + '/journey' } });
+            await vi.waitFor(async () => expect(await evaluate('document.title'))
+                .toMatchObject({ result: { value: 'Fixture catalog' } }));
+            const pages = [{ currency: 'en-GB', items: [{ id: 1 }], next_page_token: 'fixture-next-page' },
+                { items: [{ id: 2 }] }];
+            expect(await evaluate('loadItems(' + JSON.stringify(secret.query) + ')'))
+                .toMatchObject({ result: { value: pages } });
+
             expect(await action('browser.har.record.stop', {}, 'another-account')).toMatchObject({ ok: false });
             const review = await action('browser.har.record.stop', {});
             if (!review || typeof review !== 'object' || !('entries' in review) || !Array.isArray(review.entries)
@@ -112,19 +146,44 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             }
             expect(review.partial).toBe(true);
             expect(JSON.parse(saved).log.entries).toEqual(review.entries);
-            const answers = Object.fromEntries(review.entries.map(entry => [
-                new URL(entry.request.url).pathname, JSON.parse(entry.response.content.text ?? 'null'),
-            ]));
-            expect(answers).toEqual({
+            const answers = Object.fromEntries(review.entries
+                .filter(entry => entry.response.content.mimeType === 'application/json').map(entry => [
+                    new URL(entry.request.url).pathname, JSON.parse(entry.response.content.text ?? 'null'),
+                ]));
+            expect(answers).toMatchObject({
                 '/earlier': { count: 2, echoes: Array(7).fill('REDACTED') },
                 '/submit': { access_token: 'REDACTED', success: true },
                 '/after': { path: '/after', ready: true },
             });
             await runtime.stopSession?.(view.browserSessionId);
             expect(await action('browser.har.record.save', { recordingFile: 'after-exit.har' })).toMatchObject({ ok: false });
+            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+
+            const replay = { browserSessionId: 'har-replay', viewId: 'page' };
+            expect(await execute({
+                actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+                context: { surface: 'cli', runtimeAccountId: 'fixture-owner',
+                    resolveBrowserRequestRulesWorkspace: async () => ({ rootPath: root, directory: root, machineId: 'har-fixture' }) },
+                input: { browserSessionId: replay.browserSessionId, rules: { v: 1, services: [
+                    { id: 'catalog', name: 'Catalog', mode: 'answers', origins: [origin], recordingFile: 'answers.har' },
+                ] } },
+            })).toEqual({ ok: true });
+            expect(await runtime.adapter.dispatchCommand({ kind: 'openView', commandId: 'replay', focus: true, ...replay,
+                platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: origin + '/journey' } }))
+                .toMatchObject({ status: 'dispatched' });
+            const replayPage = capture.resolvePageHandle(replay);
+            if (!replayPage) throw new Error('Replay view unavailable');
+            await vi.waitFor(async () => expect(await evaluateIn(replayPage, 'document.title'))
+                .toMatchObject({ result: { value: 'Fixture catalog' } }));
+            expect(await evaluateIn(replayPage, 'loadItems("different-live-api-key")'))
+                .toMatchObject({ result: { value: pages } });
+            expect(await evaluateIn(replayPage, 'fetch("/items?api_key=different-live-api-key&page=999").then(() => false, () => true)'))
+                .toMatchObject({ result: { value: true } });
         } finally {
             if (runtime.ok) await runtime.dispose?.();
-            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+            if (server.listening) {
+                await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+            }
             await rm(root, { recursive: true, force: true });
         }
     }, 60_000);

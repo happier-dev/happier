@@ -3,6 +3,87 @@ import { describe, expect, it } from 'vitest';
 import { createMaskedBrowserHar } from './har.js';
 
 describe('browser HAR egress', () => {
+  const capture = {
+    url: 'https://service.test/v1/items', method: 'GET', startedAtMs: 1, durationMs: 2, status: 200,
+  } as const;
+  const json = (value: unknown) => ({ mimeType: 'application/json', text: JSON.stringify(value) });
+
+  it('keeps preferences, booleans and pagination useful alongside masked credentials', () => {
+    const [entry] = createMaskedBrowserHar([{
+      ...capture,
+      url: 'https://service.test/v1/items?page=1&cursor=p2&pageToken=also-p2',
+      requestHeaders: { Cookie: 'lang=en; consent=1; theme=dark' },
+      responseBody: json({
+        currency: 'en-GB', items: [{ id: 1, enabled: true }], theme: 'dark', language: 'en',
+        has_token: true, session_token: null, empty: null,
+        next_page_token: 'p2', cursorToken: 'p2',
+      }),
+    }]).log.entries;
+
+    expect(entry.request.url).toBe('https://service.test/v1/items?page=1&cursor=p2&pageToken=also-p2');
+    expect(entry.request.headers).toEqual([]);
+    expect(JSON.parse(entry.response.content.text ?? '')).toEqual({
+      currency: 'en-GB', items: [{ id: 1, enabled: true }], theme: 'dark', language: 'en',
+      has_token: 'REDACTED', session_token: 'REDACTED', empty: null,
+      next_page_token: 'p2', cursorToken: 'p2',
+    });
+  });
+
+  it('masks short typed passwords and bounded echoes while preserving keys and URL names', () => {
+    const [entry, equalHost] = createMaskedBrowserHar([{
+      ...capture, url: 'https://en-service.test/en-GB/en', method: 'POST',
+      requestBody: json({ password: 'en' }),
+      responseBody: json({ en: 'en', language: 'enclosed', note: 'Password: en.' }),
+    }, { ...capture, url: 'https://https/', requestHeaders: { 'X-Api-Key': 'https' } }]).log.entries;
+
+    expect(entry.request.url).toBe('https://en-service.test/en-GB/REDACTED');
+    expect(equalHost.request.url).toBe('https://redacted/');
+    expect(JSON.parse(entry.response.content.text ?? '')).toEqual({
+      en: 'REDACTED', language: 'enclosed', note: 'Password: REDACTED.',
+    });
+  });
+
+  it.each([
+    ['text/event-stream', 'data: {"access_token":"%s","label":"catalog"}\n\n'],
+    ['application/x-ndjson', '{"access_token":"%s","label":"catalog"}\n{"ready":true}'],
+    ['application/javascript', 'cb({"access_token":"%s","label":"catalog"});'],
+    ['text/html', '<input value="%s" name="access_token"><p>catalog</p>'],
+  ])('masks a credential in %s and its earlier echo', (mimeType, template) => {
+    const secret = 'tok_live_abc';
+    const [earlier, entry] = createMaskedBrowserHar([
+      { ...capture, responseBody: json({ echo: secret, item: 'catalog' }) },
+      { ...capture, responseBody: { mimeType, text: template.replace('%s', secret) } },
+    ]).log.entries;
+
+    expect(entry.response.content.text).toBe(template.replace('%s', 'REDACTED'));
+    expect(JSON.parse(earlier.response.content.text ?? '')).toEqual({ echo: 'REDACTED', item: 'catalog' });
+  });
+
+  it('masks the decoded Basic password and preserves its username', () => {
+    const [entry] = createMaskedBrowserHar([{
+      ...capture, requestHeaders: { Authorization: 'Basic ' + btoa('user:x7') },
+      responseBody: json({ user: 'user', echo: 'x7', word: 'x70' }),
+    }]).log.entries;
+
+    expect(entry.request.headers).toEqual([]);
+    expect(JSON.parse(entry.response.content.text ?? '')).toEqual({ user: 'user', echo: 'REDACTED', word: 'x70' });
+  });
+
+  it('publishes the masked query marker only for credential values and classifies sign-in code with state', () => {
+    const [signed, callback] = createMaskedBrowserHar([
+      { ...capture, url: capture.url + '?X-Amz-Signature=amazon&sig=short&signature=signed&X-Goog-Signature=google&key=business&code=item&api_key=fixture' },
+      {
+        ...capture, url: capture.url + '?code=otp&state=state-fixture',
+        responseHeaders: { Location: '/v1/items#otp' },
+      },
+    ]).log.entries;
+
+    expect(signed.request.url).toBe(capture.url + '?X-Amz-Signature=REDACTED&sig=REDACTED&signature=REDACTED&X-Goog-Signature=REDACTED&key=business&code=item&api_key=REDACTED');
+    expect(signed.request.queryString).toContainEqual({ name: 'api_key', value: 'REDACTED' });
+    expect(callback.request.queryString).toContainEqual({ name: 'code', value: 'REDACTED' });
+    expect(new URL(callback.response.redirectURL, capture.url).hash).toBe('#REDACTED');
+  });
+
   it('masks credentials and their earlier echoes while preserving useful answer structure', () => {
     const header = 'bearer-fixture';
     const cookie = 'cookie-fixture';
