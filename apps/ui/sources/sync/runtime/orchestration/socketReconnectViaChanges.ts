@@ -1,3 +1,4 @@
+import type { ChangesReadError } from '@/sync/api/session/apiChanges';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { isChangesPageFull, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { planSyncActionsFromChanges, type PlannedChangeActions, type SessionChangePlanningContext } from './changesPlanner';
@@ -9,12 +10,14 @@ export type FetchChangesFn = (params: {
 }) => Promise<
     | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string; full?: boolean }
     | { status: 'cursor-gone'; currentCursor: string }
-    | { status: 'error' }
+    | ChangesReadError
 >;
 
 export type FetchCurrentChangesCursorFn = (params: {
     credentials: AuthCredentials;
-}) => Promise<{ status: 'ok'; cursor: string } | { status: 'error' }>;
+}) => Promise<{ status: 'ok'; cursor: string } | ChangesReadError>;
+
+type ChangesCatchUpFallback = { status: 'fallback'; failure?: ChangesReadError['failure'] };
 
 export type SnapshotRefreshResult = { status: 'complete' } | { status: 'partial' } | { status: 'error' };
 
@@ -87,7 +90,7 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
     planContext?: SessionChangePlanningContext;
     snapshotRefresh: () => Promise<SnapshotRefreshResult>;
 }): Promise<
-    | { status: 'fallback' }
+    | ChangesCatchUpFallback
     | { status: 'ok'; nextCursor: string; shouldPersistCursor: boolean }
 > {
     if (!params.credentials) {
@@ -175,7 +178,7 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
         fallbackCursor: string | null,
         trigger: SnapshotBaseCursorFetchFailedContext['trigger'],
     ): Promise<
-        | { status: 'fallback' }
+        | ChangesCatchUpFallback
         | { status: 'ok'; cursor: string; checkpointPersisted: boolean }
     > => {
         let snapshotBaseCursor = fallbackCursor;
@@ -195,9 +198,9 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
                 params.onSnapshotBaseCursorFetchFailed?.({
                     trigger,
                     fallbackCursor,
-                    error: `status:${current.status}`,
+                    error: current.failure?.kind ?? `status:${current.status}`,
                 });
-                return { status: 'fallback' };
+                return { status: 'fallback', ...(current.failure ? { failure: current.failure } : {}) };
             }
             snapshotBaseCursor = current.cursor;
         }
@@ -255,7 +258,7 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
         }
 
         if (result.status !== 'ok') {
-            return { status: 'fallback' };
+            return { status: 'fallback', ...(result.failure ? { failure: result.failure } : {}) };
         }
 
         const { changes, nextCursor } = result;

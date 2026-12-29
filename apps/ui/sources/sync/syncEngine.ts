@@ -128,6 +128,7 @@ import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { admitSessionMessageReactionPage, captureSessionReactionAccountLifetime } from '@/sync/api/session/sessionMessageReactions';
 import { PauseController } from '@/utils/timing/pauseController';
+import { delayUnlessAborted } from '@/utils/timing/time';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { consumeActionOperationSnapshotPush } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
 import { getActionOperation } from '@/sync/ops/actionOperations';
@@ -521,7 +522,7 @@ import { ensurePurchasesConfiguredAtLaunch, readNativeStoreBillingReference, sup
 import { getAccountPlanEntry, invalidateAccountPlan, loadAccountPlan, retireAccountPlan } from './domains/plans/accountPlanResource';
 import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { fetchChanges, fetchCurrentChangesCursor } from './api/session/apiChanges';
+import { fetchChanges, fetchCurrentChangesCursor, type ChangesReadError } from './api/session/apiChanges';
 import { InitialChangesCursor } from './runtime/orchestration/initialChangesCursor';
 import {
     publishActivePluginCollectionUiQueryChanges,
@@ -1558,6 +1559,7 @@ class Sync {
       private syncTuning: SyncTuning = loadSyncTuning();
       private resumeInFlight: Promise<void> | null = null;
       private resumeWaitController: AbortController | null = null;
+      private changesRetryNotBefore = 0;
       private manualResumeGeneration = 0;
       private changesCatchUpQueuedAfterResume: number | 'unknown' | null = null;
       private pendingOutboxRearmInFlightByScope = new Map<string, Promise<void>>();
@@ -3197,6 +3199,7 @@ class Sync {
         scope.approvalsSync.stop();
         scope.controller.abort('embed-session-retired');
         this.serverScopeGeneration += 1;
+        this.resumeWaitController?.abort();
         this.userRequestLeaseOwner.crossHardBoundary(() => this.disconnectSocketIntentionally());
         apiSocket.disposeScopedAuthority();
         for (const hydration of this.sessionByIdHydrationInFlight.values()) hydration.invalidate();
@@ -3220,6 +3223,7 @@ class Sync {
         this.appliedServerTarget = null;
         this.activeServerSessionIds.clear();
         this.changesCursor = null;
+        this.changesRetryNotBefore = 0;
         this.resumeInFlight = null;
         this.changesCatchUpQueuedAfterResume = null;
         this.postSubscriptionChangesCatchUpPending = false;
@@ -4045,6 +4049,7 @@ class Sync {
         // a different Home.
         this.stopJsThreadLagTelemetryRuntime();
         this.serverScopeGeneration += 1;
+        this.resumeWaitController?.abort();
         this.flushPendingSettingsForCurrentScopeNow();
         this.clearActiveAccountSettingsScope();
         this.userRequestLeaseOwner.crossHardBoundary(() => this.disconnectSocketIntentionally());
@@ -4127,6 +4132,7 @@ class Sync {
         this.blockedCursorWakePublished = null;
         this.webSyncClientIdentity = null;
         this.changesCursor = null;
+        this.changesRetryNotBefore = 0;
 
         storage.getState().resetWorkflowTriggerSets();
         const activeServerIdForReset = String(
@@ -9826,6 +9832,12 @@ class Sync {
           if (reason === 'socket-reconnect' || reason === 'app-foreground' && this.socketStatus !== 'connected') {
               // Mark before joining: an incoming push may already own the shared resume.
               this.sessionEnvelopeDueReadPending = true;
+          }
+          if (reason !== 'changes-catch-up' && this.resumeInFlight && this.changesRetryNotBefore > Date.now()
+              && this.credentials && this.isForeground && !this.pauseController.isPaused() && !this.embedSessionScope) {
+              // A lifecycle wake that joins the paced feed still resumes Account writes.
+              fireAndForget(this.rearmSessionDraftWrites(), { tag: 'Sync.rearmSessionDraftWrites' });
+              fireAndForget(this.rearmPendingOutboxForActiveScope(), { tag: 'Sync.rearmPendingOutbox' });
           }
           return runWithInFlightDedupe(
               {
@@ -15872,6 +15884,31 @@ class Sync {
           const request = embedScope?.request ?? this.createAppliedTransportRequest(transportTarget);
           const publishedAccountChangeCursors = this.publishedAccountChangeCursors;
           const teamChangeCursorKey = `account:${TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1}`;
+          const canReadChanges = () => shouldContinue() && isAppliedTransportCurrent() && !opts.signal?.aborted;
+          const paceChangesRetry = (retryAfterMs = 0) => {
+              if (!canReadChanges()) return;
+              this.changesRetryNotBefore = Math.max(this.changesRetryNotBefore,
+                  Date.now() + Math.max(retryAfterMs, this.syncTuning.invalidateSyncBackoffMinDelayMs));
+          };
+          const readWithChangesRetryPacing = async <Result extends { status: 'ok' | 'cursor-gone' } | ChangesReadError>(
+              read: () => Promise<Result>,
+          ): Promise<Result> => {
+              for (let delay = this.changesRetryNotBefore - Date.now(); delay > 0;
+                  delay = this.changesRetryNotBefore - Date.now()) {
+                  if (!canReadChanges()) throw new SupersededOperationError();
+                  // Longer Retry-After values must not overflow the native timer.
+                  await delayUnlessAborted(Math.min(delay, 2_147_483_647), opts.signal).catch(() => {
+                      throw new SupersededOperationError();
+                  });
+              }
+              if (!canReadChanges()) throw new SupersededOperationError();
+              const result = await read();
+              if (result.status === 'error' && result.failure) {
+                  paceChangesRetry(result.failure.kind === 'rate-limited' ? result.failure.retryAfterMs ?? 0 : 0);
+              }
+              return result;
+          };
+          let pageBlocked = false;
 
           const canWriteCursor = (): boolean => {
               if (shouldContinue()) {
@@ -15896,9 +15933,12 @@ class Sync {
                     if (pushed) {
                         return { status: 'ok', changes: pushed.page.changes, nextCursor: String(pushed.page.nextCursor), full: pushed.full };
                     }
-                    return fetchChanges({ ...params, request, serverId: transportTarget.serverId, ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}) });
+                    return readWithChangesRetryPacing(() => fetchChanges({
+                        ...params, request, serverId: transportTarget.serverId,
+                        ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}),
+                    }));
                 },
-                fetchCurrentCursor: (params) => fetchCurrentChangesCursor({ ...params, request }),
+                fetchCurrentCursor: (params) => readWithChangesRetryPacing(() => fetchCurrentChangesCursor({ ...params, request })),
                 checkpointCursor: async (cursor, context) => {
                     if (!canWriteCursor()) {
                         return false;
@@ -15950,6 +15990,7 @@ class Sync {
                 onCursorBlocked: ({ blockedCursor, blockedReason, safeAdvanceCursor, changes }) => {
                     const blockedIndex = changes.findIndex(change => String(change.cursor) === blockedCursor);
                     const blockedChange = changes[blockedIndex];
+                    pageBlocked = true;
                     // Account rows behind a held Session cursor can already have
                     // delivered their scoped wakes even though the page cannot checkpoint.
                     if (!embedScope && shouldContinue() && isAppliedTransportCurrent() && transportTarget.serverId
@@ -16505,12 +16546,22 @@ class Sync {
                         concurrencyLimit: this.syncTuning.resumeConcurrencyLimit,
                     });
                 },
+            }).finally(() => {
+                // A partial page can still be followed by usable pages in this pass.
+                if (pageBlocked) paceChangesRetry();
             });
 
-          if (aborted) {
+          if (aborted || !canReadChanges()) {
               return finish('aborted');
           }
           if (catchUp.status === 'fallback') {
+              const { failure } = catchUp;
+              if (failure?.kind === 'rate-limited') {
+                  throw new HappyError('Home rate limited the Account changes read', true, { kind: 'server', status: 429 });
+              }
+              if (failure?.kind === 'invalid-page') {
+                  throw new HappyError(`Could not read the Account changes page (${failure.reason})`, true, { kind: 'server' });
+              }
               return finish('fallback');
           }
           // Revised rows are read or marked now; from here on live frames carry every revision.
