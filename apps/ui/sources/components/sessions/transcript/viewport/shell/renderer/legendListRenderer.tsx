@@ -1925,7 +1925,7 @@ function LegendListTranscriptRendererInner<TItem>(
             : undefined
     ), [retainedAnchorOffsetPx, retainedEntryIndex]);
     const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
-    const alignItemsAtEnd = props.frame.capability.kind !== 'sidechain';
+    const isSidechain = props.frame.capability.kind === 'sidechain';
     const keyboardDismissMode = props.frame.rendererOptions.interaction.keyboardDismissMode;
     const keyboardShouldPersistTaps = props.frame.rendererOptions.interaction.keyboardShouldPersistTaps;
     const maintainScrollAtEndThreshold = props.frame.rendererOptions.continuousFollow.endThresholdRatio;
@@ -1961,7 +1961,8 @@ function LegendListTranscriptRendererInner<TItem>(
             // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
             // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
             // from the top under its header instead of sinking to the bottom edge under a void.
-            alignItemsAtEnd,
+            alignItemsAtEnd: !isSidechain,
+            ...(isWebFrame && isSidechain ? { showsHorizontalScrollIndicator: false } : {}),
             data,
             dataKey: props.dataKey,
             dataVersion: legendDataVersion,
@@ -2014,7 +2015,6 @@ function LegendListTranscriptRendererInner<TItem>(
             viewabilityConfig: props.viewabilityConfig,
         };
     }, [
-        alignItemsAtEnd,
         data,
         handleLegendItemSizeChanged,
         handleLegendMomentumScrollBegin,
@@ -2030,6 +2030,7 @@ function LegendListTranscriptRendererInner<TItem>(
         handleLegendViewableItemsChanged,
         handleLegendWheel,
         initialPlacementAtEnd,
+        isSidechain,
         isWebFrame,
         keyboardDismissMode,
         keyboardShouldPersistTaps,

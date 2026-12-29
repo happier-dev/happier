@@ -69,6 +69,8 @@ export type WebLayoutRect = Readonly<{
     clientWidth?: number;
     scrollWidth?: number;
     scrollLeft?: number;
+    clientHeight?: number;
+    scrollHeight?: number;
 }>;
 
 export type WebLayoutMeasurement = Readonly<{
@@ -92,7 +94,8 @@ export type WebLayoutFocusRing = Readonly<{
 }>;
 
 type ElementGeometry = Readonly<{ rect: WebLayoutRect; scrollHeight: number; scrollWidth: number }>;
-type LayoutObserver = { callback: (entries: Array<{ target: Element }>) => void; targets: Set<Element> };
+type LayoutObserverEntry = { target: Element; contentRect: Readonly<{ width: number; height: number }> };
+type LayoutObserver = { callback: (entries: LayoutObserverEntry[]) => void; targets: Set<Element> };
 
 const geometry = new WeakMap<Element, ElementGeometry>();
 // RNW retains its observer across test-module reloads. Its observed DOM, not this module,
@@ -121,7 +124,7 @@ export function installWebLayoutBridge(options: Readonly<{ sizeChangesOnly?: boo
     class RecordingResizeObserver {
         private readonly record: LayoutObserver;
         private readonly delivered = new WeakMap<Element, string>();
-        constructor(callback: (entries: Array<{ target: Element }>) => void) {
+        constructor(callback: LayoutObserver['callback']) {
             this.record = { targets: new Set(), callback: options.sizeChangesOnly !== true ? callback : (entries) => {
                 const resized = entries.filter(({ target }) => {
                     const rect = geometry.get(target)?.rect;
@@ -370,11 +373,12 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 }
                 elements.forEach((element, index) => geometry.set(element, boxes[index]!));
                 await settle(async () => {
-                    const entriesByObserver = new Map<LayoutObserver, Array<{ target: Element }>>();
+                    const entriesByObserver = new Map<LayoutObserver, LayoutObserverEntry[]>();
                     for (const target of elements) {
                         for (const observer of (target as ObservedElement)[observerRecords] ?? []) {
                             const entries = entriesByObserver.get(observer) ?? [];
-                            entries.push({ target });
+                            const rect = geometry.get(target)!.rect;
+                            entries.push({ target, contentRect: { width: rect.width, height: rect.height } });
                             entriesByObserver.set(observer, entries);
                         }
                     }
@@ -444,7 +448,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                     backgroundColor: computed.backgroundColor, backgroundImage: computed.backgroundImage,
                     fontFamily: computed.fontFamily,
                     fontSize: parseFloat(computed.fontSize), lineHeight: parseFloat(computed.lineHeight),
-                    clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, scrollLeft: element.scrollLeft };
+                    clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, scrollLeft: element.scrollLeft,
+                    clientHeight: element.clientHeight, scrollHeight: element.scrollHeight };
             };
             const byTestId: Array<[string, ReturnType<typeof box>]> = [];
             for (const element of Array.from(document.querySelectorAll('[data-testid]'))) {
