@@ -135,7 +135,8 @@ export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: Voi
     if (reason === 'agent_signed_out') return 'authentication_required';
     if (readSessionInputHeldCauseV1(reason) !== null || reason === 'VOICE_AGENT_TARGET_SESSION_INACTIVE'
         || reason === 'scoped_session_encryption_unavailable'
-        || reason === 'session_encryption_not_found') return 'session_unavailable';
+        || reason === 'session_encryption_not_found'
+        || reason === 'session_access_forbidden') return 'session_unavailable';
     if (reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED
         || reason === 'provider_setup_required' || reason === 'realtime_byo_not_configured' || reason === 'realtime_agent_update_required'
         || reason === 'voice_provider_agent_unavailable'

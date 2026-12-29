@@ -5,6 +5,7 @@ import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messag
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
@@ -118,6 +119,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
     observation_unavailable: 'hunkReview.imageUnreadable',
     outcome_unknown: 'errors.scmOutcomeUnknown',
+    session_access_forbidden: sessionInputFailureLabelKeys.session_access_forbidden,
     [INPUT_STOPPED_BEFORE_READ]: 'session.runtimeFailure.inputStopped',
 } as const;
 
@@ -141,7 +143,7 @@ export function resolveVoiceMachineErrorTranslationKey(
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
     if (copyReason === 'observation_unavailable' || copyReason === INPUT_STOPPED_BEFORE_READ) return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
-    if ((copyReason === 'machine_offline'
+    if ((copyReason === 'session_access_forbidden' || copyReason === 'machine_offline'
         || (kind === 'tts_failed' && copyReason === 'speech_endpoint_unreachable')
         || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))
         || (kind === 'feature_unavailable' && copyReason === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE)

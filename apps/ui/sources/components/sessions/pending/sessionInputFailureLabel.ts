@@ -25,7 +25,7 @@ export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | Exe
  * carrying `code` (`sync/engine/pending/pendingQueueV2.ts`, the Run draft) and the presentation
  * boundary resolves copy here; a raw snake_case code is never user-facing text.
  */
-const sessionInputFailureLabelKeys = {
+export const sessionInputFailureLabelKeys = {
     session_input_muted: 'settingsCoordination.inputMuted',
     session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
     model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
