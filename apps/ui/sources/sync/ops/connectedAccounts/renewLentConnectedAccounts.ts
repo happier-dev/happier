@@ -2,6 +2,9 @@ import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protoco
 import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { t } from '@/text';
 import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Schema, SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -70,7 +73,7 @@ async function readOwnSecretsNow(account: LazyActionAccountContext, resourceIds:
     return secrets;
 }
 
-async function renew(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
+async function renew(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<ActionExecuteFailure | undefined> {
     const { sessionId } = session;
     // Only a plain Account's Home holds what was lent anyway, so there its own answer names it. An encrypted
     // Account goes by what this person's device sealed, whatever the Home calls the Session.
@@ -126,7 +129,9 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
             subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential },
             installationXWingPublicKey, randomBytes: getRandomBytes });
     const grants = [];
-    if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal)) {
+    if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal, lent.custodianAccountId === accountId)) {
+        if (!result.ok && result.code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return { ok: false, errorCode: result.code,
+            error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false };
         if (result.ok) grants.push(await seal({ kind: 'connectedService', ...lentAccount }, result.content));
     }
     for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
@@ -150,10 +155,10 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
  * also their Happier sign-in when the one from the start has ended there.
  * Ordinary renewal failures leave it to the start to say what is missing.
  */
-export async function renewLentConnectedAccountsInContext(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
+export async function renewLentConnectedAccountsInContext(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<ActionExecuteFailure | undefined> {
     if (account.credentialAuthorityKind !== 'account') return;
     try {
-        await withActionAccountRequestSignal(account, signal, ended => renew(account, session, ended));
+        return await withActionAccountRequestSignal(account, signal, ended => renew(account, session, ended));
     } catch (error) {
         if (error instanceof AccountModeDowngradeUnverifiedError) throw error;
         throwIfAborted(signal);

@@ -47,6 +47,7 @@ import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { describeMissingStartSecrets, readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { openRestrictedDaemonSession, readCopiedSessionRecap, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { createScopedSessionTeamModelReads } from './scopedSessionHomeCalls';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
@@ -275,6 +276,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       describeMissingStartSecrets(grants.missingSecretNames, requester?.startValues, scopedSessionReopen !== undefined)) };
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
+    if (scopedSessionReopen && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
+      const { readPreviouslyLentConnectedAccountRefusal } = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
+      for (const { account, content } of grants.connectedServices.values()) {
+        const blocked = readPreviouslyLentConnectedAccountRefusal(account, content.authenticationModeId, false);
+        if (blocked) return { ok: false as const, result: projectSpawnValidationFailure(blocked, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE) };
+      }
+    }
     refusal = undefined;
     const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
       ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),

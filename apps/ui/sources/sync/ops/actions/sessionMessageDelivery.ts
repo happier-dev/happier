@@ -342,7 +342,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         const targetsGuestRun = isRecipient && args.recipient?.kind === 'execution_run';
         if (targetsGuestRun && isSessionMachineNotSharedV1({ role: 'recipient', machineId })) return refuseSessionMachineNotSharedV1();
         if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
-          await renewLentConnectedAccountsInContext(account, target, signal);
+          const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
+          if (refusal) return refusal;
         }
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,

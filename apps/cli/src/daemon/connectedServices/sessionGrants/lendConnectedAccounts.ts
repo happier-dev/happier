@@ -4,7 +4,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, readConnectedAccountAccessOnlyExpiryMsV1, readPersonalConnectedAccountSessionRefusalV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
@@ -40,11 +40,18 @@ function readAccountMode({ pluginId, localId }: QualifiedConnectedAccountRef['se
     ?.definition.authentication.modes.find(candidate => candidate.id === modeId);
 }
 
+export function readPreviouslyLentConnectedAccountRefusal(
+  account: QualifiedConnectedAccountRef, authenticationModeId: string, ownMachine: boolean,
+) {
+  const mode = readAccountMode(account.service, authenticationModeId);
+  return mode && readPersonalConnectedAccountSessionRefusalV1(mode, ownMachine);
+}
+
 type LentContent = ReturnType<typeof projectConnectedServiceSessionGrantContentV1>;
 
 /** One account read as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, accountMode, signal }: Lender,
-  { service, accountId }: QualifiedConnectedAccountRef): Promise<(Extract<LentContent, { ok: true }> & Readonly<{ credentialRevision: string | null }>)
+  { service, accountId }: QualifiedConnectedAccountRef, ownMachine = false): Promise<(Extract<LentContent, { ok: true }> & Readonly<{ credentialRevision: string | null }>)
     | Readonly<{ ok: false; credentialRevision: string | null; code: Extract<LentContent, { ok: false }>['code'] | 'connected_service_credential_reconnect_required'; label?: string }>> {
   const material = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountCredentialMaterial({ credentials,
     account: { service, accountId }, getAccountEncryptionMode: async () => accountMode, signal }));
@@ -57,7 +64,7 @@ export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, acc
   const configuration = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountConfigurationMaterial({ credentials, material, signal }));
   const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
     authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
-    credential: material.credential, configuration, nowMs: Date.now() });
+    credential: material.credential, configuration, nowMs: Date.now(), ownMachine });
   return { credentialRevision, ...(lent.ok ? lent : { ...lent, ...label }) };
 }
 
@@ -118,8 +125,9 @@ async function readSignIns(lender: RunLender,
   const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
   const pools = await readWorkflowRunPoolAccountsV1(choices, async group => (await runWithServerHttpBaseUrl(lender.serverHttpBaseUrl, () =>
     readQualifiedConnectedAccountGroupV4({ token: lender.credentials.token, group, ...(lender.signal ? { signal: lender.signal } : {}) })))?.activeConnectedAccountId ?? null);
+  const ownMachine = computer?.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
   for (const account of listWorkflowRunLentAccountsV1(choices, pools)) {
-    const lent = await lendConnectedAccount(lender, account);
+    const lent = await lendConnectedAccount(lender, account, ownMachine);
     versions.push({ account, credentialRevision: lent.credentialRevision });
     accounts.push({ account, content: lent.ok ? lent.content
       : { refusal: lent.code, ...(lent.label ? { label: lent.label } : {}) } });
@@ -131,7 +139,8 @@ async function readSignIns(lender: RunLender,
 export async function readBackgroundRunSignIns(lender: RunLender, input: unknown, machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
   const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input), { kind: 'machine', machineId });
   const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
-  if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
+  if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal,
+    error: refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE : refusal, effectAttempted: false });
   const own = await prepareRunOwnAgentsV1(listBackgroundRunOwnAgentTargetsV1(input), { required: true, ...createRequesterAgentReads(lender) });
   if (!own.ok) throw createActionExecuteFailureError(own);
   return withRunOwnAgentsV1(signIns, own.ownAgents);
@@ -163,10 +172,13 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
 }
 
 /** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */
-export function readKeptSignInsForStart(signIns: WorkflowRunSignInsV1, nowMs: number): WorkflowRunSignInsV1 {
+export function readKeptSignInsForStart(signIns: WorkflowRunSignInsV1, nowMs: number, ownMachine: boolean): WorkflowRunSignInsV1 {
   return { ...signIns, accounts: signIns.accounts.map(({ account, content }) => {
-    const declaration = 'refusal' in content ? undefined : readAccountMode(account.service, content.authenticationModeId)?.accessOnlyExport;
-    const endsAt = declaration && !('refusal' in content) ? readConnectedAccountAccessOnlyExpiryMsV1(declaration, content.payload) : null;
+    if ('refusal' in content) return { account, content };
+    const mode = readAccountMode(account.service, content.authenticationModeId);
+    const refusal = mode && readPersonalConnectedAccountSessionRefusalV1(mode, ownMachine);
+    if (refusal) return { account, content: { refusal } };
+    const endsAt = mode?.accessOnlyExport ? readConnectedAccountAccessOnlyExpiryMsV1(mode.accessOnlyExport, content.payload) : null;
     return { account, content: endsAt !== null && endsAt <= nowMs ? { refusal: 'access_only_expired' as const, label: account.accountId } : content };
   }) };
 }

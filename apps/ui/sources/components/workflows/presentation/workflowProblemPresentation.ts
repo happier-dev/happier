@@ -687,6 +687,7 @@ export function resolveWorkflowRunProblemPresentation(
 
 /** Why the account, Provider connection or key a step uses stopped it, by its name; for a missing Allow, also where the person gives it. */
 export function describeWorkflowStepSignInRefusal(code: string, recordedMessage: string | undefined): string | null {
+    if (code === 'connected_account_own_machine_required') return presentSessionStartupFailureCause(code);
     const name = readWorkflowStepRefusedNameV1(recordedMessage);
     if (name === null) return null;
     if (code === 'hosted_worker_use_not_allowed') return t('workflows.problem.scheduledSignInNotAllowed', { name });

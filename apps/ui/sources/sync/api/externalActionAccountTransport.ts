@@ -214,7 +214,9 @@ type DeploymentReviewTransport = Readonly<{
     deploymentReview?: ExternalActionExecutionAuthorizationRequestV1['deploymentReview'];
     onDeploymentCandidateAuthorized?: (token: string) => void;
 }>;
-const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
+const failure = (errorCode: string): ActionExecuteFailure => errorCode === 'connected_account_own_machine_required'
+    ? { ok: false, errorCode, error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false }
+    : { ok: false, errorCode, error: errorCode };
 
 export function projectSessionSpawnHome(input: SessionSpawnNewActionAuthoringInputV2,
     executionTarget: { serverId: string; machineId: string }) {
@@ -1864,7 +1866,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!picked) return failure('invalid_parameters');
             const { lendConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
             for (const { account: { service, accountId }, result: lent } of await lendConnectedAccountsInContext(account,
-                picked.map(({ credential }) => credential), params.signal)) {
+                picked.map(({ credential }) => credential), params.signal, !foreignGuest)) {
                 if (!lent.ok) return failure(lent.code);
                 const { content } = lent;
                 lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });

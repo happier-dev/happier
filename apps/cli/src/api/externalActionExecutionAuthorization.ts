@@ -26,6 +26,7 @@ import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { listRestrictedStartProviderSessionGrantsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -1509,7 +1510,7 @@ async function prepareOriginalAccountAction(
   // Preparation cannot start the effect; delivery owns evidence after submission.
   const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => errorCode === PQ_ACCOUNT_FOREIGN_MACHINE
     ? createPqAccountForeignMachineFailure() : ({
-    ok: false, errorCode, error: errorCode, effectAttempted: false,
+    ok: false, errorCode, error: errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE : errorCode, effectAttempted: false,
     ...(issuerPhase ? { failureCause: readActionFailureCauseV1({ phase: issuerPhase, errorClass: 'UnknownThrownValue', errorCode: errorCode, httpStatus: null }) } : {}),
   });
   const homeIdentityUnavailable = (phase: 'dispatch.home_identity' | 'dispatch.machine_home_identity'): ActionExecuteFailure => ({
@@ -2676,7 +2677,7 @@ async function prepareOriginalAccountAction(
       for (const { credential } of picked) {
         const { lendConnectedAccount } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
         const lent = await lendConnectedAccount({ credentials: input.credentials, serverHttpBaseUrl: homeUrl,
-          accountMode: root.accountEncryptionMode ?? 'unknown', signal: input.signal }, credential);
+          accountMode: root.accountEncryptionMode ?? 'unknown', signal: input.signal }, credential, root.accountId === root.custodianAccountId);
         if (!lent.ok) return fail(lent.code);
         const { content } = lent;
         lentConnectedServices.push({ credential, open: async () => content });

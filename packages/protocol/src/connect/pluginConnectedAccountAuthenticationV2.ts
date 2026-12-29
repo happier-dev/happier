@@ -225,6 +225,8 @@ export type ConnectedAccountDirectExportProjectionV1 = z.infer<typeof ConnectedA
 /** The plugin declares public metadata explicitly; all other credential/configuration fields remain private. */
 export const PluginConnectedAccountAccessOnlyExportV1Schema = lazyZodSchema(() => z.strictObject({
   contractVersion: z.literal(CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1),
+  /** Only the account owner’s own Machine may use this export for personal work. Team exports are independent. */
+  personalSessionOwnMachineOnly: z.optional(z.literal(true)),
   accessTokenKey: QualifiedConnectedAccountCredentialKeyV1Schema,
   expiresAtMsKey: QualifiedConnectedAccountCredentialKeyV1Schema,
   /** This sign-in can give a token that doesn't run out. Without an expiry it is such a token, not one of unknown age. */
@@ -238,6 +240,8 @@ export type PluginConnectedAccountAccessOnlyExportV1 = z.infer<typeof PluginConn
 
 export const PluginConnectedAccountDirectExportV2Schema = lazyZodSchema(() => z.strictObject({
   contractVersion: z.literal(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1),
+  /** Only the account owner’s own Machine may use this export for personal work. Team exports are independent. */
+  personalSessionOwnMachineOnly: z.optional(z.literal(true)),
 }));
 export type PluginConnectedAccountDirectExportV2 = z.infer<
   typeof PluginConnectedAccountDirectExportV2Schema
@@ -424,6 +428,18 @@ export type ConnectedAccountExportDeclarationV1 = Readonly<{
   accessOnlyExport?: PluginConnectedAccountAccessOnlyExportV1;
   directExport?: PluginConnectedAccountDirectExportV2;
 }>;
+
+export const CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED = 'connected_account_own_machine_required';
+export const CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE =
+  'This subscription can’t be used on someone else’s computer. Use an API key, choose another Agent, or start on your own computer.';
+
+export function readPersonalConnectedAccountSessionRefusalV1(
+  declaration: ConnectedAccountExportDeclarationV1,
+  ownMachine: boolean,
+): typeof CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED | null {
+  return !ownMachine && (declaration.accessOnlyExport?.personalSessionOwnMachineOnly || declaration.directExport?.personalSessionOwnMachineOnly)
+    ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED : null;
+}
 
 export function resolveConnectedAccountExportDeclarationV1(
   mode: PluginConnectedAccountAuthenticationModeV2,

@@ -13,6 +13,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
@@ -29,7 +30,7 @@ import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProvi
 
 /** Why a connected account could not be lent, as its export owner says it. */
 const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
-  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed']));
+  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed', CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED]));
 
 /** One key of a named Provider connection, or why the Run goes without it. `label` is the key's own name. */
 export const RunProviderKeyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -207,6 +208,7 @@ export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: stri
 
 /** Which account a step was stopped for, by its own name. */
 export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
+  if (code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE;
   return label ? `Connected account: ${label}` : code;
 }
 

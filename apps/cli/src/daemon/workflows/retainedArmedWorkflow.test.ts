@@ -130,3 +130,25 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     }
   } finally { restore(); await app.close(); await rm(happyHomeDir, { recursive: true, force: true }); }
 });
+
+it.each([true, false])('uses a kept subscription only when the scheduled computer belongs to the requester (%s)', async ownMachine => {
+  const installationXWingSeed = new Uint8Array(32).fill(41);
+  const happyHomeDir = await mkdtemp(join(tmpdir(), 'retained-subscription-'));
+  const account = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'kept-subscription' };
+  const entry = { account, content: { kind: 'connectedService' as const, authenticationModeId: 'setup-token',
+    credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', payload: { v: 1 as const, values: { token: 'requester-subscription' } } } };
+  const tokenFor = (id: string) => `test.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+  try {
+    const { armedWorkflow: sealedStart, automationCause } = await createRetainedArmedWorkflowFixture({
+      homeId, accountId: attribution.accountId, automationId, triggerId, machineId: attribution.machineId, installationId: attribution.installationId,
+    }, installationXWingSeed, { defaultsByAgentTargetKey: {}, accounts: [entry] });
+    const accounts = await runRetainedArmedWorkflow({
+      claim: { runId, automationId, attempt: 1, expectedRevision: 1, accountCurrentness: witness, definitionEnvelope: 'sealed', automationCause },
+      requester: { credentials: { token: tokenFor('guest'), encryption: null }, attribution, armedWorkflow: { triggerId, sealedStart } },
+      homeId, home: { token: tokenFor(ownMachine ? 'guest' : 'custodian'), serverId: 'home-profile', serverHttpBaseUrl: 'http://retained-workflow.test' },
+      happyHomeDir, installationXWingSeed,
+      run: async (_opened, held) => held.heldWorkflowRun?.birth.signIns?.accounts,
+    });
+    expect(accounts).toEqual(ownMachine ? [entry] : [{ account, content: { refusal: 'connected_account_own_machine_required' } }]);
+  } finally { await rm(happyHomeDir, { recursive: true, force: true }); }
+});

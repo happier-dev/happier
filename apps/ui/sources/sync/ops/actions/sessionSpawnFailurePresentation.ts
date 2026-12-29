@@ -343,6 +343,7 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
         case 'connected_service_credential_reconnect_required':
             return t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required');
         case 'account_mode_downgrade_unverified':
+        case 'connected_account_own_machine_required':
         case 'connected_account_not_lendable':
         case 'access_only_expired':
         case 'access_only_expiry_unavailable':

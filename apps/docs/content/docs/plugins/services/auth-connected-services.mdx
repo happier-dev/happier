@@ -727,7 +727,10 @@ modes cannot opt in. This declaration is independent of `directExport`, which
 governs Team export rather than field transformation or Account save admission.
 
 `directExport` and `accessOnlyExport` also decide whether a person can use their
-connected account for a Session on another person's Machine. `directExport` sends the
+connected account for a Session on another person's Machine. Set
+`personalSessionOwnMachineOnly: true` on an export declaration to keep that personal
+use on the account owner’s Machine. Team delivery still uses the export declaration.
+`directExport` sends the
 saved key. `accessOnlyExport` sends the access token, its expiry and the
 `metadataKeys` you list, so never list a refresh token or a personal detail there.
 If the sign-in can give a token that doesn't run out, add `expiryOptional: true`;

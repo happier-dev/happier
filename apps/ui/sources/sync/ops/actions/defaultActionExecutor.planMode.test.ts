@@ -1120,7 +1120,7 @@ describe('default Action executor mode and catalog contracts', () => {
     } });
   });
 
-  it.each(['message', 'message without a start', 'resume', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a stopped Session start on another person\'s Machine (%s)', async kind => {
+  it.each(['message', 'message without a start', 'resume', 'resume after program exit', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a Session start on another person\'s Machine (%s)', async kind => {
     const sessionId = 'encrypted-session-elsewhere-' + kind.replaceAll(/[^a-z]+/g, '-');
     const offline = kind === 'message while offline' || kind === 'queue only while offline';
     const agent = kind === 'agent resume';
@@ -1130,8 +1130,9 @@ describe('default Action executor mode and catalog contracts', () => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
       source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } };
     const start = {
-      ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false,
-        metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }),
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: kind === 'resume after program exit',
+        metadata: kind === 'resume after program exit' ? { ...metadata, connectedServices }
+          : writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }),
       pendingCount: 0, pendingVersion: 0,
     };
     if (start.ownerMetadata?.t !== 'plain') throw new Error('Expected the original Session start');
@@ -1204,7 +1205,7 @@ describe('default Action executor mode and catalog contracts', () => {
           actionCaller: caller, agentStartContext: { caller, baseline: { machineId: 'guest-machine', directory: '/repo' },
             roles: {}, callerPermissionCeiling: 'default' as const, ledSubtreeSessionIds: [], workDepthLimit: 4 } }
         : context();
-      const result = kind === 'resume' || kind === 'agent resume'
+      const result = kind === 'resume' || kind === 'resume after program exit' || kind === 'agent resume'
         ? await createDefaultActionExecutor().execute('session.open', { sessionId, serverId, intent: 'resume' }, actionContext)
         : await createDefaultActionExecutor().execute('session.message.send', { sessionId, message: 'Go on', localId: 'next', reply: 'none',
           requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, actionContext);

@@ -13638,7 +13638,9 @@ authentication. Machine-backed submission keeps the existing attempt contract;
 Team `directExport` does not grant this Account-save eligibility.
 
 `directExport` and `accessOnlyExport` also decide whether a person can lend their
-connected account to a Session on another person's Machine. A mode that declares
+connected account to a Session on another person's Machine. An export declaration
+with `personalSessionOwnMachineOnly: true` limits personal use to the account owner’s
+Machine. Team delivery still uses the same export declaration. A mode that declares
 neither can't be lent.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful

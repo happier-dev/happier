@@ -10036,6 +10036,7 @@ export const zhHans: TranslationStructure = {
         provider_incompatible_with_agent: "此智能体无法使用为该模型选择的账号或提供商。请选择其他账号或提供商、使用你自己的登录，或选择支持的智能体。",
         teamCredential: "共享的 Team 凭据拒绝了该请求。",
         connected_account_not_lendable: "此登录无法借给他人的 Machine 使用。请为本次启动选择 API 密钥，或在你自己的 Machine 上启动。",
+        connected_account_own_machine_required: "此订阅无法在他人的电脑上使用。请使用 API 密钥、选择其他代理，或在自己的电脑上启动。",
         access_only_expired: "你选择的登录已过期。请在已连接账户中重新连接，然后再次启动。",
         access_only_expiry_unavailable: "此登录没有记录到期时间，因此无法借给他人的 Machine 使用。请在已连接账户中重新连接，然后再次启动。",
       },

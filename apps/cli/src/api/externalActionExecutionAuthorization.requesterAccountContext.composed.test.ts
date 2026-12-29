@@ -3429,6 +3429,50 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       .toEqual(choice === 'chosen for the Agent' ? ['Uses your default account current (happier.agent.codex/openai-codex).\n'] : []);
   });
 
+  it.each([
+    { localId: 'claude-subscription', mode: 'setup-token', refused: true },
+    { localId: 'anthropic', mode: 'api-key', refused: false },
+  ])('admits a guest’s $mode before asking the other computer to create a Session', async ({ localId, mode, refused }) => {
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(25));
+    const service = { pluginId: 'happier.agent.claude', localId };
+    const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const events: string[] = [];
+    const actionId = 'session.spawn_new' as const;
+    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
+      restrictedProfile: { installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url'),
+        read: url => url.pathname === '/v4/connect/qualified/credential' ? {
+          ref: { service, accountId: 'bob-account' }, authenticationModeId: mode,
+          revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+          metadata: { kind: 'token', scopes: [] }, content: { t: 'plain', v: { v: 1, values: { token: 'guest-fixture-token' } } },
+        } : undefined,
+        async observeGrants(body) {
+          const request = SessionSecretGrantRequestV1Schema.parse(body);
+          expect(request.operation === 'set' && request.grants.map(({ credential }) => credential))
+            .toMatchObject([{ service, accountId: 'bob-account' }]);
+        },
+      } });
+    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
+      invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+      input: { creationKey: 'foreign-placed-session', executionTarget: placement,
+        sessionPlacement: { kind: 'machine', target: placement }, directory: { kind: 'path', path: '/tmp' },
+        permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'claude' } },
+        connectedServices: { v: 2, bindingsByServiceId: {
+          [`${service.pluginId}/${localId}`]: { source: 'connected', selection: 'profile', profileId: 'bob-account' },
+        } }, observeSessionCommit: true },
+      target: { kind: 'machine', machineId: placement.machineId },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+    if (refused) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required', effectAttempted: false,
+        error: expect.stringMatching(/API key.*another Agent.*your own computer/) });
+      expect(events).not.toContain('dispatch');
+    } else {
+      expect(result).toMatchObject({ ok: true });
+      expect(events).toContain('requester-selected-grants');
+    }
+  });
+
   it('starts on another person\'s Machine with the one account a pool uses now', async () => {
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(25));
@@ -4774,10 +4818,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const selection = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'current' } } };
     const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } };
-    const poolService = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const poolService = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
     const poolAccount = { service: poolService, accountId: 'pool-member' };
     const namedWithPool = { v: 2, bindingsByServiceId: { ...selection.bindingsByServiceId,
-      'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'group', groupId: 'pool' },
+      'happier.agent.claude/anthropic': { source: 'connected', selection: 'group', groupId: 'pool' },
     } };
     const both = variant === 'named account and Pool with a Provider';
     const unlendable = variant === 'unlendable account with a Provider';
@@ -4855,11 +4899,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
       restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey, observeGrants: async () => {},
-        read: url => url.pathname === '/v4/connect/qualified/credential' ? { ref: JSON.parse(url.searchParams.get('ref') ?? 'null'),
-            authenticationModeId: unlendable ? 'fixture-unlendable' : 'oauth',
-            revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
+        read: url => {
+          const ref = JSON.parse(url.searchParams.get('ref') ?? 'null');
+          const poolCredential = ref?.accountId === poolAccount.accountId;
+          return url.pathname === '/v4/connect/qualified/credential' ? { ref,
+            authenticationModeId: unlendable ? 'fixture-unlendable' : poolCredential ? 'api-key' : 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind: poolCredential ? 'token' : 'oauth', scopes: [] },
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
-              payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs } } }) }
+              payload: { v: 1, values: poolCredential ? { token: 'pool-api-key' } : { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs } } }) }
           : url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile` ? { status: 'absent' }
           : url.pathname === promptRowsPath ? promptRows
           : url.pathname === toolRowsPath ? toolRow
@@ -4884,7 +4931,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           : url.pathname === '/v4/connect/qualified/group' && (variant === 'named Pool' || both) ? { group: { v: 1, ref: { service: both ? poolService : service, groupId: 'pool' },
             incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: both ? poolAccount.accountId : account.accountId,
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } }
-          : undefined } });
+          : undefined;
+        } } });
     const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
     const externalActionTarget = { kind: 'machine', machineId: 'alice-machine' } as const;
     if (removedPresetAgent) {

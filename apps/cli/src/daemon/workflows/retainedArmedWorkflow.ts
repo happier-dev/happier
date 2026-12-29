@@ -5,6 +5,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -55,7 +56,8 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
       if (typeof session === 'string') return { state: 'failed', reason: session, admission: 'refused' };
       // A step whose Session is no longer here says so itself; the others go on.
       const sessions = [session, ...named].filter(opened => typeof opened === 'object');
-      let signIns = opened.signIns && readKeptSignInsForStart(opened.signIns, Date.now());
+      const ownMachine = readAccountIdFromToken(input.home.token) === accountId;
+      let signIns = opened.signIns && readKeptSignInsForStart(opened.signIns, Date.now(), ownMachine);
       const keptEnvironment = kept?.birth.signIns?.startEnvironments;
       if (signIns && typeof keptEnvironment === 'string') {
         signIns = { ...signIns, startEnvironments: keptEnvironment };

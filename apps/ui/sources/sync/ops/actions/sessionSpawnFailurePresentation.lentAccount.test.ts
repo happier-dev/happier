@@ -7,7 +7,7 @@ const { presentSessionStartupFailureCause } = await import('@/components/session
 const { resolveSessionSpawnNewActionFailureMessage } = await import('./sessionSpawnFailurePresentation');
 
 // The refusals a member's start gets when the account they picked can't be lent to another person's Machine.
-const LENT_ACCOUNT_REFUSALS = ['connected_account_not_lendable', 'access_only_expired', 'access_only_expiry_unavailable'] as const;
+const LENT_ACCOUNT_REFUSALS = ['connected_account_not_lendable', 'access_only_expired', 'access_only_expiry_unavailable', 'connected_account_own_machine_required'] as const;
 
 describe("a picked account that can't be lent to another person's Machine", () => {
   it.each(LENT_ACCOUNT_REFUSALS)('says why %s refused the start, in words, in every language', async (code) => {

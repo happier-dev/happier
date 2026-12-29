@@ -29,7 +29,7 @@ import { readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingI
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
-import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { projectConnectedAccountLendableMaterialV1, readPersonalConnectedAccountSessionRefusalV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
@@ -393,8 +393,13 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
   /** The account's own settings, or null where it has none. They travel sealed like the credential, secret ones only with a whole key. */
   configuration: Readonly<{ values: Readonly<Record<string, JsonValue>>; secretValues?: Readonly<Record<string, string>> }> | null;
   nowMs: number;
+  /** Whether the requester is also the destination Machine’s custodian. */
+  ownMachine?: boolean;
 }>): Readonly<{ ok: true; content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }> }>
-  | Extract<ConnectedAccountLendableMaterialV1, { ok: false }> {
+  | Extract<ConnectedAccountLendableMaterialV1, { ok: false }>
+  | Readonly<{ ok: false; code: NonNullable<ReturnType<typeof readPersonalConnectedAccountSessionRefusalV1>> }> {
+  const refusal = readPersonalConnectedAccountSessionRefusalV1(input, input.ownMachine === true);
+  if (refusal) return { ok: false, code: refusal };
   const lendable = projectConnectedAccountLendableMaterialV1(input);
   if (!lendable.ok) return lendable;
   if (lendable.credential.secretRefs !== undefined) return { ok: false, code: 'connected_account_not_lendable' };

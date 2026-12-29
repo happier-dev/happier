@@ -4131,7 +4131,8 @@ function deferActionPort<T>(create: () => T): () => T {
           const openAtHome = async () => {
             const byPerson = resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
               metadata: readSessionOwnerMetadataView(session) }) === 'person';
-            await renewLentConnectedAccountsInContext(accountContext, messageTarget, signal);
+            const refusal = await renewLentConnectedAccountsInContext(accountContext, messageTarget, signal);
+            if (refusal && messageTarget.stopped) return refusal;
             const opened = await openSessionAtHome({ account: accountContext, sessionId, machineId,
               onAccepted: () => {
                 if (byPerson) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });

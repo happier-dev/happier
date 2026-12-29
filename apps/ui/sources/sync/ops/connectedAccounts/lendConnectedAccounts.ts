@@ -8,7 +8,7 @@ import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/execut
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -39,7 +39,7 @@ type LentAccount = Readonly<{ account: QualifiedConnectedAccountRef; credentialR
 
 /** Each account read once as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccountsInContext(account: LazyActionAccountContext,
-    accounts: readonly QualifiedConnectedAccountRef[], signal?: AbortSignal): Promise<LentAccount[]> {
+    accounts: readonly QualifiedConnectedAccountRef[], signal?: AbortSignal, ownMachine = false): Promise<LentAccount[]> {
     if (accounts.length === 0) return [];
     const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
     // The app lists a bundled plugin before it loads its declaration, which says what a sign-in may lend.
@@ -67,7 +67,7 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
         lent.push({ account: { service, accountId }, credentialRevision: readKeptAccountVersionV1(material?.snapshot), result: material && mode
             ? projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
                 authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
-                credential: material.credential, nowMs: Date.now(),
+                credential: material.credential, nowMs: Date.now(), ownMachine,
                 // Settings such as the region decide where the account's key is good.
                 configuration: await readQualifiedConnectedAccountConfigurationMaterial({ material, readConfiguration: persistence.readConfiguration,
                     openConfigurationContent: (accountMode, envelope) => persistence.content.open('configuration', accountMode, envelope) }) })
@@ -144,7 +144,7 @@ async function readSignInsInContext(account: LazyActionAccountContext,
     const lentProviders = providers ? { providers, providerKeys: await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
         refs => readSavedSecretValuesInContext(account, refs, createSavedSecretComputerInContext(account, custodianAccountId, signal), signal)) } : {};
     if (!chosen) return { accounts: [], ...(providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
-    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal);
+    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal, custodianAccountId === account.accountId);
     return { accounts: lent.map(({ account, credentialRevision }) => ({ account, credentialRevision })),
         signIns: { ...chosen.signIns, accounts: lent.map(entry => ({ account: entry.account,
             content: entry.result.ok ? entry.result.content : { refusal: entry.result.code } })), ...lentProviders } };
@@ -222,7 +222,8 @@ export async function readBackgroundRunSignInsInContext(account: LazyActionAccou
     input: unknown, computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
     const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), computer, signal);
     const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
-    if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
+    if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal,
+        error: refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? t('session.startFailure.cause.connected_account_own_machine_required') : refusal, effectAttempted: false });
     return await withOwnAgentsInContext(account, signIns, listBackgroundRunOwnAgentTargetsV1(input), true, computer, signal);
 }
 
