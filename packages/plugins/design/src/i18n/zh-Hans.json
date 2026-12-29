@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "幻灯片 {value}",
   "plugins.design.ui.slides": "幻灯片",
   "plugins.design.ui.created": "已创建",
-  "plugins.design.ui.checkDesignHomeToSee": "请在 Design 主页查看此设计是否已创建。",
+  "plugins.design.ui.checkWhetherThisDesign": "重试前，请确认此设计是否已创建。",
   "plugins.design.ui.thisWorkCouldNotBe": "无法创建此设计。",
   "plugins.design.ui.row2": "第 {value} 行 · {reason}",
   "plugins.design.ui.row3": "第 {value} 行的 {column}",

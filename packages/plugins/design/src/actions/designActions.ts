@@ -19,7 +19,7 @@ import {
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
     DesignRepoFrameEditResultSchema, DesignRepoPagesResultSchema, designWorkPages,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
-    DesignRepoWorkReadResultSchema,
+    DesignRepoBulkCreatedSchema, DesignRepoWorkReadResultSchema, type DesignBulkOutputRow,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBreakpoints, type OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
@@ -573,6 +573,24 @@ function nextWorkRevision(basis: OpenWork): number {
     return 'artifact' in basis ? basis.artifact.revision.bodyVersion + 1 : 1;
 }
 
+type BulkPin = Omit<Extract<DesignBulkOutputRow, { status: 'created'; revision: unknown }>, 'rowIndex' | 'title' | 'status'>
+    | Omit<Extract<DesignBulkOutputRow, { status: 'created'; repoSaveBasis: unknown }>, 'rowIndex' | 'title' | 'status'>;
+
+export async function createDesignBulkRows<Row extends { title?: string }, Frames>(
+    rows: readonly Row[], title: string, create: (row: Row, title: string) => Promise<{ pin: BulkPin; frames: Frames }>,
+) {
+    const settled = await Promise.all(rows.map(async (row, rowIndex) => {
+        const workTitle = row.title ?? (rows.length === 1 ? title : `${title} — Item ${rowIndex + 1}`);
+        try {
+            const { pin, frames } = await create(row, workTitle);
+            return { work: { ...pin, title: workTitle, frames }, outcome: { ...pin, rowIndex, title: workTitle, status: 'created' as const } };
+        } catch (error) {
+            return { outcome: settleDesignBulkWriteFailure(rowIndex, workTitle, error) };
+        }
+    }));
+    return { works: settled.flatMap(row => row.work ? [row.work] : []), outcomes: settled.map(row => row.outcome) };
+}
+
 export const designAccountStorageAccess = {
     id: accountStorageId, capability: 'storage.account', reason: 'Read and save your Design preferences.',
     scope: { enabled: true },
@@ -800,6 +818,17 @@ export const designActions = {
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
     }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context): Promise<JsonValue> => {
+        if (ref.kind === 'repo' && batch.output === 'per-row') {
+            const workReadPreferences = batch.viewportId === undefined ? undefined : await readDesignSettings(context);
+            return DesignRepoBulkCreatedSchema.parse(await executeRepoAction(context, ids.repoCreate, ref.machineId, {
+                ref, repoSaveBasis: requireRepoMutationBasis({ ref, repoSaveBasis, expectedRevision: revision }),
+                bulk: batch, title,
+                ...(workReadPreferences ? { workReadPreferences: {
+                    ...(workReadPreferences.breakpoints ? { breakpoints: workReadPreferences.breakpoints } : {}),
+                    ...(workReadPreferences.alwaysIncludePersonalBreakpoints ? { alwaysIncludePersonalBreakpoints: true } : {}),
+                } } : {}),
+            }));
+        }
         const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssetMimes: true, linkedTokens: true })
             : revision ? await openDesignWorkRevision(context, ref, revision) : await openWork(context, ref);
         const { work, media } = basis;
@@ -811,11 +840,7 @@ export const designActions = {
             : undefined;
         const fill = (source: DesignWorkV1) => applyDesignParameters(source, media, batch, existingAssets, viewports);
         if ('expectedRepoSaveBasis' in basis) {
-            const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => {
-                const results = fill(effective);
-                if (results.length !== 1) fail('design_invalid_edit', 'Apply one combined output to this repository Work.');
-                return results[0]!;
-            });
+            const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => fill(effective)[0]!);
             const saved = await save(context, basis, result.work, title, result.media);
             return { ...saved, works: [{ ref: basis.ref, title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
@@ -829,21 +854,11 @@ export const designActions = {
         const create = async (result: typeof results[number], workTitle: string) => {
             const saved = await createDesignWork(context, { title: workTitle, projectKey, projectSourceId: copyProjectSourceId,
                 work: result.work, media: result.media });
-            return { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision,
-                title: workTitle, frames: result.frames };
+            return { pin: { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision }, frames: result.frames };
         };
-        if (batch.output !== 'per-row') return { works: [await create(results[0]!, title)] };
-
-        const settled = await Promise.all(results.map(async (result, rowIndex) => {
-            const workTitle = result.title ?? (results.length === 1 ? title : `${title} — Item ${rowIndex + 1}`);
-            try {
-                const work = await create(result, workTitle);
-                return { work, outcome: { rowIndex, title: workTitle, status: 'created' as const, ref: work.ref, revision: work.revision } };
-            } catch (error) {
-                return { outcome: settleDesignBulkWriteFailure(rowIndex, workTitle, error) };
-            }
-        }));
-        return { works: settled.flatMap(row => row.work ? [row.work] : []), outcomes: settled.map(row => row.outcome) };
+        if (batch.output === 'per-row') return createDesignBulkRows(results, title, create);
+        const { pin, frames } = await create(results[0]!, title);
+        return { works: [{ ...pin, title, frames }] };
     }, { invokingUi: true }),
     [ids.duplicate]: action(ids.duplicate, { key: 'plugins.design.actions.work.duplicate', fallback: 'Duplicate Design work' }, z.union([
         z.strictObject({ ...duplicateSource, destination: z.literal('personal') }),

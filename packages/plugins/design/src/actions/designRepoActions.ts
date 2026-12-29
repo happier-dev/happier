@@ -7,14 +7,17 @@ import { createDesignImageAsset, decodeDesignImageAsset, DesignPickedImageV1Sche
 import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
+import { applyDesignParameters, DesignParameterBatchInputSchema } from '../artifacts/designParameters.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
+import { designViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { designAccountStorageAccess, designActionJsonSchema, designArtifactRef, designArtifactRevision, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBaseWidths, readWorkBreakpoints } from './designActions.js';
+import { createDesignBulkRows, designAccountStorageAccess, designActionJsonSchema, designArtifactRef, designArtifactRevision, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBaseWidths, readWorkBreakpoints } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
     DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
     DesignRepoFrameEditInputSchema, DesignRepoFrameEditResultSchema, DesignRepoPagesInputSchema, DesignRepoPagesResultSchema,
-    DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
+    DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoBulkCreatedSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     DesignRepoWorkReadResultSchema, encodeDesignRepoActionMediaForEnvelope, fitDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema } from './designWorkBreakpoints.js';
@@ -43,11 +46,17 @@ function daemonAction<Input extends z.core.$ZodType>(title: PluginActionDeclarat
 }
 
 const repoWorkInput = { ref: DesignRepoRefSchema, work: DesignWorkV1Schema, media: DesignRepoActionMediaSchema.optional() };
+const workReadPreferences = DesignPreferencesSchema.pick({ breakpoints: true, alwaysIncludePersonalBreakpoints: true }).optional();
+function repoBreakpointProjection(work: DesignWorkV1, prefs: z.infer<typeof workReadPreferences>) {
+    return projectDesignBreakpoints({ work: work.breakpoints, account: prefs?.breakpoints,
+        alwaysIncludePersonal: prefs?.alwaysIncludePersonalBreakpoints });
+}
+
 const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: DesignRepoAssetDemandSchema.optional(),
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
     requireSceneBasis: z.literal(true).optional(), linkedTokens: z.literal(true).optional(),
-    workReadPreferences: DesignPreferencesSchema.pick({ breakpoints: true, alwaysIncludePersonalBreakpoints: true }).optional(),
+    workReadPreferences,
     assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     linkedTokens: z.literal(true).optional(),
@@ -62,6 +71,8 @@ const saveInput = z.union([
 const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, revision: designArtifactRevision.optional(), title: z.string().optional() }),
     z.strictObject({ ...repoWorkInput, title: z.string() }),
+    z.strictObject({ ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, title: z.string().min(1),
+        bulk: DesignParameterBatchInputSchema.extend({ output: z.literal('per-row') }), workReadPreferences }),
 ]);
 
 function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
@@ -82,10 +93,7 @@ export const designRepoActions = {
             }
             const checkout = await admitDesignRepoCheckout(context, ref, 'read');
             const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref, options);
-            const breakpointProjection = workReadPreferences && projectDesignBreakpoints({
-                work: opened.work.breakpoints, account: workReadPreferences.breakpoints,
-                alwaysIncludePersonal: workReadPreferences.alwaysIncludePersonalBreakpoints,
-            });
+            const breakpointProjection = workReadPreferences && repoBreakpointProjection(opened.work, workReadPreferences);
             // Size the same response the viewer receives, including its exact breakpoint projection.
             const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}), ...(breakpointProjection ? {
                 header: { kind: opened.work.kind, title: opened.title },
@@ -134,9 +142,30 @@ export const designRepoActions = {
             return saveDesignRepoWork(checkout, { ...basis, ...(media ? { media } : {}) });
         }, { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } }),
         hostAccess: [designCheckoutAccess.id, designAccountStorageAccess.id] },
-    [DESIGN_ACTION_IDS.repoCreate]: daemonAction('Create Design in checkout', 'write', copyInput, DesignRepoSaveResultSchema,
-        async (input, context) => {
+    [DESIGN_ACTION_IDS.repoCreate]: daemonAction('Create Design in checkout', 'write', copyInput,
+        z.union([DesignRepoSaveResultSchema, DesignRepoBulkCreatedSchema]), async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
+            if ('bulk' in input) {
+                const { work, media, repoTokenModes } = await openDesignRepoWork(checkout, input.ref, { repoSaveBasis: input.repoSaveBasis });
+                const viewportId = input.bulk.viewportId;
+                const viewports = viewportId !== undefined && !work.viewports.some(viewport => viewport.id === viewportId)
+                    ? designViewports(work, repoBreakpointProjection(work, input.workReadPreferences)) : undefined;
+                const rows = applyDesignParameters(designWorkWithEffectiveTokens(work, repoTokenModes), media, input.bulk, media?.assets, viewports);
+                return createDesignBulkRows(rows, input.title, async (row, title) => {
+                    const ref = { ...input.ref, path: `${DESIGN_REPO_DIRECTORY}/${globalThis.crypto.randomUUID()}/${DESIGN_REPO_MANIFEST}` };
+                    const saved = await copyDesignWorkToRepo(checkout, { ref, title,
+                        work: editDesignWithLinkedTokens(work, repoTokenModes, () => row).work,
+                        ...(row.media ? { media: { assets: [...row.media.assets.values()], fontFaces: row.media.fontFaces } } : {}) })
+                        .catch((error: unknown) => {
+                            // The manifest is written last. A refused write has not published the Design.
+                            if (error instanceof PluginError) throw new PluginError({ ...error.data, effectAttempted: false });
+                            throw error;
+                        });
+                    return { pin: { ref, repoSaveBasis: saved.repoSaveBasis }, frames: row.frames.map(frame => ({
+                        ...frame, frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision,
+                    })) };
+                });
+            }
             if ('source' in input) {
                 const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId, input.revision);
                 const { artifact, work, media } = opened;

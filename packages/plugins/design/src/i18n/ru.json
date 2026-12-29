@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Слайд {value}",
   "plugins.design.ui.slides": "Слайды",
   "plugins.design.ui.created": "Создано",
-  "plugins.design.ui.checkDesignHomeToSee": "Проверьте на главной странице Design, создан ли этот дизайн.",
+  "plugins.design.ui.checkWhetherThisDesign": "Прежде чем повторить попытку, проверьте, был ли создан этот дизайн.",
   "plugins.design.ui.thisWorkCouldNotBe": "Не удалось создать этот дизайн.",
   "plugins.design.ui.row2": "Строка {value} · {reason}",
   "plugins.design.ui.row3": "Строка {value}, {column}",

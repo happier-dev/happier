@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Diapositiva {value}",
   "plugins.design.ui.slides": "Diapositives",
   "plugins.design.ui.created": "Creat",
-  "plugins.design.ui.checkDesignHomeToSee": "Mira a l’inici de Design si aquest disseny s’ha creat.",
+  "plugins.design.ui.checkWhetherThisDesign": "Comprova si s’ha creat aquest disseny abans de tornar-ho a provar.",
   "plugins.design.ui.thisWorkCouldNotBe": "No s’ha pogut crear aquest disseny.",
   "plugins.design.ui.row2": "Fila {value} · {reason}",
   "plugins.design.ui.row3": "Fila {value} {column}",

@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "投影片 {value}",
   "plugins.design.ui.slides": "投影片",
   "plugins.design.ui.created": "已建立",
-  "plugins.design.ui.checkDesignHomeToSee": "請在 Design 首頁查看此設計是否已建立。",
+  "plugins.design.ui.checkWhetherThisDesign": "重試前，請確認此設計是否已建立。",
   "plugins.design.ui.thisWorkCouldNotBe": "無法建立此設計。",
   "plugins.design.ui.row2": "第 {value} 列 · {reason}",
   "plugins.design.ui.row3": "第 {value} 列的 {column}",

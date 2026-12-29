@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Slide {value}",
   "plugins.design.ui.slides": "Slides",
   "plugins.design.ui.created": "Created",
-  "plugins.design.ui.checkDesignHomeToSee": "Check Design Home to see if this design was created.",
+  "plugins.design.ui.checkWhetherThisDesign": "Check whether this design was created before trying again.",
   "plugins.design.ui.thisWorkCouldNotBe": "This design could not be created.",
   "plugins.design.ui.row2": "Row {value} · {reason}",
   "plugins.design.ui.row3": "Row {value} {column}",

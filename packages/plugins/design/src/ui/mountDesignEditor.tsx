@@ -117,7 +117,8 @@ import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/desig
 import { errorMessage, failureText, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
-import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
+import { settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
+import { DesignBulkOutputRowsSchema } from '../actions/designRepoContracts.js';
 import {
   DESIGN_WORK_CONTEXT_KIND, designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput, designToggledViewports,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
@@ -2437,9 +2438,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } } : {}),
   };
 
-  /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
+  /** Fill's Create: make the requested copies or update the combined repository Work in place. */
   async function createFromTemplate(request: DesignFillCreateRequest) {
-    if (repo) {
+    if (repo && request.output !== 'per-row') {
       try {
         await enqueue(async (_snapshot, refuse) => {
           const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
@@ -2473,18 +2474,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return;
     }
-    const saved = await savedWork().catch((error: unknown) => {
+    const saved = await savedWork().then(result => {
+      if (repo?.failure) throw repo.failure.cause;
+      return result;
+    }).catch((error: unknown) => {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
       return undefined;
     });
-    if (!saved?.artifact) return;
-    const { ref, revision } = saved.artifact;
+    if (!saved) return;
+    const source = saved.artifact ? { ref: saved.artifact.ref, revision: saved.artifact.revision } : saved.basis;
     const sourceProjectKey = projectKey;
     // The failed rows belong to the Work revision that produced the successful rows.
     async function apply(request: DesignFillCreateRequest, retry = false) {
       try {
         const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
-          ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
+          ...source, title: request.title, rows: request.rows as unknown as JsonValue,
           ...(request.output ? { output: request.output } : {}),
           ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
           ...(request.viewportId ? { viewportId: request.viewportId } : {}),
@@ -2492,7 +2496,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }, options);
         if (awaitingApproval(result, 'design')) return;
         if (request.output === 'per-row' && isRecord(result) && 'outcomes' in result) {
-          return DesignBulkRowOutcomesSchema.parse(result.outcomes);
+          return DesignBulkOutputRowsSchema.parse(result.outcomes);
         }
         const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
         const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
@@ -2539,7 +2543,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
         await sendFormatsToSocial(await exportBasis(), formats.map(({ altText, ...target }) => ({ target, altText })), values);
       } } : {}),
-      canCreatePerRow: !repo,
+      canCreatePerRow: true,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
         void openAgent('Help me fill rows for this Design template. Ask for the brief if needed, then return a JSON array with one object per row using the template parameter keys. I can paste it into Bulk.', {
           format: work.nodes[frameId]?.title ?? frameId,

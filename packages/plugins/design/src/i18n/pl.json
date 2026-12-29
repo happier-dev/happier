@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Slajd {value}",
   "plugins.design.ui.slides": "Slajdy",
   "plugins.design.ui.created": "Utworzono",
-  "plugins.design.ui.checkDesignHomeToSee": "Sprawdź na stronie głównej Design, czy ten projekt został utworzony.",
+  "plugins.design.ui.checkWhetherThisDesign": "Zanim spróbujesz ponownie, sprawdź, czy ten projekt został utworzony.",
   "plugins.design.ui.thisWorkCouldNotBe": "Nie udało się utworzyć tego projektu.",
   "plugins.design.ui.row2": "Wiersz {value} · {reason}",
   "plugins.design.ui.row3": "Wiersz {value}, {column}",

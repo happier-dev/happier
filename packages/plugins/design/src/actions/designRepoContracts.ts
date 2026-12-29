@@ -14,6 +14,7 @@ import { DesignPackageFontFacesV1Schema, type DesignPackageAssetV1, type DesignP
 import { DesignRepoManifestSchema } from '../artifacts/designRepoFormat.js';
 import { DesignBreakpointProjectionSchema, DesignTokenModesV1Schema } from '../artifacts/designSystemV1.js';
 import { DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignLayerEditV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignBulkRowOutcomesSchema } from './designBulkApplyResult.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 
 export const DESIGN_REPO_DIRECTORY = '.happier/designs';
@@ -37,6 +38,16 @@ export const DesignRepoSaveBasisSchema = z.strictObject({
     systemFiles: z.record(checkoutPath, sha256.nullable()).optional(),
 });
 export type DesignRepoSaveBasis = z.infer<typeof DesignRepoSaveBasisSchema>;
+
+const repoBulkPin = { ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema };
+const DesignRepoBulkWorkSchema = z.strictObject({ ...repoBulkPin, title: z.string(),
+    frames: z.array(z.strictObject({ frameId: designId, sourceFrameId: designId, rowIndex: z.number(), frameRevision: z.number(),
+        viewportId: z.optional(designId), modeId: z.optional(designId) })) });
+export const DesignBulkOutputRowsSchema = z.array(DesignBulkRowOutcomesSchema.element.or(z.strictObject({
+    ...repoBulkPin, status: z.literal('created'), rowIndex: z.number().int().nonnegative(), title: z.string().min(1),
+})));
+export type DesignBulkOutputRow = z.infer<typeof DesignBulkOutputRowsSchema.element>;
+export const DesignRepoBulkCreatedSchema = z.strictObject({ works: z.array(DesignRepoBulkWorkSchema), outcomes: DesignBulkOutputRowsSchema });
 export const DesignRepoAssetDemandSchema = z.union([z.boolean(), z.literal('scene')]);
 export type DesignRepoAssetDemand = z.infer<typeof DesignRepoAssetDemandSchema>;
 

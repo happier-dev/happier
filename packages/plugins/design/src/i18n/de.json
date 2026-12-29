@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Folie {value}",
   "plugins.design.ui.slides": "Folien",
   "plugins.design.ui.created": "Erstellt",
-  "plugins.design.ui.checkDesignHomeToSee": "Sieh auf der Design-Startseite nach, ob dieses Design erstellt wurde.",
+  "plugins.design.ui.checkWhetherThisDesign": "Prüfe, ob dieses Design erstellt wurde, bevor du es erneut versuchst.",
   "plugins.design.ui.thisWorkCouldNotBe": "Dieses Design konnte nicht erstellt werden.",
   "plugins.design.ui.row2": "Zeile {value} · {reason}",
   "plugins.design.ui.row3": "Zeile {value} {column}",

@@ -16,7 +16,7 @@ import {
 import { designCaptureAltText, designFormatRows, designPresetName } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import type { DesignBulkRowOutcome } from '../../actions/designBulkApplyResult.js';
+import type { DesignBulkOutputRow as DesignBulkRowOutcome } from '../../actions/designRepoContracts.js';
 import { errorMessage, refusalText, readableDesignMessage } from '../designMessages.js';
 
 import {
@@ -999,7 +999,7 @@ function bulkRowResult(outcomes: BulkOutcomes | undefined, index: number, leftOu
   if (!outcome) return leftOut?.reason;
   if (outcome.status === 'created') return say('plugins.design.ui.created', 'Created');
   const reason = outcome.status === 'unknown'
-    ? say('plugins.design.ui.checkDesignHomeToSee', 'Check Design Home to see if this design was created.')
+    ? say('plugins.design.ui.checkWhetherThisDesign', 'Check whether this design was created before trying again.')
     : readableDesignMessage(outcome.failure.message) ?? say('plugins.design.ui.thisWorkCouldNotBe', 'This design could not be created.');
   return say('plugins.design.ui.row2', 'Row {value} · {reason}', { value: outcome.rowIndex + 1, reason });
 }

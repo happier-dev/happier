@@ -3906,6 +3906,131 @@ it('saves separately attributed imported collections as separate Asset Packs', a
   expect(packs.map(pack => pack.items.length)).toEqual([1, 1]);
 });
 
+function repoBulkWork() {
+  const work = repoWork('Original', 1);
+  work.roots = [FRAME];
+  work.nodes = { [FRAME]: work.nodes[FRAME]! };
+  work.frames = { [FRAME]: work.frames[FRAME]! };
+  work.frames[FRAME]!.layerTree = importDesignHtml('<h1 data-node-id="headline" data-design-param="headline">Original</h1>', {
+    repo: { issue: () => {}, frameStyles: () => {} },
+  });
+  work.parameters = [{ key: 'headline', kind: 'text', label: 'Headline', required: true, defaultValue: 'Original' }];
+  return work;
+}
+
+async function prepareRepoBulk(root: HTMLElement) {
+  await act(async () => button(root, 'Fill').click());
+  await act(async () => button(root, 'Bulk').click());
+  await act(async () => button(root, 'Paste rows').click());
+  const paste = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(paste, 'headline\nFirst offer\nSecond offer');
+    paste.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button(root, 'Use rows').click());
+  await act(async () => button(root, 'One design per row').click());
+}
+
+it.each([
+  { width: 1440, refuseSecond: false, scenario: 'creates one Design per row on desktop' },
+  { width: 390, refuseSecond: false, scenario: 'creates one Design per row on phone' },
+  { width: 1440, refuseSecond: true, scenario: 'retries only the repository Bulk row whose write was refused' },
+])('$scenario and keeps the original files', async ({ width, refuseSecond }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-bulk-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Expected checkout');
+  let refused = false;
+  const checkout = { ...disk, async replaceFile(input: Parameters<NonNullable<typeof disk.replaceFile>>[0]) {
+    if (refuseSecond && !refused && input.path.endsWith('/work.json')
+      && decodeDesignRepoManifest(input.bytes).value.title === 'Second offer') {
+      refused = true;
+      return { success: false as const, errorCode: 'permission_denied', error: 'The checkout refused this write.' };
+    }
+    return disk.replaceFile!(input);
+  }, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  }, async readFileRange(input: Parameters<NonNullable<typeof disk.readFileRange>>[0]) {
+    const range = await disk.readFileRange!(input);
+    return range && { ...range, bytes: Uint8Array.from(range.bytes) };
+  } };
+  const work = repoBulkWork();
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Pricing', work });
+  const manifestPath = join(directory, REPO.path);
+  const original = await readFile(manifestPath);
+  const framePath = join(dirname(manifestPath), decodeDesignRepoManifest(original).value.frames[FRAME]!.file);
+  const originalFrame = await readFile(framePath);
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: checkoutEnvironment(checkout),
+  } });
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const actions: ActionsService = { async execute(id, value, options) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } };
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const { root } = await mountStudio({ subPath: REPO_PATH, width, workAction: (id, value) =>
+    account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope }) });
+  expect(root.querySelector('[aria-label="Fill or Design"]'), root.querySelector('#status')?.textContent ?? '').toBeTruthy();
+  await prepareRepoBulk(root);
+  await act(async () => button(root, 'Create 2 designs').click());
+
+  const designs = join(directory, '.happier/designs');
+  async function publishedDesigns() {
+    const paths = (await readdir(designs)).filter(name => name !== 'pricing').map(name => `.happier/designs/${name}/work.json`);
+    const manifests = await checkout.readFiles(paths);
+    return manifests.flatMap((bytes, index) => bytes ? [{ path: paths[index]!, manifest: decodeDesignRepoManifest(bytes).value }] : []);
+  }
+
+  let firstPath: string | undefined;
+  if (refuseSecond) {
+    await vi.waitFor(() => expect(root.querySelector('.dcf-bulk-status')?.textContent).toBe('1 design created'));
+    const first = await publishedDesigns();
+    expect(first.map(({ manifest }) => manifest.title)).toEqual(['First offer']);
+    firstPath = first[0]!.path;
+    await act(async () => button(root, 'Retry 1 failed row').click());
+  }
+  await vi.waitFor(() => expect(root.querySelector('.dcf-bulk-status')?.textContent).toBe('2 designs created'));
+
+  const published = await publishedDesigns();
+  expect(published.map(({ manifest }) => manifest.title).sort()).toEqual(['First offer', 'Second offer']);
+  if (firstPath) expect(published.find(({ manifest }) => manifest.title === 'First offer')?.path).toBe(firstPath);
+  const siblings = await Promise.all(published.map(async ({ path, manifest }) =>
+    (await Promise.all(Object.values(manifest.frames).map(frame => readFile(join(directory, dirname(path), frame.file), 'utf8')))).join('\n')));
+  expect(siblings).toEqual(expect.arrayContaining([expect.stringContaining('First offer'), expect.stringContaining('Second offer')]));
+  expect(await readFile(manifestPath)).toEqual(original);
+  expect(await readFile(framePath)).toEqual(originalFrame);
+});
+
+it('reports a refused repository edit when Bulk would copy the older saved Design', async () => {
+  const work = repoBulkWork();
+  const reason = 'Confirm the stripped preview before editing this Design frame.';
+  const pendingEdit = Promise.withResolvers<never>();
+  const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id) {
+    if (id === DESIGN_ACTION_IDS.read) return repoOpen(work, '1');
+    if (id === DESIGN_ACTION_IDS.edit) return pendingEdit.promise;
+    if (id === DESIGN_ACTION_IDS.templateApply) throw new Error('Bulk tried to copy the saved Design.');
+    throw new Error(id);
+  } });
+
+  await setRepoHeadline(studio.root, 'Unsaved headline');
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved headline');
+  await prepareRepoBulk(studio.root);
+  await act(async () => {
+    pendingEdit.reject(new PluginError({ code: 'design_repo_markup_confirmation_required', message: reason }));
+    // Let the save settle before pressing the still-visible control, ahead of the next render.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    button(studio.root, 'Create 2 designs').click();
+  });
+
+  expect(studio.root.querySelector('[role=alert]')?.textContent).toContain(reason);
+  expect(studio.root.querySelector('#status')?.textContent).toContain(reason);
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.templateApply);
+});
+
 it('tells the current Session about a fresh repository selection with its saved pin and no Comment choice', async () => {
   const studio = await mountStudio({ width: 390, fileViewer: { owner: 'session', checkout: REPO },
     async workAction(id) {

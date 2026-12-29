@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Slide {value}",
   "plugins.design.ui.slides": "Slides",
   "plugins.design.ui.created": "Criado",
-  "plugins.design.ui.checkDesignHomeToSee": "Confira na página inicial do Design se este design foi criado.",
+  "plugins.design.ui.checkWhetherThisDesign": "Confira se este design foi criado antes de tentar novamente.",
   "plugins.design.ui.thisWorkCouldNotBe": "Não foi possível criar este design.",
   "plugins.design.ui.row2": "Linha {value} · {reason}",
   "plugins.design.ui.row3": "Linha {value} {column}",

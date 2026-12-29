@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "スライド {value}",
   "plugins.design.ui.slides": "スライド",
   "plugins.design.ui.created": "作成済み",
-  "plugins.design.ui.checkDesignHomeToSee": "このデザインが作成されたかどうか、Design のホームで確認してください。",
+  "plugins.design.ui.checkWhetherThisDesign": "再試行する前に、このデザインが作成されたかどうか確認してください。",
   "plugins.design.ui.thisWorkCouldNotBe": "このデザインを作成できませんでした。",
   "plugins.design.ui.row2": "行 {value} · {reason}",
   "plugins.design.ui.row3": "行 {value} の {column}",

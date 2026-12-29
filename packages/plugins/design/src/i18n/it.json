@@ -741,7 +741,7 @@
   "plugins.design.ui.slide": "Diapositiva {value}",
   "plugins.design.ui.slides": "Diapositive",
   "plugins.design.ui.created": "Creato",
-  "plugins.design.ui.checkDesignHomeToSee": "Controlla nella home di Design se questo design è stato creato.",
+  "plugins.design.ui.checkWhetherThisDesign": "Controlla se questo design è stato creato prima di riprovare.",
   "plugins.design.ui.thisWorkCouldNotBe": "Impossibile creare questo design.",
   "plugins.design.ui.row2": "Riga {value} · {reason}",
   "plugins.design.ui.row3": "Riga {value} {column}",

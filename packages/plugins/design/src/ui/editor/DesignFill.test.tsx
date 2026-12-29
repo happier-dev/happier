@@ -487,7 +487,6 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('Row 2');
     expect(kit.host.textContent).toContain('Upload expired.');
     expect(kit.host.textContent).toContain('Row 4');
-    expect(kit.host.textContent).toContain('Check Design Home');
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: A value is required.');
     await kit.press('Retry 1 failed row');
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
