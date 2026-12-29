@@ -27,6 +27,12 @@ export const en = {
     minimumItems: ({ name, count }: { name: string; count: number }) => `${name} (at least ${count})`,
     copySourceOffline: ({ machine }: { machine: string }) => `Bring ${machine} online to copy the folder.`,
     computerOffline: ({ machine }: { machine: string }) => `${machine} is offline. You can start this once it’s back online.`,
+    tests: {
+        title: 'Tests to run', choose: 'Choose tests…', search: 'Search tests', failed: 'Only what failed last time', atLeastOne: 'At least one test',
+        runFailed: 'Run failed tests again',
+        all: ({ count }: { count: number }) => `All ${count} tests`,
+        chosen: ({ chosen, total }: { chosen: number; total: number }) => `${chosen} of ${total} tests`,
+    },
     addToStart: ({ name }: { name: string }) => `${name} needed to start`,
     required: 'Required to start', preview: 'What it will do', unsaved: 'Includes unsaved edits',
     remove: 'Return to a plain session', search: 'Find a pattern', builtin: 'Built-in', library: 'Your library',

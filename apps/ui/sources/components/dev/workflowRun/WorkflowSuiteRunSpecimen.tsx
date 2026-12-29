@@ -90,7 +90,7 @@ export function WorkflowSuiteRunSpecimen(props: Readonly<{ scene: WorkflowSuiteR
                 onDeselectInvocation={() => setSelected(null)}
                 view={view}
                 onChangeView={setView}
-                {...(data.run.state === 'running' ? { onCancel: () => {}, onPause: () => {} } : { onRunAgain: () => {} })}
+                {...(data.run.state === 'running' ? { onCancel: () => {}, onPause: () => {} } : { onRunAgain: () => {}, onRunFailedTests: () => {} })}
             />
         </View>
         </NavigationTitleChromeProvider>

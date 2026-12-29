@@ -3900,6 +3900,31 @@ describe('WorkflowRunScreen', () => {
         expect(request.source).toMatchObject({ kind: 'inline', replay: { runId: '11111111-1111-4111-8111-111111111111' } });
     });
 
+    const SUITE_ID = '33333333-3333-4333-8333-333333333333';
+    const REPOSITORY_SUITE = 'repo:.happier/workflows/nightly.yaml';
+    it.each([
+        ['a saved suite', SUITE_ID, { kind: 'inline' }, { kind: 'inline', sourceArtifactId: SUITE_ID }],
+        ['a repository suite', null, { kind: 'repo', workflow: REPOSITORY_SUITE, digest: 'a'.repeat(64) }, { kind: 'repo', workflow: REPOSITORY_SUITE }],
+        ['steps that were never saved', null, { kind: 'inline' }, null],
+    ] as const)('starts a new Run with only the tests that failed in this one: %s', async (_name, sourceArtifactId, accepted, sent) => {
+        const inputs = { account: 'sam' };
+        await renderRunScreen({
+            run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'failed',
+                workflowCustodyState: 'settled', origin: { kind: 'direct' }, availability: { cancel: false, pause: false }, sourceArtifactId }),
+            definition: { ...DEFINITION, purpose: 'suite' as const, inputs: [{ name: 'account', valueType: 'string' as const, required: true }] },
+            acceptedContext: { ...ACCEPTED_CONTEXT, inputs, source: accepted },
+        });
+        const start = readContentProps()?.onRunFailedTests;
+        if (sent === null) { expect(start).toBeUndefined(); return; }
+        await act(async () => requireDefined(start, 'Expected the failed tests to be offered')());
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request).toMatchObject({ source: sent, inputs, executionTarget: ACCEPTED_CONTEXT.executionTarget,
+            testSelection: { kind: 'failed_in_run', runId: '11111111-1111-4111-8111-111111111111' } });
+        // A replay would run the whole suite again.
+        expect(request.source).not.toHaveProperty('replay');
+    });
+
     it('starts Another round directly with the accepted inputs only when the definition takes the previous round', async () => {
         const plain = await renderRunScreen();
         expect(plain.findByTestId('workflow-run-another-round')).toBeNull();

@@ -49,6 +49,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
+import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
@@ -1309,6 +1310,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         roleOverrides?: WorkflowRunComposerModalProps['roleOverrides'],
         visibleTeamId?: string,
         directory?: string,
+        testSelection?: WorkflowTestSelectionRequestV1,
     ): Promise<void> => {
         const authoredDraft = draftStore.get();
         if (planPendingRef.current || authoredDraft === null) return;
@@ -1395,6 +1397,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 source,
                 ...(inputs === undefined ? {} : { inputs }),
                 ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
+                ...(testSelection === undefined ? {} : { testSelection }),
                 ...(runProjectTarget === null ? {} : { project: runProjectTarget }),
                 ...(testDraft ? { editorTestRun: true as const } : {}),
                 ...(ownedPlanOriginId && reportBack && !testDraft ? { onComplete: { kind: 'originating_session' as const } } : {}),
@@ -1481,10 +1484,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [accountLifetime, applyRunReview, captureSourceGeneration, draftStore, executionTarget, pendingRunId, persistSnapshot, projectDirectoryContext, router, runAsTargets, runDefaults, runFolderProject, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, testDraft, testStep, testStepProject]);
 
     const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
+    const [choosingTests, setChoosingTests] = React.useState(false);
     const runOpenedByLinkRef = React.useRef(false);
     const canStartTestFromPress = canEditDefinition && (definitionAccess === 'owner'
         || (props.source.kind === 'new' && saved === null && !hasStoreBundle && createOwner === undefined && !props.source.importFromLink));
-    const openDraftRunReview = React.useCallback((testingDraft: boolean) => {
+    const openDraftRunReview = React.useCallback((testingDraft: boolean, choosesTests = false) => {
         if (draftStore.get() === null || runNow.isPending(pendingRunId ?? '')) return;
         // Remember the field focused before the review takes focus; Start's navigation carries it.
         runFocusReturnRef.current?.cancel();
@@ -1497,13 +1501,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         runNow.clearRefusal();
         // The composer starts by itself when a press on Run now leaves nothing to fill in or choose.
         setTestDraft(testingDraft);
+        setChoosingTests(choosesTests);
         setTestStep(null);
         // Without edit access only the sheet can change where it runs.
         setRunWaitsForStart(runOpenedByLinkRef.current || !(testingDraft ? canStartTestFromPress : canEditDefinition));
         setInputSheetOpen(true);
     }, [canEditDefinition, canStartTestFromPress, draftStore, navigateWithFocusReturn, pendingRunId, runNow]);
 
-    const handleRunNow = React.useCallback(() => openDraftRunReview(false), [openDraftRunReview]);
+    const handleRunNow = React.useCallback((choosesTests?: boolean) => openDraftRunReview(false, choosesTests), [openDraftRunReview]);
     const handleTestRun = React.useCallback(() => openDraftRunReview(true), [openDraftRunReview]);
 
     // Test step (Plan D `OD-D1`): the same reviewed start as Run now, for the draft from one occurrence, with this
@@ -1710,7 +1715,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             // The review row already names the field, so its control is the unlabelled field select (C24).
             presentation="selects" onChange={changeReviewedEngine}
             testIDPrefix="workflow-run-inputs-review-engine" /> } : {}),
-        onRun: (inputs, roleOverrides, visibleTeamId, directory) => { void startRun(inputs, roleOverrides, visibleTeamId, directory); },
+        choosingTests,
+        onRun: (inputs, roleOverrides, visibleTeamId, directory, testSelection) => { void startRun(inputs, roleOverrides, visibleTeamId, directory, testSelection); },
         onCancel: dismissInputSheet,
         pending: planPending || runNow.isPending(pendingRunId ?? ''),
         pendingApproval: runNow.pendingApproval,
@@ -1718,7 +1724,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pendingComputer: runNow.pendingComputer,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, fixedReviewProject, runReviewDraft, inputRawTextValues, inputValues, machines, pendingRunId, projectDirectoryContext, reviewProject, runFolderProject, runPool, retainedDefinition, reviewedDraft, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, readRunReviewDraft, changeReviewedEngine]);
+    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, fixedReviewProject, runReviewDraft, inputRawTextValues, inputValues, machines, pendingRunId, projectDirectoryContext, reviewProject, runFolderProject, runPool, retainedDefinition, reviewedDraft, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, readRunReviewDraft, changeReviewedEngine, choosingTests]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps, waitForStart: runWaitsForStart,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,

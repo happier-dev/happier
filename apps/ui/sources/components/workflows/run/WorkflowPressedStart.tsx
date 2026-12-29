@@ -31,6 +31,8 @@ export type WorkflowPressedStartRequest = Readonly<{
     /** Another Home's Workflow; the active one when absent. */
     serverId?: string;
     anchorRef?: React.RefObject<View | null>;
+    /** "Choose tests…" of a suite, instead of Run now. */
+    choosingTests?: boolean;
 }>;
 
 type PressedStartProps = Readonly<{
@@ -109,11 +111,11 @@ function SavedStart(props: PressedStartProps & Readonly<{ definitionId: string }
         });
         return () => controller.abort();
     }, [definitionId, lifetime, onSettled]);
-    return saved === null ? null : <SavedStartReview saved={saved} anchorRef={props.request.anchorRef} onSettled={onSettled} />;
+    return saved === null ? null : <SavedStartReview saved={saved} anchorRef={props.request.anchorRef} choosingTests={props.request.choosingTests} onSettled={onSettled} />;
 }
 
 function SavedStartReview(props: Readonly<{ saved: WorkflowDefinitionGetResultV1 }>
-    & Pick<WorkflowPressedStartRequest, 'anchorRef'> & Pick<PressedStartProps, 'onSettled'>) {
+    & Pick<WorkflowPressedStartRequest, 'anchorRef' | 'choosingTests'> & Pick<PressedStartProps, 'onSettled'>) {
     const { saved, onSettled } = props;
     const { definitionId } = saved;
     const accountLifetime = useWorkflowAccountLifetime();
@@ -178,6 +180,7 @@ function SavedStartReview(props: Readonly<{ saved: WorkflowDefinitionGetResultV1
         open: open && placeSettled, onClose: close, anchorRef: props.anchorRef,
         // Without edit access only the sheet can change where it runs.
         waitForStart: !canEdit,
+        choosingTests: props.choosingTests,
         intentKey: `saved:${definitionId}`,
         serverId, target, project, onChangeTarget: changeTarget, machines, workspaceRefs, testIDPrefix: 'workflow-start',
         subject: { ...subject, ...(canEdit ? { agentControl: <WorkflowDefaultEngineControls defaults={draft.defaults} roles={draft.roles}

@@ -6,6 +6,7 @@ import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import type { WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
 
 import type { WorkflowRunComposerModalProps } from '@/components/workflows/run/useWorkflowRunComposerModal';
@@ -86,6 +87,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         reviewedInputs: Readonly<Record<string, JsonValue>> | undefined,
         roleOverrides?: readonly RoleOverrideV1[],
         visibleTeamId?: string,
+        testSelection?: WorkflowTestSelectionRequestV1,
     ) => {
         const isCurrent = () => mounted.current && selected.lifetime.isCurrent() && pendingRef.current === selected;
         if (!isCurrent() || params.project === null) return;
@@ -101,6 +103,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             metadata: { title: entry.title },
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
+            ...(testSelection === undefined ? {} : { testSelection }),
             project: selected.project,
             originSessionId: selected.originSession?.sessionId,
             origin: selected.origin.current,
@@ -253,9 +256,10 @@ export function useWorkflowComposerStart(params: Readonly<{
         serverId: pending.lifetime.scope.serverId,
         originSession: pending.originSession ? { serverId: pending.originSession.serverId ?? pending.lifetime.scope.serverId,
             sessionId: pending.originSession.sessionId } : undefined,
-        onRun: (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], visibleTeamId?: string) => {
+        onRun: (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], visibleTeamId?: string,
+            _directory?: string, testSelection?: WorkflowTestSelectionRequestV1) => {
             const selected = pendingRef.current;
-            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId);
+            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection);
         },
         onCancel: cancel,
         retainedRequest,

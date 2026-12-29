@@ -410,6 +410,8 @@ export type WorkflowRunContentProps = Readonly<{
     onDelete?: () => void;
     onRunAgain?: () => void;
     onRunAgainFromMenu?: () => void;
+    /** Starts a new Run of this suite with only the tests that failed or could not be set up here. */
+    onRunFailedTests?: () => void;
     /** Opens the Run's Machine at the page its failure's remedy names (administrator access, or its setup). */
     onOpenMachineRemedy?: (remedy: WorkflowFailureRemedy) => void;
     /** Opens the workflow this Run came from to fix the selected failed step and re-run from it (Plan D `UD4`). */
@@ -1051,6 +1053,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const onResume = outcomeUndecided ? undefined : props.onResume;
     const onRunAgain = outcomeUndecided ? undefined : props.onRunAgain;
     const onAnotherRound = outcomeUndecided ? undefined : props.onAnotherRound;
+    // Where every test failed, Run workflow again already asks for exactly these.
+    const failedTests = suiteCounts.failed + suiteCounts.not_set_up;
+    const onRunFailedTests = runEnded && suiteCounts.known && failedTests > 0 && failedTests < suiteCounts.total && onRunAgain !== undefined
+        ? props.onRunFailedTests : undefined;
 
 
     /** The row's authored block kind, from the frozen definition through the structure owner. */
@@ -1483,8 +1489,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      * the primary leads there instead of landing alone on the second line. Inspect steps is withdrawn
      * while Steps is open, since it would only point at the view already showing.
      */
-    // Beside an open failure the pane's own Run again is the primary, so the header keeps its one bordered.
-    const headerPrimaryAction = (primaryAction === 'run_again' || primaryAction === 'remedy')
+    // Beside an open failure the pane's own Run again is the primary, so the header keeps its one bordered. Only the header
+    // has the failed tests of a suite, so there it leads and the pane offers no second one.
+    const headerPrimaryAction = (primaryAction === 'run_again' && onRunFailedTests === undefined || primaryAction === 'remedy')
         && (failureOpen && detailsPaneAvailable || failurePresentation?.recovery.repairGuidance != null) ? null : primaryAction;
     const onOpenMachineRemedy = props.onOpenMachineRemedy;
     const remedyAction = primaryAction === 'remedy' && failureRemedy !== null && onOpenMachineRemedy !== undefined ? (
@@ -1527,10 +1534,20 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 testID={`${testIDPrefix}-run-again`}
                 onPress={onRunAgain}
                 label={t('workflows.run.runAgain')}
-                {...(headerPrimaryAction === 'run_again' ? { tone: 'primary' as const } : {})}
+                {...(headerPrimaryAction === 'run_again' && onRunFailedTests === undefined ? { tone: 'primary' as const } : {})}
                 size="md"
             />
         </View>
+    ) : null;
+    const runFailedAction = onRunFailedTests !== undefined ? (
+        <ToolbarButton
+            key="run-failed-tests"
+            testID={`${testIDPrefix}-run-failed-tests`}
+            onPress={onRunFailedTests}
+            label={t('workflows.start.tests.runFailed')}
+            {...(headerPrimaryAction === 'run_again' ? { tone: 'primary' as const } : {})}
+            size="md"
+        />
     ) : null;
     const anotherRoundAction = onAnotherRound !== undefined ? (
         <ToolbarButton
@@ -1596,7 +1613,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     ) : null;
     const primaryElement = headerPrimaryAction === 'outcome' ? outcomeAction
         : headerPrimaryAction === 'resume' ? resumeAction
-            : headerPrimaryAction === 'run_again' ? runAgainAction
+            : headerPrimaryAction === 'run_again' ? runFailedAction ?? runAgainAction
                 : headerPrimaryAction === 'remedy' ? remedyAction
                     : headerPrimaryAction === 'start_machine' ? startMachineAction : null;
     const phonePage = phone && props.embedded !== true;
@@ -1608,11 +1625,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // Run workflow again never folds where the state shows it as its action (07 §6.1, M15): a failed Run (the
     // way forward beside the failure) and, on a phone page's own row, a Completed one with a result to open.
     const besidePane = compactActions && !phonePage;
-    const runAgainIsStateAction = primaryAction === 'run_again' || props.run.state === 'failed'
-        || (terminalOutcome?.kind === 'open_result' && !besidePane);
+    // A suite with only some red tests goes on with those, so there the whole suite is what folds.
+    const runAgainIsStateAction = runFailedAction === null && (primaryAction === 'run_again' || props.run.state === 'failed'
+        || (terminalOutcome?.kind === 'open_result' && !besidePane));
     const runAgainFolded = compactActions && runAgainAction !== null && !runAgainIsStateAction;
     const anotherRoundFolded = compactActions && anotherRoundAction !== null;
-    const secondaryElements = [resumeAction, runAgainFolded ? null : runAgainAction, anotherRoundFolded ? null : anotherRoundAction, outcomeAction,
+    const secondaryElements = [resumeAction, runAgainFolded ? null : runAgainAction, runFailedAction, anotherRoundFolded ? null : anotherRoundAction, outcomeAction,
         remedyAction, startMachineAction]
         .filter((element) => element !== null && element !== primaryElement);
     const sourceFolded = phonePage;
@@ -1703,7 +1721,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // A phone's navigation bar keeps only `⋯`; the state's own actions (Run again, See failures, Stop) stay
     // in the page under the outcome they answer, so the failed page's next step is never behind a menu (lab P1).
     const hasStateControls = canResume || remedyAction !== null || startMachineAction !== null
-        || (onRunAgain !== undefined && !runAgainFolded) || (onAnotherRound !== undefined && !anotherRoundFolded)
+        || (onRunAgain !== undefined && !runAgainFolded) || runFailedAction !== null || (onAnotherRound !== undefined && !anotherRoundFolded)
         || (terminalOutcome !== null && (terminalOutcome.kind !== 'result_absent' || props.view !== 'steps' || resultIsReview))
         || (props.run.availability.pause && props.onPause !== undefined)
         || (stopAvailable && !stopInReview);
@@ -2172,7 +2190,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         props.run.availability.cancel && props.onCancel !== undefined ? 'stop'
             // The same replay the card offers as its button, so the card never says "run it again" without one; while the
             // header shows Run workflow again the card says only why (DESIGN-ACCEPT-7 NF-10).
-            : onRunAgain !== undefined ? runAgainFolded ? 'run_again' : null
+            : onRunAgain !== undefined ? runAgainFolded && onRunFailedTests === undefined ? 'run_again' : null
                 : props.sourceAction ? 'open_workflow' : null;
     // A running Run gets past a failed attempt by itself, so its card doesn't say to stop it.
     // A test is not something to resume: it is run again.
@@ -2210,7 +2228,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 selectedResult: props.selectedInvocationProgress?.result }) ? { resultShownAbove: true } : {}),
             // The Run's own replay, offered on the failed step that has no recovery choice of its own, and only while the
             // header does not already show it: the page offers Run workflow again once (DESIGN-ACCEPT-7 NF-10).
-            ...(onRunAgain === undefined || !runAgainFolded ? {} : { onRunAgain }),
+            ...(onRunAgain === undefined || !runAgainFolded || onRunFailedTests !== undefined ? {} : { onRunAgain }),
             ...(props.onOpenMachineRemedy === undefined ? {} : { onOpenMachineRemedy: props.onOpenMachineRemedy }),
             ...(props.onDebugInEditor === undefined ? {} : { onDebugInEditor: props.onDebugInEditor }),
             testIDPrefix,
@@ -2261,6 +2279,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         stepTitle,
         onRunAgain,
         runAgainFolded,
+        onRunFailedTests,
         props.onOpenMachineRemedy,
         props.onDebugInEditor,
         selectedDetail.setupOutcome,

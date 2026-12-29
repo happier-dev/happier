@@ -93,6 +93,7 @@ export function WorkflowStartDetailsBody(props: StartParams & Readonly<{
     placementUnavailable?: string | null;
     /** The person's press opened this body: start at once when nothing is to be chosen. */
     startWhenNothingToChoose?: boolean;
+    choosingTests?: boolean;
     children?: React.ReactNode;
 }>) {
     const activeLifetime = useActiveServerAccountScopeLifetime();
@@ -109,6 +110,7 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
     retainedDraft?: string;
     placementUnavailable?: string | null;
     startWhenNothingToChoose?: boolean;
+    choosingTests?: boolean;
     children?: React.ReactNode;
 }>) {
     const lifetime = props.accountLifetime ?? null;
@@ -136,6 +138,7 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
                 <ScrollView style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
                     <WorkflowRunComposer {...start.composerProps} autoFocusComposer
                         startWhenNothingToChoose={props.startWhenNothingToChoose}
+                        choosingTests={props.choosingTests}
                         leadContent={props.children}
                         contentPaddingHorizontal={COMPOSER_CONTENT_HORIZONTAL_INSET} />
                 </ScrollView>

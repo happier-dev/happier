@@ -88,7 +88,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const [visualDirty, setVisualDirty] = React.useState(false);
     const [failure, setFailure] = React.useState<ReturnType<typeof resolveRepositoryWorkflowProblem> | null>(null);
     const [saved, setSaved] = React.useState(false);
-    const [run, setRun] = React.useState(false);
+    /** The start is open; `tests` when it was opened to choose a suite's tests. */
+    const [run, setRun] = React.useState<boolean | 'tests'>(false);
     const [pending, setPending] = React.useState(false);
     const saving = React.useRef(false);
     const loadedAttempt = React.useRef<number | null>(null);
@@ -334,7 +335,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         onSave={(readDraft, compareConflict) => save({ readDraft, compareConflict })}
         onTestPreparationError={error => { if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error)); }}
         onShowYaml={showYaml}
-        onRun={() => { if (isCurrent()) setRun(true); }}
+        onRun={choosingTests => { if (isCurrent()) setRun(choosingTests ? 'tests' : true); }}
         onBackToRun={seed.debugRun === undefined ? undefined : () => {
             if (isCurrent() && seed.debugRun) router.pushRetainingCurrent(createWorkflowRunRoute(seed.debugRun.runId, scope.serverId) as never);
         }}
@@ -369,6 +370,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             {run && yaml === baseline.yaml ? <WorkflowStartDetailsBody source={source} project={seed.project} accountLifetime={lifetime}
                 // A file the person hasn't trusted yet is shown before it starts.
                 startWhenNothingToChoose={baseline.consent === 'trusted'}
+                choosingTests={run === 'tests'}
                 onStarted={result => {
                     setRun(false);
                     router.pushRetainingCurrent(createWorkflowRunRoute(result.run.id, scope.serverId) as never);
@@ -397,7 +399,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     onSave: (readDraft: ReadVisualDraft, compareConflict: () => void) => Promise<boolean>;
     onTestPreparationError: (error: unknown) => void;
     onShowYaml: (readDraft: () => Promise<string | null>) => Promise<void>;
-    onRun: () => void;
+    onRun: (choosingTests?: boolean) => void;
     onBackToRun?: () => void;
     readFile: ReadComparisonFile;
     menuActions: WorkflowEditorBodyProps['menuActions'];
@@ -576,7 +578,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onRetrySessionOptions={host.retrySessionOptions} onSessionOptionsDemandChange={host.onSessionOptionsDemandChange}
         onValidationChange={(_result, readCurrent) => { readValidation.current = readCurrent; }}
         onSave={props.dirty && editable ? () => { void saveDraft(); } : undefined}
-        onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
+        onRunNow={choosingTests => { if (!props.dirty && !props.pending) props.onRun(choosingTests); }}
         runPending={props.dirty || props.pending || !props.authorized}
         onTestRun={editable ? () => { void startDraftTest(); } : undefined} testRunPending={startTest.composerProps !== null}
         onTestStep={editable ? request => { void startDraftTest(request); } : undefined}

@@ -398,6 +398,7 @@ export type WorkflowEditorCommands = Readonly<{
 const WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX = DEFAULT_MAIN_MIN_PX;
 
 const NO_WORKFLOW_IDS: readonly string[] = Object.freeze([]);
+const selectRunsTests = (draft: WorkflowEditorDraft | null) => draft?.purpose === 'suite';
 
 export type WorkflowEditorView = 'steps' | 'flow' | 'sentence';
 
@@ -456,7 +457,8 @@ export type WorkflowEditorBodyProps = Readonly<{
     runAsTargets?: readonly WorkflowRunAsTarget[];
     onChangeExecutionTarget?: (kind: WorkflowRunAsTargetKind) => void;
     /** Explicit, separate effects. Omit one to hide it in a host that cannot offer it. */
-    onRunNow?: () => void;
+    /** `choosingTests`: the person asked to choose which tests of this suite run. */
+    onRunNow?: (choosingTests?: boolean) => void;
     /** Runs the saved revision for real without replacing or saving this draft. */
     onTestRun?: () => void;
     testRunPending?: boolean;
@@ -1303,7 +1305,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         pendingWherePickerRef.current = false;
         whereRef.current.openPicker();
     }, [howWhereExpanded]);
-    const submitRun = React.useCallback(() => {
+    const requestRun = React.useCallback((choosingTests: boolean) => {
         if (runBlockedReason === 'target_required' && props.onChangeProjectTarget !== undefined) {
             // Only Steps has a visible inline Where picker. The other views use the settings drawer.
             if (shownView !== 'steps') {
@@ -1318,8 +1320,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             return;
         }
         if (runDisabled) { refuse(runReason); return; }
-        onRunNow?.();
+        if (choosingTests) onRunNow?.(true);
+        else onRunNow?.();
     }, [onRunNow, openSettingsDrawer, props.onChangeProjectTarget, refuse, runBlockedReason, runDisabled, runReason, setCardExpanded, shownView]);
+    const submitRun = React.useCallback(() => requestRun(false), [requestRun]);
+    const runsTests = useWorkflowEditorSelector(draftStore, selectRunsTests);
     const nameInputRef = React.useRef<TextInput | null>(null);
     // Save asked for a name: the page shows why until there is one, and the caret waits in the title.
     const [saveAskedForName, setSaveAskedForName] = React.useState(false);
@@ -1931,6 +1936,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
             testID: `${testIDPrefix}-test-run`, disabled: testRunPending === true,
             onSelect: props.onTestRun }] : []),
+        ...(onRunNow !== undefined && runsTests ? [{ id: 'choose-tests', title: t('workflows.start.tests.choose'),
+            testID: `${testIDPrefix}-choose-tests`, disabled: runUnavailable, onSelect: () => requestRun(true) }] : []),
         // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
         { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
             onSelect: () => {

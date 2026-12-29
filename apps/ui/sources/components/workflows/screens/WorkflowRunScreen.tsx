@@ -131,7 +131,7 @@ import {
     summarizeWorkflowInvocationCoverage,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
-import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
+import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
 import {
     useWorkflowRunComposerModal,
@@ -495,6 +495,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // so each keeps its own pending identity: pressing one never re-sends the other.
     const runNow = useWorkflowRunNowController(accountLifetime, `replay:${runId ?? ''}`);
     const anotherRoundStart = useWorkflowRunNowController(accountLifetime, `another-round:${runId ?? ''}`);
+    const failedTestsStart = useWorkflowRunNowController(accountLifetime, `failed-tests:${runId ?? ''}`);
     const activeAccountScope = accountLifetime?.scope ?? null;
     const accountScopeKey = activeAccountScope === null
         ? null
@@ -2407,6 +2408,28 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         void admitRunAgain(undefined, 'another_round');
     }, [admitRunAgain, anotherRoundStart]);
 
+    // A new Run of the same suite with the same choices; the Run owner reads which tests failed in this one.
+    const requestFailedTests = React.useCallback(async () => {
+        if (visibleDefinition === null || visibleAcceptedContext === null || summary === null) return;
+        const requestIdentity = contentIdentity;
+        const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
+        const source = acceptedSource?.kind === 'repo' ? { kind: 'repo' as const, workflow: acceptedSource.workflow }
+            : summary.sourceArtifactId !== null && prepared.source.kind === 'inline'
+                ? withWorkflowStartVisibility({ ...prepared.source, sourceArtifactId: summary.sourceArtifactId }, summary.visibleTeamId ?? undefined) : null;
+        if (source === null) return;
+        if (!failedTestsStart.hasUnsettledAdmission(failedTestsStart.pendingRunId ?? '')) failedTestsStart.clearRefusal();
+        const admitted = await failedTestsStart.runNow({
+            refusal: 'inline',
+            isInvocationCurrent: () => isContentIdentityCurrent(requestIdentity),
+            ...prepared,
+            source,
+            testSelection: { kind: 'failed_in_run', runId: summary.id },
+            ...(prepared.project ? { project: projectAcceptedWorkflowRunTarget(prepared.project) } : {}),
+        });
+        if (admitted === null || !isContentIdentityCurrent(requestIdentity)) return;
+        router.push(createWorkflowRunRoute(admitted.run.id, activeAccountScope?.serverId) as never);
+    }, [acceptedSource, activeAccountScope, contentIdentity, failedTestsStart, isContentIdentityCurrent, router, summary, visibleAcceptedContext, visibleDefinition]);
+
     // The Run root records settlement. Only an authored occurrence can be a Debug cut.
     const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
     const canOpenDebugEditor = !historyOnly && props.workflowsEnabled && summary !== null
@@ -2672,13 +2695,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const runAgainState = runNow.stateFor(runNow.pendingRunId ?? '');
     const runAgainPending = runAgainState === 'submitting' || runAgainState === 'reconciling';
     const runAgainRefusal = runNow.refusal;
-    const anotherRoundState = anotherRoundStart.stateFor(anotherRoundStart.pendingRunId ?? '');
-    const anotherRoundPending = anotherRoundState === 'submitting' || anotherRoundState === 'reconciling';
-    // Another round has no review of its own, so its progress and refusal speak on the page; Run again's
-    // speak in its open composer and on the page once that closes.
-    const pageStart = anotherRoundPending || anotherRoundStart.refusal !== null || anotherRoundStart.pendingStop || anotherRoundStart.pendingApproval
-        ? { state: anotherRoundState, pending: anotherRoundPending, refusal: anotherRoundStart.refusal, stop: anotherRoundStart.pendingStop,
-            approval: anotherRoundStart.pendingApproval }
+    // Another round and the failed tests have no review of their own, so their progress and refusal speak on the
+    // page; Run again's speak in its open composer and on the page once that closes.
+    const directStart = [anotherRoundStart, failedTestsStart].map((start) => {
+        const state = start.stateFor(start.pendingRunId ?? '');
+        return { state, pending: state === 'submitting' || state === 'reconciling', refusal: start.refusal, stop: start.pendingStop,
+            approval: start.pendingApproval };
+    }).find((start) => start.pending || start.refusal !== null || start.stop || start.approval);
+    const pageStart = directStart ? directStart
         : runAgainInputOpen ? null : { state: runAgainState, pending: runAgainPending, refusal: runAgainRefusal, stop: runNow.pendingStop,
             approval: runNow.pendingApproval };
     const runAgainStatus = !props.workflowsEnabled || pageStart === null ? null : pageStart.approval ? (
@@ -2999,6 +3023,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onRunAgainFromMenu={canStartRunningWorkflowRunAgain({ run: summary, ...replayAvailability })
                     ? () => { void requestRunAgain(); }
                     : undefined}
+                onRunFailedTests={canRunAgain && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
+                    ? () => { void requestFailedTests(); } : undefined}
                 onRunAgainAnyway={summary.state === 'skipped' && canRunAgain ? requestRunAgainAnyway : undefined}
                 onOpenFailureInSideChat={!historyOnly && props.workflowsEnabled && canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {

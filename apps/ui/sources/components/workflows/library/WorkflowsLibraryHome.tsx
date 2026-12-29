@@ -771,6 +771,8 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             ...(row.group !== 'fromPlugins' && commands?.workflowSections.assignmentFor(row.definition.definitionId) !== undefined
                 ? [{ id: 'moveToSection', label: t('sessionsList.moveToFolder') }] : []),
             { id: 'run', label: t('workflows.destination.rowMenu.runNow'), disabled: unavailable },
+            ...(row.group !== 'fromPlugins' && row.definition.purpose === 'suite' && !unavailable
+                ? [{ id: 'chooseTests', label: t('workflows.start.tests.choose') }] : []),
             ...(toggle ? [{ id: 'toggle', label: t(toggle.off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff') }] : []),
             ...(owned ? [{ id: 'share', label: t('workflows.destination.rowMenu.share') }] : []),
             ...(row.group === 'fromPlugins' ? [] : [{ id: 'export', label: t('workflows.exportJson') }]),
@@ -796,6 +798,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             }
             const definitionId = row.definition.definitionId;
             if (id === 'run' && !unavailable) commands.run(row.key, { workflow: { kind: 'saved', definitionId }, anchorRef });
+            else if (id === 'chooseTests') commands.run(row.key, { workflow: { kind: 'saved', definitionId }, anchorRef, choosingTests: true });
             else if (id === 'moveToSection') void commands.workflowSections.move(definitionId, rowTitle(row));
             else if (id === 'share') commands.share(row.definition, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'export') commands.exportJson(definitionId);

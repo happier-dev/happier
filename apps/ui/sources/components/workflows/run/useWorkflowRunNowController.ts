@@ -82,6 +82,8 @@ export type WorkflowRunNowRequest = Readonly<{
     inputs?: WorkflowRunStartRequestV1['inputs'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
     roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
+    /** Which tests of a suite run; absent is all of them. */
+    testSelection?: WorkflowRunStartRequestV1['testSelection'];
     /**
      * Run-wide runtime choice. Session is the protocol default and is omitted
      * on the wire so older/current callers retain the same canonical shape.
@@ -178,7 +180,7 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides'
+type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
     | 'executionTarget' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
@@ -192,6 +194,7 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
         ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
         ...(request.roleOverrides === undefined ? {} : { roleOverrides: request.roleOverrides }),
+        ...(request.testSelection === undefined ? {} : { testSelection: request.testSelection }),
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'
             ? {}
             : { executionTarget: request.executionTarget }),

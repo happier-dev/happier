@@ -145,6 +145,18 @@ function admitted(admission: 'created' | 'existing') {
 }
 
 describe('useWorkflowRunNowController', () => {
+  it.each([
+    undefined,
+    { kind: 'failed_in_run' as const, runId: '00000000-0000-4000-8000-000000000077' },
+    { kind: 'exact' as const, tests: [{ blockId: 'checkout' }, { blockId: 'pay', scope: [{ kind: 'iteration' as const, blockId: 'rows', index: 1 }] }] },
+  ])('sends which tests of a suite were chosen, and nothing about tests otherwise (%o)', async (testSelection) => {
+    executeMock.mockImplementation(async () => admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => { await hook.getCurrent().runNow({ runId: RUN_ID, source, project: { machineId: 'machine-1', directory: '/repo' }, ...(testSelection ? { testSelection } : {}) }); });
+    expect(startInput().testSelection).toEqual(testSelection);
+    expect(Object.hasOwn(startInput(), 'testSelection')).toBe(testSelection !== undefined);
+  });
   it('starts the exact saved recipe from palette and key with the invoking Session, and retires captured Account context', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const session = createSessionFixture({ id: 'invoking-session' });

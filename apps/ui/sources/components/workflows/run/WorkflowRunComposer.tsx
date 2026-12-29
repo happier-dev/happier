@@ -133,6 +133,12 @@ import { useApprovalAccountLabel } from '@/components/approvals/useApprovalAccou
 import type { WorkflowPendingRunApproval, WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { defaultPullRequestReviewComposition, readManualReviewSession, readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
+import { createWorkflowTestChoiceChip, WORKFLOW_START_TESTS_CHIP_KEY } from './workflowTestChoiceChip';
+import type { WorkflowTestChoice } from './workflowTestChoice';
+import { useWorkflowSuiteLastRun } from './useWorkflowSuiteLastRun';
+import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
+import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import {
   createWorkflowStartPlacementChips,
   WORKFLOW_START_WHERE_CHIP_KEY,
@@ -254,6 +260,8 @@ export type WorkflowRunComposerProps = Readonly<{
     visibleTeamId?: string,
     /** The committed repository folder after applying any unfinished text buffer. */
     directory?: string,
+    /** Which tests of a suite, when the person asked for less than all. */
+    testSelection?: WorkflowTestSelectionRequestV1,
   ) => void;
   definition?: WorkflowDefinitionV1;
   /** A draft can fail validation before it can produce a definition. */
@@ -298,6 +306,8 @@ export type WorkflowRunComposerProps = Readonly<{
   autoFocusComposer?: boolean;
   /** Opened by a press on Run now: that press is the yes, so it starts by itself when there is nothing to fill in or choose. */
   startWhenNothingToChoose?: boolean;
+  /** Opened to choose tests of a suite: the sheet waits for Start, with that choice already open. */
+  choosingTests?: boolean;
   /** A host with its own gutter (the Start pane and phone sheet) sets the column's side inset; defaults to the conversation's. */
   contentPaddingHorizontal?: number;
   /** A host whose section sizes the card (Docked) passes `null`, as it does to its own composer. */
@@ -665,6 +675,16 @@ export function WorkflowRunComposer(
   // The composer's own input (the Request) is said once, by the readiness row: the Inputs chip counts only its own fields.
   const inputsMissingFields = missingFields.filter((field) => remaining.includes(field));
   const blocked = fields.find((field) => field.blocking) ?? null;
+  // A suite runs all its tests until the person asks for less. A repeat and a single step keep what they came from.
+  const choosesTests = !acceptedRepeat && props.privateTestStep !== true && reviewedDefinition?.purpose === 'suite'
+    && listWorkflowSuiteTestsV1(reviewedDefinition).length > 1;
+  const accountLifetime = useWorkflowAccountLifetime();
+  const [chosenTests, setChosenTests] = React.useState<WorkflowTestChoice>(undefined);
+  const testChoice = retained ? retained.input.testSelection : choosesTests ? chosenTests : undefined;
+  const noTestChosen = testChoice?.kind === 'exact' && testChoice.tests.length === 0;
+  const lastSuiteRun = useWorkflowSuiteLastRun({ definition: reviewedDefinition, accountLifetime,
+    sourceArtifactId: props.sourceArtifactId ?? null, enabled: choosesTests && retained === null });
+  const calledTestNames = useCalledWorkflowNames(choosesTests ? reviewedDefinition ?? null : null, accountLifetime);
   // A retained request was reviewed when it was first sent; the canonical admission owner re-checks it.
   const disabled =
     props.pending === true || props.pendingStop?.requested === true ||
@@ -672,6 +692,7 @@ export function WorkflowRunComposer(
       (props.startDisabled === true ||
         startRefusal !== undefined ||
         props.startNeedsFolder === true ||
+        noTestChosen ||
         canChooseOwnMachine ||
         agentReadinessCause !== null ||
         blocked !== null ||
@@ -721,6 +742,7 @@ export function WorkflowRunComposer(
   const placeTitles = [
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
     ...(teamTitle === null ? [] : [teamTitle]),
+    ...(retained === null && noTestChosen ? [t('workflows.start.tests.atLeastOne')] : []),
   ];
   const missingInput = blocked?.minimumItemsNeeded !== undefined
     ? t('workflows.start.minimumItems', { name: resolveWorkflowInputTitle(blocked.definition), count: blocked.minimumItemsNeeded })
@@ -805,7 +827,9 @@ export function WorkflowRunComposer(
     if (disabled) return;
     const inputs = buildWorkflowRunStartInputs(fields);
     const directory = directoryInput && ownsPlacementDirectory ? inputs?.[directoryInput] : undefined;
-    if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
+    if (testChoice !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+      typeof directory === 'string' ? directory : undefined, testChoice);
+    else if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
     else if (visibleTeamId !== null)
       props.onRun(inputs, startRoleOverrides, visibleTeamId);
     else if (props.definition) props.onRun(inputs, startRoleOverrides);
@@ -818,6 +842,7 @@ export function WorkflowRunComposer(
     props.definition,
     props.onRun,
     startRoleOverrides,
+    testChoice,
     visibleTeamId,
   ]);
   useKeyboardShortcutHandlers({ 'workflow.run': submit });
@@ -837,7 +862,7 @@ export function WorkflowRunComposer(
     && (props.startPlacement?.pool != null || (!!props.machineId && !!props.directory?.trim()))
     // What the sheet has to say first: a notice, a further choice, or whose computer this is.
     && !props.notice && !props.extraActionChips?.length && requesterDisclosure === null;
-  const openingPressSettled = React.useRef(props.startWhenNothingToChoose !== true);
+  const openingPressSettled = React.useRef(props.startWhenNothingToChoose !== true || props.choosingTests === true);
   React.useEffect(() => {
     if (openingPressSettled.current || settling) return;
     // Decided once: a sheet that turned out to need the person never starts by itself later.
@@ -1003,6 +1028,10 @@ export function WorkflowRunComposer(
             }),
           ]),
       ...startPlacementChips,
+      ...(choosesTests && reviewedDefinition ? [createWorkflowTestChoiceChip({
+        definition: reviewedDefinition, calledNames: calledTestNames, lastRun: lastSuiteRun,
+        choice: testChoice, onChange: setChosenTests, locked, testID: `${prefix}-tests-chip`,
+      })] : []),
       ...(props.extraActionChips ?? []),
       ...(visibility.teams.length === 0
         ? []
@@ -1162,6 +1191,11 @@ export function WorkflowRunComposer(
       participantLabels,
       prefix,
       startPlacementChips,
+      choosesTests,
+      reviewedDefinition,
+      calledTestNames,
+      lastSuiteRun,
+      testChoice,
       canChooseOwnMachine,
       props.extraActionChips,
       props.machineId,
@@ -1328,7 +1362,7 @@ export function WorkflowRunComposer(
             openActionChipRequest={canChooseOwnMachine && machinePickerRequest > 0 ? {
               chipKey: WORKFLOW_START_WHERE_CHIP_KEY,
               key: String(machinePickerRequest),
-            } : null}
+            } : props.choosingTests === true && choosesTests ? TESTS_CHIP_OPEN : null}
             statusBadges={statusBadges}
             statusTrailingActions={props.statusTrailingActions}
             connectionStatus={props.connectionStatus}
@@ -1517,6 +1551,9 @@ function readWorkflowSelection(value: unknown): JsonValue | undefined {
     return option === undefined ? [] : [option];
   });
 }
+
+/** One request per mount: closing the list leaves the start as it is. */
+const TESTS_CHIP_OPEN = { chipKey: WORKFLOW_START_TESTS_CHIP_KEY, key: 'choosing-tests' } as const;
 
 function isParticipantInput(definition: WorkflowInputDefinition): boolean {
   return (

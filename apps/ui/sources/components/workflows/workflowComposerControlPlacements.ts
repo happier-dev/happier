@@ -13,6 +13,11 @@ export function getWorkflowStartFolderChipPlacement(): AgentInputControlPlacemen
     return { id: 'path:workflow-start-folder', title: t('newSession.wizardSection.folder'), icon: 'folder', defaultPlacement: 'pinned' };
 }
 
+/** Which of a suite's tests a start runs, beside where it runs. */
+export function getWorkflowStartTestsChipPlacement(): AgentInputControlPlacement {
+    return { id: 'workflowInputs:workflow-start-tests', title: t('workflows.start.tests.title'), icon: 'list-checks', defaultPlacement: 'pinned' };
+}
+
 export function getWorkflowStartVisibilityChipPlacement(): AgentInputControlPlacement {
     return { id: 'sessionAccess:workflow-start-visibility', title: t('session.access.title'), icon: 'users', defaultPlacement: 'overflow' };
 }

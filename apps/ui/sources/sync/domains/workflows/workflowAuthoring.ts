@@ -51,11 +51,12 @@ import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, wa
  */
 
 /** A workflow definition as carried by the Run start request. */
-export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, ...definition }: WorkflowDefinitionV1) {
+export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, pathPatterns, ...definition }: WorkflowDefinitionV1) {
   return {
     ...definition,
     inputs: [...definition.inputs],
     blocks: [...definition.blocks],
+    ...(pathPatterns === undefined ? {} : { pathPatterns: [...pathPatterns] }),
     ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
     ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }),
   };

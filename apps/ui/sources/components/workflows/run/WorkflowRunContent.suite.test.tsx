@@ -90,6 +90,23 @@ describe('a suite of tests on its Run page', () => {
         expect(onSelectInvocation).toHaveBeenCalledWith('start-app');
     });
 
+    it.each([
+        ['some failed', ['passed', 'failed', 'not_set_up'], true],
+        ['all failed, which Run workflow again repeats', ['failed', 'not_set_up'], false],
+        ['none failed', ['passed', 'passed'], false],
+    ] as const)('offers a Run of only the failed tests beside the whole suite: %s', async (_name, outcomes, offered) => {
+        const onRunFailedTests = vi.fn();
+        const failed = outcomes.some(outcome => outcome !== 'passed');
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: failed ? 'failed' : 'succeeded',
+            ...(failed ? { errorCode: 'workflow_tests_failed' as const } : {}),
+            tests: outcomes.map((outcome, index) => ({ id: `t${index}`, name: `Test ${index}`, outcome })) }), { onRunAgain: () => {}, onRunFailedTests });
+        expect(screen.findHostByTestId('workflow-run-run-again')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-run-run-failed-tests') !== null).toBe(offered);
+        if (!offered) return;
+        await screen.pressByTestIdAsync('workflow-run-run-failed-tests');
+        expect(onRunFailedTests).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the written order while tests still run, so no row moves under the pointer', async () => {
         const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'running', tests: [
             { id: 'a', name: 'First', outcome: 'passed' }, { id: 'b', name: 'Second', outcome: 'running' },
