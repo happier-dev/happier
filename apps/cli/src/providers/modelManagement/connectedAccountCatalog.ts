@@ -6,7 +6,7 @@ import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-d
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AgentProviderRequirementsV1, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
+import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -479,7 +479,8 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
     currentSelection?: PersonalSessionModelRef;
   }>;
 }>) {
-  const source = await readConnectedAccountModelCatalog({
+  const source: Awaited<ReturnType<typeof readConnectedAccountModelCatalog>>
+    & Pick<Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>, 'teamCredentialReadiness'> = await readConnectedAccountModelCatalog({
     ...input, includeNativeCandidates: input.agentPurpose !== undefined && !input.request.sourceCatalog && !input.poolModel,
   }).catch(error => {
     if (!(error instanceof ProviderBrokerApplicationFailureError) || error.failure.reasonCode !== 'team_credential_usage_limit') throw error;

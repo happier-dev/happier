@@ -969,7 +969,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               continue;
             }
             if (result.status === 'rejected' && (!allowPartial || result.reason instanceof ProviderOperationAbandonedError
-                || operationLifetime.signal.aborted || (result.reason instanceof Error && result.reason.name === 'AbortError'))) {
+                || operationLifetime.signal?.aborted || (result.reason instanceof Error && result.reason.name === 'AbortError'))) {
               throw result.reason;
             }
             const projection = result.status === 'fulfilled' ? result.value.projection : undefined;
@@ -980,7 +980,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             const error = result.status === 'rejected' ? modelProjectionFailure(result.reason)
               : projection?.error ?? unavailable().error;
             const failure = { status: 'error' as const, error,
-              ...(projection && 'teamCredentialReadiness' in projection
+              ...(projection?.teamCredentialReadiness
                 ? { teamCredentialReadiness: projection.teamCredentialReadiness } : {}) };
             if (!allowPartial) return failure;
             firstFailure ??= failure;
