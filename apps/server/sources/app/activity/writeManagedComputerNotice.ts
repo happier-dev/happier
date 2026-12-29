@@ -1,0 +1,21 @@
+import type { ManagedComputerNoticeSourceV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { Tx } from '@/storage/inTx';
+import { writeAccountNoticeInTx } from './writeAccountNotice';
+
+const titles: Record<Exclude<ManagedComputerNoticeSourceV1['cause'], 'spending_limit'>, string> = {
+    missed_restart: "A computer didn’t come back after a restart",
+    repeated_restarts: "A computer restarted too often",
+    ssh_host_key_changed: "A computer’s SSH identity changed",
+    provider_sign_in: "A provider sign-in needs attention",
+    unmatched_provider_resource: "A provider has a computer that is missing from this Home",
+};
+
+export function writeManagedComputerNoticeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1) {
+    return writeAccountNoticeInTx(tx, {
+        accountId, logModule: 'managed-computer-notice',
+        title: source.cause === 'spending_limit'
+            ? (source.target.period === 'day' ? 'Daily cloud limit reached' : 'Monthly provider limit reached')
+            : titles[source.cause],
+        body: { v: 1, type: 'update', resolved: false, source },
+    });
+}

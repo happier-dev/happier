@@ -26,6 +26,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
      * accessible label; a failure is said by the row's mark.
      */
     narrow?: boolean;
+    wrapNoticeCopy?: true;
     accessibilityLabel?: string; selected?: boolean; onPress: () => void; trailingAccessory?: React.ReactNode;
     /** Actions beneath the row's text, on its text column: a phone row's answer (lab coordination `P4-Ap`). */
     belowAccessory?: React.ReactNode;
@@ -62,6 +63,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
         <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
             mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
-            titleLines={props.narrow && density === 'page' ? 2 : 1} theme={theme} host={WORK_HOST} />
+            titleLines={props.wrapNoticeCopy || (props.narrow && density === 'page') ? 2 : 1}
+            wrapFacts={props.wrapNoticeCopy} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell></WorkspaceDestinationRow>;
 });

@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import { InboxContent } from '@/components/inbox/InboxContent';
-import type { InboxItem } from '@/components/inbox/inboxItems';
+import { buildInboxItems, type InboxItem } from '@/components/inbox/inboxItems';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
@@ -15,7 +16,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -132,6 +133,37 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
   ];
   const attention = createInboxAttentionFixture(SERVER);
   const signIn = SIGN_IN_SCENES.includes(scene);
+  const sessionPresentation = {
+    sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [],
+  };
+  if (scene === 'managedComputer') {
+    const artifact = createAccountNoticeArtifactFixture({ sourceServerId: SERVER, createdAt: now - 14 * MINUTE, header: {
+      title: 'A computer didn’t come back after a restart', page: undefined,
+      source: { kind: 'host', topic: 'managed_computer', cause: 'missed_restart', target: { kind: 'machine', id: 'specimen-computer' } },
+    } });
+    const notice = { artifact, header: artifact.header };
+    const repeated = createAccountNoticeArtifactFixture({ id: 'specimen-repeated-notice', sourceServerId: SERVER, createdAt: now - 20 * MINUTE, header: {
+      title: 'A computer restarted too often', page: undefined,
+      source: { kind: 'host', topic: 'managed_computer', cause: 'repeated_restarts', target: { kind: 'machine', id: 'specimen-second-computer' } },
+    } });
+    const repeatedNotice = { artifact: repeated, header: repeated.header };
+    const monthly = createAccountNoticeArtifactFixture({ id: 'specimen-monthly-limit', sourceServerId: SERVER,
+      createdAt: now - 40 * MINUTE, header: {
+        title: 'Monthly provider limit reached', page: undefined,
+        source: { kind: 'host', topic: 'managed_computer', cause: 'spending_limit',
+          target: { period: 'month', serverId: SERVER, providerId: 'specimen-provider' } },
+      },
+    });
+    const limit = createAccountNoticeArtifactFixture({ id: 'specimen-limit-notice', sourceServerId: SERVER, createdAt: now - 30 * MINUTE, header: {
+      title: 'Daily cloud limit reached', page: undefined,
+      source: { kind: 'host', topic: 'managed_computer', cause: 'spending_limit', target: { period: 'day', serverId: SERVER } },
+    } });
+    items.splice(0, items.length, ...buildInboxItems({
+      sessionPresentation, workGroups: [], workflowServerId: null, accountServerId: SERVER,
+      notices: [notice, repeatedNotice, { artifact: limit, header: limit.header }, { artifact: monthly, header: monthly.header }],
+      managedComputerNoticeNames: new Map([[notice, 'Workshop'], [repeatedNotice, 'Studio']]),
+    }));
+  }
   // A dev specimen: the screen reads only these fields for the Mentions view, so the rest of the model is omitted.
   return {
     ...attention,
@@ -146,12 +178,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
     openUsageNotices: [],
     friendRequests: [],
     actionOperationEntries: [],
-    sessionPresentation: {
-      sessionsNeedingAttention: [],
-      readySessions: [],
-      markAllReadTargets: [],
-      pendingRequestHydrationTargets: [],
-    },
+    sessionPresentation,
     targetBySessionAddress: new Map(),
     pendingReadKeys: new Set(),
     readUnavailableReasonBySessionAddress: new Map(),
@@ -173,5 +200,5 @@ export function InboxStatesSpecimen(
   props: Readonly<{ scene: InboxStatesSpecimenScene }>,
 ) {
   const model = React.useMemo(() => buildModel(props.scene), [props.scene]);
-  return <InboxContent model={model} view={SIGN_IN_SCENES.includes(props.scene) ? 'needs_you' : 'mentions'} />;
+  return <InboxContent model={model} view={props.scene === 'managedComputer' ? 'updates' : SIGN_IN_SCENES.includes(props.scene) ? 'needs_you' : 'mentions'} />;
 }

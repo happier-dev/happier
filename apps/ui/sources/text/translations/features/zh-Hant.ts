@@ -11574,6 +11574,19 @@ const zhHant: typeof en = {
     detail: {
         openApproval: '開啟請求',
     },
+    managedComputer: {
+        restartNotConfirmed: "此家庭無法確認自動重新啟動。",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name}重新啟動後未恢復` : "有一部電腦重新啟動後未恢復",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}重新啟動次數過多` : "有一部電腦重新啟動次數過多",
+        restartNowAsks: "現在自動重新啟動前會先徵求你的同意。",
+        dailyLimitTitle: "已達雲端電腦每日限額",
+        monthlyLimitTitle: "已達供應商每月限額",
+        dailyLimitBody: "家園的雲端電腦無法啟動。運作中的電腦會在付費時段結束時停止。",
+        monthlyLimitBody: "此供應商無法啟動電腦。其他供應商仍可啟動電腦。",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `${name} 的 SSH 身分已變更` : "一部電腦的 SSH 身分已變更",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `請檢查 ${name} 的登入狀態` : "請檢查服務供應商的登入狀態",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} 有一部未在此家庭中登記的電腦` : "服務供應商有一部未在此家庭中登記的電腦",
+    },
     healthNotice: {
         agentActionsLoading: "正在載入代理動作…",
         agentActionsNeedMachine: "代理動作需要其所在機器在線。",

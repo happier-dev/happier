@@ -178,6 +178,18 @@ export const MachineMaintenancePolicyV1Schema = lazyZodSchema(() => z.strictObje
   window: z.nullable(MaintenanceWindowV1Schema),
   grants: MachineMaintenanceGrantsV1Schema,
 }));
+export const MACHINE_AUTOMATIC_RESTART_EVENT_V1 = 'machine-automatic-restart';
+
+const restartIdV1 = () => z.string().check(z.minLength(1), z.maxLength(128));
+const restartBootTimeV1 = () => z.number().check(z.int(), z.nonnegative());
+export const MachineAutomaticRestartReportV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.literal('dispatch'), operationId: restartIdV1(), bootedAt: restartBootTimeV1() }),
+  z.strictObject({ phase: z.literal('cancel'), operationId: restartIdV1() }),
+  z.strictObject({ phase: z.literal('ready'), bootedAt: restartBootTimeV1() }),
+  z.strictObject({ phase: z.literal('start-limit'), occurredAt: z.number().check(z.int(), z.minimum(1)) }),
+]));
+export type MachineAutomaticRestartReportV1 = z.infer<typeof MachineAutomaticRestartReportV1Schema>;
+
 export type MachineMaintenancePolicyV1 = z.infer<typeof MachineMaintenancePolicyV1Schema>;
 
 export const DEFAULT_MACHINE_MAINTENANCE_POLICY_V1: MachineMaintenancePolicyV1 = Object.freeze({

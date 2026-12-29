@@ -3,6 +3,9 @@ import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, MachineAutomaticRestartReportV1Schema } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { reportAutomaticMachineRestart } from '@/app/machines/machineAutomaticRestart';
+import { scheduleLocalAutomaticRestartDeadline } from '@/app/presence/timeout';
 import { registerMachineDaemonStateHandler } from './machineDaemonStateHandler';
 import {
     acquireMachinePublicationLocksInTx, readMarkedMachineSocketUpgradeRequired,
@@ -363,6 +366,25 @@ export function machineUpdateHandler(
     socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
     registerSessionPendingEnqueueHandler(userId, socket, 1, options);
     registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
+    socket.on(MACHINE_AUTOMATIC_RESTART_EVENT_V1, async (payload: unknown, ack: unknown) => {
+        if (typeof ack !== 'function') return;
+        try {
+            const parsed = MachineAutomaticRestartReportV1Schema.safeParse(payload);
+            const machineId = readAuthenticatedMachineId(socket);
+            const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+            if (!parsed.success || !machineId || !installationId || !socket.connected
+                || (options.isMachineSocketCurrent && !await options.isMachineSocketCurrent()) || !socket.connected) {
+                ack({ ok: false });
+                return;
+            }
+            const result = await reportAutomaticMachineRestart({ accountId: userId, machineId, installationId }, parsed.data);
+            if (typeof result === 'object' && result !== null) scheduleLocalAutomaticRestartDeadline(result);
+            ack({ ok: result !== null });
+        } catch (error) {
+            logUnexpectedRequestError(error, { module: 'websocket', socketId: socket.id, event: 'machine-automatic-restart' });
+            ack({ ok: false });
+        }
+    });
     if (options.restrictedInstallationOnly) return;
     registerSessionPendingEnqueueHandler(userId, socket, 2, options);
 

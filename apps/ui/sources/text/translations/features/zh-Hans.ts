@@ -11553,6 +11553,19 @@ const zhHans: typeof en = {
     detail: {
         openApproval: '打开请求',
     },
+    managedComputer: {
+        restartNotConfirmed: "此家庭无法确认自动重启。",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name}重启后未恢复` : "有一台电脑重启后未恢复",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}重启次数过多` : "有一台电脑重启次数过多",
+        restartNowAsks: "现在自动重启前会先征求你的同意。",
+        dailyLimitTitle: "已达云电脑每日限额",
+        monthlyLimitTitle: "已达提供商每月限额",
+        dailyLimitBody: "家园的云电脑无法启动。运行中的电脑会在付费时段结束时停止。",
+        monthlyLimitBody: "此提供商无法启动电脑。其他提供商仍可启动电脑。",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `${name} 的 SSH 身份已更改` : "一台电脑的 SSH 身份已更改",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `请检查 ${name} 的登录状态` : "请检查服务提供商的登录状态",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} 有一台未在此家庭中登记的电脑` : "服务提供商有一台未在此家庭中登记的电脑",
+    },
     healthNotice: {
         agentActionsLoading: "正在加载代理操作…",
         agentActionsNeedMachine: "代理操作需要其所在机器在线。",

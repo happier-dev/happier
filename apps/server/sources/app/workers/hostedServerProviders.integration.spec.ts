@@ -6,6 +6,8 @@ import { readWorkflowOperationProblemCopyV1, WorkflowOperationErrorCodeV1Schema 
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readAutomationRunClaimExclusionsInTx } from '@/app/automations/automationRunClaimEligibility';
 import { Prisma } from '@prisma/client';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns';
 import { EventEmitter, once } from 'node:events';
@@ -912,8 +914,11 @@ it.each([
         await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
         expect(ssh.steps).toEqual(steps);
         expect(web.creates()).toBe(1);
+        const notices = await db.artifact.findMany({ where: { accountId: preset.account.id, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) } });
+        expect(notices).toHaveLength(errorCode === 'ssh_host_key_changed' ? 1 : 0);
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
+
 
 it.each([
     { kind: 'unused', afterMs: 60_000, effect: 'stop' },

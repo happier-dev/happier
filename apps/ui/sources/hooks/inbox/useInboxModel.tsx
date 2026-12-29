@@ -62,6 +62,7 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 
 
 import { useInboxFriendRequests } from './useInboxFriendRequests';
+import { useManagedComputerNoticeNames } from './useManagedComputerNoticeNames';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
 import { useInboxPluginDeclarationCoverage } from './InboxPluginDeclarationDemand';
 import { useInboxSessionReadMarking, type InboxSessionReadMarking } from './useInboxSessionReadMarking';
@@ -349,6 +350,7 @@ function useCreateInboxModel(
         return previousNotices.current;
     }, [storedAccountNotices, readableOperations, profileScope, signInNoticesPending, currentSignInId]);
     const openAccountNotices = React.useMemo(() => accountNotices.filter(entry => isOpenAccountNotice(entry.header)), [accountNotices]);
+    const managedComputerNoticeNames = useManagedComputerNoticeNames(openAccountNotices);
     const reviewRequesterPrincipals = React.useMemo(() => {
         const ids = new Set<string>();
         for (const entry of openAccountNotices) {
@@ -435,7 +437,7 @@ function useCreateInboxModel(
     const items = React.useMemo(() => {
         const next = buildInboxItems({ workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
             workflowRunOnceDeliveries, automationPresentation,
-            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, signInDescriptions: signInPresentation.descriptions,
+            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
             executionRuns: executionRuns.entries,
             machineDeletionEntries, machineSignIns,
             pluginSessionRows: pluginSessionInbox.rows,
@@ -445,7 +447,7 @@ function useCreateInboxModel(
             reviewRequesterNames, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const spansHomes = React.useMemo(
         () => new Set([

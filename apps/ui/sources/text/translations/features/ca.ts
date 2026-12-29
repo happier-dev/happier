@@ -11658,6 +11658,19 @@ const ca: typeof en = {
     detail: {
         openApproval: 'Obre la sol·licitud',
     },
+    managedComputer: {
+        restartNotConfirmed: "Aquesta llar no ha pogut confirmar el reinici automàtic.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} no torna després de reiniciar` : "Un ordinador no torna després de reiniciar",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} s’ha reiniciat massa` : "Un ordinador s’ha reiniciat massa",
+        restartNowAsks: "Ara et demanarem permís per reiniciar automàticament.",
+        dailyLimitTitle: "Límit diari del núvol assolit",
+        monthlyLimitTitle: "Límit mensual del proveïdor assolit",
+        dailyLimitBody: "No es poden iniciar ordinadors al núvol de la llar. Els actius s’aturen quan acaba el temps pagat.",
+        monthlyLimitBody: "Aquest proveïdor no pot iniciar ordinadors. Els altres encara poden.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `La identitat SSH de ${name} ha canviat` : "La identitat SSH d’un ordinador ha canviat",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `Cal revisar l’inici de sessió de ${name}` : "Cal revisar l’inici de sessió amb un proveïdor",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} té un ordinador que no consta en aquesta llar` : "Un proveïdor té un ordinador que no consta en aquesta llar",
+    },
     healthNotice: {
         agentActionsLoading: "S’estan carregant les accions d’agent…",
         agentActionsNeedMachine: "Les accions d’agent necessiten que la seva màquina estigui en línia.",

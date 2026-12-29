@@ -1,4 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deriveAccountRemoteAlertPolicyV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -7,7 +14,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -16,6 +23,7 @@ import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarn
 import { createMachinePresenceDeadlineOwner, stopLocalMachinePresenceTimeout } from './timeout';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { inTx } from '@/storage/inTx';
+import { eraseManagedComputerNoticeEpisodesForAccountInTx, managedComputerNoticeAccountPrefix } from '@/app/activity/managedComputerNoticeEpisodes';
 import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -57,11 +65,11 @@ async function expireMachines(): Promise<void> {
 }
 
 describe('opted-in Machine offline presence alerts (real SQLite)', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
         vi.stubEnv('HAPPIER_SQL_TELEMETRY', '1');
         vi.stubEnv('HAPPIER_SQL_TELEMETRY_FINGERPRINTS', '1');
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'machine-offline-alert-', initAuth: true, initEncrypt: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'machine-offline-alert-', initAuth: true, initEncrypt: true,
             env: { HANDY_MASTER_SECRET: 'machine-offline-alert-secret', AUTH_REQUIRED_LOGIN_PROVIDERS: '', SERVER_ROLE: 'all',
                 HAPPIER_SERVER_IDENTITY_ID: 'srv_offline_home',
                 HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
@@ -85,6 +93,228 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId: 'offline-installation', active: true, lastActiveAt: new Date(Date.now() - 700_000) } });
     }
+    const restartPolicy = { v: 1, window: null, grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+    async function prepareAutomaticRestart() {
+        const owner = await account();
+        const row = await machine(owner.id);
+        await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: restartPolicy, active: false } });
+        const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { disconnect: vi.fn() });
+        machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+        const restart = getSocketHandler(socket, 'machine-automatic-restart');
+        const ack = vi.fn();
+        const dispatchedAt = Date.now();
+        const bootedAt = dispatchedAt - 3_600_000;
+        await restart({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
+        expect(ack).toHaveBeenLastCalledWith({ ok: true });
+        const receipt = { key: `machine-automatic-restart:${encodeURIComponent(owner.id)}:${row.id}` };
+        const { dueAt } = JSON.parse((await db.simpleCache.findUniqueOrThrow({ where: receipt })).value);
+        return { owner, row, restart, ack, dispatchedAt, bootedAt, receipt, dueAt,
+            alive: () => getSocketHandler(socket, 'machine-alive')({ time: Date.now() }) };
+    }
+
+    it('keeps Automatic after same-boot reconnect with fresh presence at the restart deadline', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            const { owner, row, restart, ack, bootedAt, receipt, dueAt, alive } = await prepareAutomaticRestart();
+            await vi.advanceTimersByTimeAsync(dueAt - Date.now() - 1);
+            await alive();
+            await restart({ phase: 'ready', bootedAt }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
+            expect(await db.simpleCache.findUnique({ where: receipt })).not.toBeNull();
+
+            await vi.advanceTimersByTimeAsync(1);
+            await stopLocalMachinePresenceTimeout();
+            expect(await db.simpleCache.findUnique({ where: receipt })).toBeNull();
+            expect(await db.machine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+                active: true, maintenancePolicyV1: restartPolicy,
+            });
+            expect(await db.artifact.count({ where: { accountId: owner.id } })).toBe(0);
+        } finally { await stopLocalMachinePresenceTimeout(); vi.useRealTimers(); }
+    });
+
+    it('accepts a timely boot reported 15 minutes after dispatch when the Home was away', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            const { owner, row, restart, ack, dispatchedAt, receipt, alive } = await prepareAutomaticRestart();
+            await stopLocalMachinePresenceTimeout();
+            vi.setSystemTime(dispatchedAt + 15 * 60_000);
+            const deadlines = createMachinePresenceDeadlineOwner(config.machineTimeoutMs);
+            try {
+                await deadlines.start();
+                await alive();
+                await restart({ phase: 'ready', bootedAt: dispatchedAt + 2 * 60_000 }, ack);
+                expect(ack).toHaveBeenLastCalledWith({ ok: true });
+                expect(await db.simpleCache.findUnique({ where: receipt })).toBeNull();
+                expect(await db.machine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+                    maintenancePolicyV1: restartPolicy,
+                });
+                expect(await db.artifact.count({ where: { accountId: owner.id } })).toBe(0);
+            } finally { await deadlines.stop(); }
+        } finally { await stopLocalMachinePresenceTimeout(); vi.useRealTimers(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('keeps a restart deadline through a Home restart and reports once (%s)', async mode => {
+        const recipient = tweetnacl.box.keyPair();
+        const owner = mode === 'plain' ? await account() : await db.account.create({ data: {
+            encryptionMode: mode, ...createSignedAccountContentBinding(recipient.publicKey),
+        } });
+        const outsider = await account();
+        const row = await machine(owner.id);
+        const policy = { v: 1, window: null, grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+        await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: policy, active: false } });
+        const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { disconnect: vi.fn() });
+        machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+        const ack = vi.fn();
+        const operationId = randomUUID();
+        const bootedAt = Date.now() - 3_600_000;
+        await getSocketHandler(socket, 'machine-automatic-restart')({ phase: 'dispatch', operationId, bootedAt }, ack);
+        expect(ack).toHaveBeenLastCalledWith({ ok: true });
+
+        // A transport reconnect before reboot cannot clear the deadline. A new boot can.
+        const returned = await machine(owner.id);
+        await db.machine.update({ where: { id: returned.id }, data: { maintenancePolicyV1: policy, active: false } });
+        const returningSocket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: returned.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: returned.installationId } }), { disconnect: vi.fn() });
+        machineUpdateHandler(owner.id, returningSocket as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+        const ready = getSocketHandler(returningSocket, 'machine-automatic-restart');
+        await ready({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
+        await ready({ phase: 'ready', bootedAt: Date.now() }, ack);
+        expect(ack).toHaveBeenLastCalledWith({ ok: true });
+        const silent = getSocketHandler(socket, 'machine-automatic-restart');
+        await silent({ phase: 'ready', bootedAt }, ack);
+        expect(ack).toHaveBeenLastCalledWith({ ok: true });
+        await stopLocalMachinePresenceTimeout();
+        const persisted = await db.simpleCache.findFirstOrThrow({
+            where: { key: { startsWith: `machine-automatic-restart:${encodeURIComponent(owner.id)}:` } },
+        });
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: JSON.parse(persisted.value).dueAt + 1 });
+        const presenceTimeoutMs = 1_000;
+        try {
+            const beforeGrace = createMachinePresenceDeadlineOwner(presenceTimeoutMs);
+            try {
+                await beforeGrace.start();
+                await vi.advanceTimersByTimeAsync(presenceTimeoutMs - 1);
+            } finally { await beforeGrace.stop(); }
+            expect(await db.simpleCache.findUnique({ where: { key: persisted.key } })).not.toBeNull();
+            expect(await db.machine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ maintenancePolicyV1: policy });
+
+            for (let replay = 0; replay < 2; replay++) {
+                const deadlines = createMachinePresenceDeadlineOwner(presenceTimeoutMs);
+                try {
+                    await deadlines.start();
+                    await vi.advanceTimersByTimeAsync(presenceTimeoutMs);
+                } finally { await deadlines.stop(); }
+                expect(await db.machine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+                    maintenancePolicyV1: { ...policy, grants: { ...policy.grants, reboot: 'ask' } },
+                });
+            }
+            expect(await db.machine.findUniqueOrThrow({ where: { id: returned.id } })).toMatchObject({ maintenancePolicyV1: policy });
+            const artifacts = await db.artifact.findMany({ where: { accountId: owner.id } });
+            expect(artifacts).toHaveLength(1);
+            const [artifact] = artifacts;
+            const header = openArtifactStoredContentBytes({ accountId: owner.id, artifactId: artifact!.id, field: 'header',
+                mode, content: artifact!.header, dataEncryptionKey: artifact!.dataEncryptionKey })!;
+            let decoded: unknown;
+            if (mode === 'e2ee') {
+                const key = openEncryptedDataKeyEnvelopeV1({ envelope: artifact!.dataEncryptionKey,
+                    recipientSecretKeyOrSeed: recipient.secretKey });
+                expect(key).not.toBeNull();
+                const opened = await openSessionDataKeyBundle(header, key!);
+                if (opened.status !== 'authenticated') throw new Error('Expected authenticated Inbox content');
+                decoded = opened.value;
+            } else {
+                decoded = decodePlainArtifactStoredContent(header);
+            }
+            expect(AccountNoticeArtifactHeaderV1Schema.parse(decoded)).toMatchObject({
+                title: 'A computer didn’t come back after a restart',
+                source: { kind: 'host', topic: 'managed_computer', cause: 'missed_restart',
+                    target: { kind: 'machine', id: row.id } },
+            });
+            expect(JSON.stringify(decoded)).not.toContain('private-machine-name');
+            expect(await db.artifact.count({ where: { accountId: outsider.id } })).toBe(0);
+        } finally { vi.useRealTimers(); }
+    });
+    it.each(['unannounced', 'ordinary-offline', 'missed-restart', 'after-an-earlier-outage'] as const)(
+        'handles a retained service start limit once for an %s outage', async outage => {
+            const owner = await account();
+            const outsider = await account();
+            const row = await machine(owner.id);
+            const startedAt = Date.now();
+            await db.machine.update({ where: { id: row.id }, data: {
+                createdAt: new Date(startedAt - 3_600_000),
+            } });
+            const handlers = (accountId: string) => {
+                const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
+                    [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { disconnect: vi.fn() });
+                machineUpdateHandler(accountId, socket as unknown as Socket, { operationSocketBatchLimits: {
+                    ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+                return {
+                    report: getSocketHandler(socket, 'machine-automatic-restart'),
+                    alive: getSocketHandler(socket, 'machine-alive'),
+                };
+            };
+            const { report, alive } = handlers(owner.id);
+            const ack = vi.fn();
+            const bootedAt = startedAt - 3_600_000;
+            let occurredAt = startedAt;
+
+            if (outage === 'ordinary-offline') {
+                await enroll(owner.id, [row.id]);
+                await expireMachines();
+                expect(messages()).toHaveLength(1);
+            } else if (outage === 'missed-restart') {
+                const policy = { v: 1, window: null, grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+                await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: policy, active: false } });
+                await report({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
+                await stopLocalMachinePresenceTimeout();
+                const receipt = await db.simpleCache.findFirstOrThrow({
+                    where: { key: { startsWith: `machine-automatic-restart:${encodeURIComponent(owner.id)}:` } },
+                });
+                const dueAt = JSON.parse(receipt.value).dueAt;
+                await report({ phase: 'ready', bootedAt: dueAt + 1 }, ack);
+                expect(ack).toHaveBeenLastCalledWith({ ok: true });
+            }
+            if (outage === 'after-an-earlier-outage') {
+                const pushToken = await enroll(owner.id, [row.id]);
+                await expireMachines();
+                expect(messages()).toHaveLength(1);
+                await db.accountPushToken.delete({ where: { accountId_token: { accountId: owner.id, token: pushToken } } });
+                await alive({ machineId: row.id, time: Date.now() });
+                expect(await db.machine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ active: true });
+                await db.machine.update({ where: { id: row.id }, data: { lastActiveAt: new Date(Date.now() - 700_000) } });
+                await expireMachines();
+                occurredAt = Date.now();
+                await alive({ machineId: row.id, time: Date.now() });
+                expect(messages()).toHaveLength(1);
+            }
+            const observation = { phase: 'start-limit', occurredAt } as const;
+            await handlers(outsider.id).report(observation, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: false });
+            await report(observation, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
+            await report(observation, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
+
+            const notices = async () => (await db.artifact.findMany({ where: { accountId: owner.id } })).map(artifact => {
+                const header = openArtifactStoredContentBytes({ accountId: owner.id, artifactId: artifact.id,
+                    field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey })!;
+                return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header)).source;
+            });
+            const source = (cause: string) => ({ kind: 'host', topic: 'managed_computer', cause,
+                target: { kind: 'machine', id: row.id } });
+            expect(await notices()).toEqual(outage === 'ordinary-offline' ? []
+                : [source(outage === 'missed-restart' ? 'missed_restart' : 'repeated_restarts')]);
+            expect(await db.artifact.count({ where: { accountId: outsider.id } })).toBe(0);
+            if (outage === 'unannounced') {
+                await report({ ...observation, occurredAt: startedAt + 1 }, ack);
+                expect(await notices()).toEqual([source('repeated_restarts'), source('repeated_restarts')]);
+            }
+        });
     it('alerts only the enrolled owner for both Machine kinds without Sessions, once per timeout transition', async () => {
         const owner = await account();
         const outsider = await account();
@@ -116,6 +346,23 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         await expireMachines();
         expect(messages()).toHaveLength(3);
         expect(messages()[2]).toMatchObject({ to: token, data: { machineId: persistent.id, phase: 'offline' } });
+    });
+    it('does not recreate an erased offline marker when Expo responds after retirement', async () => {
+        const owner = await account();
+        const row = await machine(owner.id);
+        await enroll(owner.id, [row.id]);
+        send.mockImplementationOnce(async deliveries => {
+            await inTx(async tx => {
+                await tx.account.update({ where: { id: owner.id }, data: { status: 'disabled' } });
+                await eraseManagedComputerNoticeEpisodesForAccountInTx(tx, owner.id);
+            });
+            return deliveries.map(() => ({ status: 'ok' }));
+        });
+        await expireMachines();
+        expect(messages()).toHaveLength(1);
+        expect(await db.simpleCache.count({
+            where: { key: { startsWith: managedComputerNoticeAccountPrefix(owner.id) } },
+        })).toBe(0);
     });
     it.each(['stale', 'revoked', 'replaced', 'device_disabled'] as const)(
         'fails closed for an enrolled Machine with %s delivery authority', async loss => {

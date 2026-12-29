@@ -5678,7 +5678,10 @@ export async function startDaemon(
       getMachine: () => apiMachineForSessions, target: machineResourceTarget, homeId: resolveBoundHomeServerIdentityId,
       installation: maintenanceInstallation, ownerRemainder, inventory: managedActivity,
       bootedAt: () => machineVitals?.host()?.bootedAt,
-      reboot: async request => apiMachineForSessions?.executeMachineRebootAction(request),
+      reboot: async request => {
+        const client = apiMachineForSessions;
+        return client?.executeMachineRebootAction({ ...request, automaticRestart: report => client.reportAutomaticRestart(report) });
+      },
       happier: {
         readFacts: readCliUpdateFactsForThisCli,
         refreshFacts: () => maybeRefreshCliUpdateCacheInBackground({ homeDir: configuration.happyHomeDir,

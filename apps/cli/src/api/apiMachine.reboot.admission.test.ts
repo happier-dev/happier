@@ -607,6 +607,31 @@ describe('installed reboot public Action admission', () => {
         } finally { await f.close(); await invocation; }
     });
 
+    it('reports the missing Home acknowledgement without dispatching an automatic reboot', async () => {
+        const boundary = rebootProcessBoundary();
+        const f = await setupReboot({ spawn: boundary.spawn });
+        const admission = f.context.machineAdmission!;
+        const homeReport = vi.fn<NonNullable<Parameters<typeof f.client.executeMachineRebootAction>[0]['automaticRestart']>>(async () => false);
+        const invocation = f.client.executeMachineRebootAction({
+            input: { serverId: configuration.activeServerId, machineId: 'machine', expectedInstallationId: admission.installationId },
+            signal: f.context.signal,
+            context: { surface: 'rpc', actionRequestId: 'automatic-restart', signal: f.context.signal,
+                serverId: configuration.activeServerId, machineAdmission: admission,
+                verifyMachineAdmissionCurrent: f.context.verifyMachineAdmissionCurrent },
+            automaticRestart: homeReport,
+        });
+        try {
+            const question = await Promise.race([f.prompt.promise, invocation.then(result => { throw new Error(`Reboot returned before Ask: ${JSON.stringify(result)}`); })]);
+            expect(await answerReboot(f, question)).toMatchObject({ ok: true });
+            expect(await invocation).toMatchObject({ ok: false, errorCode: 'required_fact_unavailable',
+                failureCause: { phase: 'reboot.confirm_dispatch' } });
+            expect(homeReport).toHaveBeenNthCalledWith(1, { phase: 'dispatch', operationId: expect.any(String), bootedAt: expect.any(Number) });
+            expect(homeReport).toHaveBeenNthCalledWith(2, { phase: 'cancel', operationId: homeReport.mock.calls[0]?.[0].operationId });
+            expect(boundary.commands).toEqual([]);
+            expect(f.drain.isQuiescing()).toBe(false);
+        } finally { await f.close(); await invocation; }
+    });
+
     it('retains unknown dispatch and both exclusions after a lost native reply without replaying the request', async () => {
         const boundary = rebootProcessBoundary({ loseDispatchReply: true });
         const f = await setupReboot({ spawn: boundary.spawn });

@@ -63,6 +63,7 @@ export default defineConfig({
                 resolve(__dirname, '../cli/src/deployments/deploymentComposeJourney.composed.integration.spec.ts'),
             ] : []),
             ...(process.env.HAPPIER_DB_PROVIDER === 'postgres' ? [
+                'sources/app/presence/machineOfflineAlerts.sqlite.integration.spec.ts',
                 'sources/app/plans/managedServerUsage.sqlite.composed.integration.spec.ts',
                 'sources/app/machines/managed/hostedPresetController.composed.integration.spec.ts',
                 'sources/app/machines/managed/managedPairingApproval.composed.integration.spec.ts',
@@ -74,6 +75,7 @@ export default defineConfig({
                 'sources/app/automations/automationActionAdmission.composed.integration.spec.ts',
                 'sources/app/api/routes/mcp/registerRemoteMcpOAuthRoutes.integration.spec.ts',
                 'sources/app/api/routes/auth/authRoutes.signOutEverywhere.integration.spec.ts',
+                'sources/app/workers/hostedBrowserSignIn.integration.spec.ts',
                 'sources/app/api/routes/actions/restrictedSessionWithdrawal.sqlite.composed.integration.spec.ts',
                 ...(process.env.HAPPIER_TEST_HOME_CLOUD_REPLICA_WAKE === '1' ? [
                     'sources/app/api/routes/actions/homeDomainReadsExternal.sqlite.composed.integration.spec.ts',

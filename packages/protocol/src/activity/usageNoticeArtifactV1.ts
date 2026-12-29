@@ -1,3 +1,4 @@
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
@@ -78,6 +79,27 @@ export const ServiceHealthNoticeSourceV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type ServiceHealthNoticeSourceV1 = z.infer<typeof ServiceHealthNoticeSourceV1Schema>;
 export const ServiceHealthNoticeSourceV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ServiceHealthNoticeSourceV1Schema));
+const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
+  const identity = { kind: z.literal('host'), topic: z.literal('managed_computer') };
+  const id = z.string().check(z.minLength(1));
+  const machine = z.strictObject({ kind: z.literal('machine'), id });
+  const managedMachine = z.strictObject({ kind: z.literal('managed_machine'), id });
+  const computer = z.union([machine, managedMachine]);
+  return z.discriminatedUnion('cause', [
+    z.strictObject({ ...identity, cause: z.literal('missed_restart'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('repeated_restarts'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('spending_limit'), target: z.discriminatedUnion('period', [
+      z.strictObject({ period: z.literal('day'), serverId: id }),
+      z.strictObject({ period: z.literal('month'), serverId: id, providerId: id, teamId: z.optional(id) }),
+    ]) }),
+    z.strictObject({ ...identity, cause: z.literal('ssh_host_key_changed'), target: computer }),
+    z.strictObject({ ...identity, cause: z.literal('provider_sign_in'), target: computer, reconnect: managedMachine }),
+    z.strictObject({ ...identity, cause: z.literal('unmatched_provider_resource'), target: z.strictObject({
+      kind: z.literal('provider'), provider: asProtocolZod(PluginContributionIdentityV1Schema),
+    }) }),
+  ]);
+});
+export type ManagedComputerNoticeSourceV1 = z.infer<typeof ManagedComputerNoticeSourceV1Schema>;
 export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('host'), topic: z.enum(['connected_service_usage', 'resource_limit']) }),
@@ -86,6 +108,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('home_check') }),
+  ManagedComputerNoticeSourceV1Schema,
   ServiceHealthNoticeSourceV1Schema,
 ]));
 // The containing stored document may drop retired presentation fields, while
@@ -175,7 +198,7 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
       && (value.healthPhase !== 'recovered' || value.type === 'update')
       && (!value.resolved || value.healthPhase === 'recovered'));
   if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
-    || value.source.topic === 'team_usage_budget') return value.type === 'update' && !value.page && !value.notice
+    || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return value.type === 'update' && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
     && !value.recoveryChoices && !value.reviewAttention

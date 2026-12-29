@@ -11691,6 +11691,19 @@ const fr: typeof en = {
     detail: {
         openApproval: 'Ouvrir la demande',
     },
+    managedComputer: {
+        restartNotConfirmed: "Ce foyer n’a pas pu confirmer le redémarrage automatique.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} absent après redémarrage` : "Ordinateur absent après redémarrage",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} a trop redémarré` : "Un ordinateur a trop redémarré",
+        restartNowAsks: "Les redémarrages automatiques demandent désormais votre accord.",
+        dailyLimitTitle: "Limite cloud du jour atteinte",
+        monthlyLimitTitle: "Limite mensuelle atteinte",
+        dailyLimitBody: "Les ordinateurs cloud du foyer ne démarrent plus. Ceux en cours s’arrêtent à la fin du temps payé.",
+        monthlyLimitBody: "Ce fournisseur ne démarre plus d’ordinateurs. Les autres peuvent encore en démarrer.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `L’identité SSH de ${name} a changé` : "L’identité SSH d’un ordinateur a changé",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `La connexion de ${name} demande votre attention` : "Une connexion à un fournisseur demande votre attention",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} a un ordinateur qui ne figure pas dans ce foyer` : "Un fournisseur possède un ordinateur qui ne figure pas dans ce foyer",
+    },
     healthNotice: {
         agentActionsLoading: "Chargement des actions d’agent…",
         agentActionsNeedMachine: "Les actions d’agent ont besoin que leur machine soit en ligne.",

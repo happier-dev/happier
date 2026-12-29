@@ -136,6 +136,7 @@ async function claimMachineRecoveryNotices(keys: readonly string[]): Promise<Set
 export async function submitMachineRemoteAlerts(params: Readonly<{
     machines: readonly Readonly<{ machineId: string; accountId: string }>[];
     phase: MachineRemoteAlertV1['phase'];
+    onOfflineSubmitted?: (machineIds: ReadonlySet<string>) => Promise<void>;
 }>): Promise<void> {
     if (params.machines.length === 0) return;
     try {
@@ -248,6 +249,7 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
             recoveryClaimKeys.length > 0 ? claimMachineRecoveryNotices(recoveryClaimKeys) : Promise.resolve(new Set<string>()),
         ]);
         const deliveries: AccountPushDelivery[] = [];
+        const offlineTargets = new Map<AccountPushDelivery, string>();
         const tokensByAccount = new Map<string, typeof tokens>();
         for (const token of tokens) {
             const devices = tokensByAccount.get(token.accountId);
@@ -289,13 +291,23 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
                     }
                     const delivery = buildRemoteAlertDelivery({ accountId, token: token.token, decision, data,
                         body: params.phase === 'recovered' ? 'A machine you follow is back online.' : 'A machine you follow went offline.' });
-                    deliveries.push({ ...delivery, message: { ...delivery.message, mutableContent: true,
-                        ...(params.phase === 'recovered' ? { _contentAvailable: true } : {}) } });
+                    const message = { ...delivery, message: { ...delivery.message, mutableContent: true,
+                        ...(params.phase === 'recovered' ? { _contentAvailable: true } : {}) } };
+                    deliveries.push(message);
+                    if (params.phase === 'offline' && params.onOfflineSubmitted) offlineTargets.set(message, machine.id);
                 }
             }
         }
         if (deliveries.length > 0) {
-            await sendAccountExpoPushMessages(deliveries, 'machine-remote-alerts');
+            const result = await sendAccountExpoPushMessages(deliveries, 'machine-remote-alerts');
+            if (params.onOfflineSubmitted) {
+                const machineIds = new Set<string>();
+                for (const delivery of result.accepted) {
+                    const machineId = offlineTargets.get(delivery);
+                    if (machineId) machineIds.add(machineId);
+                }
+                if (machineIds.size) await params.onOfflineSubmitted(machineIds);
+            }
         }
         for (const keys of portableQueryChunks({ values: [...recoveryClaims], bindingsPerValue: 1, fixedBindings: 1 })) {
             await db.simpleCache.deleteMany({ where: { key: { in: [...keys] }, value: 'submitted' } });

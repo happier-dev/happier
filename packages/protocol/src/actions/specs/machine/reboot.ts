@@ -29,6 +29,7 @@ export const MachineRebootResultV1Schema = lazyZodSchema(() => z.union([
 export type MachineRebootResultV1 = z.infer<typeof MachineRebootResultV1Schema>;
 
 export const MACHINE_RESTART_BLOCKED_ERROR_CODE_V1 = 'machine_restart_blocked';
+export const MACHINE_RESTART_CONFIRM_DISPATCH_PHASE_V1 = 'reboot.confirm_dispatch';
 
 /** Only an accepted restart is a success. A refusal fails with its own reason and keeps the receipt in `details`. */
 export function projectMachineRebootResultV1(result: MachineRebootResultV1): Extract<ActionExecuteResult, { ok: true }> | ActionExecuteFailure {

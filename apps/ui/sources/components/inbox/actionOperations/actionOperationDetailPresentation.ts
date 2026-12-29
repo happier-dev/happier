@@ -254,7 +254,7 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const pluginId = parseQualifiedPluginActionId(snapshot.actionId)?.pluginId;
     const own = pluginId ? resolvePluginOwnFailureText({ code: errorCode, message: error }, pluginId) : null;
     // A Run's operation carries only its code and the producer's text; the sentence is the one its own row shows.
-    const systemSentence = resolveSystemTaskFailureMessage({ code: errorCode, message: error });
+    const systemSentence = resolveSystemTaskFailureMessage({ code: errorCode, message: error, failureCause: failure.failureCause });
     const runFailure = systemSentence === error && observedStepExit === null && snapshot.actionId === 'execution.run.start'
         ? presentExecutionRunFailure({ code: errorCode }) : null;
     // A start refused with only a code reads the words the composer gave for it.

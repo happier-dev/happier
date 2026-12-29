@@ -25,6 +25,7 @@ import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks
 import { releaseErasedAccountCloudGrowthUsageInTx } from '@/app/automations/automationCloudGrowthUsage';
 import { readAccountAssignmentResidencyChangesInTx } from '@/app/automations/automationAssignmentService';
 import { eraseMachineRecoveryNoticeRequestsForAccountInTx } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
+import { eraseManagedComputerNoticeEpisodesForAccountInTx } from '@/app/activity/managedComputerNoticeEpisodes';
 import { clearBillingReconcileEpochInTx } from '@/app/billing/reconcileBilling';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
@@ -40,6 +41,7 @@ import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentio
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { anonymizeAccountProviderSpendInTx } from '@/app/sandboxes/sandboxLedger';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
+import { eraseAutomaticMachineRestartsForAccountInTx } from '@/app/machines/machineAutomaticRestart';
 import { eraseMachineMaintenancePoliciesForAccountInTx } from '@/app/machines/machineMaintenancePolicy';
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
 import { readMachineAccessGrantsForAccountErasureInTx } from "@/app/machines/machineAccessEffects";
@@ -1293,6 +1295,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const outside = makeInitialOutsideAccountErasure(brokerOperations.map(({ request }) => request), process.env);
         const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await eraseMachineMaintenancePoliciesForAccountInTx(tx, input.accountId);
+        await eraseAutomaticMachineRestartsForAccountInTx(tx, input.accountId);
         await deleteErasedAccountMachinesInTx(tx, { accountId: input.accountId,
             machineIds: removedMachineIds, machineAccountIds: erasureScope.machineAccountIds });
         await cleanupPluginWebhooksForAccountDeletionTxV1(tx, {
@@ -1328,6 +1331,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await clearBillingReconcileEpochInTx(publicationTx, deletedAccountId);
             await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
             await eraseMachineRecoveryNoticeRequestsForAccountInTx(publicationTx, deletedAccountId);
+            await eraseManagedComputerNoticeEpisodesForAccountInTx(publicationTx, deletedAccountId);
             await releaseErasedAccountCloudGrowthUsageInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);

@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { reportManagedComputerCondition } from '@/app/activity/managedComputerNoticeEpisodes';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { openMadeComputerCredentialInTx } from '@/app/machines/managed/madeComputerCredential';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -216,7 +217,9 @@ export async function openHostedProvider(
             expiresAt: new Date(Date.now() + 60_000),
         });
         if (!minted.ok) return null;
-        const own = input.made && await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }));
+        const own = input.made
+            ? await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }))
+            : undefined;
         if (own !== undefined) emitHostedWorkerSecretAudit(minted.value, { outcome: own ? 'granted' : 'cloud_credential_missing', ownerAccountId: input.requesterAccountId });
         if (own === null) throw new HostedKeyMissingError('computer_key_unavailable');
         const grant = own ? { ok: true as const, value: own } : await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
@@ -241,11 +244,19 @@ export async function openHostedProvider(
         opened = await open();
         // One that still works for a few minutes is used all the same.
         if (opened?.signIn && opened.signIn.expiresAtMs <= Date.now()) {
-            if (renewed === 'refused') throw new ManagedMachineNativeRefusal('connected_service_credential_reconnect_required');
+            if (renewed === 'refused') {
+                await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'provider_sign_in',
+                    credentialResourceId: resourceId, phase: 'open' });
+                throw new ManagedMachineNativeRefusal('connected_service_credential_reconnect_required');
+            }
             throw new ManagedMachineError('provider_unavailable');
         }
     }
     if (opened === null) throw new ManagedMachineError('provider_unavailable');
+    if (!opened.isOwn && (!opened.signIn || opened.signIn.expiresAtMs > Date.now())) {
+        await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'provider_sign_in',
+            credentialResourceId: resourceId, phase: 'recovered' });
+    }
     // The revision the computer was made with: a later one may hold another team's key.
     return { target, provider, policy, credential: opened.credential,
         account: { resourceId, resourceRevision },
@@ -460,6 +471,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
         })];
         const ssh = await openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
         close = ssh.close;
+        await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'ssh_host_key_changed', phase: 'recovered' });
         if (guest.installed) {
             const binaryPath = execution && !execution.updateCli ? execution.binaryPath
                 : resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: guestCli.channel,
@@ -483,6 +495,9 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
         await close?.();
         signal.throwIfAborted();
         if (error instanceof SystemTaskExecutionError && TERMINAL_SERVER_SETUP_CODES.includes(error.code)) {
+            if (error.code === 'ssh_host_key_changed') {
+                await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'ssh_host_key_changed', phase: 'open' });
+            }
             throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
         }
         throw error;

@@ -23,12 +23,15 @@ import {
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { expireSessionPublisherCandidates, retryHomePublisherRetirements } from "./sessionPublisherPresence";
 import { emitPendingActivationHint } from "@/app/session/pending/publishPendingMutation";
+import { recordSubmittedMachineOfflineNotice } from '@/app/activity/machineRestartNoticeOutages';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { lockMachinePresenceInTx, markMachinePresenceInactive, type MachinePresenceRow } from './persistMachinePresence';
 import { inTx, type Tx } from '@/storage/inTx';
 import { resolveCurrentMachineRecipientAccountIdsInTx } from '@/app/machines/machineAccess';
 import type { MachineDaemonPresenceSource, ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import type { PresenceDeadlineNotification } from './presenceDeadlineNotification';
+import { expireAutomaticMachineRestart, listAutomaticMachineRestartDeadlines,
+    type AutomaticRestartReceipt } from '@/app/machines/machineAutomaticRestart';
 import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
 import { withWebLatencyProducerTrace } from '@/utils/webLatencyTrace';
 
@@ -97,7 +100,12 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
         });
     }
     await Promise.all([
-        submitMachineRemoteAlerts({ machines: machines.map(machine => ({ machineId: machine.id, accountId: machine.accountId })), phase: 'offline' }),
+        submitMachineRemoteAlerts({ machines: machines.map(machine => ({ machineId: machine.id, accountId: machine.accountId })),
+            phase: 'offline', async onOfflineSubmitted(accepted) {
+                await Promise.all(machines.filter(machine => accepted.has(machine.id) && isPersistentMachine(machine))
+                    .map(machine => recordSubmittedMachineOfflineNotice({ machineId: machine.id, accountId: machine.accountId },
+                        machine.wentOfflineAt.getTime())));
+            } }),
         ...machines.map(machine => settleDeploymentsOnControllerOffline(machine.id, machine.wentOfflineAt)),
         ...(machines.length ? [import('@/app/workflows/workflowRunService').then(async ({ settleStoppedWorkflowRunsOnMachineOffline }) => {
             await Promise.all(machines.filter(isPersistentMachine).map(machine => settleStoppedWorkflowRunsOnMachineOffline(machine.id, poolTransport)));
@@ -141,7 +149,29 @@ export async function recordMachineDisconnect(
 export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs) {
     const timers = new Map<string, { deadline: number; timer: NodeJS.Timeout }>();
     const inFlight = new Set<Promise<void>>();
+    const automatic = new Map<string, { receipt: AutomaticRestartReceipt; timer: NodeJS.Timeout }>();
     let stopped = false;
+    const scheduleAutomatic = (receipt: AutomaticRestartReceipt, wakeAt = receipt.dueAt): void => {
+        if (stopped) return;
+        const current = automatic.get(receipt.machineId);
+        if (current?.receipt.operationId === receipt.operationId) return;
+        if (current && current.receipt.dueAt > receipt.dueAt) return;
+        if (current) clearTimeout(current.timer);
+        const timer = setTimeout(() => {
+            automatic.delete(receipt.machineId);
+            if (Date.now() < receipt.dueAt) {
+                scheduleAutomatic(receipt);
+                return;
+            }
+            const expiry = expireAutomaticMachineRestart(receipt, machine => isMachinePresenceFresh(machine, Date.now(), timeoutMs)).catch(error => {
+                warn({ module: 'presence-timeout', error }, 'Automatic restart deadline failed');
+                scheduleAutomatic(receipt, Date.now() + resolvePresenceTimeoutConfig().tickMs);
+            }).finally(() => { inFlight.delete(expiry); });
+            inFlight.add(expiry);
+        }, Math.max(0, wakeAt - Date.now()));
+        timer.unref?.();
+        automatic.set(receipt.machineId, { receipt, timer });
+    };
     const schedule = (observation: MachinePresenceObservation, retryAtMs?: number, committed = false): void => {
         if (stopped) return;
         const timestamp = observation.lastActiveAt.getTime();
@@ -196,7 +226,13 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
     return {
         schedule(observation: MachinePresenceObservation): void { schedule(observation); },
         renew(observation: MachinePresenceObservation): void { schedule(observation, undefined, true); },
+        scheduleAutomatic,
         async start(): Promise<void> {
+            for await (const receipt of listAutomaticMachineRestartDeadlines(MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE)) {
+                if (stopped) return;
+                // Give Machines the ordinary presence window to reconnect to this Home.
+                scheduleAutomatic(receipt, Math.max(receipt.dueAt, Date.now() + timeoutMs));
+            }
             let afterId: string | undefined;
             while (!stopped) {
                 const machines = await db.machine.findMany({
@@ -219,6 +255,8 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
             stopped = true;
             for (const { timer } of timers.values()) clearTimeout(timer);
             timers.clear();
+            for (const { timer } of automatic.values()) clearTimeout(timer);
+            automatic.clear();
             await Promise.allSettled([...inFlight]);
         },
     };
@@ -229,6 +267,11 @@ export function scheduleLocalMachinePresenceDeadline(observation: MachinePresenc
     if (shutdownSignal.aborted) return;
     localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
     localMachineDeadlineOwner.schedule(observation);
+}
+export function scheduleLocalAutomaticRestartDeadline(receipt: AutomaticRestartReceipt): void {
+    if (shutdownSignal.aborted) return;
+    localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
+    localMachineDeadlineOwner.scheduleAutomatic(receipt);
 }
 /** Only the canonical presence writer calls this after its observation commits. */
 export function renewLocalMachinePresenceDeadline(observation: MachinePresenceObservation): void {

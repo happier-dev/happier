@@ -244,6 +244,15 @@ describe('action operation detail presentation', () => {
         expect(presentFailure(snapshot)?.reason).toBe(
             t('machineDetailPage.security.restartBlockedReason', { reasons: t('machineDetailPage.security.blocked.terminal') }));
     });
+    it('says in Activity when the Home could not confirm an automatic restart', () => {
+        const reason = 'required_fact_unavailable';
+        const failure = { errorCode: reason, error: reason };
+        const snapshot = ActionOperationSnapshotV1Schema.parse(operation({ actionId: 'machines.reboot', state: 'failed', settledAt: 2_000,
+            result: { kind: 'unavailable', reason }, error: { ...failure,
+                failureCause: { phase: 'reboot.confirm_dispatch', errorClass: 'Error', errorCode: reason, httpStatus: null } } }));
+        expect(presentFailure(snapshot)?.reason).toBe('This Home could not confirm the automatic restart.');
+        expect(presentFailure({ ...snapshot, error: failure })?.reason).toBe('The action did not finish.');
+    });
     it.each([
         ['projects.script.run', 'script', 'project_command_step_failed'],
         ['projects.setup.apply', 'setup', 'project_setup_step_failed'],

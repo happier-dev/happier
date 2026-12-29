@@ -2,6 +2,7 @@ import { readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workfl
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import type { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { t } from '@/text';
+import { describeManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { classifyInboxSessionCandidate, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
@@ -152,6 +153,8 @@ export type InboxItem = Readonly<{
     context: string | null;
     /** Row-only presentation; source.displayName remains the source's identity. */
     sourceLabel?: string;
+    /** Keep an actionable notice's title and consequence readable in a narrow row. */
+    wrapNoticeCopy?: true;
     createdAt: number;
     read: boolean;
     remindAt?: number;
@@ -199,6 +202,7 @@ export type InboxItemsInput = Readonly<{
     workflowServerId: string | null;
     accountServerId: string | null;
     notices: readonly AccountNoticeInboxEntry[];
+    managedComputerNoticeNames?: ReadonlyMap<AccountNoticeArtifact, string>;
     signInDescriptions?: ReadonlyMap<string, string>;
     executionRuns?: readonly InboxExecutionRun[];
     machineDeletionEntries?: ReturnType<typeof useManagedMachineDeletionAttention>;
@@ -405,40 +409,54 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             source: { kind: 'execution_run', id: run.runId, serverId: address.serverId, displayName: title,
                 ...(onceDeliveries.length ? { onceDeliveries } : {}) } });
     }
-    if (input.accountServerId) {
-        for (const entry of input.notices) {
-            // An open usage notice (a connected service's usage, a Machine's resource alert) is drawn once, by its own
-            // card from the same Artifact's usage projection; a generic row would repeat it with its raw payload.
-            if (projectOpenUsageNoticeHeaderV1(entry.header)) continue;
-            const focus = { kind: 'notice', id: entry.artifact.id, serverId: input.accountServerId } as const;
-            const row = projectAccountNoticeInboxItemV1({ artifactId: entry.artifact.id, serverId: input.accountServerId,
-                createdAt: entry.artifact.createdAt, header: entry.header,
-                pageRoute: resolveInboxItemPageRoute(focus, { notice: entry.header }),
-                pluginDisplayName: entry.header.source.kind === 'plugin' ? input.pluginDisplayNames?.get(entry.header.source.pluginId) : null });
-            if (!row) continue;
-            // An open health notice (failed deploy, failing service or backup) reads as failing; recovery stays quiet.
-            const failing = entry.header.healthPhase === 'open' ? { workStatus: resolveWorkStatusTone({ kind: 'health_notice',
-                facts: { word: t('inbox.work.healthNotice.failing') } }) } : {};
-            const review = entry.header.reviewAttention;
-            const reviewByline = review ? { sourceLabel: [
-                reviewAttentionByline(review),
-                formatReviewRequesterByline(reviewRequesterPrincipal(review.requestedBy, input.accountServerId),
-                    input.reviewRequesterNames, input.viewerAccountId),
-            ].filter(label => label !== null).join(' · ') } : {};
-            const signInDescription = entry.header.signInId ? input.signInDescriptions?.get(entry.header.signInId) ?? null : null;
-            const signInPresentation = entry.header.signInId ? {
-                title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
-            } : {};
-            const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
-            const homeCheck = entry.header.homeCheck;
-            const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
-                ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
-                : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
-            rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
-                ...(checkTitle ? { title: checkTitle } : {}),
-                ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
-                ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
-        }
+    for (const entry of input.notices) {
+        const computer = entry.header.source.kind === 'host' && entry.header.source.topic === 'managed_computer'
+            ? entry.header.source : null;
+        const serverId = computer ? entry.artifact.sourceServerId : input.accountServerId;
+        if (!serverId) continue;
+        // An open usage notice (a connected service's usage, a Machine's resource alert) is drawn once, by its own
+        // card from the same Artifact's usage projection; a generic row would repeat it with its raw payload.
+        if (projectOpenUsageNoticeHeaderV1(entry.header)) continue;
+        const focus = { kind: 'notice', id: entry.artifact.id, serverId } as const;
+        const row = projectAccountNoticeInboxItemV1({ artifactId: entry.artifact.id, serverId,
+            createdAt: entry.artifact.createdAt, header: entry.header,
+            pageRoute: resolveInboxItemPageRoute(focus, { notice: entry.header }),
+            pluginDisplayName: entry.header.source.kind === 'plugin' ? input.pluginDisplayNames?.get(entry.header.source.pluginId) : null });
+        if (!row) continue;
+        // An open health notice (failed deploy, failing service or backup) reads as failing; recovery stays quiet.
+        const failing = entry.header.healthPhase === 'open' ? { workStatus: resolveWorkStatusTone({ kind: 'health_notice',
+            facts: { word: t('inbox.work.healthNotice.failing') } }) } : {};
+        const review = entry.header.reviewAttention;
+        const reviewByline = review ? { sourceLabel: [
+            reviewAttentionByline(review),
+            formatReviewRequesterByline(reviewRequesterPrincipal(review.requestedBy, serverId),
+                input.reviewRequesterNames, input.viewerAccountId),
+        ].filter(label => label !== null).join(' · ') } : {};
+        const signInDescription = entry.header.signInId ? input.signInDescriptions?.get(entry.header.signInId) ?? null : null;
+        const signInPresentation = entry.header.signInId ? {
+            title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
+        } : {};
+        const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
+        const limit = computer?.cause === 'spending_limit' ? computer.target.period : null;
+        const computerTitle = computer?.cause === 'spending_limit'
+            ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitTitle' : 'inbox.work.managedComputer.monthlyLimitTitle')
+            : computer ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
+            ? describeManagedProvisionerKind(computer.target.provider)?.provider ?? null
+            : input.managedComputerNoticeNames?.get(entry) ?? null }) : null;
+        const computerContext = limit
+            ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitBody' : 'inbox.work.managedComputer.monthlyLimitBody')
+            : computer?.cause === 'missed_restart' ? t('inbox.work.managedComputer.restartNowAsks') : null;
+        const homeCheck = entry.header.homeCheck;
+        const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
+            ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
+            : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
+        const title = computerTitle ?? checkTitle;
+        rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
+            ...(title ? { title } : {}),
+            ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
+            ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
+            ...(computerContext || computer?.cause === 'repeated_restarts' ? { wrapNoticeCopy: true as const } : {}),
+            ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
     }
     if (input.discussions) {
         const { scope } = input.discussions;

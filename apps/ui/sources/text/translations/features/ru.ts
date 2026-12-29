@@ -11702,6 +11702,19 @@ const ru: typeof en = {
     detail: {
         openApproval: 'Открыть запрос',
     },
+    managedComputer: {
+        restartNotConfirmed: "Этот Дом не смог подтвердить автоматическую перезагрузку.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} не вернулся после перезапуска` : "Компьютер не вернулся после перезапуска",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} слишком часто перезапускался` : "Слишком много перезапусков",
+        restartNowAsks: "Теперь для автоперезапуска нужно ваше согласие.",
+        dailyLimitTitle: "Достигнут дневной лимит облака",
+        monthlyLimitTitle: "Достигнут месячный лимит",
+        dailyLimitBody: "Облачные компьютеры Дома не запускаются. Работающие остановятся по окончании оплаченного времени.",
+        monthlyLimitBody: "У этого провайдера компьютеры не запускаются. У других по-прежнему можно их запустить.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `Изменилась идентификация SSH компьютера ${name}` : "Изменилась идентификация компьютера по SSH",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `Вход для ${name} требует внимания` : "Вход в учётную запись поставщика требует внимания",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `У поставщика ${name} есть компьютер, которого нет в этом Доме` : "У поставщика есть компьютер, которого нет в этом Доме",
+    },
     healthNotice: {
         agentActionsLoading: "Загрузка действий агента…",
         agentActionsNeedMachine: "Для действий агента его машина должна быть в сети.",

@@ -1,6 +1,7 @@
 import { t, type TranslationKey } from '@/text';
 import { MACHINE_REGISTRATION_LIMIT_REACHED } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readRemoteEnrollmentGuestErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
+import { MACHINE_RESTART_CONFIRM_DISPATCH_PHASE_V1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readManagedBootstrapReasonV1, VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveCliAcquisitionFailureMessage } from './cliAcquisitionPresentation';
@@ -35,9 +36,13 @@ export function isMachineLimitRefusal(error: Readonly<{ code?: string | null; me
 
 /** The message to show for a failed system task: app copy for known codes, else the task's own message. */
 export function resolveSystemTaskFailureMessage(
-    error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'] }>,
+    error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'];
+        failureCause?: ActionOperationFailureV1['failureCause'] }>,
 ): string | undefined {
     const code = readManagedBootstrapReasonV1(error.code ?? undefined)?.code ?? error.code;
+    if (code === 'required_fact_unavailable' && error.failureCause?.phase === MACHINE_RESTART_CONFIRM_DISPATCH_PHASE_V1) {
+        return t('inbox.work.managedComputer.restartNotConfirmed');
+    }
     if (code === 'home_sign_in_address_missing') {
         return [t('managedMachines.creation.homeSignInAddressMissing'), t('managedMachines.creation.homeSignInAddressAdministrator')].join(' ');
     }

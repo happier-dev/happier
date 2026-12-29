@@ -2413,7 +2413,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const noticeFor = (signInId: string) => {
             const content = { v: 1, source: { kind: 'host', topic: 'account_sign_in' } as const, type: 'update',
                 resolved: false, signInId } as const;
-            const header = { ...content, kind: 'account_notice.v1', title: 'New sign-in', status: 'open' } as const;
+            const header = { ...content, kind: 'account_notice.v1', title: 'New sign-in to your Happier account', status: 'open' } as const;
             return createUsageNoticeArtifactFixture({ id: `notice-${signInId}`, header, rawHeader: header, body: JSON.stringify(content) });
         };
         const ownNotice = noticeFor(current.id);
@@ -2450,10 +2450,12 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect({
                 lists: accountSignInListQueries,
                 name: model?.accountSignIns?.names.get(terminal.id),
+                title: model?.items.find(item => item.focus.id === terminalNotice.id)?.title,
                 excerpt: model?.items.find(item => item.focus.id === terminalNotice.id)?.excerpt,
                 detailShowsDescription: screen.getTextContent().includes(description),
                 detailOffersSignOut: screen.findByTestId('inbox.notice.sign-out') !== null,
-            }).toEqual({ lists: ['', ''], name: cli, excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
+            }).toEqual({ lists: ['', ''], name: cli, title: t('settingsAccount.deviceSignIns.newSignIn'),
+                excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
 
             await act(async () => { showNotices(ownNotice, terminalNotice, revokedNotice); });
             if (hasFeed) expect(accountSignInListQueries).toEqual(['', '']);

@@ -424,6 +424,8 @@ export type HappierWorkSummaryProps = Readonly<{
    * second line rather than cut the words that tell it from its siblings (lab `phone-P4`).
    */
   titleLines?: 1 | 2;
+  /** Let the facts wrap when they explain what a person can still do. */
+  wrapFacts?: boolean;
   /** Omitted inside a mounted plugin surface: the environment's theme. */
   theme?: HappierWorkTheme;
   /** Omitted inside a mounted plugin surface: the environment's text. */
@@ -562,7 +564,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
               <HappierFactLine
                 role={roles.line}
                 testID={testID ? `${testID}:facts` : undefined}
-                numberOfLines={1}
+                numberOfLines={props.wrapFacts ? undefined : 1}
                 style={[FACTS_HEAD_STYLE, { color: theme.colors.secondaryText }]}
                 facts={props.facts}
                 theme={theme}

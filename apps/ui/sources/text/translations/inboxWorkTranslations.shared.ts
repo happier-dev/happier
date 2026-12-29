@@ -72,6 +72,19 @@ export const en = {
     detail: {
         openApproval: 'Open request',
     },
+    managedComputer: {
+        restartNotConfirmed: "This Home could not confirm the automatic restart.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} didn’t come back after a restart` : "A computer didn’t come back after a restart",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} restarted too often` : "A computer restarted too often",
+        restartNowAsks: "Automatic restarts now ask you first.",
+        dailyLimitTitle: "Daily cloud limit reached",
+        monthlyLimitTitle: "Monthly provider limit reached",
+        dailyLimitBody: "Home cloud computers cannot start. Running computers stop when paid time ends.",
+        monthlyLimitBody: "This provider cannot start computers. Others can still start them.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `The SSH identity of ${name} changed` : "A computer’s SSH identity changed",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `Sign-in needs attention for ${name}` : "A provider sign-in needs attention",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} has a computer that is missing from this Home` : "A provider has a computer that is missing from this Home",
+    },
     healthNotice: {
         where: 'Where it’s failing',
         service: 'Service',

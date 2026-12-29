@@ -11553,6 +11553,19 @@ const es: typeof en = {
     detail: {
         openApproval: 'Abrir solicitud',
     },
+    managedComputer: {
+        restartNotConfirmed: "Este hogar no pudo confirmar el reinicio automático.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} no volvió tras reiniciar` : "Un equipo no volvió tras reiniciar",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} se reinició de más` : "Un equipo se reinició de más",
+        restartNowAsks: "Ahora te pediremos permiso para reiniciar automáticamente.",
+        dailyLimitTitle: "Límite diario de nube alcanzado",
+        monthlyLimitTitle: "Límite mensual del proveedor",
+        dailyLimitBody: "No se inician equipos en la nube del hogar. Los activos se detienen al acabar el tiempo pagado.",
+        monthlyLimitBody: "Este proveedor no inicia más equipos. Los demás aún pueden iniciarlos.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `Ha cambiado la identidad SSH de ${name}` : "Ha cambiado la identidad SSH de un ordenador",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `El inicio de sesión de ${name} requiere atención` : "El inicio de sesión con un proveedor requiere atención",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} tiene un ordenador que no figura en este hogar` : "Un proveedor tiene un ordenador que no figura en este hogar",
+    },
     healthNotice: {
         agentActionsLoading: "Cargando acciones de agentes…",
         agentActionsNeedMachine: "Las acciones de agentes necesitan que su máquina esté en línea.",

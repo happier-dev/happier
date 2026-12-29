@@ -188,6 +188,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, fact]}
         byline={byline}
         selected={props.selected} showDivider={props.showDivider} narrow={props.narrow}
+        wrapNoticeCopy={item.wrapNoticeCopy}
         phase={item.phase ?? (item.view === 'needs_you' ? 'attention' : 'finished')} status={item.workStatus}
         time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
         // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.

@@ -11613,6 +11613,19 @@ const ja: typeof en = {
     detail: {
         openApproval: 'リクエストを開く',
     },
+    managedComputer: {
+        restartNotConfirmed: "このホームは自動再起動を確認できませんでした。",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name}が再起動後に復帰せず` : "再起動後に復帰しないコンピューター",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}の再起動回数が上限に到達` : "コンピューターの再起動回数が上限に到達",
+        restartNowAsks: "自動再起動の前に確認するようになりました。",
+        dailyLimitTitle: "クラウドの日次上限に到達",
+        monthlyLimitTitle: "プロバイダーの月次上限に到達",
+        dailyLimitBody: "ホームのクラウドコンピューターは起動できません。稼働中のものは支払い済みの時間が終わると停止します。",
+        monthlyLimitBody: "このプロバイダーでは起動できません。他のプロバイダーでは引き続き起動できます。",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `${name} の SSH ID が変更されました` : "コンピューターの SSH ID が変更されました",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `${name} のサインインを確認してください` : "プロバイダーへのサインインを確認してください",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} にこのホームに登録されていないコンピューターがあります` : "このホームに登録されていないコンピューターがプロバイダーにあります",
+    },
     healthNotice: {
         agentActionsLoading: "エージェントのアクションを読み込み中…",
         agentActionsNeedMachine: "エージェントのアクションには、マシンがオンラインである必要があります。",

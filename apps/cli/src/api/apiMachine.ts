@@ -1,3 +1,5 @@
+import { readDaemonStartLimitReachedAt } from '@/daemon/service/readDaemonStartLimitReachedAt';
+import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, type MachineAutomaticRestartReportV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShareMaterial';
 import { hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
 import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
@@ -2452,6 +2454,7 @@ export class ApiMachineClient {
                         ? { serverId: this.machineRuntimeServerId, machineId: this.machine.id, installationId, custodianAccountId } : null;
                 },
             };
+            this.readAutomaticRestartBootTime = () => routes.vitals.host()?.bootedAt;
             this.machineRebootAction = createMachineRebootAction({ routes, operations: this.actionOperationRuntime,
                 captureElevation: () => {
                     const installationId = routes.target()?.installationId;
@@ -4216,6 +4219,20 @@ export class ApiMachineClient {
             nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input),
                 readMemberFolderOwner: path => this.readMemberFolderOwner(path) },
         })(request);
+    }
+
+    async reportAutomaticRestart(report: MachineAutomaticRestartReportV1): Promise<boolean> {
+        const socket = this.socket;
+        if (!socket?.connected || !this.machineRuntimeInstallationId) return false;
+        try {
+            const result: unknown = await socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+                .emitWithAck(MACHINE_AUTOMATIC_RESTART_EVENT_V1, report);
+            if (result && typeof result === 'object' && 'ok' in result && result.ok === true) return true;
+            logger.warn('[API MACHINE] Home declined the automatic restart report');
+        } catch {
+            logger.debug('[API MACHINE] Home did not acknowledge the automatic restart report');
+        }
+        return false;
     }
 
     /** Private installed target port, invoked only after public Action admission. */
@@ -6852,6 +6869,21 @@ export class ApiMachineClient {
         return readOpenedMachineMetadataSnapshot(this.machine, this.machineContentReady);
     }
 
+    private readAutomaticRestartBootTime: (() => number | undefined) | undefined;
+    private daemonStartLimit: Promise<number | undefined> | undefined;
+    private reportedDaemonStartLimit = false;
+
+    private async reportMachineReadyAfterRestart(): Promise<void> {
+        if (!this.machineRuntimeInstallationId) return;
+        const bootedAt = this.readAutomaticRestartBootTime?.();
+        const ready = bootedAt === undefined ? undefined : this.reportAutomaticRestart({ phase: 'ready', bootedAt });
+        if (this.reportedDaemonStartLimit) return;
+        this.daemonStartLimit ??= readDaemonStartLimitReachedAt();
+        const [, occurredAt] = await Promise.all([ready, this.daemonStartLimit]);
+        if (occurredAt !== undefined && !this.reportedDaemonStartLimit) {
+            this.reportedDaemonStartLimit = await this.reportAutomaticRestart({ phase: 'start-limit', occurredAt });
+        }
+    }
     private maintenancePolicy: Promise<MachineMaintenancePolicyV1> | null = null;
 
     /** The Home's maintenance choices for this Machine, read again only after this Machine's row changed or a reconnect. */
@@ -7590,6 +7622,7 @@ export class ApiMachineClient {
                     }
                     this.startChangesSyncWithRetry({ reason: isReconnect ? 'reconnect' : 'connect' });
                     this.startKeepAlive();
+                    void this.reportMachineReadyAfterRestart();
                     // A change while connecting had no connection to travel on.
                     const currentActivity = this.lifecycleDependencies.managedActivity?.activity.getCurrentDecision();
                     if (currentActivity && !sameActivityDecision(this.connectActivity, currentActivity)) {
@@ -8062,6 +8095,7 @@ export class ApiMachineClient {
 
     private async disposeRpcLifecycleRegistrations(): Promise<void> {
         this.machineRebootAction = null;
+        this.readAutomaticRestartBootTime = undefined;
         this.managedActivityPublicationCleanup?.();
         this.managedActivityPublicationCleanup = null;
         this.liveWorkProducer.dispose();

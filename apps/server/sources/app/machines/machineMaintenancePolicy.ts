@@ -14,7 +14,7 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import type { Tx } from '@/storage/inTx';
 
-function parseStoredMaintenancePolicy(raw: unknown): MachineMaintenancePolicyV1 {
+export function parseStoredMaintenancePolicy(raw: unknown): MachineMaintenancePolicyV1 {
     if (raw === null || raw === undefined) return DEFAULT_MACHINE_MAINTENANCE_POLICY_V1;
     const parsed = MachineMaintenancePolicyV1Schema.safeParse(raw);
     return parsed.success ? parsed.data : DEFAULT_MACHINE_MAINTENANCE_POLICY_V1;

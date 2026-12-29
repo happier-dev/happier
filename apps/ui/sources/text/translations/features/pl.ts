@@ -11693,6 +11693,19 @@ const pl: typeof en = {
     detail: {
         openApproval: 'Otwórz prośbę',
     },
+    managedComputer: {
+        restartNotConfirmed: "Ten Dom nie mógł potwierdzić automatycznego restartu.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} offline po restarcie` : "Komputer offline po restarcie",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}: zbyt wiele restartów` : "Za wiele restartów komputera",
+        restartNowAsks: "Automatyczne restarty wymagają teraz Twojej zgody.",
+        dailyLimitTitle: "Osiągnięto dzienny limit chmury",
+        monthlyLimitTitle: "Miesięczny limit dostawcy",
+        dailyLimitBody: "Komputery w chmurze Domu nie uruchomią się. Działające zatrzymają się po upływie opłaconego czasu.",
+        monthlyLimitBody: "Ten dostawca nie uruchomi komputerów. Inni nadal mogą je uruchamiać.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `Tożsamość SSH komputera ${name} uległa zmianie` : "Tożsamość SSH komputera uległa zmianie",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `Logowanie dla ${name} wymaga uwagi` : "Logowanie u dostawcy wymaga uwagi",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} ma komputer, którego brakuje w tym Domu` : "Dostawca ma komputer, którego brakuje w tym Domu",
+    },
     healthNotice: {
         agentActionsLoading: "Ładowanie akcji agenta…",
         agentActionsNeedMachine: "Akcje agenta wymagają, aby jego maszyna była online.",

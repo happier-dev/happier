@@ -11666,6 +11666,19 @@ const it: typeof en = {
     detail: {
         openApproval: 'Apri la richiesta',
     },
+    managedComputer: {
+        restartNotConfirmed: "Questa casa non ha potuto confermare il riavvio automatico.",
+        missed_restart: ({ name }: { name: string | null }) => name ? `${name} assente dopo il riavvio` : "Computer assente dopo il riavvio",
+        repeated_restarts: ({ name }: { name: string | null }) => name ? `Troppi riavvii di ${name}` : "Un computer si è riavviato troppo",
+        restartNowAsks: "Ora i riavvii automatici chiedono il tuo consenso.",
+        dailyLimitTitle: "Limite cloud giornaliero raggiunto",
+        monthlyLimitTitle: "Limite mensile raggiunto",
+        dailyLimitBody: "I computer cloud della casa non partono. Quelli in uso si fermano al termine del tempo pagato.",
+        monthlyLimitBody: "Questo fornitore non avvia più computer. Gli altri possono ancora farlo.",
+        ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `L’identità SSH di ${name} è cambiata` : "L’identità SSH di un computer è cambiata",
+        provider_sign_in: ({ name }: { name: string | null }) => name ? `L’accesso per ${name} richiede attenzione` : "L’accesso a un fornitore richiede attenzione",
+        unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} ha un computer che non risulta in questa casa` : "Un fornitore ha un computer che non risulta in questa casa",
+    },
     healthNotice: {
         agentActionsLoading: "Caricamento delle azioni degli agenti…",
         agentActionsNeedMachine: "Le azioni degli agenti richiedono che la loro macchina sia online.",

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
+import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 // Counts the shared approval review owner's derivations; the real review still runs underneath.
 vi.mock('@/components/approvals/actionApprovalReview', async (importOriginal) => {
@@ -627,6 +628,76 @@ describe('one Inbox row projection', () => {
         const unavailable = await input({ pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1 });
         expect(unavailable.sessionPresentation.sessionsNeedingAttention[0]?.pendingUserActions).toEqual([]);
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
+    });
+
+    it('opens a managed computer notice on its source Home and uses local names when available', () => {
+        const target = { kind: 'machine', id: 'computer' } as const;
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: { kind: 'host', topic: 'managed_computer', cause: 'missed_restart', target },
+        } });
+        const entry = { artifact, header: artifact.header };
+        const project = (names?: ReadonlyMap<typeof entry, string>) => buildInboxItems({ ...emptyInput,
+            accountServerId: 'focused-home', notices: [entry], managedComputerNoticeNames: names });
+        expect(project(new Map([[entry, 'Workshop']]))[0]).toMatchObject({
+            title: 'Workshop didn’t come back after a restart', context: 'Automatic restarts now ask you first.', view: 'updates',
+            focus: { serverId: 'sending-home' }, pageRoute: '/machines/computer?serverId=sending-home',
+        });
+        expect(project()[0]?.title).toBe('A computer didn’t come back after a restart');
+    });
+
+    const knownProvider = Object.values(BUNDLED_MACHINE_PROVISIONER_DECLARATIONS)
+        .find(entry => entry.runsOnHome && typeof entry.descriptor.title === 'string');
+    if (!knownProvider) throw new Error('Expected a bundled Home machine provider with a plain title');
+
+    it.each([
+        { cause: 'ssh_host_key_changed', target: { kind: 'managed_machine', id: 'before-enrolment' },
+            route: '/settings/machines/managed/before-enrolment?serverId=sending-home' },
+        { cause: 'provider_sign_in', target: { kind: 'machine', id: 'computer' },
+            reconnect: { kind: 'managed_machine', id: 'provider-recovery' },
+            route: '/settings/machines/managed/provider-recovery?serverId=sending-home' },
+        { cause: 'unmatched_provider_resource', target: { kind: 'provider', provider: knownProvider.contribution },
+            route: '/machines?serverId=sending-home', title: `${knownProvider.descriptor.title} has a computer that is missing from this Home` },
+    ] as const)('opens the destination for $cause', ({ route, ...specimen }) => {
+        const { title, ...source } = specimen as typeof specimen & { title?: string };
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: { kind: 'host', topic: 'managed_computer', ...source },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row?.pageRoute).toBe(route);
+        if (title) expect(row?.title).toBe(title);
+    });
+
+    it('uses the named computer and its Home for repeated restart notices', () => {
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'repeated_restarts', target: { kind: 'machine', id: 'computer' },
+            },
+        } });
+        const entry = { artifact, header: artifact.header };
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home', notices: [entry],
+            managedComputerNoticeNames: new Map([[entry, 'Workshop']]) });
+        expect(row).toMatchObject({ title: 'Workshop restarted too often', pageRoute: '/machines/computer?serverId=sending-home' });
+    });
+
+    it.each([
+        { target: { period: 'day', serverId: 'sending-home' },
+            route: '/settings/home/sending-home/compute', title: 'Daily cloud limit reached' },
+        { target: { period: 'month', serverId: 'sending-home', providerId: 'provider/id' },
+            route: '/settings/home/sending-home/compute/provider%2Fid', title: 'Monthly provider limit reached' },
+        { target: { period: 'month', serverId: 'sending-home', teamId: 'group/id', providerId: 'provider/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute/provider%2Fid', title: 'Monthly provider limit reached' },
+    ] as const)('opens the Compute limit at $route', ({ target, route, title }) => {
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'spending_limit', target,
+            },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row).toMatchObject({ title, pageRoute: route, focus: { serverId: 'sending-home' },
+            context: target.period === 'day' ? 'Home cloud computers cannot start. Running computers stop when paid time ends.'
+                : 'This provider cannot start computers. Others can still start them.' });
     });
 
     it('places a failing Home check under Needs you and opens its check page', () => {
