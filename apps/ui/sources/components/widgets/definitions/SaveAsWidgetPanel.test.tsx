@@ -242,7 +242,7 @@ describe('Session widget placement through the destination setup', () => {
     });
 
     /** A signed-in Home with one Session; default policy admits reversible save and placement. */
-    async function openSessionHome(input: Readonly<{ key: string; builtinId: string; bindings: WidgetInputBindingsV1; placementDisabled?: boolean; placementNeedsApproval?: boolean; declarative?: boolean; visual?: 'typed' | 'html' }>) {
+    async function openSessionHome(input: Readonly<{ key: string; builtinId: string; bindings: WidgetInputBindingsV1; placementDisabled?: boolean; placementNeedsApproval?: boolean; declarative?: boolean; publicProfileEnabled?: boolean; visual?: 'typed' | 'html' }>) {
         const accountId = 'owner';
         const sessionId = 'source';
         const serverUrl = `https://${input.key}.example`;
@@ -253,6 +253,9 @@ describe('Session widget placement through the destination setup', () => {
         const account = { serverId, accountId };
         storage.setState({ profileScope: account, settingsScope: account });
         const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: `srv_${input.key}` } } });
+        if (input.publicProfileEnabled && !tryWriteServerEnabledBitInPlace(features, 'account.publicProfiles', true)) {
+            throw new Error('Missing Public profile feature');
+        }
         if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', true)) throw new Error('Missing Board feature');
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -793,6 +796,17 @@ describe('Session widget placement through the destination setup', () => {
             });
             expect(home.savedDefinitions().map(row => row.id)).toEqual([saved[0]!.id]);
             expect(approvalArtifacts(home.account.serverId)).toEqual([]);
+        } finally { await home.screen.unmount(); await home.disconnect(); }
+    });
+
+    it('offers Home and Project, but not Public, for a plain Board item', async () => {
+        const home = await openSessionHome({ key: 'plain-public', builtinId: 'session_summary', bindings: {},
+            declarative: true, publicProfileEnabled: true });
+        try {
+            await home.screen.pressByTestIdAsync('openSave');
+            expect(home.screen.findByTestId('placement.save.destination.home')).not.toBeNull();
+            expect(placeChip(home.screen, 'anotherPlace')?.props.filter.options.map(option => option.id))
+                .toEqual(['project:destination-project']);
         } finally { await home.screen.unmount(); await home.disconnect(); }
     });
 

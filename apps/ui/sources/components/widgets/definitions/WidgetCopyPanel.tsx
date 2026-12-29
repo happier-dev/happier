@@ -47,8 +47,7 @@ export type WidgetCopyAttempt = {
 /**
  * The copy's candidate and the places that can host it: never where it already is. The one owner of
  * which destinations a widget copy offers, for Add to… and for Save as your widget's optional places.
- * A Session item that is not a configurable widget (declarative or HTML content) declares no inputs,
- * so every destination can host it.
+ * A plain Session item has no inputs or Public presentation.
  */
 export function useWidgetCopyTarget(instance: WidgetInstanceV1 | null, current: WidgetSurfaceRefV1, admittedViewer?: ServerAccountScope) {
     const destinationServerId = admittedViewer?.serverId ?? current.serverId;
@@ -67,8 +66,12 @@ export function useWidgetCopyTarget(instance: WidgetInstanceV1 | null, current: 
     const boardsLoading = boardsRead.status === 'loading' || (!boardsRead.hasSnapshot && boardsRead.errorCode === 'board_scope_retired');
     const destinations = React.useMemo(() => resolveWidgetGroupCopyDestinations({ current, admittedViewer,
         projects: listWidgetGroupProjects(refs, destinationServerId), boards: boards.map(board => ({ boardId: board.id, label: board.name })), publicProfileEnabled })
-        .filter(destination => instance === null || (candidate && isWidgetTargetHostableV1(candidate, destination.surface.owner.kind)
-            && (!isPublicProfileWidgetSurfaceV1(destination.surface) || projectWidgetPublicProfileDescriptorV1(instance.definition, candidate)))), [admittedViewer, boards, candidate, current, destinationServerId, instance, refs, publicProfileEnabled]);
+        .filter(destination => {
+            const publicProfile = isPublicProfileWidgetSurfaceV1(destination.surface);
+            if (instance === null) return !publicProfile;
+            return candidate && isWidgetTargetHostableV1(candidate, destination.surface.owner.kind)
+                && (!publicProfile || projectWidgetPublicProfileDescriptorV1(instance.definition, candidate));
+        }), [admittedViewer, boards, candidate, current, destinationServerId, instance, refs, publicProfileEnabled]);
     return { candidate, destinations, boardsLoading };
 }
 
