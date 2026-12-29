@@ -360,7 +360,10 @@ export function useCapabilityAddRouteParams(
   openRef.current = open;
   const handled = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (add === undefined && install === undefined) return;
+    if (add === undefined && install === undefined) {
+      handled.current = null;
+      return;
+    }
     const key = JSON.stringify([add, sourceId, query, install]);
     if (handled.current === key) return;
     // On a cold deep link the page mounts before the modal host registers: open on the next turn.

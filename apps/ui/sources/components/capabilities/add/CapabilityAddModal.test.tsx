@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 // Load the real UI graph during collection, outside each test's behavior deadline.
 import { CapabilityAddDetailAction, CapabilityAddModalBody } from './CapabilityAddModal';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
@@ -30,6 +30,47 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
+});
+
+const links = vi.hoisted(() => ({
+  params: {} as Record<string, string>,
+  replace: vi.fn(),
+  show: vi.fn(() => 'add-modal'),
+}));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+  params: () => links.params, router: { replace: links.replace },
+}).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+  spies: { show: links.show },
+}).module);
+const { useSkillAddRouteParams } = await import('@/components/settings/skills/add/useOpenSkillAddModal');
+const { useMcpAddRouteParams } = await import('@/components/settings/mcpServers/add/useOpenMcpAddModal');
+
+it.each([
+  { useAddLink: useSkillAddRouteParams, params: { add: 'browse', q: 'pdf' }, route: '/settings/skills' },
+  { useAddLink: useMcpAddRouteParams, params: { install: 'shared-payload' }, route: '/settings/mcp' },
+])('reopens the same Add link on the retained $route page after dismissal', async ({ useAddLink, params, route }) => {
+  const { Modal } = await import('@/modal');
+  links.show.mockClear();
+  links.replace.mockClear();
+  links.params = Object.fromEntries(Object.entries(params).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  const link = links.params;
+  const page = await renderHook(() => useAddLink());
+  try {
+    await vi.waitFor(() => expect(links.show).toHaveBeenCalledTimes(1));
+    expect(links.replace).toHaveBeenLastCalledWith(route);
+    links.params = {};
+    await page.rerender();
+    Modal.hide('add-modal');
+
+    links.params = link;
+    await page.rerender();
+    await vi.waitFor(() => expect(links.show).toHaveBeenCalledTimes(2));
+    expect(links.replace.mock.calls).toEqual([[route], [route]]);
+  } finally {
+    links.params = {};
+    await page.unmount();
+  }
 });
 
 afterEach(() => {
