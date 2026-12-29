@@ -248,7 +248,7 @@ it('groups crews by whose they are and starts one as an ordinary New Session dra
         .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId: 'release' } });
 });
 
-it('shows the four bundled crew cards in the app language and keeps the original crew when copied', async () => {
+it('shows the four bundled crew cards in the app language and carries the displayed identity into drafts from Settings and Browse', async () => {
     await preloadTranslationsForSettings('de');
     const { screen, serverId } = await openCrews([], undefined, false, [], undefined, 'de');
     expect(getPreferredLanguage()).toBe('de');
@@ -264,12 +264,42 @@ it('shows the four bundled crew cards in the app language and keeps the original
         expect(content).toContain('Recherche');
         expect(content).toContain('Vergleiche Optionen und schreibe einen kurzen Bericht mit Quellen.');
     });
+    const title = 'Release-Prüfung';
+    const description = 'Prüfe die Release-Hinweise und weise auf mögliche Hindernisse für die Veröffentlichung hin.';
     const makeOwn = screen.findAll(node => typeof node.props.testID === 'string'
-        && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/dev-crew.own'))[0]!;
+        && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/release-review.own'))[0]!;
+    const expectDraft = async (entry: string) => {
+        const { params } = navigation.push.mock.calls.at(-1)![0];
+        const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
+        const name = await vi.waitFor(() => {
+            const field = draft.findByTestId('crew.name');
+            expect(field).not.toBeNull();
+            return field!.props.value;
+        });
+        expect.soft(name, entry).toBe(title);
+        expect.soft(draft.findByTestId('crew.description')?.props.value, entry).toBe(description);
+        await draft.unmount();
+    };
+
     await screen.pressByTestIdAsync(makeOwn.props.testID);
-    const { params } = navigation.push.mock.calls.at(-1)![0];
-    const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
-    await vi.waitFor(() => expect(draft.findByTestId('crew.name')?.props.value).toBe('Dev crew'));
+    await expectDraft('Settings');
+
+    const starters = screen.findAllByType(RegistryShelf).find(node => node.props.testID === 'settings.crews.starters');
+    vi.mocked(Modal.show).mockClear();
+    await act(async () => starters!.props.browseAll.onPress());
+    const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+    if (!sheet?.component) throw new Error('Expected the Crew Browse dialog');
+    const browse = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+    const { actions, keys } = browse.find(node => node.props.testID === 'crews.browse:collection'
+        && typeof node.props.model?.actions?.open === 'function').props.model;
+    const key = (keys as readonly string[]).find(id => id.startsWith('starter:') && id.endsWith('/release-review'));
+    expect(key).toBeDefined();
+    await act(async () => actions.open(key));
+    expect(browse.getTextContent()).toContain(title);
+    expect(browse.getTextContent()).toContain(description);
+    navigation.push.mockClear();
+    await browse.pressByTestIdAsync('crews.browse:primary');
+    await expectDraft('Browse');
 });
 
 it('says who is in each crew under its name, and in a starter before it is yours', async () => {

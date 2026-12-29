@@ -29,10 +29,13 @@ export function useBundledCrewStarters() {
             projection: null, pluginId: BOT_TEMPLATES_BUNDLE_ID, locale,
             value: { key: `bundledPlugins.botTemplates.crews.${id}.${field}`, fallback },
         });
+        const title = localize('name', copy.crew.name);
+        const description = copy.crew.description ? localize('description', copy.crew.description) : null;
         return {
-            id: `${BOT_TEMPLATES_BUNDLE_ID}/${id}`, copy,
-            title: localize('name', copy.crew.name),
-            description: copy.crew.description ? localize('description', copy.crew.description) : null,
+            id: `${BOT_TEMPLATES_BUNDLE_ID}/${id}`,
+            copy: { ...copy, crew: { ...copy.crew, name: title, ...(description === null ? {} : { description }) } },
+            title,
+            description,
         };
     }), [locale]);
 }
