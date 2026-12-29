@@ -2624,6 +2624,25 @@ describe('crawler network boundaries and sitemap limits', () => {
         },
     );
 
+    it('reports an unreadable child sitemap when the page visit limit separately truncates the crawl', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/sitemap.xml') return webResponse(url, sitemapIndex(['/listed.xml', '/unreadable.xml']));
+            if (pathname === '/listed.xml') return webResponse(url, urlset(['/', '/listed']));
+            if (pathname === '/unreadable.xml') return webResponse(url, '<html>Error</html>', 500);
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            return webResponse(url, '<html><a href="/outside-sitemap">Extra page</a></html>');
+        };
+        const { site, action } = await hostFixture(fixtureOrigin, { request, sitemapPageLimit: 2 });
+        const crawl = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string };
+        await expect(action(SEO_ACTION_IDS.audit, { siteId: site.id, crawlId: crawl.crawlId })).resolves.toMatchObject({
+            crawl: { sitemapStatus: 'inconclusive', truncated: true, pagesTotal: 2 },
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'sitemap_inconclusive' })]),
+        });
+    });
+
     it('raises no alarm when a sitemap longer than the page limit lists its pages in another order', async () => {
         vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
         let paths = ['/', '/first', '/second'];
