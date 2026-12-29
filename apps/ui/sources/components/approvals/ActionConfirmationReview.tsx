@@ -16,6 +16,7 @@ import { isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { ApprovalSessionTagNamesContext } from './approvalReferenceReading';
 import { ApprovalReviewFacts, type ApprovalReviewFactsInput } from './ApprovalReviewFacts';
 import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDecision, describePlatformDeployDecision,
   readDeploymentReviewApproval, readSoleDeploymentReviewMachineId, useDeploymentEnvironmentDecision } from './DeploymentReviewApprovalFacts';
@@ -24,6 +25,7 @@ import { readPlatformDeploySubject } from '@/components/projects/deployments/dep
 /** The exact review a receiving executor carried back for the person's own press (`{ review, reviewDigest }`). */
 export type ActionConfirmationReviewInput = Pick<ApprovalReviewFactsInput, 'actionId' | 'actionArgs' | 'preview' | 'authoredCompose'> & Readonly<{
   principalNames?: ReadonlyMap<string, string>;
+  sessionTagNames?: ReadonlyMap<string, string>;
   presetSubject?: React.ComponentProps<typeof ApprovalReviewFacts>['presetSubject'];
 }>;
 
@@ -44,8 +46,14 @@ export const ActionConfirmationReviewFacts = React.memo(function ActionConfirmat
     () => (props.principalNames ? { serverId: props.serverId, names: props.principalNames } : null),
     [props.principalNames, props.serverId],
   );
+  const sessionTagNamesContext = React.useMemo(
+    () => (props.sessionTagNames ? { serverId: props.serverId, names: props.sessionTagNames } : null),
+    [props.sessionTagNames, props.serverId],
+  );
   return <SharePrincipalNamesContext.Provider value={principalNamesContext}>
-    <ApprovalReviewFacts {...props} technical="diagnostics" />
+    <ApprovalSessionTagNamesContext.Provider value={sessionTagNamesContext}>
+      <ApprovalReviewFacts {...props} technical="diagnostics" />
+    </ApprovalSessionTagNamesContext.Provider>
   </SharePrincipalNamesContext.Provider>;
 });
 
@@ -154,6 +162,7 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
           actionArgs={props.actionArgs}
           preview={retryResult?.ok ? retryResult.preview : props.preview}
           principalNames={props.principalNames}
+          sessionTagNames={props.sessionTagNames}
           presetSubject={props.presetSubject}
           serverId={props.serverId}
           testID="actions.confirmation-review"
@@ -213,6 +222,7 @@ export function confirmActionReview(
         actionArgs: input.actionArgs,
         preview: input.preview,
         principalNames: input.principalNames,
+        sessionTagNames: input.sessionTagNames,
         presetSubject: input.presetSubject,
         serverId: input.serverId,
         confirmLabel: decision?.approve ?? input.confirmLabel,

@@ -726,6 +726,11 @@ export function useApprovalReferenceLookup(reference: ApprovalReference | undefi
         async scope => lookup ? await shareApprovalReferenceRead(scope, lookup.key, lookup.read) : null);
 }
 
+export const ApprovalSessionTagNamesContext = React.createContext<Readonly<{
+    serverId: string | null;
+    names: ReadonlyMap<string, string>;
+}> | null>(null);
+
 export function useApprovalReferenceReading(reference: ApprovalReference | undefined, literal: string, approvalServerId: string | null,
     /** A page opened by a link mounts no Session list, so it settles a Session reference with one exact read. */
     options?: Readonly<{ exactRead?: boolean }>): ApprovalReferenceReading {
@@ -734,14 +739,17 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         reference?.kind === 'session' ? reference.id : '', undefined, options);
     const viewer = useAccountSettingsScope();
     const ownHome = areServerProfileIdentifiersEquivalent(viewer?.serverId, approvalServerId);
-    const sessionTagKey = reference?.kind === 'sessionTag' && ownHome && approvalServerId
+    const presentedTags = React.useContext(ApprovalSessionTagNamesContext);
+    const presentedTagName = reference?.kind === 'sessionTag' && ownHome && presentedTags && presentedTags.serverId === approvalServerId
+        ? presentedTags.names.get(reference.id) : undefined;
+    const sessionTagKey = presentedTagName === undefined && reference?.kind === 'sessionTag' && ownHome && approvalServerId
         ? buildSessionOrganizationServerKey(approvalServerId, reference.id)
         : null;
     const sessionTagScope = React.useMemo(
         () => (sessionTagKey ? { sessionOrganizationTagsByTagKey: [sessionTagKey] as const } : {}),
         [sessionTagKey],
     );
-    const sessionTagName = useStorage(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null), sessionTagScope);
+    const sessionTagName = useStorage(state => presentedTagName ?? readSessionTagName(state, reference, ownHome ? approvalServerId : null), sessionTagScope);
     const artifact = useArtifact((reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome ? reference.id : '');
     // A Document this Account can open names itself on a cold page: the one exact demand Doc labels use opens it.
     const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome && !readFirstPartySkillName(reference)
