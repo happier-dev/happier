@@ -654,7 +654,7 @@ describe('projectWork', () => {
 
         expect(projection.backgroundRuns.map((item) => item.key)).toEqual(['agent:run:scout', 'agent:run:second']);
         expect(projection.agents.map((item) => item.key)).toEqual(['agent:task:1']);
-        expect(projection.summary).toEqual({ outstanding: 3, needsYou: 1, stalled: 0, sessions: 2, runs: 2 });
+        expect(projection.summary).toEqual({ outstanding: 3, needsYou: 1, questions: 1, stalled: 0, sessions: 2, runs: 2 });
     });
 
     it('reports nothing outstanding when every report has settled', () => {

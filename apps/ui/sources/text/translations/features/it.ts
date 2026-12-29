@@ -19453,7 +19453,7 @@ const it: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `risponde a ${lead}`,
-        asksQuestion: 'fa una domanda',
+        asksQuestion: 'aspetta la tua risposta',
         needsApproval: ({ tool }) => `chiede approvazione: ${tool}`,
         asksPermission: 'chiede il permesso',
     },

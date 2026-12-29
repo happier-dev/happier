@@ -4,7 +4,8 @@ import type { WorkItem, WorkStateGroups } from './workProjection';
 
 export type SessionCrewTreeStart = Readonly<{
     item: WorkItem;
-    statusOnly: boolean;
+    /** It needs the person: pressing it leads to what it asks. */
+    waiting: boolean;
     runHelpers?: readonly WorkItem[];
     /** A started Session's own list, once it is read: its branch is drawn from it and edited in it. */
     roster?: SessionCrewRosterV1;
@@ -54,13 +55,13 @@ export function projectSessionCrewTree(input: Readonly<{
         }
     }
     const startsByRow = new Map<string, Omit<SessionCrewTreeStart, 'children'>[]>();
-    function groupStarts(items: readonly WorkItem[], statusOnly: boolean): void {
+    function groupStarts(items: readonly WorkItem[], waiting: boolean): void {
         for (const item of items) {
             const rowId = rowIdByItemKey.get(item.key);
             if (rowId === undefined) continue;
             const starts = startsByRow.get(rowId);
             const runHelpers = item.kind === 'background_run' ? runHelpersByParent.get(item.key) : undefined;
-            const start = { item, statusOnly, ...(runHelpers ? { runHelpers } : {}) };
+            const start = { item, waiting, ...(runHelpers ? { runHelpers } : {}) };
             if (starts) starts.push(start);
             else startsByRow.set(rowId, [start]);
         }
@@ -71,7 +72,6 @@ export function projectSessionCrewTree(input: Readonly<{
     groupStarts(groups.archived, false);
 
     const claimed = new Set<string>();
-    const claimedHelpers = new Set<string>();
     /** `parentKey` is the start these rows stand under: null is the open Session, undefined a row nobody started. */
     function buildRows(rows: RowsByParent, parentRowId: string | undefined, parentKey: string | null | undefined): readonly SessionCrewTreeRow[] {
         return (rows.get(parentRowId) ?? []).map(row => {
@@ -87,10 +87,7 @@ export function projectSessionCrewTree(input: Readonly<{
             });
             for (const { item, runHelpers } of starts) {
                 claimed.add(item.key);
-                for (const helper of runHelpers ?? []) {
-                    claimed.add(helper.key);
-                    claimedHelpers.add(helper.key);
-                }
+                for (const helper of runHelpers ?? []) claimed.add(helper.key);
             }
             return {
                 row,
@@ -105,7 +102,7 @@ export function projectSessionCrewTree(input: Readonly<{
     return {
         roots,
         groups: {
-            needsYou: claimedHelpers.size === 0 ? groups.needsYou : groups.needsYou.filter(item => !claimedHelpers.has(item.key)),
+            needsYou: excludeRoster(groups.needsYou),
             working: excludeRoster(groups.working),
             recent: excludeRoster(groups.recent),
             archived: excludeRoster(groups.archived),

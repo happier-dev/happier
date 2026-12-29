@@ -182,11 +182,11 @@ export const en = {
     row: {
         a11y: ({ title, status }: { title: string; status: string }) => `${title}, ${status}`,
         reportsTo: ({ lead }: { lead: string }) => `reports to ${lead}`,
-        asksQuestion: 'asks a question',
+        asksQuestion: 'waits for your answer',
         needsApproval: ({ tool }: { tool: string }) => `wants approval: ${tool}`,
         asksPermission: 'asks for permission',
     },
-    /** A worker's card under Work › Needs you (lab session-orchestration W1): what it asks, and the way to its chat. */
+    /** A helper's question above the message field: what it asks, and the way to its chat. */
     needsYou: {
         questions: ({ count }: { count: number }) => count === 1 ? '1 question' : `${count} questions`,
         permissions: ({ count }: { count: number }) => count === 1 ? '1 permission' : `${count} permissions`,

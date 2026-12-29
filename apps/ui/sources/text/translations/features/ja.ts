@@ -19389,7 +19389,7 @@ const ja: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}、${status}`,
         reportsTo: ({ lead }) => `${lead} に報告`,
-        asksQuestion: '質問があります',
+        asksQuestion: 'あなたの回答を待っています',
         needsApproval: ({ tool }) => `承認待ち: ${tool}`,
         asksPermission: '許可を求めています',
     },

@@ -19329,7 +19329,7 @@ const zhHans: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}，${status}`,
         reportsTo: ({ lead }) => `向 ${lead} 汇报`,
-        asksQuestion: '有一个问题',
+        asksQuestion: '等待你的回答',
         needsApproval: ({ tool }) => `等待批准：${tool}`,
         asksPermission: '请求权限',
     },

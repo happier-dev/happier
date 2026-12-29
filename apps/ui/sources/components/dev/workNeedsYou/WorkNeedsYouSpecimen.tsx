@@ -8,6 +8,11 @@ import {
   WorkStateSection,
   type WorkRoster,
 } from '@/components/sessions/work/SessionWorkView';
+import { SessionWorkerQuestion } from '@/components/sessions/work/SessionWorkerQuestion';
+import {
+  SessionWorkSourcesProvider,
+  type SessionWorkSources,
+} from '@/components/sessions/work/sessionWorkSources';
 import { WorkSection } from '@/components/sessions/work/WorkSection';
 import {
   groupWorkByState,
@@ -20,6 +25,7 @@ import {
   ReadyQuestionEntry,
   type GroupedQuestionResult,
 } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import {
   createSessionFixture,
@@ -33,10 +39,10 @@ import { useSeededClientSessions } from './useSeededClientSessions';
 import { WorkCrewScene } from './WorkCrewScene';
 
 /**
- * Dev-only specimen of Work › Needs you against lab session-orchestration-1126 `work-W1` / `work-W3`: each worker
- * that needs the person as its card, its waiting requests answered in place, and the section's one Send.
- * `?scene=group` (default) mounts Work's real state sections over two client-local worker Sessions (removed on
- * unmount), so the cards read their requests through the real prompt owners; pick answers to see the Send bar.
+ * Dev-only specimen of helpers that wait for the person (Agents at work lab, story 2 `question`): their rows in Work,
+ * and the question as it stands above the message field.
+ * `?scene=group` (default) mounts Work's real list and `SessionWorkerQuestion` over two client-local worker Sessions
+ * (removed on unmount), so the question is read through the real prompt owners.
  * `?scene=results` mounts the real one-Send group over fixture answers whose delivery settles sent, changed or
  * failed after a short wait, so Send shows its sending and results states.
  * `?scene=crew` (`&guest=1`) draws a Crew at work with "Stop all agents". `?phone=1` draws the phone width.
@@ -139,7 +145,7 @@ const WORKER_REQUESTS: Readonly<
   },
 };
 
-function workerSession(id: 'smoke' | 'notes', serverId: string): Session {
+export function workerSession(id: 'smoke' | 'notes', serverId: string): Session {
   return createSessionFixture({
     id,
     serverId,
@@ -157,11 +163,11 @@ function workerSession(id: 'smoke' | 'notes', serverId: string): Session {
   } as Partial<Session>);
 }
 
-function workReport(
+export function workReport(
   sessionId: string,
   title: string,
   agentId: 'claude' | 'codex',
-  turn: 'in_progress' | 'needs_you',
+  turn: 'in_progress' | 'needs_you' | 'failed',
   facts: readonly string[] = [],
 ): WorkReportSessionSource {
   return {
@@ -192,9 +198,8 @@ function workReport(
   };
 }
 
-// Release captain's workers as Work projects them (lab `work-W1`: two need you, two still working).
-const WORK_GROUPS = groupWorkByState(
-  projectWork({
+// Release captain's workers as Work projects them: two wait, two still work.
+const WORK_PROJECTION = projectWork({
     sessionId: 'bot-rc',
     reportSessions: [
       workReport('smoke', 'Smoke test on Pixel 8', 'codex', 'needs_you'),
@@ -220,14 +225,18 @@ const WORK_GROUPS = groupWorkByState(
     ownTriggerRunIds: new Set(),
     describeAgentStatus: () => 'Running',
     describeProgress: ({ completed, total }) => `${completed} of ${total}`,
-  }),
-);
+  });
+const WORK_GROUPS = groupWorkByState(WORK_PROJECTION);
 
-const NEEDS_YOU_TITLE = WORK_STATE_SECTIONS.find((section) => section.key === 'needsYou')!.title;
+const WAITING_WORK = {
+  sessionId: 'bot-rc',
+  projection: WORK_PROJECTION,
+  agentActivity: { entries: [], subagents: [] },
+} as unknown as SessionWorkSources;
 const NO_TITLE_TAILS: ReadonlyMap<string, number> = new Map();
 const NO_ROWS: ReadonlyMap<never, never> = new Map<never, never>();
 
-function useSpecimenServerId(): string {
+export function useSpecimenServerId(): string {
   const accountScope = useActiveServerAccountScope();
   return accountScope?.serverId ?? getActiveServerSnapshot().serverId;
 }
@@ -240,6 +249,7 @@ function GroupScene() {
     [serverId],
   );
   const seeded = useSeededClientSessions(serverId, sessions);
+  const sources = React.useMemo(() => ({ ...WAITING_WORK, serverId }), [serverId]);
   const roster = React.useMemo<WorkRoster>(
     () => ({
       sessionId: 'bot-rc',
@@ -260,22 +270,19 @@ function GroupScene() {
   if (!seeded) return null;
   return (
     <>
-      {WORK_STATE_SECTIONS.filter(
-        (section) => section.key === 'needsYou' || section.key === 'working',
-      ).map((section) => (
+      {WORK_STATE_SECTIONS.filter((section) => section.key === 'working').map((section) => (
         <WorkStateSection
           key={section.key}
           section={section}
-          items={
-            section.key === 'needsYou'
-              ? WORK_GROUPS.needsYou
-              : WORK_GROUPS.working
-          }
+          items={[...WORK_GROUPS.needsYou, ...WORK_GROUPS.working]}
           loading={false}
           titleTailStartByKey={NO_TITLE_TAILS}
           roster={roster}
         />
       ))}
+      <SessionWorkSourcesProvider value={sources}>
+        <SessionWorkerQuestion sessionId="bot-rc" scopeId={null} />
+      </SessionWorkSourcesProvider>
     </>
   );
 }
@@ -357,7 +364,7 @@ function ResultsScene() {
     <QuestionSendGroup>
       <WorkSection
         testID="work-needs-you.results"
-        title={NEEDS_YOU_TITLE()}
+        title={describeWorkStatusBucket('needs_you')}
         count={waiting.length}
         countMode="attention"
         loading={false}

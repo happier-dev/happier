@@ -19444,7 +19444,7 @@ const ca: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `en depèn de ${lead}`,
-        asksQuestion: 'fa una pregunta',
+        asksQuestion: 'espera la teva resposta',
         needsApproval: ({ tool }) => `demana aprovació: ${tool}`,
         asksPermission: 'demana permís',
     },

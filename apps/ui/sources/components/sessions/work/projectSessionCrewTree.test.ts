@@ -38,10 +38,11 @@ describe('projectSessionCrewTree', () => {
             ]),
             groups,
         });
-        expect(tree.groups.needsYou).toBe(groups.needsYou);
+        // The tree's own row says that it waits; no list beside it draws the member again.
+        expect(tree.groups.needsYou).toEqual([]);
         expect(tree.groups.working).toEqual([ordinaryRun, unrelated]);
-        expect(tree.roots[0]?.starts).toMatchObject([{ item: needsAnswer, statusOnly: true }]);
-        expect(tree.roots[1]?.starts[0]?.children[0]?.starts).toMatchObject([{ item: nested, statusOnly: false }]);
+        expect(tree.roots[0]?.starts).toMatchObject([{ item: needsAnswer, waiting: true }]);
+        expect(tree.roots[1]?.starts[0]?.children[0]?.starts).toMatchObject([{ item: nested, waiting: false }]);
         expect(tree.roots[2]?.starts).toEqual([]);
     });
 
@@ -53,8 +54,8 @@ describe('projectSessionCrewTree', () => {
             rowIdByItemKey: new Map([[run.key, 'reviewer']]),
             groups: { needsYou: [run, helper], working: [], recent: [], archived: [] },
         });
-        expect(tree.roots[0]?.starts[0]).toMatchObject({ item: run, statusOnly: true, runHelpers: [helper] });
-        expect(tree.groups.needsYou).toEqual([run]);
+        expect(tree.roots[0]?.starts[0]).toMatchObject({ item: run, waiting: true, runHelpers: [helper] });
+        expect(tree.groups.needsYou).toEqual([]);
     });
 
     it('retains each start when the same admitted row is started more than once', () => {
@@ -101,7 +102,7 @@ describe('projectSessionCrewTree', () => {
             rowIdByItemKey: new Map([[run.key, 'reader']]),
             groups: { needsYou: [], working: [run], recent: [], archived: [] },
         });
-        expect(tree.roots[0]?.starts).toMatchObject([{ item: run, statusOnly: false }]);
+        expect(tree.roots[0]?.starts).toMatchObject([{ item: run, waiting: false }]);
         expect(tree.groups.working).toEqual([]);
     });
 });

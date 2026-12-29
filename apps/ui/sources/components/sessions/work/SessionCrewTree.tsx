@@ -1,13 +1,15 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionCrewRowTitleV1, type SessionCrewRosterV1, type SessionCrewRowV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { HappierWorkStatusWord, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { SessionSubagentRow, type ReadParentRunPress } from '@/components/sessions/agents/list/SessionSubagentRow';
@@ -94,6 +96,8 @@ type CrewTreeControls = Readonly<{
     /** Whether every report of this Session is read, so a Session row without a start is known to have none. */
     reportsRead: boolean;
     onOpenItem: (item: WorkItem) => void;
+    /** Leads to the question a helper waits with; its open button still opens the helper. */
+    onPressWaiting: (item: WorkItem) => void;
     readRun: (item: WorkItem) => CrewTreeRun | null;
     renderArchivedAction: (item: WorkItem) => React.ReactNode;
     /** Opens a row that hasn't started, to change or remove it here. Only its own Session's list offers it. */
@@ -296,7 +300,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
     presented: boolean;
     place: TreePlace;
 }>) {
-    const { item, statusOnly, runHelpers, children, roster } = props.start;
+    const { item, waiting, runHelpers, children, roster } = props.start;
     const { row } = props.branch;
     const title = readSessionCrewRowTitleV1(row);
     const job = row.job;
@@ -315,7 +319,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
     const status = <StatusWord word={item.status.word} tone={item.status.tone} />;
     if (item.open.kind !== 'session') {
         return <>
-            {statusOnly ? <Item {...header} rightElement={status} testID={`session-crew-status:${item.key}`} />
+            {waiting ? <Item {...header} rightElement={status} testID={`session-crew-status:${item.key}`} onPress={() => props.onPressWaiting(item)} />
                 : run ? <CrewRunRow {...header} run={run} sessionId={props.sessionId} serverId={props.serverId} rightElement={status} />
                     : <Item {...header} rightElement={status} onPress={() => props.onOpenItem(item)} />}
             {runHelpers?.map(helper => {
@@ -350,18 +354,23 @@ function CrewStart(props: CrewBranchControls & Readonly<{
                 <Item
                     {...headerProps}
                     {...header}
-                    testID={statusOnly ? `session-crew-status:${item.key}` : `session-crew-open:${item.key}`}
-                    rightElementOutsidePressable={expanded && Boolean(edits.onAddRow || !statusOnly)}
-                    rightElement={expanded && (edits.onAddRow || !statusOnly) ? <View style={styles.end}>
+                    testID={waiting ? `session-crew-status:${item.key}` : `session-crew-open:${item.key}`}
+                    rightElementOutsidePressable={expanded || waiting}
+                    rightElement={expanded ? <View style={styles.end}>
                         {edits.onAddRow ? <CrewAddUnder testID={`session-crew-add:${item.key}`} under={{ name: title }} onAdd={edits.onAddRow} /> : null}
-                        {statusOnly ? null : <IconButton
+                        <IconButton
                             testID={`session-crew-open-session:${item.key}`}
                             iconName="arrow-square-out"
                             variant="plain"
                             accessibilityLabel={t('common.open')}
                             onPress={() => props.onOpenItem(item)}
-                        />}
-                    </View> : <View style={styles.end}>{status}<DisclosureCaret expanded={expanded} /></View>}
+                        />
+                    </View> : <View style={styles.end}>
+                        {waiting ? <Pressable testID={`session-crew-question:${item.key}`} accessibilityRole="button"
+                            accessibilityLabel={t('sessionWork.row.a11y', { title, status: item.status.word })} hitSlop={8}
+                            onPress={() => props.onPressWaiting(item)}>{status}</Pressable> : status}
+                        <DisclosureCaret expanded={expanded} />
+                    </View>}
                 />
             )}
         >
@@ -399,6 +408,7 @@ function CrewBranchActivity(props: Readonly<{
     const session = useSessionViewShellSession(sessionId, serverId);
     const activity = useSessionAgentActivity({ sessionId, serverId, session });
     const open = useOpenSessionAgents({ target: { sessionId, serverId } });
+    const router = useRouter();
     const pendingById = new Map(pending.map(node => [node.row.rowId, node]));
     const started = new Set<string>();
     for (const entry of activity.entries) {
@@ -411,13 +421,16 @@ function CrewBranchActivity(props: Readonly<{
     const rows = activity.entries.map((entry: AgentActivityEntry, index) => {
         const node = entry.crewRowId === undefined ? undefined : pendingById.get(entry.crewRowId);
         const authored = node?.row.as === 'subagent' ? node.row : undefined;
-        const row = resolveSessionAgentActivityPresentation({ entry, subagent: activity.readSubagentForEntry(entry.id), sessionAgentId: props.agentId });
+        const subagent = activity.readSubagentForEntry(entry.id);
+        const row = resolveSessionAgentActivityPresentation({ entry, subagent, sessionAgentId: props.agentId });
+        const route = row.attention && subagent ? resolveSessionSubagentFullRoute({ sessionId, serverId, subagent }) : null;
+        const onPress = route ? () => router.push(route as never) : row.attention ? undefined : open;
         return <Item key={entry.id} testID={`session-crew-activity:${entry.id}`} {...treeRowProps(childPlace(props.place, props.before + index, count))}
             title={authored ? readSessionCrewRowTitleV1(authored) : row.title} titleStyle={styles.name} titleLines={2}
             icon={<AgentMarkGlyph agentId={row.agentId} iconName={row.iconName} size={MARK_SIZE} />}
             subtitle={authored?.job || joinHappierFacts(...row.facts)}
             rightElement={<StatusWord word={row.attention?.label ?? row.statusLabel} tone={row.statusTone} />}
-            density="compact" onPress={row.attention ? undefined : open} />;
+            density="compact" onPress={onPress} />;
     });
     return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted} serverId={serverId} sessionAgentId={props.agentId} sessionAgentTargetKey={readCrewStartingAgentTargetKey(session)}
         place={childPlace(props.place, count - 1, count)} crewReferences={props.crewReferences} source={props.source} {...props.edits} /> : null}</>;

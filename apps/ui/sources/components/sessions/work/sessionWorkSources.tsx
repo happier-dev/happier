@@ -60,6 +60,7 @@ export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInst
 import { readSessionRelationRecord, selectSessionAncestorIds, selectSessionReports } from './reportSubtree';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
+import { WorkerQuestionChoiceProvider } from './workerQuestionChoice';
 import {
     EMPTY_WORK_SUMMARY,
     areWorkSummariesEqual,
@@ -100,7 +101,7 @@ export function SessionWorkSourcesProvider(props: Readonly<{ value: SessionWorkS
     return (
         <SessionWorkSourcesContext.Provider value={props.value}>
             <SessionWorkPresentationContext.Provider value={presentationRef}>
-                {props.children}
+                <WorkerQuestionChoiceProvider>{props.children}</WorkerQuestionChoiceProvider>
             </SessionWorkPresentationContext.Provider>
         </SessionWorkSourcesContext.Provider>
     );

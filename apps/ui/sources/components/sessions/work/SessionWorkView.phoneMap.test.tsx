@@ -89,6 +89,8 @@ await import('@/components/tools/renderers/workflow/AskUserQuestionView');
 const { Item } = await import('@/components/ui/lists/Item');
 const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
 const { SessionWorkView } = await import('./SessionWorkView');
+const { SessionWorkerQuestion } = await import('./SessionWorkerQuestion');
+const { groupWorkByState } = await import('./workProjection');
 const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
 const { readSessionPresentationAdapterAtAddress } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
@@ -121,8 +123,8 @@ function CountedWorkMap(props: Readonly<{ serverId: string; counter: ReturnType<
 }
 
 function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane?: (pane: AppPaneScopeApi) => void;
-    presentationTarget?: boolean; showWork?: boolean; workPresented?: boolean;
-    children?: React.ReactNode;
+    presentationTarget?: boolean; showWork?: boolean; workPresented?: boolean; onRevealComposer?: () => void;
+    children?: React.ReactNode; showComposerQuestion?: boolean;
     onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void }>) {
     const sessionId = props.sessionId ?? 'lead';
     const activity = useSessionAgentActivity({ sessionId, serverId: props.serverId });
@@ -130,7 +132,7 @@ function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane
         ownerMetadata: storage.getState().sessions[sessionId]?.metadata ?? null, agentActivity: activity });
     React.useLayoutEffect(() => props.onSources?.(sources), [props.onSources, sources]);
     const scopeId = createSessionPaneScopeId(sessionId, props.serverId);
-    const workView = props.showWork !== false ? <SessionWorkView sessionId={sessionId} serverId={props.serverId} scopeId={scopeId} /> : null;
+    const workView = props.showWork !== false ? <SessionWorkView sessionId={sessionId} serverId={props.serverId} scopeId={scopeId} onRevealComposer={props.onRevealComposer} /> : null;
     return <SessionWorkSourcesProvider value={sources}>
         {props.presentationTarget ? <SessionPresentedSurfacePresentationTarget sessionId="lead" serverId={props.serverId}
             presented openBoard={() => ({ status: 'unavailable' })}
@@ -138,6 +140,9 @@ function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane
             openFullSurface={() => ({ status: 'unavailable' })} /> : null}
         <AppPaneProvider>
             {props.children}
+            {props.showComposerQuestion && sources.projection.summary.needsYou > 0 ? (
+                <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={groupWorkByState(sources.projection).needsYou} />
+            ) : null}
             {props.onPane ? <PaneProbe scopeId={scopeId} onPane={props.onPane} /> : null}
             <PaneHeaderSlotProvider>
                 <WorkHeader />
@@ -389,6 +394,8 @@ describe('phone Work List → Map', () => {
 
     it('moves an admitted report into Crew and mounts its own subagents only while expanded', async () => {
         const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-crew.test', serverIdentityId: 'srv_work_crew', accountId: 'account',
             request: async url => {
@@ -457,6 +464,24 @@ describe('phone Work List → Map', () => {
             await show({ lead, builder: child });
             await pressTestInstanceAsync(row()!);
             expect(activity()).not.toBeNull();
+            const requestId = buildRunScopedExecutionPermissionRequestId({
+                runId: 'audit-run', controllerOccurrenceId: 'audit', providerRequestId: 'confirm',
+            });
+            await show({ lead, builder: { ...child, agentState: { requests: {
+                [requestId]: {
+                    tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', createdAt,
+                    questionV1: { mode: 'wait', type: 'decision', lasting: false }, currentHandler: { kind: 'person' },
+                    arguments: { questions: [{ id: 'check', question: 'Review the audit?', selection: 'single',
+                        options: [{ id: 'yes', label: 'Yes' }, { id: 'later', label: 'Later' }] }] },
+                },
+            } } } });
+            expect(activity()).not.toBeNull();
+            routerPush.mockClear();
+            await pressTestInstanceAsync(activity()!);
+            expect(routerPush).toHaveBeenLastCalledWith(buildScopedSessionRouteHref({
+                sessionId: 'builder', serverId, suffix: '/runs/audit-run',
+            }));
+            await show({ lead, builder: child });
             await pressTestInstanceAsync(row()!);
             expect(activity()).toBeNull();
             // The lead says its own state, not its member's.
@@ -807,7 +832,7 @@ describe('phone Work List → Map', () => {
         }
     });
 
-    it('moves a Side Conversation with a pending Run question from Working into a Needs you card', async () => {
+    it('keeps a Run that asks in the list and shows its question where the person answers', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-run-question.test', serverIdentityId: 'srv_work_run_question', accountId: 'account',
             request: async url => {
@@ -836,7 +861,7 @@ describe('phone Work List → Map', () => {
         storage.setState({ sessions: { lead }, sessionMessages: {
             lead: createSessionMessagesFixture({ messageIdsOldestFirst: [run.id], messagesById: { [run.id]: run }, messagesVersion: 1 }),
         } });
-        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+        const screen = await renderScreen(<WorkHost serverId={serverId} showComposerQuestion />, {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
         });
         try {
@@ -852,7 +877,9 @@ describe('phone Work List → Map', () => {
                     },
                 } } }]);
             });
-            expect(screen.findHostByTestId('session-work-state-working')).toBeNull();
+            // Its row stays in the one list, and the question is asked once, above the message field.
+            expect(screen.findHostByTestId('session-work-state-needsYou')).toBeNull();
+            expect(screen.findHostByTestId('session-work-state-working')).not.toBeNull();
             expect(screen.findHostByTestId(`session-work-needs-you:${key}`)).not.toBeNull();
             expect(screen.findHostByTestId(`session-work-needs-you-prompts:${key}`)).not.toBeNull();
         } finally {
@@ -860,6 +887,143 @@ describe('phone Work List → Map', () => {
             storage.setState(initial, true);
         }
     });
+
+    it('selects the second waiting worker and answers its original Run request before returning to the Session helper', async () => {
+        const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
+        const answers: unknown[] = [];
+        const requests: string[] = [];
+        const calls: Array<{ method: string; parameters: string }> = [];
+        const runId = 'run_side_conversation';
+        const requestId = buildRunScopedExecutionPermissionRequestId({
+            runId, controllerOccurrenceId: 'occurrence', providerRequestId: 'side-conversation-question',
+        });
+        const turnId = 'worker-turn';
+        const createdAt = Date.now();
+        const session = createSessionFixture({ id: 'lead', encryptionMode: 'plain', ...workingTurn(), agentState: { requests: {
+            [requestId]: {
+                tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', turnId, createdAt,
+                questionV1: { mode: 'wait', type: 'decision', lasting: false },
+                currentHandler: { kind: 'person' },
+                arguments: { questions: [{
+                    id: 'format', question: 'Which format should the worker use?', selection: 'single', required: true,
+                    options: [{ id: 'plain', label: 'Plain text' }, { id: 'bullets', label: 'Bullets' }],
+                }] },
+            },
+        } } });
+        const response = createPlainSessionByIdResponseFixture(session);
+        const machineId = session.metadata?.machineId;
+        if (!machineId) throw new Error('Expected the parent Session Machine');
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account' });
+        const { emitWithAck } = createSocketIoBoundaryStub().socket;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-selected-question.test', serverIdentityId: 'srv_work_selected_question', accountId: 'account',
+            configureSocket(socket) {
+                configureConnectedServerSocketBoundary(socket);
+                vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+                socket.emitWithAck = async (event, payload) => {
+                    if (event !== SOCKET_RPC_EVENTS.CALL) return emitWithAck(event, payload);
+                    calls.push({ method: payload.method, parameters: typeof payload.params });
+                    if (payload.method !== 'lead:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
+                        return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
+                    }
+                    const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(payload.params);
+                    if (!parsed.success) return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
+                    answers.push(parsed.data);
+                    return { ok: true, result: { ok: true } };
+                };
+            },
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                requests.push(`${init?.method ?? 'GET'} ${path}`);
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/v2/sessions/lead') return Response.json(response);
+                if (path === '/v1/machines') return Response.json([machine]);
+                if (path === `/v1/machines/${machineId}`) return Response.json({ machine });
+                if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(init.body, id => id === machineId ? machine : null);
+                }
+                return null;
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const lead = { ...session, serverId };
+        const helperKey = 'session:question-helper';
+        const runKey = `agent:execution_run:${runId}`;
+        const intermediate = createSessionFixture({ id: 'intermediate-helper', serverId, manager: { sessionId: lead.id }, ...workingTurn() });
+        const helper = createSessionFixture({ id: 'question-helper', serverId, manager: { sessionId: intermediate.id },
+            ...workingTurn(), agentState: { requests: {
+                'helper-question': {
+                    ...session.agentState!.requests![requestId]!,
+                    arguments: { questions: [{ id: 'format', question: 'Where should the helper put the result?',
+                        selection: 'single', options: [{ id: 'here', label: 'Here' }, { id: 'there', label: 'There' }] }] },
+                },
+            } },
+        });
+        const run = createToolCallMessageFixture({ id: 'run-launch', createdAt, tool: {
+            id: 'run-launch', name: 'SubAgentRun', state: 'running', input: { runId, backendId: 'codex' },
+            createdAt, startedAt: createdAt, completedAt: null, description: null,
+        } });
+        const onRevealComposer = vi.fn();
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        storage.getState().applySessions([lead, intermediate, helper]);
+        storage.setState({ sessionMessages: {
+            lead: createSessionMessagesFixture({ messageIdsOldestFirst: [run.id], messagesById: { [run.id]: run }, messagesVersion: 1 }),
+        } });
+        const screen = await renderScreen(<WorkHost serverId={serverId} onRevealComposer={onRevealComposer} showComposerQuestion />,
+            { wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider> });
+        try {
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
+            const runRow = screen.findByTestId(`session-work-row:${runKey}`)
+                ?? screen.findByTestId(`session-subagent-row:execution_run:${runId}`);
+            expect(runRow).not.toBeNull();
+            await pressTestInstanceAsync(runRow!);
+            expect(onRevealComposer).toHaveBeenCalledOnce();
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${runKey}`)).not.toBeNull();
+            const option = await waitForHomeGovernance(() => {
+                const choice = screen.findHostByTestId('ask-user-question.option:0:0');
+                expect(choice).not.toBeNull();
+                return choice!;
+            });
+            await pressTestInstanceAsync(option, 'Plain text');
+            await screen.pressByTestIdAsync(`session-work-needs-you-fold:${runKey}`);
+            await screen.pressByTestIdAsync(`session-work-needs-you-fold:${runKey}`);
+            await screen.pressByTestIdAsync('session-work-needs-you-next');
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
+            await screen.pressByTestIdAsync('session-work-needs-you-next');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('question-group-send')).not.toBeNull());
+            await screen.pressByTestIdAsync('question-group-send');
+            await waitForHomeGovernance(() => expect(answers, JSON.stringify({ requests: [...new Set(requests)], calls }))
+                .toEqual([expect.objectContaining({ id: requestId, turnId, requestCreatedAt: createdAt,
+                    approved: true, answers: { format: ['plain'] } })]));
+            await act(async () => storage.getState().applySessions([{ ...lead, agentState: { requests: {} } }]));
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
+
+            const blocked = createSessionFixture({ id: 'blocked-helper', serverId, manager: { sessionId: 'lead' },
+                active: false, activeAt: createdAt - 3_600_000, presence: undefined, viewer: createSessionViewerFixture(),
+                pendingCount: 1, pendingBlockedCount: 0, pendingFromOthersCount: 1,
+                metadata: { path: '/repo', host: 'devbox', lifecycleState: 'stopped', lifecycleStateSince: createdAt - 1_000 },
+            });
+            await act(async () => storage.getState().applySessions([blocked]));
+            routerPush.mockClear();
+            await screen.pressByTestIdAsync('session-work-row:session:blocked-helper');
+            expect(routerPush).toHaveBeenCalledExactlyOnceWith(buildScopedSessionRouteHref({ sessionId: blocked.id, serverId }));
+            expect(onRevealComposer).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    });
+
     it('settles Map and commits nothing for unrelated Session arrivals', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-map-counts.test', serverIdentityId: 'srv_work_map_counts', accountId: 'account',

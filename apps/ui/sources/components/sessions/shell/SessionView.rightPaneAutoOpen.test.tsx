@@ -23,6 +23,7 @@ installDisconnectedServerSocketBoundary();
 let pathname = '/session/s1';
 let urlParams: Record<string, string> = {};
 let resetRouterParams = () => {};
+let showComposerInstruments = false;
 const setParams = vi.fn();
 const pendingRequests: string[] = [];
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
@@ -60,7 +61,13 @@ vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
 }));
 vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({ SessionPaneHeader: () => null }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({ ChatList: () => React.createElement('ChatList') }));
-vi.mock('@/components/sessions/agentInput', () => ({ AgentInput: () => null }));
+vi.mock('@/components/sessions/agentInput', async () => {
+    const { SessionInstrumentStrip } = await import('@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip');
+    type StatusProps = Pick<React.ComponentProps<typeof SessionInstrumentStrip>, 'statusBadges' | 'activeStatusBadgeKey' | 'onActiveStatusBadgeKeyChange'>;
+    return { AgentInput: ({ statusBadges, activeStatusBadgeKey, onActiveStatusBadgeKeyChange }: StatusProps) => showComposerInstruments
+        ? <SessionInstrumentStrip statusBadges={statusBadges} activeStatusBadgeKey={activeStatusBadgeKey} onActiveStatusBadgeKeyChange={onActiveStatusBadgeKeyChange} />
+        : null };
+});
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({ SessionHeaderActionMenu: () => null }));
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({ AttachmentFilePicker: () => null }));
 
@@ -95,6 +102,7 @@ async function renderSessionView() {
 describe('SessionView (right pane auto-open)', () => {
     beforeEach(async () => {
         pathname = '/session/s1';
+        showComposerInstruments = false;
         urlParams = {};
         // The router keeps the params a Session wrote to its address.
         resetRouterParams();
@@ -154,6 +162,50 @@ describe('SessionView (right pane auto-open)', () => {
     it('does not open right pane when the setting is disabled', async () => {
         await renderSessionView();
         expect(pane.scopeState?.right?.isOpen ?? false).toBe(false);
+    });
+
+    it('opens Work from its badge and opens the same badge as a popover when the Session has a goal', async () => {
+        const { SessionWorkStatePopover } = await import('@/components/sessions/workState/SessionWorkStatePopover');
+        const { SessionWorkerQuestion } = await import('@/components/sessions/work/SessionWorkerQuestion');
+        showComposerInstruments = true;
+        const lead = storage.getState().sessions.s1!;
+        const badgeId = 'session-work-state-status-badge';
+        const now = Date.now();
+        const worker = createSessionFixture({ id: 'worker', serverId: account.home.id,
+            manager: { sessionId: lead.id }, active: true, activeAt: now, presence: 'online', latestTurnStatus: 'in_progress',
+            latestTurnStatusObservedAt: now,
+        });
+        storage.getState().applySessions([worker]);
+        const screen = await renderSessionView();
+        // A working helper needs no question surface or Work-source subscription in the composer.
+        expect(screen.findAllByType(SessionWorkerQuestion.type)).toHaveLength(0);
+        await screen.pressByTestIdAsync(badgeId);
+        expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
+        await act(async () => {
+            pane.closeRight();
+            storage.getState().applySessions([{ ...lead, metadata: { ...lead.metadata!, sessionWorkStateV1: {
+                v: 1, backendId: 'codex', updatedAt: now, items: [
+                    { id: 'goal:review', kind: 'goal', origin: 'vendor', status: 'active', title: 'Review the work', updatedAt: now },
+                ],
+            } } }]);
+        });
+        expect(screen.findHostByTestId(badgeId)?.props.accessibilityState?.expanded).toBe(false);
+        await screen.pressByTestIdAsync(badgeId);
+        expect(screen.findHostByTestId(badgeId)?.props.accessibilityState?.expanded).toBe(true);
+        expect(screen.findByType(SessionWorkStatePopover).props).toMatchObject({ open: true, snapshot: { items: [
+            expect.objectContaining({ id: 'goal:review' }),
+        ] } });
+        expect(pane.scopeState?.right?.isOpen).toBe(false);
+
+        await act(async () => storage.getState().applySessions([{ ...worker, agentState: { requests: {
+            'review-question': {
+                tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', turnId: 'review', createdAt: now,
+                questionV1: { mode: 'wait', type: 'decision', lasting: false }, currentHandler: { kind: 'person' },
+                arguments: { questions: [{ id: 'review', question: 'Review the work?', selection: 'single',
+                    options: [{ id: 'yes', label: 'Yes' }, { id: 'later', label: 'Later' }] }] },
+            },
+        } } }]));
+        expect(screen.findHostByTestId('session-work-needs-you-prompts:session:worker')).not.toBeNull();
     });
 
     it('keeps URL pane sync enabled when multi-pane setting is unset', async () => {

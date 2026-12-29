@@ -295,6 +295,7 @@ import { usageResetStartFailureMessage } from "@/components/settings/usage/widge
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
+import { SessionWorkerQuestion } from "@/components/sessions/work/SessionWorkerQuestion";
 import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
 import { groupWorkByState, type WorkItem } from "@/components/sessions/work/workProjection";
 
@@ -2206,7 +2207,8 @@ export function useSessionComposerController({
             icon: botWorkHeader
                 ? () => <SessionBotFace facts={botWorkHeader.face} size={16} motion={false} />
                 : (tint) => <Icon name={iconName} size={14} color={tint} />,
-            renderPopover: ({ open, anchorRef, onRequestClose }) => (
+            // Work alone opens Work. A goal, a workflow or a Bot has controls of its own, which its popover holds.
+            ...(!presentation && !botWorkHeader ? { onPress: openSessionWork } : { renderPopover: ({ open, anchorRef, onRequestClose }) => (
                 <SessionWorkStatePopover
                     open={open}
                     anchorRef={anchorRef}
@@ -2223,9 +2225,9 @@ export function useSessionComposerController({
                     onSetGoal={canEditSessionGoals ? setSessionGoalForView : undefined}
                     onClearGoal={canEditSessionGoals ? clearSessionGoalForView : undefined}
                 />
-            ),
+            ) }),
         }];
-    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
+    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
     const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
         return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
     }, [settings.usageLimitRecoverySettingsV1]);
@@ -8117,6 +8119,9 @@ export function useSessionComposerController({
             ) : null}
             <PendingNavigationSettledNotice address={companionAddress} />
             <PendingNavigationPill address={companionAddress} presentation="composer" composerText={composerTextStore} />
+            {sessionWorkSources?.sessionId === sessionId && workSummary && workSummary.needsYou > 0 ? (
+                <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou} />
+            ) : null}
             </SessionComposerCardStack>
             <SessionComposerAgentInput
                 composerRef={activeComposerRef}

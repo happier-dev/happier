@@ -53,5 +53,5 @@ export function WorkCrewScene({ serverId, guest }: Readonly<{ serverId: string; 
   if (!useSeededClientSessions(serverId, sessions)) return null;
   return <SessionCrewTree inner={TREE.roots} groups={GROUPS} roles={ROLES} title="Ship 3.0" sessionId={LEAD_ID} serverId={serverId}
     presented={false} reportsRead leadAgentId="claude" leadStatus={GROUPS.working[0]?.status}
-    onOpenItem={noop} readRun={() => null} renderArchivedAction={() => null} />;
+    onOpenItem={noop} onPressWaiting={noop} readRun={() => null} renderArchivedAction={() => null} />;
 }

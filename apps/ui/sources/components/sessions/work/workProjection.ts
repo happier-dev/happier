@@ -186,6 +186,8 @@ export function endsWithQuietTime(item: Pick<WorkItem, 'atMs' | 'status'>): bool
 export type WorkSummary = Readonly<{
     outstanding: number;
     needsYou: number;
+    /** Of `needsYou`, those that wait for the answer to a question. */
+    questions?: number;
     stalled: number;
     sessions: number;
     runs: number;
@@ -542,6 +544,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         ? runRowById.get(item.operation.snapshot.operationId) : undefined;
     let outstanding = 0;
     let needsYou = 0;
+    let questions = 0;
     let stalled = 0;
     for (const item of [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands]) {
         const runRow = readOwnRunRow(item);
@@ -550,7 +553,10 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         if (item.status.bucket === 'needs_you' && !isWorkNeedsYouStatus(item.status)) continue;
         if (item.kind === 'session' ? !isOutstandingSession(item.status.bucket, itemStalled) : !isOutstanding(item.status.bucket)) continue;
         outstanding += 1;
-        if (isWorkNeedsYouStatus(item.status)) needsYou += 1;
+        if (isWorkNeedsYouStatus(item.status)) {
+            needsYou += 1;
+            if (item.status.attentionType === 'decision') questions += 1;
+        }
         if (itemStalled) stalled += 1;
     }
 
@@ -564,6 +570,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         summary: {
             outstanding,
             needsYou,
+            ...(questions > 0 ? { questions } : {}),
             stalled,
             sessions: sessions.length,
             runs: workflows.length + backgroundRuns.length + projectCommands.filter((item) => !readOwnRunRow(item)).length,
@@ -604,6 +611,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
 export function areWorkSummariesEqual(a: WorkSummary, b: WorkSummary): boolean {
     return a.outstanding === b.outstanding
         && a.needsYou === b.needsYou
+        && a.questions === b.questions
         && a.stalled === b.stalled
         && a.sessions === b.sessions
         && a.runs === b.runs;

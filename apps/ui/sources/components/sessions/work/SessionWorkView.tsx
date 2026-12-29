@@ -65,7 +65,6 @@ import { HappierSurfaceStateFit, HappierWorkDisclosureLine, HAPPIER_WORK_PANE_ME
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -87,9 +86,8 @@ import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
-import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
-import { WorkNeedsYouCard } from './WorkNeedsYouCard';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { readWorkerQuestionTarget, useWorkerQuestionChoice } from './workerQuestionChoice';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import { useSessionArchivedReports } from './useSessionArchivedReports';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
@@ -387,6 +385,21 @@ export const SessionWorkView = React.memo((props: Readonly<{
         active: view === 'map',
     });
 
+    // A row that waits leads to its question above the message field; everything else opens as before.
+    const { show: showWorkerQuestion } = useWorkerQuestionChoice();
+    const { onRevealComposer } = props;
+    const pressItem = React.useCallback((item: WorkItem) => {
+        if (!readWorkerQuestionTarget(item, normalizeSessionAddress(sessionServerId, props.sessionId))) return openItem(item);
+        showWorkerQuestion(item.key);
+        onRevealComposer?.();
+    }, [onRevealComposer, openItem, props.sessionId, sessionServerId, showWorkerQuestion]);
+    const pressSubagent = React.useCallback((subagent: SessionSubagent) => {
+        const waiting = projection?.backgroundRuns.find(item => item.status.bucket === 'needs_you'
+            && item.open.kind === 'agent_activity' && item.open.subagentId === subagent.id);
+        if (waiting) pressItem(waiting);
+        else openSubagentPreview(subagent);
+    }, [openSubagentPreview, pressItem, projection?.backgroundRuns]);
+
     // The invitation is for a Session that never started anything: an archived child is something it did.
     const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null
         && archivedReports.failure === null && !hasCrew;
@@ -614,7 +627,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         () => ({ line: headerLine, action: headerAction, menuActions }),
         [headerAction, headerLine, menuActions],
     ));
-    const stateGroups = crewTree?.groups ?? fullStateGroups;
+    const stateGroups = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
     const recentCount = stateGroups?.recent.length ?? 0;
     // The digest repeats a Session row only where the lab does: one that needs you. A Working or Recent
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
@@ -681,12 +694,12 @@ export const SessionWorkView = React.memo((props: Readonly<{
         rowByEntryId: agentRowByEntryId,
         activityPreviewById: EMPTY_STRING_MAP,
         originLabelById: EMPTY_STRING_MAP,
-        onOpenItem: openItem,
+        onOpenItem: pressItem,
         onShowItemInTranscript: showItemInTranscript,
         onOpenPreview: NOOP_SUBAGENT,
         readFullPress: NO_SUBAGENT_FULL_PRESS,
         onLaunchTeammate: null,
-    }), [agentRowByEntryId, openItem, props.sessionId, sessionServerId, showItemInTranscript]);
+    }), [agentRowByEntryId, pressItem, props.sessionId, sessionServerId, showItemInTranscript]);
 
     const liveRoster = React.useMemo<WorkRoster>(() => ({
         ...stableRoster,
@@ -694,13 +707,13 @@ export const SessionWorkView = React.memo((props: Readonly<{
         sessionAgentId,
         activityPreviewById,
         originLabelById,
-        onOpenPreview: openSubagentPreview,
+        onOpenPreview: pressSubagent,
         readParentRunPress,
         readFullPress: readSubagentFullPress,
         onLaunchTeammate,
     }), [
         activityPreviewById, onLaunchTeammate, readSubagentFullPress,
-        openSubagentPreview, originLabelById, readParentRunPress, session, sessionAgentId, stableRoster,
+        pressSubagent, originLabelById, readParentRunPress, session, sessionAgentId, stableRoster,
     ]);
 
     const readCrewRun = React.useCallback((item: WorkItem): CrewTreeRun | null => {
@@ -710,11 +723,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
         return {
             row,
             activityPreview: item.status.bucket === 'working' ? activityPreviewById.get(subagent.id) : undefined,
-            onPress: () => openSubagentPreview(subagent),
+            onPress: () => pressSubagent(subagent),
             readParentRunPress,
             onOpenFull: readSubagentFullPress(subagent),
         };
-    }, [activityPreviewById, agentRowByEntryId, readSubagentFullPress, openSubagentPreview, readParentRunPress]);
+    }, [activityPreviewById, agentRowByEntryId, readSubagentFullPress, pressSubagent, readParentRunPress]);
     const renderCrewArchivedAction = React.useCallback((item: WorkItem) => item.open.kind === 'session' ? (
         <WorkRowUnarchive sessionId={item.open.sessionId} serverId={sessionServerId} title={item.title} />
     ) : null, [sessionServerId]);
@@ -787,22 +800,13 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 items={stateGroups[section.key]}
                                 loading={false}
                                 titleTailStartByKey={titleTailStartByKey}
-                                roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId, section.key === 'needsYou' && sessionServerId !== null) ? liveRoster : stableRoster}
+                                roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId) ? liveRoster : stableRoster}
                             />
                         )) : undefined}
                             </SessionStepWork>
                         </>
                     ) : (<>
                     {phone && !nothingYet ? <View style={styles.phoneTabs}>{viewTabs}</View> : null}
-                    {stateGroups && stateGroups.needsYou.length > 0 ? (
-                        <WorkStateSection
-                            section={NEEDS_YOU_SECTION}
-                            items={stateGroups.needsYou}
-                            loading={false}
-                            titleTailStartByKey={titleTailStartByKey}
-                            roster={sectionHasRosterSegment(stateGroups.needsYou, agentRowByEntryId, sessionServerId !== null) ? liveRoster : stableRoster}
-                        />
-                    ) : null}
                     {presented && session && sessionServerId ? <BotTemplateFinishSetup session={session} serverId={sessionServerId}
                         onOpenConnections={props.onOpenConnections} onRevealComposer={props.onRevealComposer}
                         onOpenAutomations={props.onOpenAutomations} /> : null}
@@ -835,6 +839,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             presented={presented}
                             reportsRead={crewReportsRead}
                             onOpenItem={openItem}
+                            onPressWaiting={pressItem}
                             readRun={readCrewRun}
                             renderArchivedAction={renderCrewArchivedAction}
                             accountMissing={accountMissing}
@@ -893,7 +898,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     ) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (
-                        WORK_STATE_SECTIONS.slice(1).map((section) => (
+                        WORK_STATE_SECTIONS.map((section) => (
                             <WorkStateSection
                                 key={section.key}
                                 section={section}
@@ -904,7 +909,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 // its place instead of claiming nothing is going.
                                 loading={section.key === 'working' && holdWorkingPlace}
                                 titleTailStartByKey={titleTailStartByKey}
-                                roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId, section.key === 'needsYou' && sessionServerId !== null) ? liveRoster : stableRoster}
+                                roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId) ? liveRoster : stableRoster}
                             />
                         ))
                     ) : null}
@@ -990,18 +995,23 @@ const inviteStyles = StyleSheet.create((theme) => ({
 
 type WorkStateSectionSpec = Readonly<{
     key: keyof WorkStateGroups;
-    /** "Needs you" and "Working" are the shared bucket labels; "Recent" is the Work list's own group. */
+    /** "In progress" holds what works and what waits for the person; "Recent" is what has settled. */
     title: () => string;
-    countMode: 'attention' | 'quiet' | 'none';
+    countMode: 'quiet' | 'none';
     /** Rows shown before "Show N more" (lab `convo-W2`: Recent stays short); null shows every row. */
     collapsedRows: number | null;
 }>;
 
 const RECENT_COLLAPSED_ROWS = 4;
-const NEEDS_YOU_SECTION = { key: 'needsYou', title: () => describeWorkStatusBucket('needs_you'), countMode: 'attention', collapsedRows: null } satisfies WorkStateSectionSpec;
+
+/** One list of what goes on: a helper that waits for the person leads it, and its own row says so. */
+function listWaitingFirst(groups: WorkStateGroups | null): WorkStateGroups | null {
+    return groups && groups.needsYou.length > 0
+        ? { ...groups, needsYou: EMPTY_ITEMS, working: [...groups.needsYou, ...groups.working] } : groups;
+}
+
 export const WORK_STATE_SECTIONS: readonly WorkStateSectionSpec[] = [
-    NEEDS_YOU_SECTION,
-    { key: 'working', title: () => describeWorkStatusBucket('working'), countMode: 'quiet', collapsedRows: null },
+    { key: 'working', title: () => t('inbox.actionOperations.sections.inProgress'), countMode: 'quiet', collapsedRows: null },
     { key: 'recent', title: () => t('sessionWork.states.recent'), countMode: 'none', collapsedRows: RECENT_COLLAPSED_ROWS },
     // Sessions this one led and archived: after everything live, short, each with its Unarchive.
     { key: 'archived', title: () => t('sessionWork.states.archived'), countMode: 'quiet', collapsedRows: 3 },
@@ -1026,31 +1036,19 @@ export type WorkRoster = Readonly<{
 
 type WorkStateSegment =
     | Readonly<{ kind: 'item'; item: WorkItem }>
-    | Readonly<{ kind: 'needs_you'; item: WorkItem; address: SessionAddress; runId?: string }>
     | Readonly<{ kind: 'roster'; key: string; rows: readonly SessionAgentActivityRow[] }>;
 
 /**
- * Sessions and Runs that need a person draw prompt cards. Other background runs and in-session
- * agents keep their roster menus, and consecutive roster items stay grouped under one team line.
+ * Background runs and in-session agents keep their roster menus, and consecutive roster items stay
+ * grouped under one team line.
  */
 function segmentWorkItems(
     items: readonly WorkItem[],
     rowByEntryId: ReadonlyMap<string, SessionAgentActivityRow>,
-    needsYouParent: SessionAddress | null,
 ): readonly WorkStateSegment[] {
     const segments: WorkStateSegment[] = [];
     let rosterRows: SessionAgentActivityRow[] | null = null;
     for (const item of items) {
-        if (needsYouParent && item.open.kind === 'session') {
-            rosterRows = null;
-            segments.push({ kind: 'needs_you', item, address: { ...needsYouParent, sessionId: item.open.sessionId } });
-            continue;
-        }
-        if (needsYouParent && item.kind === 'background_run' && item.open.kind === 'agent_activity' && item.open.runId) {
-            rosterRows = null;
-            segments.push({ kind: 'needs_you', item, address: needsYouParent, runId: item.open.runId });
-            continue;
-        }
         const row = item.open.kind === 'agent_activity' ? rowByEntryId.get(item.open.entryId) : undefined;
         if (row) {
             if (!rosterRows) {
@@ -1096,14 +1094,13 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
         [items, section.collapsedRows, expanded],
     );
     const hiddenCount = items.length - visibleItems.length;
-    const groupedQuestions = section.key === 'needsYou';
-    const { rowByEntryId, serverId, sessionId } = roster;
+    const { rowByEntryId } = roster;
     const segments = React.useMemo(
-        () => segmentWorkItems(visibleItems, rowByEntryId, groupedQuestions && serverId ? { serverId, sessionId } : null),
-        [groupedQuestions, rowByEntryId, serverId, sessionId, visibleItems],
+        () => segmentWorkItems(visibleItems, rowByEntryId),
+        [rowByEntryId, visibleItems],
     );
     const showAll = React.useCallback(() => setExpanded(true), []);
-    const body = items.length > 0 || props.loading ? (
+    return items.length > 0 || props.loading ? (
         <WorkSection
             testID={`session-work-state-${section.key}`}
             title={section.title()}
@@ -1113,15 +1110,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
         >
             {props.loadArchivedRowContent ? <ArchivedWorkRowDemand items={visibleItems} serverId={roster.serverId} /> : null}
             {segments.map((segment) => (
-                segment.kind === 'needs_you' ? (
-                    <WorkNeedsYouCard
-                        key={segment.item.key}
-                        item={segment.item}
-                        {...segment.address}
-                        runId={segment.runId}
-                        onOpen={roster.onOpenItem}
-                    />
-                ) : segment.kind === 'item' ? (
+                segment.kind === 'item' ? (
                     <WorkItemRow
                         key={segment.item.key}
                         item={segment.item}
@@ -1161,7 +1150,6 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
             ) : null}
         </WorkSection>
     ) : null;
-    return groupedQuestions ? <QuestionSendGroup>{body}</QuestionSendGroup> : body;
 });
 
 function ApprovalReviewerSheet(props: CustomModalInjectedProps & Readonly<{
@@ -1188,11 +1176,8 @@ const NO_SUBAGENT_FULL_PRESS = () => null;
 function sectionHasRosterSegment(
     items: readonly WorkItem[],
     rowByEntryId: ReadonlyMap<string, SessionAgentActivityRow>,
-    isNeedsYou: boolean,
 ): boolean {
     for (const item of items) {
-        if (isNeedsYou && item.open.kind === 'session') continue;
-        if (isNeedsYou && item.kind === 'background_run' && item.open.kind === 'agent_activity' && item.open.runId) continue;
         if (item.open.kind === 'agent_activity' && rowByEntryId.has(item.open.entryId)) return true;
     }
     return false;

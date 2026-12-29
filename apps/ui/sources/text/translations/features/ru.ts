@@ -19486,7 +19486,7 @@ const ru: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `подчиняется ${lead}`,
-        asksQuestion: 'задаёт вопрос',
+        asksQuestion: 'ждёт вашего ответа',
         needsApproval: ({ tool }) => `ждёт одобрения: ${tool}`,
         asksPermission: 'запрашивает разрешение',
     },

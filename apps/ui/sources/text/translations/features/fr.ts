@@ -19481,7 +19481,7 @@ const fr: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `rend compte à ${lead}`,
-        asksQuestion: 'pose une question',
+        asksQuestion: 'attend ta réponse',
         needsApproval: ({ tool }) => `demande l’accord : ${tool}`,
         asksPermission: 'demande l’autorisation',
     },

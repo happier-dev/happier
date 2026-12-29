@@ -19476,7 +19476,7 @@ const pl: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `raportuje do ${lead}`,
-        asksQuestion: 'zadaje pytanie',
+        asksQuestion: 'czeka na Twoją odpowiedź',
         needsApproval: ({ tool }) => `prosi o zgodę: ${tool}`,
         asksPermission: 'prosi o zgodę',
     },

@@ -19343,7 +19343,7 @@ const es: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `informa a ${lead}`,
-        asksQuestion: 'hace una pregunta',
+        asksQuestion: 'espera tu respuesta',
         needsApproval: ({ tool }) => `pide aprobación: ${tool}`,
         asksPermission: 'pide permiso',
     },

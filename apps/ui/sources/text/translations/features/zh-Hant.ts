@@ -19350,7 +19350,7 @@ const zhHant: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}，${status}`,
         reportsTo: ({ lead }) => `向 ${lead} 回報`,
-        asksQuestion: '有一個問題',
+        asksQuestion: '等待你的回答',
         needsApproval: ({ tool }) => `等待核准：${tool}`,
         asksPermission: '請求權限',
     },

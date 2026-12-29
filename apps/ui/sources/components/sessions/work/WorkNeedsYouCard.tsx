@@ -1,8 +1,7 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  HAPPIER_WORK_PANE_METRICS,
   HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX,
   HappierPressable,
   HappierWorkUpdateCard,
@@ -13,6 +12,7 @@ import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { QuestionGroupAsker } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { Icon } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import {
@@ -24,10 +24,14 @@ import { workTextStyle } from '@/components/work/workTextStyle';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { WorkerPendingPrompts } from './WorkerUpdateCard';
 import { WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import type { WorkItem } from './workProjection';
+
+/** A long question scrolls inside its card, so the message field and the last answer stay on screen. */
+const PROMPTS_WINDOW_SHARE = 0.4;
 
 /** How many questions one waiting ask carries: an AskUserQuestion can ask several at once. */
 function countAskedQuestions(request: PendingPermissionRequest): number {
@@ -65,24 +69,29 @@ export function describeWorkerAsks(
 }
 
 /**
- * One worker that needs the person, as one card under Work › Needs you (lab session-orchestration W1): its
- * mark and name, what it asks ("1 question · 1 permission") and the way to its chat, then each waiting
- * request answered in place through the worker's own approval custody (the same prompt owners the
- * composer, the peek and the Inbox use). Questions join the section's one Send (`QuestionSendGroup`).
+ * A helper that needs the person, above its lead's message field (`SessionWorkerQuestion`): its mark and
+ * name, what it asks ("1 question · 1 permission") and the way to its chat, then each waiting request
+ * answered in place through the worker's own approval custody (the same prompt owners the composer, the
+ * peek and the Inbox use). Pressing the name folds it to one line, so the conversation can be read.
  *
- * It reads the worker's requests only while mounted, and the section mounts it only while the worker
- * needs the person.
+ * It reads the worker's requests only while mounted, and is mounted only while the worker needs the person.
  */
 export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
   props: Readonly<{
     item: WorkItem;
     onOpen: (item: WorkItem) => void;
     runId?: string;
+    /** Several helpers wait: which one this is, and the way to the next. */
+    pager?: Readonly<{ position: number; total: number; onNext: () => void }>;
   }> & SessionAddress,
 ) {
   const { theme } = useUnistyles();
   const workTheme = useWorkTheme();
-  const { item, onOpen } = props;
+  const { item, onOpen, pager } = props;
+  // Beside a name, a phone has room for the way to its chat, not for its words; they stay its spoken name.
+  const phone = useDeviceType() === 'phone';
+  const [folded, setFolded] = React.useState(false);
+  const maxPromptsHeight = Math.round(useWindowDimensions().height * PROMPTS_WINDOW_SHARE);
   const address = React.useMemo<SessionAddress>(
     () => ({ serverId: props.serverId, sessionId: props.sessionId }),
     [props.serverId, props.sessionId],
@@ -105,7 +114,6 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
       />
     );
   return (
-    <View style={styles.frame}>
       <HappierWorkUpdateCard
         testID={`session-work-needs-you:${item.key}`}
         tone="neutral"
@@ -113,20 +121,43 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
         host={WORK_HOST}
         renderSurface={renderWorkUpdateCardSurface}
         mark={mark}
-        // Name, then what it asks beneath it, at every width (lab W1); the way to its chat stays on the right.
         title={
-          <View style={styles.heading}>
-            <Text numberOfLines={1} style={styles.title}>
-              {item.title}
-            </Text>
+          <HappierPressable
+            testID={`session-work-needs-you-fold:${item.key}`}
+            accessibilityLabel={joinHappierFacts(item.title, asks || item.status.word)}
+            accessibilityState={{ expanded: !folded }}
+            onPress={() => setFolded((current) => !current)}
+            style={styles.heading}
+          >
+            <View style={styles.name}>
+              <Text numberOfLines={1} style={styles.title}>
+                {item.title}
+              </Text>
+              <DisclosureCaret expanded={!folded} />
+            </View>
             {asks === null ? null : (
               <Text numberOfLines={1} style={styles.asks}>
                 {asks || item.status.word}
               </Text>
             )}
-          </View>
+          </HappierPressable>
         }
         meta={
+          <View style={styles.actions}>
+          {pager ? (
+            <HappierPressable
+              testID="session-work-needs-you-next"
+              accessibilityLabel={joinHappierFacts(t('common.next'), t('sessionWork.progress', { completed: pager.position, total: pager.total }))}
+              hitSlop={8}
+              onPress={pager.onNext}
+              style={({ hovered }) => [styles.open, hovered ? styles.openHovered : null]}
+            >
+              <Text numberOfLines={1} style={styles.openText}>
+                {t('sessionWork.progress', { completed: pager.position, total: pager.total })}
+              </Text>
+              <Icon name="caret-right" size={12} color={theme.colors.text.secondary} />
+            </HappierPressable>
+          ) : null}
           <HappierPressable
             testID={`session-work-needs-you-open:${item.key}`}
             accessibilityRole="link"
@@ -138,18 +169,23 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
               hovered ? styles.openHovered : null,
             ]}
           >
-            <Text numberOfLines={1} style={styles.openText}>
-              {t('sessionWork.needsYou.showInChat')}
-            </Text>
+            {phone ? null : (
+              <Text numberOfLines={1} style={styles.openText}>
+                {t('sessionWork.needsYou.showInChat')}
+              </Text>
+            )}
             <Icon
               name="arrow-up-right"
-              size={12}
+              size={phone ? 16 : 12}
               color={theme.colors.text.secondary}
             />
           </HappierPressable>
+          </View>
         }
       >
         {session && prompts ? (
+          // Folded keeps the prompts mounted: an answer begun in them is still there when it opens again.
+          <ScrollView style={{ maxHeight: maxPromptsHeight, display: folded ? 'none' : 'flex' }} keyboardShouldPersistTaps="handled">
           <QuestionGroupAsker.Provider value={item.title}>
             <WorkerPendingPrompts
               testID={`session-work-needs-you-prompts:${item.key}`}
@@ -158,18 +194,22 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
               prompts={prompts}
             />
           </QuestionGroupAsker.Provider>
+          </ScrollView>
         ) : null}
       </HappierWorkUpdateCard>
-    </View>
   );
 });
 
 const styles = StyleSheet.create((theme) => ({
-  // On the section title's edge (lab W1), one row inset in from the pane's column.
-  frame: {
-    marginTop: theme.space.s4,
-    marginBottom: theme.space.s8,
-    marginHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx,
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+  },
+  name: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s4,
   },
   heading: {
     minWidth: 0,
@@ -177,6 +217,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     ...workTextStyle('cardTitle'),
+    flexShrink: 1,
     color: theme.colors.text.primary,
   },
   asks: {

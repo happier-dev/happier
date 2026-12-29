@@ -550,7 +550,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
     });
   });
 
-  it('keeps WorkStateSection roster prop stable for needsYou and archived across unrelated session streaming ticks (R2-UI-12)', async () => {
+  it('keeps WorkStateSection roster prop stable for a waiting Session and archived across unrelated session streaming ticks (R2-UI-12)', async () => {
     const work = await renderWork({
       lead: { managedSessions: managed(1), receivedRuleCount: 0 },
       worker: { archivedAt: 10_000 },
@@ -563,7 +563,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
         work.screen.tree.root
           .findAll((node) => node.props?.section?.key === key && 'roster' in node.props)[0]?.props.roster;
 
-      const initialNeedsYouRoster = readSectionRoster('needsYou');
+      const initialNeedsYouRoster = readSectionRoster('working');
       const initialArchivedRoster = readSectionRoster('archived');
       expect(initialNeedsYouRoster).toBeDefined();
       expect(initialArchivedRoster).toBeDefined();
@@ -590,7 +590,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
             },
           });
         });
-        const nextNeedsYou = readSectionRoster('needsYou');
+        const nextNeedsYou = readSectionRoster('working');
         const nextArchived = readSectionRoster('archived');
         if (nextNeedsYou !== prevNeedsYou) {
           needsYouRosterChanges += 1;
