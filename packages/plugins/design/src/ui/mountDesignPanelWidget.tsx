@@ -333,6 +333,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     // The models are read the first time Keep improving opens, then kept for every later opening of it on this card.
     const [wantsModels, setWantsModels] = useState(false);
     const models = useDesignPanelEngines(wantsModels ? listEngines : undefined);
+    if (focusedStale && !matchesRefineBasis(focusedRef, focusedStale.candidate.ref)) setStale(undefined);
     const namedEngine = (accepted: unknown) =>
         models.engines && accepted !== undefined ? designPanelEngineFor(models.engines, accepted)?.label : undefined;
     const roundLabels = improvement?.engines.labels ?? {
@@ -352,6 +353,13 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const find = (id: string) => results.byId.get(id);
     const implement = (candidate: DesignPanelCandidateSelection) => input.onImplement(candidate);
     const canPick = focusedRow?.variant.status !== 'history-unavailable' && !find(focus)?.retainedDraft;
+
+    function matchesRefineBasis(
+        ref: DesignPanelCandidateSelection['ref'] | undefined,
+        basis: DesignPanelCandidateSelection['ref'],
+    ): boolean {
+        return ref !== undefined && designPanelVariantRevisionKey(ref) === designPanelVariantRevisionKey(basis);
+    }
 
     function details(candidate: DesignPanelCandidateSelection, candidates: readonly DesignPanelCandidateSelection[]) {
         if (candidate.retainedDraft) return input.onPreviewDraft?.(candidate.opened, candidate.frameId);
@@ -661,6 +669,11 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             } : undefined}
             stale={focusedStale ? { onCancel: () => setStale(undefined), onRefineLatest() {
                 void runControl(async () => {
+                    const fresh = await refreshSelected(focusedStale.candidate.index);
+                    if (!matchesRefineBasis(fresh?.ref, focusedStale.candidate.ref)) {
+                        setStale(undefined);
+                        return;
+                    }
                     await focusedStale.run(opened => { void refreshSelected(focusedStale.candidate.index, {
                         revision: opened.revision, original: focusedStale.candidate.original, refinement: { revision: opened.revision, showing: 'refined' },
                     }, opened).catch(error => setFailure(errorMessage(error, say('plugins.design.ui.theLatestDesignCouldNot', 'The latest Design could not be opened.')))); });

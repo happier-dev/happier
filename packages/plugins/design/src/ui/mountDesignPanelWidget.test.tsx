@@ -1766,6 +1766,63 @@ describe('mounted Design panel result', () => {
         });
     });
 
+    it.each([true, false])('keeps a newer displayed revision when an older Refine latest is pending (already refreshed: %s)', async (activity) => {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const captured = { headerVersion: 3, bodyVersion: 3 };
+        const chosen = { headerVersion: 4, bodyVersion: 4 };
+        const values = new Map<string, unknown>();
+        const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
+            if (!('scope' in request) || request.scope !== 'plugin') throw new Error('Expected plugin scope');
+            if (request.operation === 'write') values.set(request.key, request.value);
+            return { status: 'ready' as const, value: values.get(request.key) ?? null };
+        });
+        const executeAction = vi.fn(async (id: string, value: Record<string, unknown>) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered)] } });
+            if (id === 'artifact.get') {
+                const revision = (value.revision ?? captured) as typeof captured;
+                const work = createPricingHeroResult();
+                work.frames.f1!.layerTree = importDesignHtml(`<div>Revision ${revision.bodyVersion}</div>`);
+                return { artifact: { artifactId: centered.artifactId, header: { kind: work.kind, title: 'Plans' },
+                    ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(work),
+                    revision, seq: 1, createdAt: 1, updatedAt: 2 } };
+            }
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            if (id === DESIGN_ACTION_IDS.mixHandoff) return { status: 'sent' };
+            throw new Error(id);
+        });
+        const context = {
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope: { serverId: session.serverId, accountId: 'account-a' } },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, deviceState, openSideChat: async () => {}, openSurface: async () => {} },
+        } as const;
+        await act(async () => mountDesignPageFixture(context));
+        const button = (label: string) => [...element.querySelectorAll('button')]
+            .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label);
+        await act(async () => button('Refine')!.click());
+        expect(button('Refine latest')).toBeDefined();
+
+        const displayed = designDisplayedRevision({ deviceState });
+        await displayed.write(centered, chosen, { signal: lifetime.signal });
+        if (activity) {
+            // An ordinary card action refreshes the displayed selection before acting.
+            await act(async () => button('Open in Details')!.click());
+            expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Revision 4');
+            expect.soft(button('Refine latest')).toBeUndefined();
+        }
+        await act(async () => button('Refine latest')?.click());
+        expect.soft(button('Close refinement')).toBeUndefined();
+        await expect(displayed.read(centered, centered.revision, { signal: lifetime.signal })).resolves.toMatchObject({ revision: chosen });
+        await act(async () => button('Implement')!.click());
+        expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
+            destination: expect.objectContaining({ revision: chosen }),
+        }), expect.anything());
+    });
+
     it('keeps the card-refined Work through a head edit, remount, and the real Details launch', async () => {
         const work = createPricingHeroResult();
         const ref = { serverId: session.serverId, artifactId: centered.artifactId };
