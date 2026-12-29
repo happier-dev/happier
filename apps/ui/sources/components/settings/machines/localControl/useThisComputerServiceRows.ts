@@ -8,7 +8,7 @@ import {
     type ThisComputerServiceRows,
 } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 
-import { readLocalDaemonSharedState, subscribeLocalDaemonSharedState } from './localDaemonSharedState';
+import { readPublishedLocalDaemonStatus, subscribeLocalDaemonSharedState } from './localDaemonSharedState';
 import type { LocalDaemonStatusData } from './useLocalDaemonControl';
 import { useAppAccountIdentity } from './useThisComputerConnection';
 
@@ -22,7 +22,7 @@ import { useAppAccountIdentity } from './useThisComputerConnection';
 export function useThisComputerServiceRows(options: Readonly<{ runner?: SystemTaskRunner }> = {}): ThisComputerServiceRows {
     const runner = options.runner ?? getDefaultSystemTaskRunner();
     const subscribe = React.useCallback((listener: () => void) => subscribeLocalDaemonSharedState(runner, listener), [runner]);
-    const readStatus = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status, [runner]);
+    const readStatus = React.useCallback(() => readPublishedLocalDaemonStatus<LocalDaemonStatusData>(runner), [runner]);
     const status = React.useSyncExternalStore(subscribe, readStatus, readStatus);
     const activeServer = useActiveServerSnapshot();
     const { accountId } = useAppAccountIdentity();

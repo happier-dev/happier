@@ -212,7 +212,7 @@ export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options
     const status = readLocalDaemonStatusData(result);
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
-    if (status) publishLocalDaemonStatus(runner, status, options.isCurrent ? undefined : read.key);
+    publishLocalDaemonStatus(runner, status, options.isCurrent ? undefined : read.key);
 }
 
 function readErrorMessage(result: SystemTaskResult): string | null {
@@ -299,6 +299,7 @@ export function useLocalDaemonControl(options: Readonly<{
             result = await read.resultPromise;
         } catch (error) {
             if (publish && homeGeneration !== getActiveServerSnapshot().generation) return null;
+            if (publish) publishLocalDaemonStatus(runner, null, read.key);
             const message = readSystemTaskStartErrorMessage(error);
             const unavailable = isSystemTaskBridgeUnavailableError(error);
             setBridgeUnavailable(unavailable);
@@ -311,9 +312,9 @@ export function useLocalDaemonControl(options: Readonly<{
         }
         const nextStatus = readLocalDaemonStatusData(result);
         if (publish && homeGeneration !== getActiveServerSnapshot().generation) return null;
+        if (publish) publishLocalDaemonStatus(runner, nextStatus, read.key);
         if (nextStatus) {
             setLastErrorMessage(null);
-            if (publish) publishLocalDaemonStatus(runner, nextStatus, read.key);
             return nextStatus;
         }
         const message = readErrorMessage(result) ?? t('settings.systemTaskStartFailed');

@@ -797,6 +797,44 @@ describe('LocalDaemonControlSection', () => {
             input: { publicKey: 'pub-key-b64', responseKind: 'tokenOnly' } }]);
     });
 
+    it('keeps the popover recovery link after the first native status failure and clears it after refresh', async () => {
+        const { LocalDaemonControlSection } = await import('./LocalDaemonControlSection');
+        const { ThisComputerServersMenuSection } = await import('./ThisComputerServersMenuSection');
+        const manual = createManualSystemTaskRunner();
+        const onClose = vi.fn();
+        const screen = await renderScreen(<>
+            <LocalDaemonControlSection runner={manual.runner} />
+            <ThisComputerServersMenuSection runner={manual.runner} onClose={onClose} />
+        </>);
+        const readId = await manual.bridge.start.mock.results[0]!.value;
+        const failureId = 'connection-popover-this-computer-servers-failed';
+        expect(screen.findHostByTestId(failureId)).toBeNull();
+
+        await renderer.act(async () => manual.emitResult(readId, {
+            protocolVersion: 1, taskId: readId, ok: false,
+            error: { code: 'service_inventory_unavailable', message: 'Inventory unavailable' },
+        }));
+
+        expect(screen.findHostByTestId(failureId)).not.toBeNull();
+        await screen.pressByTestIdAsync(failureId);
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(manual.bridge.start).toHaveBeenCalledTimes(1);
+
+        await screen.pressByTestIdAsync('settings.localDaemonControl.refresh');
+        await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledTimes(2));
+        const retryId = await manual.bridge.start.mock.results[1]!.value;
+        await renderer.act(async () => manual.emitResult(retryId, {
+            protocolVersion: 1, taskId: retryId, ok: true,
+            data: {
+                serviceInstalled: true, daemonRunning: true, needsAuth: false, serviceRowsComplete: true,
+                serviceRows: [{ relayUrl: 'https://relay.example.test', state: 'connected', appManaged: true,
+                    serviceTargetMode: 'pinned', actions: ['restart', 'stop'] }],
+            },
+        }));
+        await vi.waitFor(() => expect(screen.findHostByTestId('connection-popover-this-computer-server-0')).not.toBeNull());
+        expect(screen.findHostByTestId(failureId)).toBeNull();
+    });
+
     it('surfaces a recoverable status error without disabling daemon repair', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const startMock = vi.fn(async () => {

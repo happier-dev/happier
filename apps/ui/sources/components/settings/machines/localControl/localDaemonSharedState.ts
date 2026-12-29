@@ -162,22 +162,31 @@ export function subscribeLocalDaemonSharedState(runner: SystemTaskRunner, listen
     };
 }
 
+function readActiveStatusKey(): string {
+    return JSON.stringify(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1').params ?? null);
+}
+
+/** Undefined means this Home has yet to finish a read; null means the read failed. */
+export function readPublishedLocalDaemonStatus<TStatus>(runner: SystemTaskRunner): TStatus | null | undefined {
+    const store = resolveStore<TStatus>(runner);
+    return store.statusKey === readActiveStatusKey() ? store.state.status : undefined;
+}
+
 export function readLocalDaemonSharedState<TStatus>(runner: SystemTaskRunner): LocalDaemonSharedState<TStatus> {
     const store = resolveStore<TStatus>(runner);
     if (store.state.status === null) return store.state;
-    const activeKey = JSON.stringify(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1').params ?? null);
-    return store.statusKey === activeKey ? store.state : store.pendingState;
+    return store.statusKey === readActiveStatusKey() ? store.state : store.pendingState;
 }
 
 /** Pass `readKey` for a read of whichever Home was focused. A caller that has checked its own Home and Account omits it. */
-export function publishLocalDaemonStatus<TStatus>(runner: SystemTaskRunner, status: TStatus, readKey?: string): void {
-    const activeKey = JSON.stringify(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1').params ?? null);
+export function publishLocalDaemonStatus<TStatus>(runner: SystemTaskRunner, status: TStatus | null, readKey?: string): void {
+    const activeKey = readActiveStatusKey();
     if (readKey !== undefined && readKey !== activeKey) return;
     const store = resolveStore<TStatus>(runner);
     const sameScope = store.statusKey === activeKey;
     store.statusKey = activeKey;
     update<TStatus>(runner, (state) => {
-        const retained = retainIfEqual(state.status, status);
+        const retained = sameScope && status === null ? state.status : retainIfEqual(state.status, status);
         return sameScope && state.status === retained ? state : { ...state, status: retained };
     });
 }

@@ -139,7 +139,8 @@ describe('projectThisComputerServiceRowsForApp — the tray\'s rows (R16 c)', ()
     });
 
     it('is pending before any status read, and failed when the read carried no rows', () => {
-        expect(projectThisComputerServiceRowsForApp({ status: null, ...appHome })).toEqual({ status: 'pending' });
+        expect(projectThisComputerServiceRowsForApp({ status: undefined, ...appHome })).toEqual({ status: 'pending' });
+        expect(projectThisComputerServiceRowsForApp({ status: null, ...appHome })).toEqual({ status: 'failed' });
         expect(projectThisComputerServiceRowsForApp({
             status: { ...healthyDaemon, serviceRows: null, serviceRowsComplete: true },
             ...appHome,

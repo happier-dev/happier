@@ -6,7 +6,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { useConnectionHealth } from '@/components/navigation/connectionStatus/useConnectionHealth';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import {
-    readLocalDaemonSharedState,
+    readPublishedLocalDaemonStatus,
     subscribeLocalDaemonSharedState,
 } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import { refreshLocalDaemonStatus, type LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
@@ -109,7 +109,7 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     // banner above already reads it on mount); the tray starts no read of its own.
     const runner = React.useMemo(() => getDefaultSystemTaskRunner(), []);
     const subscribe = React.useCallback((listener: () => void) => subscribeLocalDaemonSharedState(runner, listener), [runner]);
-    const readStatus = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status, [runner]);
+    const readStatus = React.useCallback(() => readPublishedLocalDaemonStatus<LocalDaemonStatusData>(runner), [runner]);
     const status = React.useSyncExternalStore(subscribe, readStatus, readStatus);
     // A13-07: running sessions for the app's Home, only when the app can see them (one owner with Quit).
     // Evaluate daemon/relay visibility once per status or Home change, and scope storage notifications
