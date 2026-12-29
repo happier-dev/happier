@@ -8,7 +8,7 @@ import type { WorkflowAuthoredInputV1 } from '@happier-dev/protocol/workflows/wo
 import type { AgentInputDocumentPreviewReference } from '@/components/sessions/agentInput/components/agentInputDocumentPreviewTypes';
 import { projectAuthoringDocumentPreview } from '@/components/sessions/authoring/authoringDocumentPreview';
 
-/** A value that reads as rows under the words: one a chip stands for, or one the words never mention. */
+/** A value that reads under the words: one a chip stands for, or one the words never mention. */
 export type WorkflowReceivedValue = Readonly<{ key: string; label: string | null; reference: WorkflowValueReference; value: JsonValue }>;
 export type WorkflowReceivedInput = Readonly<{
     text: string;
@@ -52,7 +52,8 @@ function readReceivedGroups({ document, input, renderedText }: WorkflowAuthoredI
 }
 
 /**
- * A step's Input as its Agent got it: the authored words with each placed value where its chip stood.
+ * A step's Input as its Agent got it: the authored words with each short value where its chip stood. Longer text,
+ * a record and an empty value keep their chip in the sentence and read under its name.
  * The role, the result contract and the host's metadata around them stay out. A step that has received
  * nothing yet reads as authored, with its chips.
  */
@@ -77,13 +78,15 @@ export function readWorkflowReceivedInput(authored: WorkflowAuthoredInputV1): Wo
             const named = groups.filter(group => group.token === token);
             // Two chips of one name and only one value: the prompt doesn't say whose it is, so both keep their chip.
             const chip = sameName.length === named.length ? sameName[named.findIndex(group => group.key === key)] : undefined;
-            if (chip && value !== null && value !== '' && typeof value !== 'object') {
+            if (chip && value !== null && value !== '' && typeof value !== 'object' && !String(value).trim().includes('\n')) {
                 inline.set(chip.ref, String(value));
                 continue;
             }
             label = token;
         }
+        // A chip whose value was empty says so; an empty value the words never mention has nothing to say.
         if (value !== null && value !== '') values.push({ key, label, reference, value });
+        else if (label !== null) values.push({ key, label, reference, value: null });
     }
 
     let text = '';

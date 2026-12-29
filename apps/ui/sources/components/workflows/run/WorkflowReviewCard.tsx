@@ -182,8 +182,8 @@ type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultCon
 
 /**
  * What a step was given, drawn by the composer's own picture. Before it is handed over: the authored words with
- * their chips. Afterwards each value reads where its chip stood; a record or list, and a value the words never
- * mention, reads as rows under its name. The rules and result contract sent around them are never shown.
+ * their chips. Afterwards a short value reads where its chip stood; longer text, a record or list, an empty value,
+ * and a value the words never mention read under their name. The rules and result contract sent around them are never shown.
  */
 function WorkflowAuthoredInputReading({ authored, definition, testIDPrefix: prefix }: Readonly<{ authored: WorkflowAuthoredInputV1; definition: WorkflowValuePresentationContext | null | undefined; testIDPrefix: string }>): React.ReactElement {
     const received = React.useMemo(() => readWorkflowReceivedInput(authored), [authored]);

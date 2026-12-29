@@ -196,13 +196,32 @@ describe('WorkflowReviewCard', () => {
         const read = async (value: JsonValue) => (await renderScreen(<WorkflowReviewValue value={value} contract={undefined} testIDPrefix="input"
             definition={{ blocks: [{ kind: 'step', id: 'notes', name: 'Collect notes', document: { text: 'x', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }} />)).getTextContent();
 
-        it('reads the whole value where its chip stood, without the rules and metadata sent around it', async () => {
+        it('reads a short value where its chip stood', async () => {
+            const check = chip(0, 'Check');
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', 'All 12 passed', check.token), ['All 12 passed']));
+            expect(visible).toContain('Report on All 12 passed today');
+        });
+        it('reads the whole of a longer text under its name, without the rules and metadata sent around it', async () => {
             const check = chip(0, 'Check');
             const long = `QA-OK <b> & "quoted"\n${'line of the check\n'.repeat(400)}LAST LINE`;
             const visible = await read(received(`Report on ${check.token} today`, [check], given('check', long, check.token), [long]));
-            expect(visible).toContain(`Report on ${long} today`);
+            expect(visible.replace(/\s+/g, ' ')).toMatch(/Report on .*Check.* today/);
+            expect(visible.match(/line of the check/g)).toHaveLength(400);
+            expect(visible).toContain('LAST LINE');
             for (const hidden of ['ROLE RULES', 'RESULT CONTRACT', 'run-hidden', 'Workflow result', 'happier_discussion_context', 'happier-ref'])
                 expect(visible).not.toContain(hidden);
+        });
+        it('draws the table a step wrote as a table, apart from the sentence', async () => {
+            const check = chip(0, 'Check');
+            const note = '**Ready** for [review](https://example.com/list)\n\n- Invoices load\n\n| Check | Owner |\n| --- | --- |\n| Refunds | Jonas |';
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', note, check.token), [note]));
+            for (const shown of ['Ready', 'review', 'Invoices load', 'Refunds', 'Jonas']) expect(visible).toContain(shown);
+            expect(visible).not.toContain('| ---');
+        });
+        it('says that the value a chip stands for was empty', async () => {
+            const check = chip(0, 'Check');
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', '', check.token), ['']));
+            expect(visible).toContain('workflows.page.inspector.none');
         });
         it('keeps the chip of a value that was left out and never shows another value in its place', async () => {
             const skipped = chip(0, 'Optional');
